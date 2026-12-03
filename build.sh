@@ -40,9 +40,10 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/common/pin.c -o "$OBJ/pin.o"
     clang "${CFLAGS[@]}" -c src/common/notifywnd.c -o "$OBJ/notifywnd.o"
     clang "${CFLAGS[@]}" -c src/common/diag.c -o "$OBJ/diag.o"
+    clang "${CFLAGS[@]}" -c src/common/pipeclient.c -o "$OBJ/pipeclient.o"
     # the shared code as a library: each program or DLL takes only the parts it uses
     rm -f "$OBJ/libvxcommon.a"
-    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o"
+    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o"
     # version info + ownership marker for every DLL (see src/common/dll.rc)
     llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/common/dll.rc -o "$OBJ/dll.res.o"
 
@@ -111,11 +112,22 @@ build_arch() {
     done
     for f in "$OBJ"/apisets-dll/api-*.dll; do cp "$f" "$OUT/apisets/vxs-$(basename "$f" | cut -c5-)"; done
     for f in "$OBJ"/apisets-dll/ext-*.dll; do cp "$f" "$OUT/apisets/vxe-$(basename "$f" | cut -c5-)"; done
+    # their index, for vxload: one mapping instead of a folder listing and a
+    # file per copy (tools/apisetindex.py)
+    python3 -I tools/apisetindex.py "$OUT/apisets" "$OUT/apisets/vxapisets.idx" >/dev/null
 
 
     # the in-memory mode's loader hook: a verifier provider, ntdll only
+    # the in-memory loader: shared part, and each Windows' own (src/vxload/vxload_int.h)
+    vxl=("$OBJ/vxload.o")
     clang "${CFLAGS[@]}" -c src/vxload/vxload.c -o "$OBJ/vxload.o"
-    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxload.dll" "$OBJ/vxload.o" "$OBJ/dll.res.o" -Wl,--entry=$entry -lntdll
+    if [ $os = win7 ] || [ $os = win8 ]; then
+        clang "${CFLAGS[@]}" -c src/vxload/os_win7_win8_apisetmap.c -o "$OBJ/vxload_apisetmap.o"; vxl+=("$OBJ/vxload_apisetmap.o")
+    fi
+    if [ $os = win8 ]; then
+        clang "${CFLAGS[@]}" -c src/vxload/os_win8_maphook.c -o "$OBJ/vxload_maphook.o"; vxl+=("$OBJ/vxload_maphook.o")
+    fi
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxload.dll" "${vxl[@]}" "$OBJ/dll.res.o" -Wl,--entry=$entry -lntdll
 
     [ "$ONLY" = dlls ] && return
 
@@ -152,8 +164,9 @@ build_arch() {
             -ladvapi32 -lkernel32
     fi
     # the crash window (installed next to the DLLs; kernelvx starts it)
+    llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxwatch/vxwatch.rc -o "$OBJ/vxwatch.res.o"
     clang "${CFLAGS[@]}" -c src/vxwatch/vxwatch.c -o "$OBJ/vxwatch.o"
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" \
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -ladvapi32 -luser32 -lgdi32 -lshell32 -lkernel32
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
@@ -162,7 +175,7 @@ build_arch() {
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lshell32 -luser32 -lgdi32 -ladvapi32 -lkernel32
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "$OBJ/vxcenter.o" "$OBJ/vxcenter.res.o" "$OBJ/patchlib.o" \
         "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -lcomdlg32 -lshell32 -lole32 \
-        -luser32 -lgdi32 -ladvapi32 -lkernel32 -loleaut32 -luuid
+        -luser32 -lgdi32 -ladvapi32 -lkernel32 -loleaut32 -luuid -lversion
 }
 
 # one build per Windows and architecture; within each, the API sets come

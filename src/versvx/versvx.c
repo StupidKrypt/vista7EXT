@@ -7,6 +7,28 @@
 #include "../common/vx.h"
 
 static vx_layer g_layer;
+static volatile LONG g_have;            /* 0: not yet, 1: g_layer is the program's setting */
+static WCHAR g_exe[MAX_PATH];
+
+/* The program's setting: kernelvx looked it up at start (VxEffectiveLayer);
+ * only where kernelvx is not there is the registry read here. Once. */
+static const vx_osver *told(void)
+{
+    if (!g_have) {
+        HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+        const vx_layer *(WINAPI *get)(void) = k ? (const vx_layer *(WINAPI *)(void))(void *)GetProcAddress(k, "VxEffectiveLayer") : NULL;
+        const vx_layer *l = get ? get() : NULL;
+        vx_layer tmp;
+        if (l) vx_copy_layer(&tmp, l);
+        else if (!g_exe[0] || !vx_effective_layer(g_exe, &tmp)) vx_memset(&tmp, 0, sizeof(tmp));
+        if (InterlockedCompareExchange(&g_have, 2, 0) == 0) {    /* one thread fills it */
+            vx_copy_layer(&g_layer, &tmp);
+            InterlockedExchange(&g_have, 1);
+        }
+    }
+    while (g_have == 2) SwitchToThread();
+    return g_layer.ver;
+}
 
 static BOOL is_core(const WCHAR *file)
 {
@@ -21,10 +43,10 @@ static BOOL is_core(const WCHAR *file)
 /* rewrite VS_FIXEDFILEINFO (found by its signature) in a version block */
 static void fake(const WCHAR *file, void *data, DWORD len)
 {
-    const vx_osver *v = g_layer.ver;
+    const vx_osver *v;
     BYTE *p = data;
     DWORD i;
-    if (!v || !data || !file || !is_core(file)) return;
+    if (!data || !file || !is_core(file) || !(v = told())) return;
     VX_TRACE("version of a core DLL reported as the chosen Windows");
     for (i = 0; i + sizeof(VS_FIXEDFILEINFO) <= len; i += 4) {
         VS_FIXEDFILEINFO *f = (VS_FIXEDFILEINFO *)(p + i);
@@ -81,7 +103,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         vx_pin((void *)DllMainCRTStartup);
         if (n && n < MAX_PATH) {
             GetLongPathNameW(exe, exe, MAX_PATH);
-            vx_effective_layer(exe, &g_layer);
+            vx_wcscpyn(g_exe, exe, MAX_PATH);      /* the setting itself on first use (told) */
         }
     }
     return TRUE;

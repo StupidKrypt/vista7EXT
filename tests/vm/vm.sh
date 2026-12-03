@@ -38,6 +38,16 @@
 # its screen is on VNC at 127.0.0.1 (the port is printed) and in
 # out/vm/<vm>/screen.png (updated every 30 s).
 set -uo pipefail
+
+# ---- VM TESTING IS PAUSED --------------------------------------------------
+# SKIP_VM_TESTS=true: every command that boots a VM (install, test, apps,
+# video, prepare, deps, perf) prints that it was skipped and runs nothing.
+# Paused on request during the code overhaul (2026-11-24); nothing below is
+# deleted. To test again, set SKIP_VM_TESTS=false (only when asked: "test
+# again"). testcd (only writes the test CD) and shot are not VM tests and
+# still work.
+SKIP_VM_TESTS=true
+
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 VMS=${VX_VM_DIR:-$ROOT/out/vm}
@@ -226,6 +236,10 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             -lntdll -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -o "$O/spawntest.exe" "$O/obj/spawntest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        # probe.exe with a header that asks for Windows 10 (as Discord.exe and
+        # Chromium's setup.exe have): Windows refuses to start it as it is
+        clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" \
+            "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
         # the same as a setup that runs by itself (only what Vista has)
         clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/spawntest.c -o "$O/obj/spawnnative.o" || return 1
         clang "${LF[@]}" -o "$O/spawnnative.exe" "$O/obj/spawnnative.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
@@ -526,6 +540,14 @@ lock_vm() {
     exec 8>"$VMS/$1/.lock"
     flock -n 8 || die "VM $1 is already running"
 }
+
+if [ "$SKIP_VM_TESTS" = true ]; then
+    case ${1:-} in
+        install|test|apps|video|prepare|deps|perf)
+            echo "SKIPPED: VM testing is paused (SKIP_VM_TESTS=true in tests/vm/vm.sh). Nothing was run." >&2
+            exit 0 ;;
+    esac
+fi
 
 case ${1:-} in
     install) shift; lock_vm "${1:?vm name}"; cmd_install "$@" ;;

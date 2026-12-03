@@ -2,14 +2,29 @@
 #include "vx.h"
 #include "releases.h"
 
-/* The compiler may emit calls to these, so they keep their standard names. */
-void *memset(void *d, int c, size_t n) { unsigned char *p = d; while (n--) *p++ = (unsigned char)c; return d; }
-void *memcpy(void *d, const void *s, size_t n) { unsigned char *p = d; const unsigned char *q = s; while (n--) *p++ = *q++; return d; }
+/* The compiler may emit calls to these, so they keep their standard names.
+ * "rep movsb" / "rep stosb": the processor's own string copy, fast on every
+ * x86 these Windows run on (whole program files are copied with it); the
+ * direction flag is clear on entry to any function (Windows' calling
+ * convention), so it copies upwards. */
+void *memset(void *d, int c, size_t n)
+{
+    void *r = d;
+    __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(c) : "memory");
+    return r;
+}
+void *memcpy(void *d, const void *s, size_t n)
+{
+    void *r = d;
+    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
+    return r;
+}
 void *memmove(void *d, const void *s, size_t n)
 {
     unsigned char *p = d; const unsigned char *q = s;
-    if (p < q) while (n--) *p++ = *q++;
-    else { p += n; q += n; while (n--) *--p = *--q; }
+    if (p <= q || p >= q + n) return memcpy(d, s, n);      /* no overlap that copying upwards would spoil */
+    p += n; q += n;
+    while (n--) *--p = *--q;
     return d;
 }
 int memcmp(const void *a, const void *b, size_t n)
@@ -22,7 +37,17 @@ int memcmp(const void *a, const void *b, size_t n)
 void *vx_memset(void *d, int c, SIZE_T n) { return memset(d, c, n); }
 void *vx_memcpy(void *d, const void *s, SIZE_T n) { return memcpy(d, s, n); }
 
-static WCHAR lw(WCHAR c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+/* case folding for names and paths: ASCII directly, any other letter with
+ * Windows' own upcase table (ntdll's RtlUpcaseUnicodeChar, every NT), so
+ * that "C:\\Users\\Jürgen" and "C:\\USERS\\JÜRGEN" are the same path */
+typedef WCHAR (NTAPI *upcase_fn)(WCHAR);
+static WCHAR lw(WCHAR c)
+{
+    static upcase_fn up;
+    if (c < 0x80) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+    if (!up) up = (upcase_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlUpcaseUnicodeChar");
+    return up ? up(c) : c;
+}
 static char  lc(char c)  { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
 SIZE_T vx_wcslen(const WCHAR *s) { SIZE_T n = 0; while (s[n]) n++; return n; }
@@ -305,6 +330,25 @@ BOOL vx_lookup_layer(const WCHAR *exepath, WCHAR *buf, DWORD cch)
 }
 
 /* ---- writing settings (used by the tools, needs administrator rights) --- */
+void vx_forget_user_layers(const WCHAR *path)
+{
+    WCHAR sid[200], key[300];
+    HKEY k;
+    DWORD i, n;
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, VX_REG_LAYERS, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegDeleteValueW(k, path);
+        RegCloseKey(k);
+    }
+    for (i = 0; n = 200, !RegEnumKeyExW(HKEY_USERS, i, sid, &n, NULL, NULL, NULL, NULL); i++) {
+        if (vx_wcsnicmp(sid, L"S-1-5-21-", 9)) continue;                  /* only real users */
+        vx_wcscpyn(key, sid, 300);
+        vx_wcscatn(key, L"\\" VX_REG_LAYERS, 300);
+        if (RegOpenKeyExW(HKEY_USERS, key, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) continue;
+        RegDeleteValueW(k, path);
+        RegCloseKey(k);
+    }
+}
+
 LONG vx_set_layer(const WCHAR *path, const WCHAR *layer)
 {
     HKEY k;
@@ -317,6 +361,13 @@ LONG vx_set_layer(const WCHAR *path, const WCHAR *layer)
         if (r == ERROR_FILE_NOT_FOUND) r = 0;
     }
     RegCloseKey(k);
+    return r;
+}
+
+LONG vx_choose_layer(const WCHAR *path, const WCHAR *layer)
+{
+    LONG r = vx_set_layer(path, layer);
+    if (!r) vx_forget_user_layers(path);
     return r;
 }
 

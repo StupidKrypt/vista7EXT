@@ -5,19 +5,19 @@
  * kernelvx starts this for the main process of a windowed program. It waits
  * for the program to end. A normal end: it ends too, silently. An end with a
  * crash code: it shows what happened in a few lines and lets the user restart
- * the program told another Windows version (saved for this user, so no
- * administrator rights are needed; it takes priority over the setting made
- * in VistaExt Center).
+ * the program, as it was or told another Windows version (saved for this user,
+ * so no administrator rights are needed; it takes priority over the setting
+ * made in the VistaExt window).
  *
  *   vxwatch /demo      shows the window with made-up details (tests) */
 #include "../common/vx.h"
 #include "../common/diag.h"
+#include "../common/ui.h"
 #include <shellapi.h>
 
 static vx_watch *g_w;
 static DWORD g_code;
-static HWND g_wnd, g_combo, g_check;
-static HFONT g_font, g_bold;
+static HWND g_wnd, g_combo, g_check, g_close;
 static WCHAR g_details[3000];
 
 enum { ID_RESTART = 100, ID_COPY, ID_CLOSE, ID_COMBO, ID_CHECK };
@@ -51,29 +51,41 @@ static const WCHAR *exe_name(void)
     return b;
 }
 
-static const vx_osver *current_ver(WCHAR *layer, DWORD cch, vx_layer *l)
-{
-    layer[0] = 0;
-    vx_lookup_layer(g_w->exe, layer, cch);
-    vx_effective_layer(g_w->exe, l);       /* the program's own, or the global one */
-    return l->ver;
-}
-
 /* ---- actions --------------------------------------------------------------- */
-static void save_choice(void)
+/* the version this program is told from now on: this user's own setting, so
+ * no administrator rights are needed. Its other settings stay as they are. */
+static void save_version(const vx_osver *v)
 {
-    WCHAR layer[700], cur[600];
+    WCHAR layer[700];
     vx_layer l;
     HKEY k;
-    LRESULT sel = SendMessageW(g_combo, CB_GETCURSEL, 0, 0);
-    const vx_osver *v = sel > 0 && sel <= vx_osver_count ? &vx_osvers[sel - 1] : &vx_osver_real;
-    current_ver(cur, 600, &l);
+    vx_effective_layer(g_w->exe, &l);
     vx_make_layer(layer, 700, v, l.webview2, l.args);
-    /* this user's own setting: no administrator rights needed */
-    if (!RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_LAYERS, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
-        RegSetValueExW(k, g_w->exe, 0, REG_SZ, (const BYTE *)layer, (DWORD)((vx_wcslen(layer) + 1) * sizeof(WCHAR)));
-        RegCloseKey(k);
-    }
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_LAYERS, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
+    RegSetValueExW(k, g_w->exe, 0, REG_SZ, (const BYTE *)layer, (DWORD)((vx_wcslen(layer) + 1) * sizeof(WCHAR)));
+    RegCloseKey(k);
+}
+
+/* The list of versions: "keep", this Windows' own, then the presets. Only a
+ * choice other than "keep" changes a setting. */
+enum { VER_KEEP, VER_REAL, VER_PRESETS };
+
+static void fill_versions(const WCHAR *current)
+{
+    WCHAR keep[160];
+    int i;
+    wsprintfW(keep, L"Keep the current one (%s)", current);
+    SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)keep);
+    SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)L"This Windows' own version");
+    for (i = 0; i < vx_osver_count; i++) SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)vx_osvers[i].label);
+    SendMessageW(g_combo, CB_SETCURSEL, VER_KEEP, 0);
+}
+
+static void save_choice(void)
+{
+    int sel = (int)SendMessageW(g_combo, CB_GETCURSEL, 0, 0);
+    if (sel == VER_REAL) save_version(&vx_osver_real);
+    else if (sel >= VER_PRESETS && sel < VER_PRESETS + vx_osver_count) save_version(&vx_osvers[sel - VER_PRESETS]);
 }
 
 static void save_quiet(void)
@@ -103,7 +115,7 @@ static void restart(void)
     se.lpDirectory = g_w->cwd[0] ? g_w->cwd : NULL;
     se.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&se))
-        MessageBoxW(g_wnd, L"The program could not be started again.", L"VistaExt", MB_ICONWARNING);
+        MessageBoxW(g_wnd, L"The program could not be started again. Start it the way you usually do.", L"VistaExt", MB_ICONWARNING);
 }
 
 static void copy_details(void)
@@ -131,6 +143,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case ID_CLOSE: case IDCANCEL: save_quiet(); DestroyWindow(h); return 0;
         }
         break;
+    case WM_SETFOCUS:                   /* (activated: the keyboard starts on "Close") */
+        if (g_close) SetFocus(g_close);
+        return 0;
     case WM_CTLCOLORSTATIC:
         SetBkMode((HDC)wp, TRANSPARENT);
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
@@ -140,70 +155,49 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-static HWND ctl(const WCHAR *cls, const WCHAR *text, DWORD style, int x, int y, int w, int hgt, int id, HFONT f)
-{
-    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, hgt, g_wnd, (HMENU)(INT_PTR)id,
-                             GetModuleHandleW(NULL), NULL);
-    SendMessageW(c, WM_SETFONT, (WPARAM)f, FALSE);
-    return c;
-}
+#define CRASH_FRAME   (WS_POPUP | WS_CAPTION | WS_SYSMENU)
+#define CRASH_FRAMEEX (WS_EX_DLGMODALFRAME | WS_EX_TOPMOST)
 
-static int text_height(const WCHAR *t, HFONT f, int width)
+/* what happened, in a few lines; also the start of "Copy details" */
+static void crash_text(WCHAR *body, SIZE_T cch)
 {
-    HDC dc = GetDC(NULL);
-    RECT r = { 0, 0, width, 0 };
-    HGDIOBJ old = SelectObject(dc, f);
-    DrawTextW(dc, t, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-    SelectObject(dc, old);
-    ReleaseDC(NULL, dc);
-    return r.bottom;
-}
-
-static void show_window(void)
-{
-    WNDCLASSW wc;
-    NONCLIENTMETRICSW ncm;
-    LOGFONTW lf;
-    WCHAR title[MAX_PATH + 40], head[MAX_PATH + 60], body[2400], layer[600], line[700];
-    vx_layer l;
-    const vx_osver *cur = current_ver(layer, 600, &l);
+    WCHAR line[700];
     const WCHAR *what = describe(g_code);
-    MSG m;
-    int W = 500, pad = 16, x = pad + 48, tw = W - x - pad, y = pad, hh, i, bh;
-    RECT r;
-
-    vx_memset(&ncm, 0, sizeof(ncm));
-    ncm.cbSize = sizeof(ncm);
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
-    lf = ncm.lfMessageFont;
-    lf.lfWeight = FW_BOLD;
-    lf.lfHeight = lf.lfHeight * 5 / 4;
-    g_bold = CreateFontIndirectW(&lf);
-
-    wsprintfW(head, L"%s stopped unexpectedly", exe_name());
     wsprintfW(body, L"Error 0x%08X: %s.", g_code, what ? what : L"it ended with an error code");
     if (g_w->code == (LONG)g_code && g_w->where[0]) {
         wsprintfW(line, L"\nWhere: %s", g_w->where);
-        vx_wcscatn(body, line, 2400);
+        vx_wcscatn(body, line, cch);
     }
     if (g_w->message[0]) {
         wsprintfW(line, L"\nIts last message: %s", g_w->message);
-        vx_wcscatn(body, line, 2400);
+        vx_wcscatn(body, line, cch);
     }
-    wsprintfW(line, L"\n\nVistaExt tells it that it runs on: %s.\nA program sometimes takes paths that this Windows does not support "
-                    L"when it is told a newer version, or refuses to run when told an older one. Try another:",
-              cur ? cur->label : L"this Windows' own version");
-    vx_wcscatn(body, line, 2400);
-    wsprintfW(g_details, L"%s\r\nProgram: %s\r\nCommand line: %s\r\n", head, g_w->exe, g_w->cmdline);
-    {
-        WCHAR b2[2400];
-        WCHAR *s = body, *d = b2;
-        while (*s && d < b2 + 2390) { if (*s == '\n') *d++ = '\r'; *d++ = *s++; }
-        *d = 0;
-        vx_wcscatn(g_details, b2, 3000);
-    }
+}
 
+/* the text "Copy details" puts on the clipboard (lines end with CR LF) */
+static void make_details(const WCHAR *head, const WCHAR *body, const WCHAR *version)
+{
+    WCHAR crlf[2400], line[200], *d = crlf;
+    wsprintfW(g_details, L"%s\r\nProgram: %s\r\nCommand line: %s\r\n", head, g_w->exe, g_w->cmdline);
+    for (; *body && d < crlf + 2390; body++) {
+        if (*body == '\n') *d++ = '\r';
+        *d++ = *body;
+    }
+    *d = 0;
+    vx_wcscatn(g_details, crlf, 3000);
+    wsprintfW(line, L"\r\nWindows version told: %s\r\n", version);
+    vx_wcscatn(g_details, line, 3000);
+}
+
+static HWND add(const WCHAR *cls, const WCHAR *text, DWORD style, int x, int y, int w, int h, int id, HFONT font)
+{
+    return ui_add(g_wnd, cls, text, WS_VISIBLE | style, 0, x, y, w, h, id, font);
+}
+
+static void create_window(void)
+{
+    WNDCLASSW wc;
+    WCHAR title[MAX_PATH + 40];
     vx_memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
@@ -213,54 +207,63 @@ static void show_window(void)
     wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_ERROR);
     RegisterClassW(&wc);
     wsprintfW(title, L"%s - VistaExt", exe_name());
-    g_wnd = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, wc.lpszClassName, title,
-                            WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, W, 200, NULL, NULL, wc.hInstance, NULL);
+    g_wnd = CreateWindowExW(CRASH_FRAMEEX, wc.lpszClassName, title, CRASH_FRAME, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+}
 
-    ctl(L"STATIC", NULL, SS_ICON, pad, y, 32, 32, 0, g_font);
-    SendMessageW(GetWindow(g_wnd, GW_CHILD), STM_SETICON, (WPARAM)LoadIconW(NULL, (LPCWSTR)IDI_ERROR), 0);
-    hh = text_height(head, g_bold, tw);
-    ctl(L"STATIC", head, SS_NOPREFIX, x, y, tw, hh, 0, g_bold);
-    y += hh + 8;
-    hh = text_height(body, g_font, tw);
-    ctl(L"STATIC", body, SS_NOPREFIX, x, y, tw, hh, 0, g_font);
-    y += hh + 10;
-    g_combo = ctl(L"COMBOBOX", NULL, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x, y, tw, 300, ID_COMBO, g_font);
-    SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)L"This Windows' own version");
-    for (i = 0; i < vx_osver_count; i++) SendMessageW(g_combo, CB_ADDSTRING, 0, (LPARAM)vx_osvers[i].label);
-    /* suggest a step: from a newer version one down, from none Windows 10 */
-    {
-        int c = 0, s;
-        for (i = 0; i < vx_osver_count; i++) if (cur == &vx_osvers[i]) c = i + 1;
-        s = c > 1 ? c - 1 : (c == 0 ? 0 : 0);
-        if (c == 0) for (i = 0; i < vx_osver_count; i++) if (!vx_wcsicmp(vx_osvers[i].token, L"WIN10")) s = i + 1;
-        SendMessageW(g_combo, CB_SETCURSEL, (WPARAM)s, 0);
-    }
-    GetWindowRect(g_combo, &r);
-    y += 26 + 8;
-    wsprintfW(line, L"Don't show this again for %s", exe_name());
-    g_check = ctl(L"BUTTON", line, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, tw, 20, ID_CHECK, g_font);
-    y += 30;
-    bh = 26;
-    ctl(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, W - pad - 80 - 6, y, 80, bh, ID_CLOSE, g_font);
-    ctl(L"BUTTON", L"Copy details", BS_PUSHBUTTON | WS_TABSTOP, W - pad - 80 - 6 - 8 - 100, y, 100, bh, ID_COPY, g_font);
-    ctl(L"BUTTON", L"Restart with this setting", BS_DEFPUSHBUTTON | WS_TABSTOP, W - pad - 80 - 6 - 8 - 100 - 8 - 170, y, 170,
-        bh, ID_RESTART, g_font);
-    y += bh + pad;
-    {
-        RECT wr = { 0, 0, W, y };
-        AdjustWindowRectEx(&wr, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
-        SetWindowPos(g_wnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - (wr.right - wr.left)) / 2,
-                     (GetSystemMetrics(SM_CYSCREEN) - (wr.bottom - wr.top)) / 3, wr.right - wr.left, wr.bottom - wr.top,
-                     SWP_NOZORDER);
-    }
-    ShowWindow(g_wnd, SW_SHOWNORMAL);
-    SetForegroundWindow(g_wnd);
+static void show_window(void)
+{
+    const int W = 500, PAD = 16, GAP = 8;
+    const int X = PAD + 48, TW = W - X - PAD;           /* the text column, right of the icon */
+    const int BTN_H = 26, BTN_W = 100;
+    const WCHAR *ask = L"If it keeps stopping, restart it told another Windows version:";
+    HFONT font = ui_font(100, FALSE), big = ui_font(125, TRUE);
+    WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60];
+    const WCHAR *version;
+    vx_layer l;
+    HWND icon;
+    int y = PAD, h;
+
+    vx_effective_layer(g_w->exe, &l);       /* the program's own version, or the global one */
+    version = l.ver ? l.ver->label : L"this Windows' own";
+    wsprintfW(head, L"%s stopped unexpectedly", exe_name());
+    crash_text(body, 2400);
+    make_details(head, body, version);
+
+    create_window();
+    if (!g_wnd) return;
+    icon = add(L"STATIC", NULL, SS_ICON, PAD, y, 32, 32, 0, font);
+    SendMessageW(icon, STM_SETICON, (WPARAM)LoadIconW(NULL, (LPCWSTR)IDI_ERROR), 0);
+
+    h = ui_text_height(head, big, TW);
+    add(L"STATIC", head, SS_NOPREFIX, X, y, TW, h, 0, big);
+    y += h + GAP;
+    ui_break_words(body, 2400, font, TW);               /* (after make_details: the copied text stays whole) */
+    h = ui_text_height(body, font, TW);
+    add(L"STATIC", body, SS_NOPREFIX, X, y, TW, h, 0, font);
+    y += h + 2 * GAP;
+
+    h = ui_text_height(ask, font, TW);
+    add(L"STATIC", ask, SS_NOPREFIX, X, y, TW, h, 0, font);
+    y += h + GAP / 2;
+    g_combo = add(L"COMBOBOX", NULL, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, X, y, TW, 300, ID_COMBO, font);
+    fill_versions(version);
+    y += 26 + GAP;
+    wsprintfW(quiet, L"Don't show this again for %s", exe_name());
+    g_check = add(L"BUTTON", quiet, BS_AUTOCHECKBOX | WS_TABSTOP, X, y, TW, 20, ID_CHECK, font);
+    y += 20 + 2 * GAP;
+
+    /* buttons, from the right; "Close" is the one the keyboard starts on */
+    g_close = add(L"BUTTON", L"Close", BS_DEFPUSHBUTTON | WS_TABSTOP, W - PAD - BTN_W, y, BTN_W, BTN_H, ID_CLOSE, font);
+    add(L"BUTTON", L"Copy details", WS_TABSTOP, W - PAD - 2 * BTN_W - GAP, y, BTN_W, BTN_H, ID_COPY, font);
+    add(L"BUTTON", L"Restart", WS_TABSTOP, W - PAD - 3 * BTN_W - 2 * GAP, y, BTN_W, BTN_H, ID_RESTART, font);
+    y += BTN_H + PAD;
+
+    ui_fit_and_center(g_wnd, W, y);
+    /* on top, but not activated: the user may be typing in another window */
+    ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+    FlashWindow(g_wnd, TRUE);
     MessageBeep(MB_ICONERROR);
-    while (GetMessageW(&m, NULL, 0, 0) > 0) {
-        if (IsDialogMessageW(g_wnd, &m)) continue;
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
-    }
+    ui_run(g_wnd);
 }
 
 static BOOL crash_code(DWORD c)
@@ -390,16 +393,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     {   /* tests: VX_WATCH_TEST_CHOICE=<WIN10...> answers the window at once */
         WCHAR t[32];
         if (GetEnvironmentVariableW(L"VX_WATCH_TEST_CHOICE", t, 32)) {
-            const vx_osver *v = vx_find_osver(t);
-            WCHAR layer[700], cur[600];
-            vx_layer l;
-            HKEY k;
-            current_ver(cur, 600, &l);
-            vx_make_layer(layer, 700, v, l.webview2, l.args);
-            if (!RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_LAYERS, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
-                RegSetValueExW(k, g_w->exe, 0, REG_SZ, (const BYTE *)layer, (DWORD)((vx_wcslen(layer) + 1) * sizeof(WCHAR)));
-                RegCloseKey(k);
-            }
+            save_version(vx_find_osver(t));
             SetEnvironmentVariableW(L"VX_WATCH_TEST_CHOICE", NULL);
             restart();
             return 0;

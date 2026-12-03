@@ -1,0 +1,554 @@
+# VistaExt review (started 2026-11-29)
+
+Full review requested 2026-11-29: audit every area first, then fix after
+research, one area at a time. Builds on AUDIT.md (2026-11-24, fixed
+2026-11-27) and PERF_AUDIT.md; items listed there are not repeated.
+VM testing stays paused (tests/vm/vm.sh SKIP_VM_TESTS=true).
+
+Severity: H crash / broken program / security, M wrong in some cases,
+L minor, nit cosmetic. "Unverified" = needs a real system file or real
+hardware that isn't available here.
+
+## Starting state
+
+- Current tree builds for all six targets with no warnings; Wine tests
+  pass (40/40), checked on a scratch copy.
+- PERF_AUDIT.md ("fix them all", 2026-11-27): items 1-3, 5-7, 9-16 are in
+  the code. Item 4 (one crash watcher per session) stopped after its first
+  file, src/common/watchpipe.c, which nothing used (deleted 2026-12-03).
+  Item 17 (LTO) not started. None of these are tested on real Windows.
+
+## Area order
+
+1. vxload (in-memory mode)
+2. kernelvx, ntvx, src/common
+3. other companion DLLs, API-set generation (gen.py)
+4. service (vxauto), patcher (patchlib/vxpatch), msifix
+5. UI programs (vxtray, vxcenter, vxwatch, setup wizard)
+6. installers (VistaExtSetup, install/uninstall.cmd, third-party installers)
+
+## Area 1: vxload
+
+Checked: src/vxload/vxload.c, os_win7_win8_apisetmap.c, os_win8_maphook.c,
+vxload_int.h, src/common/ntinternals.h, companions.h.
+
+Verified:
+- The code-hook matcher (stub_length) recognises NtQueryValueKey,
+  NtCreateUserProcess and NtMapViewOfSection in all six real ntdll.dll
+  copies here (Vista SP2, 7 SP1, 8 RTM; x64 and WOW64).
+- LdrRegisterDllNotification: Windows Vista and later (Microsoft Learn).
+- Windows 8 map hook cannot deadlock on its own mappings: API-set copies
+  and the index are mapped as data (MEM_MAPPED); the hook acts on
+  MEM_IMAGE only.
+- PERF item 7 (name-length filter in the registry hook) is in.
+
+Findings:
+- V-1 M (unverified): native 32-bit Windows 8/8.1. Its ntdll stubs are
+  believed to have a different shape from any in stub_length. If so,
+  the three hooks are silently not installed there: on Windows 8 the
+  loader resolves a DLL's imports before vxload hears of it, so program
+  DLLs that need companions fail to load; registry version values and
+  child-process preparation are missing too. No 32-bit Windows 8 ntdll is
+  available here and no Win8 x86 VM result exists. 8.1 stub shapes (any
+  architecture) are not checked either; only 8 RTM copies exist here.
+- V-2 L: the API-set index (vxapisets.idx) is trusted without checking
+  the copy exists. A missing copy (deleted by hand, interrupted update)
+  points imports at a file that isn't there and the program fails to
+  start; the folder-scan fallback would have left the import alone.
+- V-3 L: wmi_hooks() race: a second thread arriving while the first loads
+  olevx gets FALSE, so that WMI locator isn't wrapped (WMI shows the real
+  version in that one case; no crash).
+- V-4 L (unverified): image paths in "\\?\C:\..." form are not
+  normalised (only "\??\" is), so registered(), in_windows() and the
+  child check would not match such a path.
+- V-5 L: bound imports without an import name table (old Borland-style
+  binaries): the DLL name is rewritten but the bound timestamp is kept,
+  so the loader cannot re-resolve. Rare; same check needed in patchlib.
+- V-6 nit: trace() raises DBG_PRINTEXCEPTION_C with no handler (only with
+  VX_TRACE=1 and a debugger attached; a debugger that passes it on ends
+  the process).
+- V-7 nit: extend_apiset_map de-duplicates value arrays with an O(n^2)
+  loop (~63k compares on Windows 8); is_cv_key accepts any 11-character
+  key name in place of Wow6432Node.
+
+## Area 2: kernelvx, ntvx, src/common (audited 2026-12-02, nothing changed yet)
+
+Checked: all of src/kernelvx, src/ntvx and src/common. How each finding was
+established is given; "by reading" = not reproduced.
+
+- K-1 M (measured): path.c, used on Vista and 7 only, does not match Windows.
+  Compared with the PathCch functions in the real Windows 8 x64
+  kernelbase.dll (loaded under Wine without its DllMain): 592 of 1995 calls
+  differ. Many are the same few causes. The ones that matter:
+  - PathCchRenameExtension loses the new extension when the name has another
+    dot: "C:\a.b.c" to "q" gives "C:\a.b", Windows "C:\a.b.q".
+  - ".." at the end leaves a backslash: "C:\a\b\.." gives "C:\a\",
+    Windows "C:\a". PathCchCombine/Append(x, "..") likewise.
+  - "C:a" becomes "C:\a" (another file); "C:/a/b" becomes "C:\/a/b".
+  - "\\?\C:\a" keeps its prefix, Windows gives "C:\a"; "\\srv\sh" + "\x"
+    loses the server ("\x").
+  - Trailing dots and spaces are stripped from every segment; Windows strips
+    only dots at the very end. "//" inside a path is collapsed, Windows
+    keeps it. A share's root keeps a backslash Windows removes.
+  - An extension containing a space counts as one; not on Windows.
+  Fix: rebuild path.c against the real DLL as a test table.
+- K-2 M (by reading): main.c companion_of(), g_recent: h and name are
+  compared, then m is read separately, so a slot being reused can give
+  another DLL's m or -1. One GetProcAddress can wrongly fail. The comment
+  "racing threads only cost a recompute" is wrong.
+- K-3 M (by reading): main.c load_ex(), Vista/7 without KB2533623: holds
+  g_dll_dirs_lock shared while LoadLibraryExW runs DllMains. A DllMain that
+  calls AddDllDirectory/RemoveDllDirectory deadlocks; also a lock-order
+  inversion with the loader lock.
+- K-4 L (by reading): start_watch() sets SEM_NOGPFAULTERRORBOX for the
+  process and child processes inherit it, so Windows' crash box is gone for
+  programs VistaExt does not run; if vxwatch fails to start nothing shows.
+- K-5 L (by reading): vx_SetThreadErrorMode (Vista): count and SetErrorMode
+  are not atomic together; a thread that ends with the mode set leaks it.
+- K-6 L (by reading): pool.c: timer/wait records leak when a cleanup group
+  frees the objects; SetThreadpoolTimerEx with an absolute due time can
+  wrongly return TRUE after the clock is set back.
+- K-7 L (by reading): QueryUnbiasedInterruptTimePrecise on 7 and 8 gives
+  time including sleep, although QueryUnbiasedInterruptTime is there.
+- K-8 L (by reading): ntvx NtOpenKeyEx (Vista) drops REG_OPTION_OPEN_LINK,
+  so it opens a registry link's target instead of the link. The comment that
+  options only widen access is wrong. OBJ_OPENLINK would do the same job.
+- K-9 L (by reading): vx_RaiseFailFastException (Vista) makes no Windows
+  error report.
+- K-10 L (by reading): vx_notify_window() waits for a new thread: called
+  from a DllMain it deadlocks.
+- K-11 L (unverified): PowerRegisterForEffectivePowerModeNotifications
+  never calls back; Windows may call at once with the current mode.
+- Nits: where_of() reads mbi if VirtualQuery fails; stack_message() misses a
+  text run at the end of its range; runs_here() is TRUE in a same-named
+  unregistered program; LoadLibraryA fails for names over MAX_PATH; a
+  setting longer than 600 characters is treated as absent.
+
+Sound on reading: WaitOnAddress, barriers, SRW try-locks, xstate, the precise
+clock, pipeclient (owner check, time limits), diag (links, access list),
+userrun, notifywnd apart from K-10.
+
+## Area 3: other companions, API sets, gen.py (audited 2026-12-02)
+
+- C-1 H (confirmed from sources, not run on real Windows): ws2vx exports
+  GetAddrInfoExCancel on Vista and 7. .NET 6 and 8 take that export as proof
+  that overlapped lookups work (dotnet/runtime NameResolutionPal.Windows.cs,
+  SupportsGetAddrInfoAsync), then call GetAddrInfoExW with an OVERLAPPED.
+  Microsoft Learn gives that for Windows 8 and later; ws2vx's own comment
+  says Vista/7 reject it. .NET throws SocketException for any error but
+  WSATRY_AGAIN or cancelled, so async name lookups (HttpClient) fail in .NET
+  programs VistaExt runs. Real ws2_32 of Vista and 7 lacks the export, so
+  without VistaExt they use the synchronous path and work.
+  Fix: implement overlapped GetAddrInfoExW, with cancel and result, in ws2vx
+  (Chromium imports the names, so they cannot simply be removed).
+- C-2 M (confirmed on the real file): Windows 8.0 has its own SHCore.dll
+  without GetDpiForMonitor, SetProcessDpiAwareness, GetProcessDpiAwareness,
+  GetScaleFactorForMonitor and Register/UnregisterScaleChangeEvent (8.1).
+  companions.h treats shcore as a DLL Windows lacks, and newdll_target()
+  steps aside when System32 has one: a program importing these from
+  shcore.dll does not start on Windows 8.0. Fix: on win8 a companion that
+  forwards to the real one.
+- C-3 M (by reading): advapivx refuse_driver() shows a MessageBox. In a
+  service (session 0) nobody can see or close it, so the install hangs;
+  silent installs wait too. Skip it on a window station that isn't visible.
+- C-4 L (by reading, client effect unverified): winhtvx resolvers never send
+  HANDLE_CLOSING, and a callback can still come just after
+  WinHttpCloseHandle. A program that frees its context on close can crash;
+  one that waits for HANDLE_CLOSING waits for ever.
+- C-5 L (by reading): combase HSTRING sizes overflow for lengths near 2^31
+  (32-bit) or 2^32-1 (64-bit), and in WindowsConcatString. Refuse them.
+- C-6 nit: AreDpiAwarenessContextsEqual says per-monitor v1 and v2 are
+  equal, and two invalid ones too.
+- C-7 nit: shellvx prepare() mis-parses a file name that is already quoted.
+- C-8 nit: system_dpi() is in both uservx and shcore.
+
+Sound on reading: cfgmgrvx, dnsvx, uenvvx, dxvx, d3d12, bcryptprimitives,
+versvx, olevx and its WMI wrappers, gen.py.
+
+## Area 4: service (vxauto), patcher (patchlib, vxpatch), msifix (audited 2026-12-02)
+
+Checked: src/vxauto/vxauto.c, src/vxpatch/*, src/msifix/msifix.c.
+"Run" = reproduced under Wine with the unchanged code (scratch build).
+
+Uninstalling:
+- P-1 H (run, win7-x64): "vxpatch /undoall" crashes. vxp_restore_all() calls
+  mem_unregister_under(NULL, ...), which calls vx_wcslen(NULL). The programs
+  registered for the in-memory mode keep their Image File Execution Options.
+  uninstall.cmd does not notice: "if errorlevel 1" is false for a crash code
+  (negative; also run), so it deletes vxload.dll and the rest. By the comment
+  at vxp_windows_name() a registered program then no longer starts, and
+  reinstalling it does not help (the entry goes by file name).
+  The setup wizard turns VistaExt off first, which removes those entries;
+  uninstall.cmd run by hand does not. On real Windows the wizard can still
+  show a "vxpatch has stopped working" box.
+- P-2 H (run): without a "Patched" key vxp_restore_all() returns before it
+  looks at the in-memory list: "0 restored", exit 0, registrations left.
+  Same result as P-1 for uninstall.cmd run by hand.
+
+Memory safety (the service runs as SYSTEM and reads files from folders users
+can write to; reading as the user does not protect the service's own memory):
+- P-3 H (run, win7-x64 and vista-x86): get_exports() adds up the length of all
+  export names in 32 bits. A 6 MB DLL whose names all point at one long string
+  wraps it: too small a buffer, then a heap overflow with the file's bytes.
+- P-4 H (run, both): why_missing() formats a function name of any length into
+  600 characters on the stack (wsprintf writes up to 1024). A missing function
+  with a very long name is enough. named_dlls_native() can also write about
+  540 characters into the callers' why[400] (long program name; by reading).
+- P-5 M (run, both): get_exports(): NumberOfFunctions * 4 wraps, so the table
+  is read past the end of the file: crash.
+- P-6 M (by reading): files on "fixed" disks are mapped without exception
+  handling. A bad sector, or an external USB hard disk (Windows calls those
+  fixed too) pulled out while it is read, ends the service.
+  With S-7 the service stays down until restart after any of P-3 to P-6, and
+  a bad file is met again at the next start.
+
+Patcher, other:
+- P-7 M (by reading): mem_unregister_under() loops for ever if an entry cannot
+  be deleted: "same index again". "vxpatch /undo <program>" without
+  administrator rights does that (vxpatch is asInvoker).
+- P-8 M (by reading; default value's type not checked on a real Windows yet):
+  the .msi double-click command is saved and put back as REG_SZ. If Windows'
+  own is REG_EXPAND_SZ ("%SystemRoot%\System32\msiexec.exe" ...), it is not
+  expanded any more after switching off or uninstalling.
+- P-9 L (by reading): same_but_patched() takes a same-size update with up to
+  4096 changed bytes for the old file; undo then puts the old version back.
+- P-10 L: vxpatch does not refuse the Windows folder or a drive root.
+- P-11 L: a backup put back has the folder's default permissions, not the
+  original file's own.
+- P-12 nit: usage text of vxpatch and msifix does not mention Windows 8.
+
+Service:
+- S-1 M (by reading): make_compatible(), scan_all() and do_due_folders() work
+  without the switch lock, and patchlib does not look at "Enabled" for file
+  changes: switching off during a scan can leave a program changed while
+  VistaExt's DLLs are moved away. vxpatch and VistaExt Center take no lock
+  against the service either (both use <file>.vxnew).
+- S-2 dismissed: patchlib's caches have one lock (pl_lock).
+- S-3 M (by reading): WATCH_WHAT has no FILE_NOTIFY_CHANGE_DIR_NAME: a program
+  folder moved into place as a whole is not noticed.
+- S-4 L/M: pipe_client() uses FlushFileBuffers: 64 clients that never read
+  block the pipe until they exit.
+- S-5 L: a watched folder that disappears stays in g_roots and is not watched
+  again until the service restarts; handle, event and buffer leak.
+- S-6 L: stopping does not interrupt reconcile/review, gives no wait hint, and
+  reports STOPPED after 30 s while the worker may still be patching.
+- S-7 M: install_service() sets no failure actions (a crashed service stays
+  down), does not update an existing service's path, and prints "installed and
+  started" without checking StartService.
+- S-8 L: a log line that does not fit in 1400 bytes is logged as a time only.
+- S-9 L: vx_lookup_layer() in the service reads SYSTEM's HKCU, not the user's.
+- S-10 L: known_native goes by the .exe only; changed DLLs are not seen.
+- S-11 nits: too_often counts registrations that changed nothing; a stale
+  error number in "in use; moved when Windows restarts".
+Sound on reading: pipe ownership and administrator check, work in user folders
+as that user, link checks, finishing an interrupted switch, ReplaceFile use.
+
+msifix:
+- M-1 M (by reading): the fixed copy goes to ProgramData\VistaExt\Packages,
+  without the package's external .cab files or folders. Such a package then
+  asks for its source and fails. It needs the files next to it, or SOURCEDIR.
+- M-2 M (by reading): every package goes there under its file name only.
+  A second "setup.msi" replaces the first (needed for repairs), and one another
+  user made cannot be overwritten: double-clicking an .msi then fails.
+- M-3 M: a package for ARM, double-clicked, shows nothing at all.
+- M-4 L: each double-clicked .msi is copied whole before it is looked at;
+  open it read-only first and copy only if something must change.
+- M-5 L: rewrite() can cut a condition that grows past the buffer.
+- M-6 nit: says "Windows 7" on Windows 8 and 8.1.
+
+More on P-1 (found 2026-12-02): it also happened in the earlier VM runs
+(version 1.3.0). The event logs in out/vm/*-unresults and *-suiteresults have
+"Faulting application vxpatch.exe ... c0000005", and every uninstall.txt there
+lacks the "patched file(s) restored." line. The tests passed because they only
+check uninstall.cmd's result and one program name.
+P-8: the default command is REG_EXPAND_SZ in the real SOFTWARE hives of Vista
+SP2 x64 and 7 SP1 x64 (read from the VM base disks). VistaExt writes it back as
+REG_SZ. Whether double-clicking an .msi then still works is not tested.
+
+## Area 5: windows and messages (audited 2026-12-02)
+
+Checked: vxtray.c, vxcenter.c, vxwatch.c, setup/vxsetup.c.
+
+- U-1 M (run): the crash window saves its choice for the user (HKCU), and that
+  one wins. VistaExt Center and vxpatch write HKLM only and never clear it.
+  After one "Restart with this setting", changing or undoing that program in
+  VistaExt Center has no effect, and Center shows the old choice again.
+- U-2 M (by reading): while VistaExt is off, its DLLs are moved away, but
+  Check and Apply stay usable. Center then says functions are "still missing
+  after VistaExt", and Apply uses file mode and may change the header.
+  Say "VistaExt is off" and offer to turn it on.
+- U-3 M (calculated with Segoe UI): the setup wizard has fixed pixel sizes but
+  declares itself DPI-aware. Its text area is 220 px high. At 125% the finish
+  page needs 260 px with one missing update and 360 px with both on Vista, so
+  the advice about missing updates is cut off. At 100% it fits, except with
+  both updates missing and files in use (255 px). The page for an installed
+  version needs 240 px at 125%, and its buttons start at 200 px.
+  vxtray's version dialog and the uninstall progress window are fixed too.
+- U-4 M: the crash window comes to the front, stays on top and has "Restart
+  with this setting" as its default button, with another Windows version
+  already selected. Enter pressed while typing changes the program's setting.
+  There is no plain "Restart".
+- U-5 M (by reading): the tray icon waits 2 minutes for the elevated switch,
+  then says "The change was not made" while it is still working (the service
+  path allows 10 minutes, Center 5).
+- U-6 L: cancelling the UAC prompt gives a warning about the service.
+- U-7 L: "Open with VistaExt compatibility mode" on a Windows Installer
+  (advertised) shortcut probably says it leads nowhere: GetPath does not give
+  the program for those. Not tested.
+- U-8 L: setup says "The setup file is damaged, download it again" for every
+  unpacking error, also a full disk.
+- U-9 L: vxwatch.exe has no manifest (old-style buttons, blurred at high DPI).
+- U-10 L: Center is too tall for a 768-line screen at 150%.
+- U-11 nit: private_dir() failing: the caller removes whatever folder name was
+  tried last, or an uninitialised one.
+- U-12 nit: the manifests list only Vista and 7 as supported.
+
+UI plan (nothing changed; needs the user's OK):
+1. One name per thing: "VistaExt" for the window (not also "VistaExt Center"),
+   "VistaExt service" (not "automatic mode"), "Windows version told to programs"
+   (not "Tell it it runs on", "this setting"), "Undo changes".
+2. Right-click menu: one entry, "VistaExt...", opening the window with that
+   program, plus "Open with VistaExt". The same words on .msi files.
+3. Main window: the on/off switch first. Then program, Windows version, Apply
+   and run. Chromium, WebView2, extra options and the log go under "More".
+   A clear state while VistaExt is off.
+4. Tray menu: state, on/off, version, open VistaExt, exit. The log, diagnostics
+   and "setup programs" move into the window.
+5. Crash window: "Close" is the default; "Restart" without a change; the
+   version choice behind it. One setting per program, shown the same in both.
+6. Setup: text area that fits its text at any DPI; missing updates on their own
+   page with name, number and what will not work; plain error causes.
+7. Error texts: what happened, then what to do. No error numbers alone.
+
+## Area 6: installers (audited 2026-12-02)
+
+VistaExt's own:
+- I-1 H: uninstall.cmd relies on "/undoall" (P-1, P-2) and takes a crash for
+  success. It should switch off first, as the wizard does, and test for any
+  result that is not 0. Its test should look for any VistaExt IFEO entry.
+- I-2 M (by reading): uninstall.cmd deletes crashes.log but not
+  crash-details.log, so %LOCALAPPDATA%\VistaExt stays for every user who had a
+  crash. Settings of users not signed in stay too.
+- I-3 M (by reading): no service pack check in setup or install.cmd, although
+  Vista SP2 or 7 SP1 is needed.
+- I-4 M (by reading): install.cmd ends with 0 also if files could not be
+  written, so the wizard says "VistaExt is installed".
+- I-5 M: the check for missing updates covers only the C runtime and Vista's
+  Platform Update. It does not look for KB2533623, TLS 1.2 (KB3140245 and its
+  setting on 7), .NET 4.5 or the root certificates. It runs only at
+  the end of VistaExt's setup, not when another program's setup fails.
+- I-6 L (by reading): install.cmd replaces the DLLs before it stops the
+  service; a service marked for deletion (Services window open) is not made
+  again and only the log says so.
+- I-7 L: a "!" in the path of the unpacked folder (a user name in TEMP) breaks
+  install.cmd (delayed expansion).
+- I-8 nit: a missing build leaves an empty VistaExt folder; no
+  QuietUninstallString; README.txt names auto.log and only Vista and 7.
+Good: picks the build and architecture itself, never replaces Windows' files,
+updates files in use by renaming, keeps settings, unpacks to a protected folder.
+
+Spotify, Discord, Steam (setups of 2026-11-18/19 in out/apps/dl, VM runs in
+KNOWN_RISKS section 11). None has been seen running from its own setup.
+- Spotify: 64-bit only; asks for Windows 10 itself. Spotify names 64-bit
+  Windows 10 as its minimum. On Windows 7 its setup starts by itself, so it is
+  only watched and refuses: it passes when "Setup programs are told it too" is
+  on (off by default since 1.3). It then stopped at its download (error 57;
+  TLS 1.2 or certificates of the VM).
+- Discord: needs .NET Framework 4.5 or later for its updater; stopped there.
+  Discord ended support for 7, 8 and 8.1 in March 2024.
+- Steam: installs and uninstalls; its first update needs TLS 1.2. Steam ended
+  support for 7, 8 and 8.1 on 2024-01-01 and is now a 64-bit program: current
+  versions cannot run on 32-bit Windows at all, with or without VistaExt.
+- To do: offer "tell this setup Windows 10" when a watched setup refuses;
+  check TLS 1.2, root certificates and .NET before it starts; say on 32-bit
+  Windows that current Spotify and Steam are 64-bit only. Then test on a
+  fully updated machine.
+
+## Removed or rebuilt (the user's OK, 2026-12-03: "do everything")
+
+1. src/kernelvx/path.c: rebuilt from what Windows 8's own kernelbase.dll (x64)
+   answers (K-1). tests/path holds a table of 27,323 answers and the checker:
+   0 wrong, 303 different on purpose (the first comment in path.c lists them).
+   Also 420,000 random calls against the real DLL: 46 differ, all for nonsense
+   paths with "\\?\" in the middle. The new file is 45 lines longer than
+   the old one, mostly comments.
+2. src/common/watchpipe.c: deleted. Nothing used it.
+3. uninstall.cmd's work: now "vxauto /remove" (remove_all in vxauto.c). The
+   .cmd only checks for administrator rights, calls it, and deletes
+   vxauto.exe, itself and the folder. New: only VistaExt's own running
+   windows are ended, not every program of that name; links are never
+   followed. If files are in use, vxauto.exe stays for the second run.
+   Run in Wine with a pretend installation: normal, a file in use (then
+   again), a changed program running (then again). Not run on real Windows.
+4. msifix: looks at the package read-only first (M-1, M-2, M-4).
+5. patchlib.c: exports are read in one pass into a block that grows (P-3,
+   P-5). The old vxpatch crashes on two of four malformed files, the new one
+   on none. Same output as before for 61,374 real files.
+6. system_dpi(): one copy, src/common/dpi.h, also used by the windows (ui.h).
+7. Right-click entries: fewer, by the UI plan.
+
+## API check against real system files (run 2026-12-02)
+
+tools/apicheck.py on a fresh build of the unchanged source, against the real
+files of Vista x64, 7 x64 and 8 x64 (32-bit builds against SysWOW64; 8.1 and
+32-bit Windows 8 are not available here):
+- Every VistaExt file loads on its Windows: no static or delay import is
+  missing in any build.
+- A-1 L: the build depends on the Wine installed on the build machine:
+  tools/gen.py takes its list of kernel32 names from Wine's DLLs. After a Wine
+  update the same source also exports IsEnclaveTypeSupported, forwarded to a
+  kernel32 that has it on none of these systems. The project's own out/
+  (2026-11-27) does not have it. Keep the name list in the project instead.
+- A-2 nit: dxvx and ntvx forward some names that exist only with certain
+  updates. Without those, a program gets what it gets without VistaExt.
+The check looks at names only; what the functions do was checked by reading,
+and by running for path.c.
+
+## Changes made 2026-12-02: the four windows (user asked for UI and readability changes)
+
+Compiled and linked for win7-x64 and vista-x86, without warnings. NOT RUN:
+tests are paused at the user's request. out/ still has the old programs.
+- New src/common/ui.h: scaling, fonts, measured text, centring, message loop;
+  used by vxsetup, vxcenter, vxtray and vxwatch instead of a copy in each.
+- vxsetup: one function per page; controls go below the measured text and the
+  window grows (U-3). Unpacking failure: no longer cleans up a folder name
+  that was never set.
+- vxcenter: built in parts; program settings are grey while VistaExt is off,
+  refreshed when the window is activated (U-2). "Undo changes".
+- vxtray: menu split up, clear "Turn VistaExt on/off", saying no to the UAC
+  prompt shows no error, waits 10 minutes instead of 2 for an elevated change.
+- vxwatch: "Close" is the default button, and "Restart" keeps the version
+  unless another one is chosen (part of U-4; it still comes to the front).
+- Texts in README.txt, README.md, install.cmd, vx-webview2-setup.cmd and
+  comments follow the new names.
+To test when tests are allowed: all four windows at 100, 125 and 150%, each
+wizard page, the tray menu as administrator and as standard user, and the
+crash window's restart with and without another version.
+Not touched: U-1 and every fix outside the windows (P-1 to P-6, S-7, C-1...).
+
+## Changes made 2026-12-03: fixes for the findings above
+
+STATE: written and syntax-checked; the seven programs also link (win7-x64 and
+vista-x86). NOTHING HAS BEEN RUN, and the DLLs have not been linked. out/ still
+has the old files. The user wants tests only when all code and UI work is done.
+
+New findings of 2026-12-03 (fixed unless noted):
+- P-13, P-14: two more in patchlib.c, fixed with P-1 to P-11.
+- I-9 M: setup said the restore point was kept after a failed install, but it
+  was deleted. Now it is deleted only if nothing was changed.
+- M-7 M: msifix started "msiexec.exe" by name only, so one lying in the current
+  folder (Downloads) would have run. It uses System32's full path now.
+- U-13 M: "Open with VistaExt" did nothing for a setup the service already
+  watched (probably Spotify's). The choice now replaces the watching.
+- vxload read import names through a bound table without a name table, where
+  there are addresses, not names (with V-5).
+
+Fixed:
+- Patcher: P-1 to P-5, P-7 to P-14 (P-12: usage texts). P-6: mapping kept on
+  purpose; the service restarts after a fault (S-7).
+- Service: S-1, S-3 to S-11. vxpatch, the VistaExt window and the service share
+  one lock (Global\VistaExtSwitch).
+- msifix: M-1 to M-7.
+- Windows: U-1, U-4, U-7, U-9, U-10, U-12, U-13 and the UI plan (U-2, U-3, U-5,
+  U-6, U-8 and U-11: 2026-12-02).
+- Installers: I-1 to I-9. New list of missing updates (src/common/prereq.h).
+- kernelvx, ntvx: K-2 (numbered cache entries), K-3 (folders copied, no lock
+  during a load), K-4 (Windows' crash box is off only once vxwatch runs, and
+  not for programs started with CreateProcess), K-5 (one lock; a thread that
+  ends gives its mode back), K-6 (both clocks must agree), K-7, K-8, K-10
+  (refuses inside a DllMain), K-11 ("balanced" is reported once), the nits in
+  where_of, stack_message and LoadLibraryA.
+- Companions: C-1 (overlapped GetAddrInfoEx for .NET), C-2 (Windows 8.0: shcrvx
+  forwards to Windows' shcore.dll and adds the 8.1 functions; 8.1 uses
+  Windows' own), C-3 (no message box in services and silent installs), C-4
+  (HANDLE_CLOSING is the last callback), C-5, C-6, C-7.
+- vxload: V-2 to V-5, V-7.
+- Build: A-1 (Wine's name lists are in third_party/winenames).
+- README.txt rewritten; README.md and KNOWN_RISKS.md use the new names.
+- tests/vm/run.cmd: uninstalling must reach its end, leave no registration for
+  any program, and none of VistaExt's own programs may have crashed.
+
+Not fixed, known:
+- V-1: 32-bit Windows 8 and 8.1 cannot be checked here.
+- V-6: only with VX_TRACE=1 under a debugger.
+- K-1: path.c, waits for the OK to rebuild it. C-8 likewise.
+- K-4: programs started through ShellExecute still inherit the error mode.
+- K-6: small records stay when a cleanup group frees timers or waits.
+- K-9: no Windows error report on Vista for RaiseFailFastException.
+- Nits: runs_here() for a same-named program; a setting over 600 characters.
+- WebSockets over WinHTTP need Windows 8.
+
+Microsoft's documentation used (learn.microsoft.com unless noted):
+- /windows/win32/api/winuser/nf-winuser-wsprintfw (1,024 characters)
+- /windows/win32/api/winsvc/ns-winsvc-service_failure_actionsw (last repeats)
+- /windows/win32/memory/reading-and-writing-from-a-file-view
+- /windows/win32/api/winreg/nf-winreg-regenumvaluew
+- /windows-server/administration/windows-commands/if (errorlevel)
+- /windows/win32/sr/calling-srsetrestorepoint (cancelled = deleted)
+- support.microsoft.com KB3140245 (TLS 1.2), KB2999226 (C runtime), KB948465
+- /dotnet/framework/install/how-to-determine-which-versions-are-installed
+- /windows/win32/api/ws2tcpip/nf-ws2tcpip-getaddrinfoexw, ...getaddrinfoexcancel,
+  ...getaddrinfoexoverlappedresult; .NET: NameResolutionPal.Windows.cs
+- /windows/win32/api/powersetting/nf-powersetting-powerregisterforeffectivepowermodenotifications
+- /windows/win32/api/winhttp/nf-winhttp-winhttpclosehandle (last callback)
+- /windows/win32/services/interactive-services (WSF_VISIBLE, session 0)
+- /windows/win32/api/winstring/nf-winstring-windowspreallocatestringbuffer and
+  ...windowsconcatstring (what too long a string returns)
+Windows 8.0's SHCore.dll: its export list, read from the real file.
+From memory, not looked up: the supportedOS GUIDs of 8 and 8.1, the SDDL "OW"
+entry, CSDVersion, RegDisablePredefinedCache, MsiGetShortcutTarget, the
+meanings of msiexec's error codes, PEB.LoaderLock's place (K-10).
+
+## Testing 2026-12-03 (Wine only; nothing has run on real Windows)
+
+Done with the final build (all six targets, no warnings, no stack frame of
+4 KB or more):
+- tools/apicheck.py: the same result as the old build. No static import is
+  missing anywhere; the forwarders left over are A-2.
+- tests/run_wine.sh passed on the build just before the last small window and
+  message fixes; the run on the final build was still going when this was written.
+  New in run_wine.sh: tests/path (PathCch) and tests/lookup (GetAddrInfoExW
+  with an event, a routine, cancelled, 200 at once; 32 and 64 bits).
+- Without a display seven checks fail (they need a window): run the tests with
+  one ("gamescope --backend headless -- tests/run_wine.sh" shows nothing).
+- Malformed files: the old vxpatch crashes on two of four, the new one on none.
+- "vxauto /remove": a pretend installation in Wine (see "Removed or rebuilt").
+- The main, crash and setup windows at 100, 125 and 150%, on a 1366x768 screen.
+  The crash window does not take the keyboard. Not looked at: the tray menu and
+  its "custom version" window, and real Windows themes.
+
+Found by these tests and fixed:
+- The crash window cut a long word (a program's own message) at the edge:
+  ui_break_words (ui.h) breaks it. "Copy details" still copies it whole.
+- The main window with "More" open was 14 pixels too tall for 768 lines at
+  150%, and did not count the taskbar: it now uses the work area
+  (SPI_GETWORKAREA, as Microsoft's SM_CYFULLSCREEN text advises).
+- "0 functions missing, but kernelvx.dll is not installed" for a program that
+  names kernel32 twice.
+- tests/guishot.c was not DPI-aware, so every picture was of 100%.
+- tests/run_wine.sh: Wine links the test prefix's Downloads, Desktop... to the
+  user's real ones, and VistaExt's service looks at Downloads. Nothing there was
+  changed (checked); the links are now cut first.
+
+Still to do: the new test CD by hand on a real PC.
+
+More sources: /windows/win32/api/winuser/nf-winuser-drawtextw (DT_WORDBREAK
+breaks between words only), ...nf-winuser-getsystemmetrics (SM_CYFULLSCREEN),
+/windows/win32/api/winreg/nf-winreg-regdeletetreew (from memory: the rights its
+key needs).
+
+## Testing on a real PC (2026-12-02)
+
+The test PC is 64-bit with a processor that has no SSSE3, SSE4 or AVX.
+- T-1 H, changed, not run: run.cmd by hand set Windows to Safe Mode and relied
+  on a RunOnce step to undo it. The VMs log on as the built-in Administrator
+  without UAC; on a normal PC that step may lack administrator rights, and
+  Windows would keep starting in Safe Mode. By hand the part is now skipped,
+  and the test refuses to start where VistaExt is installed.
+  DO NOT use a test CD made before this (out/vm/test.iso of 2026-11-23).
+  Way out if it happened: in Safe Mode, a command prompt as administrator,
+  "bcdedit /deletevalue {current} safeboot", restart.
+- The CPU has no SSSE3, SSE4.1/4.2 or AVX. win7-x64 kernelvx, vxload, vxauto
+  and vista-x64 kernelvx use none of them (disassembly searched). A modern
+  program that needs them stops with 0xC000001D there whatever VistaExt does.
+- Next: full build, package.sh, vm.sh testcd.

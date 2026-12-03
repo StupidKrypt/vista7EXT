@@ -59,8 +59,19 @@ static DWORD WINAPI notify_thread(LPVOID p)
     return 0;
 }
 
+/* Is this thread inside a DllMain (does it hold the loader's lock)? A new
+ * thread cannot start before that ends, so waiting for one would wait for
+ * ever. PEB.LoaderLock: the same place on every Windows from Vista to 8.1. */
+static BOOL in_dllmain(void)
+{
+    BYTE *peb = *(BYTE **)((BYTE *)NtCurrentTeb() + (sizeof(void *) == 8 ? 0x60 : 0x30));
+    RTL_CRITICAL_SECTION *lock = *(RTL_CRITICAL_SECTION **)(peb + (sizeof(void *) == 8 ? 0x110 : 0xA0));
+    return lock && lock->OwningThread == (HANDLE)(ULONG_PTR)GetCurrentThreadId();
+}
+
 HWND vx_notify_window(vx_notifywnd *w)
 {
+    if (w->state != 2 && in_dllmain()) return NULL;
     if (InterlockedCompareExchange(&w->state, 1, 0) == 0) {
         start_args a;
         HANDLE t = NULL;

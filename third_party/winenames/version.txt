@@ -1,0 +1,17 @@
+# Names exported by Wine's version.dll, and by which build (tools/gen.py winenames).
+GetFileVersionInfoA i686,x86_64
+GetFileVersionInfoExA i686,x86_64
+GetFileVersionInfoExW i686,x86_64
+GetFileVersionInfoSizeA i686,x86_64
+GetFileVersionInfoSizeExA i686,x86_64
+GetFileVersionInfoSizeExW i686,x86_64
+GetFileVersionInfoSizeW i686,x86_64
+GetFileVersionInfoW i686,x86_64
+VerFindFileA i686,x86_64
+VerFindFileW i686,x86_64
+VerInstallFileA i686,x86_64
+VerInstallFileW i686,x86_64
+VerLanguageNameA i686,x86_64
+VerLanguageNameW i686,x86_64
+VerQueryValueA i686,x86_64
+VerQueryValueW i686,x86_64

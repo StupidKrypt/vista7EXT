@@ -20,6 +20,11 @@
 #ifndef VX_DIAG_H
 #define VX_DIAG_H
 #include <windows.h>
+/* %ProgramData% (VX_FOLDER_PROGRAMDATA) or the all-users Start menu's
+ * Programs (VX_FOLDER_COMMON_PROGRAMS); FALSE if Windows cannot say */
+#define VX_FOLDER_PROGRAMDATA     0
+#define VX_FOLDER_COMMON_PROGRAMS 1
+BOOL vx_shared_folder(int which, WCHAR *out /* MAX_PATH */);
 /* the folder, created and protected if needed (needs administrator rights);
  * FALSE if it cannot be used */
 BOOL vx_diag_dir(WCHAR *out /* MAX_PATH */);

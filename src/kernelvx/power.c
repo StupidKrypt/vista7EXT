@@ -17,8 +17,10 @@
  * Unregistering runs on the window's thread too, so no callback of a
  * registration is running or still to come once that returns.
  *
- * Effective power mode (Windows 10) has no counterpart here: registering
- * succeeds and it never changes, as on a PC whose mode is never changed. */
+ * Effective power mode (Windows 10) has no counterpart here: the callback is
+ * told "balanced" once, right after registering (Microsoft Learn: "immediately
+ * after registration, the callback will be invoked with the current value"),
+ * and it never changes after that. */
 #include "../common/vx.h"
 
 #define DEVICE_NOTIFY_WINDOW_HANDLE_ 0
@@ -209,19 +211,57 @@ VX_EXPORT DWORD WINAPI vx_PowerSettingUnregisterNotification(PVOID handle)
 }
 
 /* Windows 10 1809: "effective power mode" (battery saver, best performance...) */
+typedef void (WINAPI *mode_cb)(int mode, void *ctx);
+typedef struct {
+    volatile LONG magic, refs;
+    volatile DWORD thread;              /* the one making the callback */
+    mode_cb cb;
+    void *ctx;
+    PTP_WORK work;
+} mode_reg;
+#define MODE_MAGIC 0x444F4D50           /* "PMOD" */
+
+static void mode_release(mode_reg *r) { if (!InterlockedDecrement(&r->refs)) HeapFree(GetProcessHeap(), 0, r); }
+
+static void CALLBACK mode_proc(PTP_CALLBACK_INSTANCE inst, PVOID p, PTP_WORK w)
+{
+    mode_reg *r = p;
+    r->thread = GetCurrentThreadId();
+    if (r->magic == MODE_MAGIC) r->cb(2 /* EffectivePowerModeBalanced */, r->ctx);
+    r->thread = 0;
+    mode_release(r);
+}
+
 VX_EXPORT HRESULT WINAPI vx_PowerRegisterForEffectivePowerModeNotifications(ULONG version, PVOID callback, PVOID context, PVOID *handle)
 {
     VX_NATIVE_UPDATE(POWRPROF, PowerRegisterForEffectivePowerModeNotifications, HRESULT,
                      (ULONG version, PVOID callback, PVOID context, PVOID *handle), (version, callback, context, handle));
+    mode_reg *r;
     if (!callback || !handle) return E_INVALIDARG;
-    *handle = QUIET;
+    *handle = NULL;
+    if (!(r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r)))) return E_OUTOFMEMORY;
+    r->magic = MODE_MAGIC;
+    r->refs = 2;                                         /* the handle, and the one callback */
+    r->cb = (mode_cb)callback;
+    r->ctx = context;
+    if (!(r->work = CreateThreadpoolWork(mode_proc, r, NULL))) { HeapFree(GetProcessHeap(), 0, r); return E_OUTOFMEMORY; }
+    *handle = r;
+    SubmitThreadpoolWork(r->work);
     return S_OK;
 }
 
 VX_EXPORT HRESULT WINAPI vx_PowerUnregisterFromEffectivePowerModeNotifications(PVOID handle)
 {
     VX_NATIVE_UPDATE(POWRPROF, PowerUnregisterFromEffectivePowerModeNotifications, HRESULT, (PVOID handle), (handle));
-    return handle == QUIET ? S_OK : E_INVALIDARG;
+    mode_reg *r = handle;
+    PTP_WORK w;
+    if (!r || InterlockedCompareExchange(&r->magic, 0, MODE_MAGIC) != MODE_MAGIC) return E_INVALIDARG;
+    w = r->work;
+    /* no callback after this returns (unless it is the callback that asks) */
+    if (r->thread != GetCurrentThreadId()) WaitForThreadpoolWorkCallbacks(w, FALSE);
+    CloseThreadpoolWork(w);
+    mode_release(r);
+    return S_OK;
 }
 
 /* Windows 8: PowerDeterminePlatformRole with a version argument; Vista has

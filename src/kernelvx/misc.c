@@ -164,12 +164,54 @@ typedef struct {
     PVOID pProgressRoutine, pvCallbackContext;
 } VX_COPYFILE2_EXTENDED_PARAMETERS;
 
+/* CopyFile2's progress routine through CopyFileEx's (Vista): "stream
+ * started" and "chunk finished" are passed on (the routine can cancel or
+ * stop the copy, as with CopyFile2); the other messages (stream and copy
+ * finished, errors) Vista's callback does not report. The answers have the
+ * same values (CONTINUE 0, CANCEL 1, STOP 2, QUIET 3); PAUSE (4) stops. */
+typedef struct { PCOPYFILE2_PROGRESS_ROUTINE fn; PVOID ctx; } copy2_ctx;
+
+static DWORD CALLBACK copy2_progress(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER ssize, LARGE_INTEGER sdone,
+                                     DWORD stream, DWORD reason, HANDLE from, HANDLE to, LPVOID data)
+{
+    copy2_ctx *c = data;
+    COPYFILE2_MESSAGE m;
+    COPYFILE2_MESSAGE_ACTION a;
+    vx_memset(&m, 0, sizeof(m));
+    if (reason == CALLBACK_STREAM_SWITCH) {
+        m.Type = COPYFILE2_CALLBACK_STREAM_STARTED;
+        m.Info.StreamStarted.dwStreamNumber = stream;
+        m.Info.StreamStarted.hSourceFile = from;
+        m.Info.StreamStarted.hDestinationFile = to;
+        m.Info.StreamStarted.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
+        m.Info.StreamStarted.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+    } else {
+        m.Type = COPYFILE2_CALLBACK_CHUNK_FINISHED;
+        m.Info.ChunkFinished.dwStreamNumber = stream;
+        m.Info.ChunkFinished.hSourceFile = from;
+        m.Info.ChunkFinished.hDestinationFile = to;
+        m.Info.ChunkFinished.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
+        m.Info.ChunkFinished.uliStreamBytesTransferred.QuadPart = (ULONGLONG)sdone.QuadPart;
+        m.Info.ChunkFinished.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+        m.Info.ChunkFinished.uliTotalBytesTransferred.QuadPart = (ULONGLONG)done.QuadPart;
+    }
+    a = c->fn(&m, c->ctx);
+    return a == COPYFILE2_PROGRESS_PAUSE ? PROGRESS_STOP : (DWORD)a;
+}
+
 VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTENDED_PARAMETERS *p)
 { VX_NATIVE(K32, CopyFile2, HRESULT, (PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTENDED_PARAMETERS *p), (src, dst, p));
     DWORD flags = p ? p->dwCopyFlags & (COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_RESTARTABLE |
                   COPY_FILE_OPEN_SOURCE_FOR_WRITE | COPY_FILE_ALLOW_DECRYPTED_DESTINATION |
                   COPY_FILE_COPY_SYMLINK | COPY_FILE_NO_BUFFERING) : 0;
-    if (CopyFileExW(src, dst, NULL, NULL, p ? p->pfCancel : NULL, flags)) return S_OK;
+    copy2_ctx c;
+    if (p && p->pProgressRoutine) {
+        c.fn = (PCOPYFILE2_PROGRESS_ROUTINE)p->pProgressRoutine;
+        c.ctx = p->pvCallbackContext;
+    }
+    if (CopyFileExW(src, dst, p && p->pProgressRoutine ? copy2_progress : NULL, p && p->pProgressRoutine ? &c : NULL,
+                    p ? p->pfCancel : NULL, flags))
+        return S_OK;
     return HRESULT_FROM_WIN32(GetLastError());
 }
 
@@ -578,6 +620,22 @@ static BOOL lenient_attributes(void)
     return on;
 }
 
+/* A reduced mitigation mask must live on (the list keeps a pointer to it
+ * until CreateProcess): a program uses only a few distinct masks, so each
+ * one gets a slot here, kept for the process. NULL: the table is full. */
+static void *mask_slot(ULONGLONG v, SIZE_T size)
+{
+    static volatile LONG used;
+    static ULONGLONG slots[32];
+    LONG i, n = used;
+    for (i = 0; i < n && i < 32; i++)
+        if (slots[i] == v) return &slots[i];
+    if ((i = InterlockedIncrement(&used) - 1) >= 32) { InterlockedDecrement(&used); return NULL; }
+    slots[i] = v;                     /* (a racing twin only costs a slot) */
+    (void)size;
+    return &slots[i];
+}
+
 VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST list, DWORD flags, DWORD_PTR attr,
                                                    PVOID value, SIZE_T size, PVOID prev, PSIZE_T retsize)
 {
@@ -596,15 +654,12 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
      * all of Windows 8's too.) Windows 10's 16-byte form keeps its first
      * mask. A sandboxed program gets Windows' own answer, as below. */
     if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG) && lenient_attributes()) {
-        ULONGLONG *keep = HeapAlloc(GetProcessHeap(), 0, sizeof(ULONGLONG));
-        if (keep) {
-            *keep = *(ULONGLONG *)value & 0x333333307ULL;
-            if (*keep != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
-                trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 8's, was", (DWORD)*(ULONGLONG *)value);
-            if (!*keep) { HeapFree(GetProcessHeap(), 0, keep); SetLastError(ERROR_SUCCESS); return TRUE; }
-            if (UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(ULONGLONG), prev, retsize)) return TRUE;
-            HeapFree(GetProcessHeap(), 0, keep);
-        }
+        ULONGLONG m = *(ULONGLONG *)value & 0x333333307ULL, *keep;
+        if (m != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
+            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 8's, was", (DWORD)*(ULONGLONG *)value);
+        if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
+        if ((keep = mask_slot(m, sizeof(ULONGLONG))) &&
+            UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(ULONGLONG), prev, retsize)) return TRUE;
     }
 #endif
     if (UpdateProcThreadAttribute(list, flags, attr, value, size, prev, retsize)) return TRUE;
@@ -616,14 +671,13 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
         /* Windows 7 takes a 32-bit mask with DEP / ATL thunk / SEHOP only. The
          * list keeps a pointer to the value, so it must live on: lists are
          * few and small. */
-        DWORD *keep = HeapAlloc(GetProcessHeap(), 0, sizeof(DWORD));
-        if (keep) {
-            *keep = (DWORD)(*(ULONGLONG *)value & 0x7);
-            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 7's, was", (DWORD)*(ULONGLONG *)value);
-            if (!*keep) { HeapFree(GetProcessHeap(), 0, keep); SetLastError(ERROR_SUCCESS); return TRUE; }
-            if (UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(DWORD), NULL, NULL)) return TRUE;
-            HeapFree(GetProcessHeap(), 0, keep);
-        }
+        ULONGLONG m = *(ULONGLONG *)value & 0x7;
+        void *keep;
+        trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 7's, was", (DWORD)*(ULONGLONG *)value);
+        if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
+        /* the slot's first 4 bytes hold the 32-bit mask (x86 and x64 are little-endian) */
+        if ((keep = mask_slot(m, sizeof(DWORD))) && UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(DWORD), NULL, NULL))
+            return TRUE;
     }
 #endif
     if (!attr_known_here(attr) || attr == VX_ATTR_MITIGATION) {
@@ -642,18 +696,43 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
  * this Windows by itself, it is registered for VistaExt like its parent was,
  * before Windows loads it. Nothing is asked for Windows' own programs, for
  * programs already registered, or when the service is not there. */
+/* one candidate program name (no quotes) -> its full long path */
+static BOOL resolve_name(const WCHAR *name, LPCWSTR dir, WCHAR *out);
+
+/* The program a command line starts, found the way CreateProcess finds it
+ * (Microsoft Learn, CreateProcess, lpCommandLine): a quoted first token is
+ * the name; an unquoted one with spaces is tried at each space in turn
+ * ("C:\Program Files\a b\c.exe -x": C:\Program.exe, C:\Program Files\a.exe,
+ * C:\Program Files\a b\c.exe), the first that exists wins. */
 static BOOL resolve_child(LPCWSTR file, LPCWSTR dir, WCHAR *out)
 {
-    WCHAR tok[MAX_PATH], tmp[MAX_PATH];
+    WCHAR tok[MAX_PATH];
     SIZE_T n = 0;
-    BOOL quoted;
-    WCHAR *fp;
     if (!file) return FALSE;
     while (*file == ' ' || *file == '\t') file++;
-    quoted = *file == '"';
-    if (quoted) file++;
-    while (*file && n < MAX_PATH - 5 && (quoted ? *file != '"' : (*file != ' ' && *file != '\t'))) tok[n++] = *file++;
-    tok[n] = 0;
+    if (*file == '"') {
+        file++;
+        while (*file && *file != '"' && n < MAX_PATH - 5) tok[n++] = *file++;
+        tok[n] = 0;
+        return n && resolve_name(tok, dir, out);
+    }
+    for (;;) {
+        while (*file && *file != ' ' && *file != '\t' && n < MAX_PATH - 5) tok[n++] = *file++;
+        tok[n] = 0;
+        if (!n) return FALSE;
+        if (resolve_name(tok, dir, out)) return TRUE;
+        if (!*file || n >= MAX_PATH - 5) return FALSE;
+        tok[n++] = *file++;                         /* the space: try the longer name */
+    }
+}
+
+static BOOL resolve_name(const WCHAR *name, LPCWSTR dir, WCHAR *out)
+{
+    WCHAR tok[MAX_PATH], tmp[MAX_PATH];
+    SIZE_T n;
+    WCHAR *fp;
+    vx_wcscpyn(tok, name, MAX_PATH);
+    n = vx_wcslen(tok);
     if (!n) return FALSE;
     {   /* no extension: Windows tries ".exe" */
         SIZE_T i = n;
@@ -670,6 +749,7 @@ static BOOL resolve_child(LPCWSTR file, LPCWSTR dir, WCHAR *out)
         if (GetFileAttributesW(both) == INVALID_FILE_ATTRIBUTES || !GetFullPathNameW(both, MAX_PATH, tmp, &fp))
             if (!SearchPathW(NULL, tok, NULL, MAX_PATH, tmp, &fp)) return FALSE;
     } else if (!SearchPathW(NULL, tok, NULL, MAX_PATH, tmp, &fp)) return FALSE;
+    if (GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES) return FALSE;      /* not there: the next candidate */
     if (!GetLongPathNameW(tmp, out, MAX_PATH)) vx_wcscpyn(out, tmp, MAX_PATH);
     return TRUE;
 }
@@ -707,41 +787,58 @@ static BOOL i_am_setup(void)
 VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir)
 {
     WCHAR path[MAX_PATH], win[MAX_PATH], req[MAX_PATH + 16], rep[64];
-    DWORD got;
     SIZE_T n;
     if (!resolve_child(file, dir, path)) return;
     n = vx_wcslen(path);
     if (n < 5 || vx_wcsnicmp(path + n - 4, L".exe", 4)) return;
-    if (GetWindowsDirectoryW(win, MAX_PATH) && !vx_wcsnicmp(path, win, vx_wcslen(win)) && path[vx_wcslen(win)] == '\\') return;
+    if (GetWindowsDirectoryW(win, MAX_PATH) && !vx_wcsnicmp(path, win, vx_wcslen(win)) && path[vx_wcslen(win)] == '\\' &&
+        vx_wcsnicmp(path + vx_wcslen(win), L"\\Temp\\", 6))
+        return;                    /* Windows' own (not Windows\Temp: installers for every user unpack there) */
     if (!vx_setting(L"Enabled", 1)) return;
     if (reg_has(VX_REG_ROOT L"\\Memory", path, NULL)) return;     /* already registered */
     vx_wcscpyn(req, i_am_setup() ? L"PREPARE setup " : L"PREPARE ", MAX_PATH + 16);
     vx_wcscatn(req, path, MAX_PATH + 16);
     VX_TRACE("asking VistaExt's service about a program about to start");
-    /* the time-out is only for a free pipe instance (the service makes the
-     * next one right after each connection); the service bounds its own work
-     * (5 s for its lock) and answers "runs as it is" when busy */
-    CallNamedPipeW(L"\\\\.\\pipe\\VistaExt", req, (DWORD)((vx_wcslen(req) + 1) * sizeof(WCHAR)), rep, sizeof(rep), &got, 3000);
+    /* the service bounds its own work (5 s for its lock, then the
+     * registration) and answers "runs as it is" when busy; 30 s at most here.
+     * It acts as this program (impersonate): the file work is this user's */
+    vx_pipe_call(req, rep, 64, 30000, TRUE);
 }
 
 static void prepare_child(LPCWSTR app, LPCWSTR cmd, LPCWSTR dir)
 {
     DWORD e = GetLastError();
+    /* in-memory mode: vxload asks before every process this program starts
+     * (its NtCreateUserProcess hook, with the path Windows resolved), so
+     * CreateProcess need not. (ShellExecute still asks, in shellvx: an
+     * elevated start is made by Windows' AppInfo service, not here.) */
+    if (GetModuleHandleW(L"vxload.dll")) return;
     vx_VxPrepareChild(app ? app : cmd, app ? NULL : dir);
     SetLastError(e);
 }
+
+/* around starting a process: it must not get the error mode VistaExt set (main.c) */
+void vx_child_begin(void);
+void vx_child_end(void);
 
 VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                         BOOL inherit, DWORD flags, LPVOID env, LPCSTR dir, LPSTARTUPINFOA si,
                                         LPPROCESS_INFORMATION pi)
 {
-    WCHAR wa[MAX_PATH], wc[MAX_PATH], wd[MAX_PATH];
+    /* converted for the look only (the command line can be 32767 characters) */
+    WCHAR wa[MAX_PATH], wd[MAX_PATH], *wc = NULL;
+    BOOL ok;
     BOOL ha = app && MultiByteToWideChar(CP_ACP, 0, app, -1, wa, MAX_PATH);
-    BOOL hc = cmd && MultiByteToWideChar(CP_ACP, 0, cmd, -1, wc, MAX_PATH);
     BOOL hd = dir && MultiByteToWideChar(CP_ACP, 0, dir, -1, wd, MAX_PATH);
-    if (!hc) wc[0] = 0;
-    prepare_child(ha ? wa : NULL, hc ? wc : NULL, hd ? wd : NULL);
-    return CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+    int n = cmd ? MultiByteToWideChar(CP_ACP, 0, cmd, -1, NULL, 0) : 0;
+    if (n > 0 && (wc = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))) &&
+        !MultiByteToWideChar(CP_ACP, 0, cmd, -1, wc, n)) { HeapFree(GetProcessHeap(), 0, wc); wc = NULL; }
+    prepare_child(ha ? wa : NULL, wc, hd ? wd : NULL);
+    if (wc) HeapFree(GetProcessHeap(), 0, wc);
+    vx_child_begin();
+    ok = CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+    vx_child_end();
+    return ok;
 }
 
 VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
@@ -750,7 +847,9 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
 {
     BOOL ok;
     prepare_child(app, cmd, dir);
+    vx_child_begin();
     ok = CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+    vx_child_end();
     if (!ok) {
         DWORD e = GetLastError();
         trace_hex("CreateProcessW failed, error", e);

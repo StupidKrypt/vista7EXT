@@ -1,6 +1,21 @@
 /* kernelvx - PathCch* and PathAlloc* (Windows 8, api-ms-win-core-path-l1-1-0):
- * the length-checked, long-path-aware successors of shlwapi's Path*. Only '\'
- * separates path parts, as in Windows' own versions. */
+ * the length-checked, long-path-aware successors of shlwapi's Path*.
+ *
+ * Written from what Windows 8's own kernelbase.dll answers, not only from the
+ * documentation: tests/path compares every function with a table of its
+ * answers. Only '\' separates path parts ('/' does not), and these functions
+ * look at text only, never at the disk.
+ *
+ * Different on purpose, where Windows 8 answers with a mistake:
+ *  - a buffer one character too small for the final backslash: Windows leaves
+ *    the backslash out and reports success; here ERROR_INSUFFICIENT_BUFFER;
+ *  - ".." beyond the start of the path with ALLOW_LONG_PATHS: Windows leaves
+ *    the removed part in the result; here the answer is that without the flag;
+ *  - a result that fits while "a\.." written out would not (the buffer or
+ *    MAX_PATH): Windows refuses;
+ *  - a new extension that does not fit: Windows writes part of it and fails;
+ *    here the path stays as it was;
+ *  - the extension functions on paths over MAX_PATH: Windows refuses them. */
 #include "../common/vx.h"
 
 #define PATHCCH_ALLOW_LONG_PATHS                0x01
@@ -15,159 +30,201 @@
 #define E_TOOSMALL   HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)
 #define E_TOOLONG    HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE)
 
-static BOOL pre(const WCHAR *s, const WCHAR *p)
+/* ---- the parts of a path ------------------------------------------------------ */
+static BOOL pre(const WCHAR *s, const WCHAR *p)          /* s begins with p (any case) */
 {
-    for (; *p; s++, p++) {
-        WCHAR a = *s, b = *p;
-        if (a >= 'a' && a <= 'z') a -= 32;
-        if (b >= 'a' && b <= 'z') b -= 32;
-        if (a != b) return FALSE;
-    }
-    return TRUE;
+    return !vx_wcsnicmp(s, p, vx_wcslen(p));
 }
 
-static BOOL drive(const WCHAR *s) { return ((s[0] | 32) >= 'a' && (s[0] | 32) <= 'z') && s[1] == ':'; }
+static BOOL drive(const WCHAR *s) { return (s[0] | 32) >= 'a' && (s[0] | 32) <= 'z' && s[1] == ':'; }
 
-/* skip "server\share\" (UNC) */
-static SIZE_T unc_len(const WCHAR *s, SIZE_T start)
+/* "\\?\Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" */
+#define VOLUME_LEN 48
+static BOOL volume(const WCHAR *s)
 {
-    SIZE_T i = start;
-    int parts = 0;
-    while (s[i] && parts < 2) {
-        while (s[i] && s[i] != '\\') i++;
-        parts++;
+    SIZE_T i;
+    if (!pre(s, L"\\\\?\\Volume{")) return FALSE;
+    for (i = 11; i < VOLUME_LEN - 1; i++) {
+        WCHAR c = s[i] | 32;
+        if (i == 19 || i == 24 || i == 29 || i == 34 ? s[i] != '-'
+                                                     : !((s[i] >= '0' && s[i] <= '9') || (c >= 'a' && c <= 'f'))) return FALSE;
+    }
+    return s[VOLUME_LEN - 1] == '}';
+}
+
+/* How many characters are the root, without the backslash that ends a share
+ * or a volume name; 0: none.
+ *   "C:" of "C:a", "C:\" of "C:\a", "\" of "\a", "\\server\share" of
+ *   "\\server\share\a", and the same three behind "\\?\" or "\\?\UNC\".
+ * *after: where the path goes on (past that backslash). */
+static SIZE_T root_len(const WCHAR *s, SIZE_T *after)
+{
+    SIZE_T i, share;
+    if (volume(s)) {
+        i = VOLUME_LEN;
         if (s[i] == '\\') i++;
+        *after = i;
+        return i;
     }
-    return i;
+    if (s[0] == '\\' && s[1] == '\\' && s[2] == '?' && !pre(s, L"\\\\?\\UNC\\")) {
+        if (s[3] != '\\' || !drive(s + 4)) return *after = 0;
+        return *after = s[6] == '\\' ? 7 : 6;
+    }
+    if (s[0] == '\\' && s[1] == '\\') {
+        i = s[2] == '?' ? 8 : 2;
+        while (s[i] && s[i] != '\\') i++;                /* the server */
+        *after = i;
+        if (!s[i]) return i;
+        share = i + 1;
+        for (*after = share; s[*after] && s[*after] != '\\'; ++*after) ;
+        if (*after == share) return i;                   /* no share: "\\server\" */
+        i = *after;
+        if (s[i]) ++*after;
+        return i;
+    }
+    if (drive(s)) return *after = s[2] == '\\' ? 3 : 2;
+    return *after = s[0] == '\\';
 }
 
-/* length of the root: "C:\", "C:", "\", "\\server\share\", "\\?\C:\",
- * "\\?\UNC\server\share\", "\\?\Volume{...}\" */
-static SIZE_T root_len(const WCHAR *s)
+/* "C:\", "\", "\\", "\\server", "\\server\share", a volume with its backslash */
+static BOOL is_root(const WCHAR *s)
 {
-    if (pre(s, L"\\\\?\\UNC\\")) return unc_len(s, 8);
-    if (pre(s, L"\\\\?\\")) {
-        SIZE_T i = 4;
-        if (drive(s + 4)) return s[6] == '\\' ? 7 : 6;
-        while (s[i] && s[i] != '\\') i++;
-        return s[i] == '\\' ? i + 1 : i;
-    }
-    if (s[0] == '\\' && s[1] == '\\') return unc_len(s, 2);
-    if (drive(s)) return s[2] == '\\' ? 3 : 2;
-    if (s[0] == '\\') return 1;
-    return 0;
+    SIZE_T after, r = root_len(s, &after);
+    if (!r || s[r]) return FALSE;
+    if (drive(s + (s[0] == '\\' && s[1] == '\\' && s[2] == '?' ? 4 : 0)) && s[r - 1] == ':') return FALSE;    /* "C:" */
+    return !volume(s) || r > VOLUME_LEN;
 }
 
-/* The flags (PathCchCanonicalizeEx, PathAllocCanonicalize):
- *  - CANONICALIZE_SLASHES: '/' counts as '\' (done first);
- *  - ENSURE_TRAILING_SLASH: the result ends in '\';
- *  - ENSURE_IS_EXTENDED_LENGTH_PATH: "C:\x" -> "\\?\C:\x", "\\srv\sh" ->
- *    "\\?\UNC\srv\sh" (a relative path stays as it is);
- *  - DO_NOT_NORMALIZE_SEGMENTS: segments are never changed here anyway
- *    (no trailing dots or spaces are removed), so nothing to do;
- *  - FORCE_ENABLE/DISABLE_LONG_NAME_PROCESS: the process-wide long-path
- *    setting of Windows 10, which this Windows doesn't have: the limit is
- *    the one ALLOW_LONG_PATHS gives. Both at once are refused.
- * Unknown flags are refused (E_INVALIDARG), as Windows does. */
-static HRESULT canon(PWSTR out, SIZE_T cch, PCWSTR in, ULONG flags)
+/* where the extension's dot is, or the end: a space ends an extension */
+static SIZE_T ext_at(const WCHAR *s)
 {
-    SIZE_T n, r, o, i, max = (flags & (PATHCCH_ALLOW_LONG_PATHS | PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH)) ? PATHCCH_MAX_CCH : MAX_PATH;
-    WCHAR *buf, *conv = NULL;
-    BOOL trail;
-    if (!out || !in || !cch || cch > PATHCCH_MAX_CCH) return E_INVALIDARG;
-    if ((flags & ~PATHCCH_KNOWN_FLAGS) ||
-        (flags & (PATHCCH_FORCE_ENABLE_LONG_NAME_PROCESS | PATHCCH_FORCE_DISABLE_LONG_NAME_PROCESS)) ==
-            (PATHCCH_FORCE_ENABLE_LONG_NAME_PROCESS | PATHCCH_FORCE_DISABLE_LONG_NAME_PROCESS))
-        return E_INVALIDARG;
-    n = vx_wcslen(in);
-    if (flags & PATHCCH_CANONICALIZE_SLASHES) {
-        if (!(conv = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-        for (i = 0; i <= n; i++) conv[i] = in[i] == '/' ? '\\' : in[i];
-        in = conv;
+    SIZE_T i, dot = (SIZE_T)-1;
+    for (i = 0; s[i]; i++) {
+        if (s[i] == '.') dot = i;
+        else if (s[i] == '\\' || s[i] == ' ') dot = (SIZE_T)-1;
     }
-    /* room for "\\?\UNC" in front and a '\\' at the end */
-    if (!(buf = HeapAlloc(GetProcessHeap(), 0, (n + 16) * sizeof(WCHAR)))) {
-        if (conv) HeapFree(GetProcessHeap(), 0, conv);
-        return E_OUTOFMEMORY;
+    return dot == (SIZE_T)-1 ? i : dot;
+}
+
+/* path's length, if path is there and ends within cch characters */
+static BOOL fits(const WCHAR *path, SIZE_T cch, SIZE_T *n)
+{
+    if (!path || !cch || cch > PATHCCH_MAX_CCH) return FALSE;
+    for (*n = 0; *n < cch; ++*n) if (!path[*n]) return TRUE;
+    return FALSE;
+}
+
+/* ---- "." and ".." --------------------------------------------------------------- */
+/* The path without "." and ".." parts, in buf (room for its length + 2).
+ * Nothing goes above the root; other parts stay as they are, empty ones too. */
+static SIZE_T normalize(WCHAR *buf, const WCHAR *in, ULONG flags)
+{
+    SIZE_T o = 0, keep = 0, top = 0, l, i;               /* top: keep and the backslash after it */
+    if (volume(in) && in[VOLUME_LEN] == '\\') keep = VOLUME_LEN;
+    else if (drive(in) && in[2] == '\\') keep = 2;
+    while (o < keep) buf[o++] = *in++;
+    if (keep) top = keep + 1;
+    if (!keep && in[0] == '\\' && in[1] == '\\') {       /* "\\server": both, also before ".." */
+        buf[o++] = *in++;
+        buf[o++] = *in++;
     }
-    r = root_len(in);
-    for (o = 0; o < r; o++) buf[o] = in[o];
-    if (r == 2 && drive(in)) buf[o++] = '\\';          /* "C:" -> "C:\" */
-    r = o;
-    trail = n > r && in[n - 1] == '\\';
-    for (i = root_len(in); i < n; ) {
-        SIZE_T s = i, l;
-        while (i < n && in[i] != '\\') i++;
-        l = i - s;
-        if (i < n) i++;
-        if (!l || (l == 1 && in[s] == '.')) continue;
-        if (l == 2 && in[s] == '.' && in[s + 1] == '.') {   /* up one part, never above the root */
-            if (o > r) {
-                o--;
-                while (o > r && buf[o - 1] != '\\') o--;
+    while (*in) {
+        if (*in == '\\') { buf[o++] = *in++; continue; }
+        for (l = 0; in[l] && in[l] != '\\'; l++) ;
+        if (l == 1 && in[0] == '.') {
+            if (in[1]) in += 2;                          /* ".\" */
+            else {
+                in++;
+                if (o > top && !(o == 2 && buf[0] == '\\' && buf[1] == '\\')) o--;     /* "a\." -> "a" */
             }
             continue;
         }
-        if (o > r && buf[o - 1] != '\\') buf[o++] = '\\';
-        while (s < i && in[s] != '\\') buf[o++] = in[s++];
+        if (l == 2 && in[0] == '.' && in[1] == '.') {    /* one part back, with the backslash before it */
+            in += 2;
+            if (o == 2 && buf[0] == '\\' && buf[1] == '\\') { if (*in) in++; continue; }
+            if (o <= top) { if (*in && (o > keep || !keep)) in++; continue; }
+            o--;                                          /* the backslash before ".." */
+            while (o > keep && buf[o - 1] != '\\') o--;
+            if (o > keep) o--;
+            continue;
+        }
+        for (i = 0; i < l; i++) buf[o++] = *in++;
     }
-    if (trail && o > r && buf[o - 1] != '\\') buf[o++] = '\\';
-    if (!o) buf[o++] = '\\';
-    if ((flags & PATHCCH_ENSURE_TRAILING_SLASH) && buf[o - 1] != '\\') buf[o++] = '\\';
+    /* dots at the very end are not part of a name (but "*." is a pattern) */
+    if (!(flags & PATHCCH_DO_NOT_NORMALIZE_SEGMENTS))
+        while (o > keep && buf[o - 1] == '.' && !(o > 1 && buf[o - 2] == '*')) o--;
+    if (!o || (o == 2 && buf[1] == ':')) buf[o++] = '\\';   /* "" -> "\", "C:" -> "C:\" */
     buf[o] = 0;
-    if (flags & PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH) {
-        const WCHAR *pfx = NULL;
-        SIZE_T skip = 0, pl;
-        if (drive(buf) && buf[2] == '\\') pfx = L"\\\\?\\";                       /* C:\... */
-        else if (buf[0] == '\\' && buf[1] == '\\' && buf[2] != '?' && buf[2] != '.') {
-            pfx = L"\\\\?\\UNC\\"; skip = 2;                                     /* \\server\share */
-        }
-        if (pfx) {
-            pl = vx_wcslen(pfx);
-            memmove(buf + pl, buf + skip, (o - skip + 1) * sizeof(WCHAR));
-            vx_memcpy(buf, pfx, pl * sizeof(WCHAR));
-            o = o - skip + pl;
-        }
+    return o;
+}
+
+/* The flags. Windows 8 knows only ALLOW_LONG_PATHS; the others are Windows
+ * 10's, from Microsoft's documentation (pathcch.h):
+ *  - ALLOW_LONG_PATHS: results over MAX_PATH are allowed, and then get "\\?\";
+ *  - CANONICALIZE_SLASHES: '/' counts as '\';
+ *  - ENSURE_TRAILING_SLASH: the result ends in '\';
+ *  - ENSURE_IS_EXTENDED_LENGTH_PATH: "C:\x" -> "\\?\C:\x", "\\srv\sh" ->
+ *    "\\?\UNC\srv\sh" (a relative path stays as it is);
+ *  - DO_NOT_NORMALIZE_SEGMENTS: dots at the end stay;
+ *  - FORCE_ENABLE/DISABLE_LONG_NAME_PROCESS: Windows 10's process-wide
+ *    setting, which this Windows does not have. Both at once are refused. */
+static HRESULT canon(PWSTR out, SIZE_T cch, PCWSTR in, ULONG flags)
+{
+    const ULONG both = PATHCCH_FORCE_ENABLE_LONG_NAME_PROCESS | PATHCCH_FORCE_DISABLE_LONG_NAME_PROCESS;
+    const WCHAR *prefix = L"";
+    WCHAR *buf, *p;
+    SIZE_T n, o, pl;
+    HRESULT hr = S_OK;
+    if (!out || !cch || cch > PATHCCH_MAX_CCH) return E_INVALIDARG;
+    if (!in || (flags & ~PATHCCH_KNOWN_FLAGS) || (flags & both) == both) { *out = 0; return E_INVALIDARG; }
+    n = vx_wcslen(in);
+    if (n >= PATHCCH_MAX_CCH) { *out = 0; return E_TOOLONG; }
+    /* the input without its prefix, then the result behind it */
+    if (!(buf = HeapAlloc(GetProcessHeap(), 0, (2 * n + 8) * sizeof(WCHAR)))) { *out = 0; return E_OUTOFMEMORY; }
+    p = buf + n + 4;
+    if (pre(in, L"\\\\?\\UNC\\")) { buf[0] = buf[1] = '\\'; vx_memcpy(buf + 2, in + 8, (n - 8 + 1) * sizeof(WCHAR)); }
+    else if (pre(in, L"\\\\?\\") && drive(in + 4)) vx_memcpy(buf, in + 4, (n - 4 + 1) * sizeof(WCHAR));
+    else vx_memcpy(buf, in, (n + 1) * sizeof(WCHAR));
+    if (flags & PATHCCH_CANONICALIZE_SLASHES) for (o = 0; buf[o]; o++) if (buf[o] == '/') buf[o] = '\\';
+    o = normalize(p, buf, flags);
+    if ((flags & PATHCCH_ENSURE_TRAILING_SLASH) && p[o - 1] != '\\') { p[o++] = '\\'; p[o] = 0; }
+    if ((flags & PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH) || ((flags & PATHCCH_ALLOW_LONG_PATHS) && o >= MAX_PATH)) {
+        if (drive(p) && p[2] == '\\') prefix = L"\\\\?\\";
+        else if (p[0] == '\\' && p[1] == '\\' && p[2] != '?') { prefix = L"\\\\?\\UNC\\"; p += 2; o -= 2; }
     }
-    if (conv) HeapFree(GetProcessHeap(), 0, conv);
-    if (o + 1 > max) { HeapFree(GetProcessHeap(), 0, buf); return E_TOOLONG; }
-    if (o + 1 > cch) { HeapFree(GetProcessHeap(), 0, buf); return E_TOOSMALL; }
-    vx_memcpy(out, buf, (o + 1) * sizeof(WCHAR));
+    pl = vx_wcslen(prefix);
+    if (pl + o >= MAX_PATH && !(flags & (PATHCCH_ALLOW_LONG_PATHS | PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH))) hr = E_TOOLONG;
+    else if (pl + o >= cch) hr = pl + o >= PATHCCH_MAX_CCH ? E_TOOLONG : E_TOOSMALL;
+    if (hr) *out = 0;
+    else {
+        vx_memcpy(out, prefix, pl * sizeof(WCHAR));
+        vx_memcpy(out + pl, p, (o + 1) * sizeof(WCHAR));
+    }
     HeapFree(GetProcessHeap(), 0, buf);
-    return S_OK;
+    return hr;
 }
 
 VX_EXPORT HRESULT WINAPI vx_PathCchCanonicalizeEx(PWSTR out, SIZE_T cch, PCWSTR in, ULONG flags) { return canon(out, cch, in, flags); }
 VX_EXPORT HRESULT WINAPI vx_PathCchCanonicalize(PWSTR out, SIZE_T cch, PCWSTR in) { return canon(out, cch, in, 0); }
 
+/* ---- joining ---------------------------------------------------------------------- */
+/* b on a: an absolute b alone; "\x" on a's root; else a\b */
 static HRESULT combine(PWSTR out, SIZE_T cch, PCWSTR a, PCWSTR b, ULONG flags)
 {
-    SIZE_T la, lb;
+    SIZE_T la, lb, after;
     WCHAR *t;
     HRESULT hr;
-    if (!out || !cch) return E_INVALIDARG;
-    if (!a && !b) return E_INVALIDARG;
+    if (!out || !cch || cch > PATHCCH_MAX_CCH) return E_INVALIDARG;
+    if (!a && !b) { *out = 0; return E_INVALIDARG; }
     if (!b || !*b) return canon(out, cch, a ? a : L"", flags);
-    if (!a || !*a || root_len(b)) {
-        /* "\x" keeps the drive of a, like PathCombine */
-        if (a && *a && b[0] == '\\' && b[1] != '\\' && drive(a)) {
-            WCHAR d[3] = { a[0], ':', 0 };
-            la = 2;
-            lb = vx_wcslen(b);
-            if (!(t = HeapAlloc(GetProcessHeap(), 0, (la + lb + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-            vx_memcpy(t, d, la * sizeof(WCHAR));
-            vx_memcpy(t + la, b, (lb + 1) * sizeof(WCHAR));
-            hr = canon(out, cch, t, flags);
-            HeapFree(GetProcessHeap(), 0, t);
-            return hr;
-        }
-        return canon(out, cch, b, flags);
-    }
+    if (!a || !*a || drive(b) || (b[0] == '\\' && b[1] == '\\')) return canon(out, cch, b, flags);
     la = vx_wcslen(a);
+    if (b[0] == '\\' && !(la = root_len(a, &after))) { *out = 0; return E_INVALIDARG; }
     lb = vx_wcslen(b);
-    if (!(t = HeapAlloc(GetProcessHeap(), 0, (la + lb + 2) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+    if (!(t = HeapAlloc(GetProcessHeap(), 0, (la + lb + 2) * sizeof(WCHAR)))) { *out = 0; return E_OUTOFMEMORY; }
     vx_memcpy(t, a, la * sizeof(WCHAR));
-    if (la && t[la - 1] != '\\') t[la++] = '\\';
+    if (b[0] == '\\') b++, lb--;
+    if (t[la - 1] != '\\') t[la++] = '\\';
     vx_memcpy(t + la, b, (lb + 1) * sizeof(WCHAR));
     hr = canon(out, cch, t, flags);
     HeapFree(GetProcessHeap(), 0, t);
@@ -177,152 +234,83 @@ static HRESULT combine(PWSTR out, SIZE_T cch, PCWSTR a, PCWSTR b, ULONG flags)
 VX_EXPORT HRESULT WINAPI vx_PathCchCombineEx(PWSTR out, SIZE_T cch, PCWSTR a, PCWSTR b, ULONG flags) { return combine(out, cch, a, b, flags); }
 VX_EXPORT HRESULT WINAPI vx_PathCchCombine(PWSTR out, SIZE_T cch, PCWSTR a, PCWSTR b) { return combine(out, cch, a, b, 0); }
 
+/* like combine, but "\x" goes behind the path, not on its root */
 VX_EXPORT HRESULT WINAPI vx_PathCchAppendEx(PWSTR path, SIZE_T cch, PCWSTR more, ULONG flags)
 {
     WCHAR *t;
     HRESULT hr;
     SIZE_T n;
-    if (!path || !cch) return E_INVALIDARG;
-    n = vx_wcslen(path);
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
     if (!(t = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
     vx_memcpy(t, path, (n + 1) * sizeof(WCHAR));
-    /* an absolute "more" is appended as a relative part, like Windows does */
-    if (more) while (*more == '\\' && more[1] != '\\') more++;
+    if (more && !(more[0] == '\\' && more[1] == '\\' && (more[2] != '?' || more[3] == '\\'))) while (*more == '\\') more++;
     hr = combine(path, cch, t, more, flags);
     HeapFree(GetProcessHeap(), 0, t);
     return hr;
 }
 VX_EXPORT HRESULT WINAPI vx_PathCchAppend(PWSTR path, SIZE_T cch, PCWSTR more) { return vx_PathCchAppendEx(path, cch, more, 0); }
 
+/* ---- the final backslash ------------------------------------------------------------ */
 VX_EXPORT HRESULT WINAPI vx_PathCchAddBackslashEx(PWSTR path, SIZE_T cch, PWSTR *end, SIZE_T *rem)
 {
-    SIZE_T n;
+    SIZE_T n = 0;
+    HRESULT hr = S_FALSE;
+    if (end) *end = NULL;
+    if (rem) *rem = 0;
     if (!path || !cch) return E_INVALIDARG;
-    n = vx_wcslen(path);
-    if (n >= cch) return E_INVALIDARG;
-    if (n && path[n - 1] == '\\') {
-        if (end) *end = path + n;
-        if (rem) *rem = cch - n;
-        return S_FALSE;
+    while (n < cch && path[n]) n++;
+    if (n == cch) return E_INVALIDARG;
+    if (n && path[n - 1] != '\\') {
+        if (n + 1 >= cch) return E_TOOSMALL;
+        path[n++] = '\\';
+        path[n] = 0;
+        hr = S_OK;
     }
-    if (n + 2 > cch) { if (end) *end = NULL; if (rem) *rem = 0; return E_TOOSMALL; }
-    path[n] = '\\';
-    path[n + 1] = 0;
-    if (end) *end = path + n + 1;
-    if (rem) *rem = cch - n - 1;
-    return S_OK;
+    if (end) *end = path + n;
+    if (rem) *rem = cch - n;
+    return hr;
 }
 VX_EXPORT HRESULT WINAPI vx_PathCchAddBackslash(PWSTR path, SIZE_T cch) { return vx_PathCchAddBackslashEx(path, cch, NULL, NULL); }
 
+/* (a root keeps its own; *end is where a final backslash is or was) */
 VX_EXPORT HRESULT WINAPI vx_PathCchRemoveBackslashEx(PWSTR path, SIZE_T cch, PWSTR *end, SIZE_T *rem)
 {
-    SIZE_T n;
+    SIZE_T n = 0;
+    HRESULT hr = S_FALSE;
+    if (end) *end = NULL;
+    if (rem) *rem = 0;
     if (!path || !cch) return E_INVALIDARG;
-    n = vx_wcslen(path);
-    if (n >= cch) return E_INVALIDARG;
-    if (n && path[n - 1] == '\\' && n > root_len(path)) {
-        path[--n] = 0;
-        if (end) *end = path + n;
-        if (rem) *rem = cch - n;
-        return S_OK;
+    while (n < cch && path[n]) n++;
+    if (n == cch) return E_INVALIDARG;
+    if (n && path[n - 1] == '\\') {
+        if (!is_root(path)) { path[n - 1] = 0; hr = S_OK; }
+        n--;
     }
-    if (end) *end = path + (n && path[n - 1] == '\\' ? n - 1 : n);
-    if (rem) *rem = cch - (end ? (SIZE_T)(*end - path) : n);
-    return S_FALSE;
+    if (end) *end = path + n;
+    if (rem) *rem = cch - n;
+    return hr;
 }
 VX_EXPORT HRESULT WINAPI vx_PathCchRemoveBackslash(PWSTR path, SIZE_T cch) { return vx_PathCchRemoveBackslashEx(path, cch, NULL, NULL); }
 
+/* ---- taking parts off ------------------------------------------------------------------ */
 VX_EXPORT HRESULT WINAPI vx_PathCchRemoveFileSpec(PWSTR path, SIZE_T cch)
 {
-    SIZE_T n, r, i;
-    if (!path || !cch) return E_INVALIDARG;
-    n = vx_wcslen(path);
-    r = root_len(path);
-    if (n <= r) return S_FALSE;
+    SIZE_T n, r, i, after;
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
+    r = root_len(path, &after);
     for (i = n; i > r && path[i - 1] != '\\'; i--) ;
-    if (i > r) i--;                     /* drop the backslash too, but keep the root's */
+    if (i > r && path[i - 1] == '\\') i--;
+    if (i > r && path[i - 1] == '\\') i--;               /* "a\\b": both, as Windows does */
+    if (i == n) return S_FALSE;
     path[i] = 0;
-    return S_OK;
-}
-
-static WCHAR *ext_of(PWSTR path)
-{
-    SIZE_T n = vx_wcslen(path), i;
-    for (i = n; i > 0 && path[i - 1] != '\\'; i--)
-        if (path[i - 1] == '.') return path + i - 1;
-    return path + n;
-}
-
-VX_EXPORT HRESULT WINAPI vx_PathCchFindExtension(PWSTR path, SIZE_T cch, PWSTR *ext)
-{
-    if (!ext) return E_INVALIDARG;
-    *ext = NULL;
-    if (!path || !cch || vx_wcslen(path) >= cch) return E_INVALIDARG;
-    *ext = ext_of(path);
-    return S_OK;
-}
-
-VX_EXPORT HRESULT WINAPI vx_PathCchRemoveExtension(PWSTR path, SIZE_T cch)
-{
-    WCHAR *e;
-    if (!path || !cch || vx_wcslen(path) >= cch) return E_INVALIDARG;
-    e = ext_of(path);
-    if (!*e) return S_FALSE;
-    *e = 0;
-    return S_OK;
-}
-
-VX_EXPORT HRESULT WINAPI vx_PathCchAddExtension(PWSTR path, SIZE_T cch, PCWSTR ext)
-{
-    SIZE_T n, l;
-    BOOL dot;
-    if (!path || !cch || !ext) return E_INVALIDARG;
-    n = vx_wcslen(path);
-    if (n >= cch) return E_INVALIDARG;
-    dot = ext[0] == '.';
-    l = vx_wcslen(ext);
-    if (!l || (dot && l == 1)) return S_OK;
-    if (*ext_of(path)) return S_FALSE;
-    if (n + l + (dot ? 0 : 1) + 1 > cch) return E_TOOSMALL;
-    if (!dot) path[n++] = '.';
-    vx_memcpy(path + n, ext, (l + 1) * sizeof(WCHAR));
-    return S_OK;
-}
-
-VX_EXPORT HRESULT WINAPI vx_PathCchRenameExtension(PWSTR path, SIZE_T cch, PCWSTR ext)
-{
-    HRESULT hr = vx_PathCchRemoveExtension(path, cch);
-    if (FAILED(hr)) return hr;
-    hr = vx_PathCchAddExtension(path, cch, ext);
-    return FAILED(hr) ? hr : S_OK;
-}
-
-VX_EXPORT BOOL WINAPI vx_PathCchIsRoot(PCWSTR path)
-{
-    SIZE_T r, n;
-    if (!path || !*path) return FALSE;
-    r = root_len(path);
-    n = vx_wcslen(path);
-    /* "C:\", "\", "\\server\share" (with or without the final backslash) */
-    return r && r == n && !(r == 2 && drive(path));
-}
-
-VX_EXPORT HRESULT WINAPI vx_PathCchSkipRoot(PCWSTR path, PCWSTR *after)
-{
-    SIZE_T r;
-    if (!path || !after) return E_INVALIDARG;
-    r = root_len(path);
-    if (!r) return E_INVALIDARG;
-    *after = path + r;
     return S_OK;
 }
 
 VX_EXPORT HRESULT WINAPI vx_PathCchStripToRoot(PWSTR path, SIZE_T cch)
 {
-    SIZE_T r;
-    if (!path || !cch || vx_wcslen(path) >= cch) return E_INVALIDARG;
-    r = root_len(path);
-    if (!r) return E_INVALIDARG;
+    SIZE_T n, r, after;
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
+    if (!(r = root_len(path, &after))) { *path = 0; return E_INVALIDARG; }
     if (!path[r]) return S_FALSE;
     path[r] = 0;
     return S_OK;
@@ -331,58 +319,127 @@ VX_EXPORT HRESULT WINAPI vx_PathCchStripToRoot(PWSTR path, SIZE_T cch)
 VX_EXPORT HRESULT WINAPI vx_PathCchStripPrefix(PWSTR path, SIZE_T cch)
 {
     SIZE_T n;
-    if (!path || !cch || (n = vx_wcslen(path)) >= cch) return E_INVALIDARG;
-    if (pre(path, L"\\\\?\\UNC\\")) {          /* \\?\UNC\server -> \\server */
-        memmove(path + 2, path + 8, (n - 8 + 1) * sizeof(WCHAR));
-        return S_OK;
-    }
-    if (pre(path, L"\\\\?\\") && drive(path + 4)) {
-        memmove(path, path + 4, (n - 4 + 1) * sizeof(WCHAR));
-        return S_OK;
-    }
-    return S_FALSE;
-}
-
-static HRESULT alloc_result(const WCHAR *tmp, PWSTR *out)
-{
-    SIZE_T l = vx_wcslen(tmp) + 1;
-    if (!(*out = LocalAlloc(LMEM_FIXED, l * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-    vx_memcpy(*out, tmp, l * sizeof(WCHAR));
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
+    if (pre(path, L"\\\\?\\UNC\\")) memmove(path + 2, path + 8, (n - 8 + 1) * sizeof(WCHAR));      /* \\server */
+    else if (pre(path, L"\\\\?\\") && drive(path + 4)) memmove(path, path + 4, (n - 4 + 1) * sizeof(WCHAR));
+    else return S_FALSE;
     return S_OK;
 }
 
-VX_EXPORT HRESULT WINAPI vx_PathAllocCanonicalize(PCWSTR in, ULONG flags, PWSTR *out)
+/* ---- extensions ---------------------------------------------------------------------------- */
+VX_EXPORT HRESULT WINAPI vx_PathCchFindExtension(PCWSTR path, SIZE_T cch, PCWSTR *ext)
 {
-    WCHAR *t;
-    HRESULT hr;
-    if (!out) return E_INVALIDARG;
-    *out = NULL;
-    if (!in) return E_INVALIDARG;
-    if (!(t = HeapAlloc(GetProcessHeap(), 0, PATHCCH_MAX_CCH * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-    hr = canon(t, PATHCCH_MAX_CCH, in, flags);
-    if (SUCCEEDED(hr)) hr = alloc_result(t, out);
-    HeapFree(GetProcessHeap(), 0, t);
-    return hr;
+    SIZE_T n;
+    if (!ext) return E_INVALIDARG;
+    *ext = NULL;
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
+    *ext = path + ext_at(path);
+    return S_OK;
 }
 
-VX_EXPORT HRESULT WINAPI vx_PathAllocCombine(PCWSTR a, PCWSTR b, ULONG flags, PWSTR *out)
+VX_EXPORT HRESULT WINAPI vx_PathCchRemoveExtension(PWSTR path, SIZE_T cch)
 {
-    WCHAR *t;
-    HRESULT hr;
-    if (!out) return E_INVALIDARG;
-    *out = NULL;
-    if (!(t = HeapAlloc(GetProcessHeap(), 0, PATHCCH_MAX_CCH * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-    hr = combine(t, PATHCCH_MAX_CCH, a, b, flags);
-    if (SUCCEEDED(hr)) hr = alloc_result(t, out);
-    HeapFree(GetProcessHeap(), 0, t);
-    return hr;
+    SIZE_T n, e;
+    if (!fits(path, cch, &n)) return E_INVALIDARG;
+    e = ext_at(path);
+    if (e == n) return S_FALSE;
+    path[e] = 0;
+    return S_OK;
+}
+
+/* ext at path[at]: "q" or ".q"; nothing for "" and "." */
+static HRESULT put_ext(PWSTR path, SIZE_T cch, SIZE_T at, PCWSTR ext)
+{
+    SIZE_T l = vx_wcslen(ext);
+    if (!l) { path[at] = 0; return S_OK; }
+    if (at + 1 + l >= cch) return E_TOOSMALL;
+    path[at] = '.';
+    vx_memcpy(path + at + 1, ext, (l + 1) * sizeof(WCHAR));
+    return S_OK;
+}
+
+/* the extension without its dot; NULL if it is none */
+static PCWSTR plain_ext(PCWSTR ext)
+{
+    PCWSTR p;
+    if (!ext) return NULL;
+    if (*ext == '.') ext++;
+    for (p = ext; *p; p++) if (*p == '.' || *p == ' ' || *p == '\\') return NULL;
+    return ext;
+}
+
+VX_EXPORT HRESULT WINAPI vx_PathCchAddExtension(PWSTR path, SIZE_T cch, PCWSTR ext)
+{
+    SIZE_T n;
+    if (!fits(path, cch, &n) || !(ext = plain_ext(ext))) return E_INVALIDARG;
+    if (ext_at(path) != n) return S_FALSE;
+    return put_ext(path, cch, n, ext);
+}
+
+VX_EXPORT HRESULT WINAPI vx_PathCchRenameExtension(PWSTR path, SIZE_T cch, PCWSTR ext)
+{
+    SIZE_T n;
+    if (!fits(path, cch, &n) || !(ext = plain_ext(ext))) return E_INVALIDARG;
+    return put_ext(path, cch, ext_at(path), ext);
+}
+
+/* ---- questions ---------------------------------------------------------------------------------- */
+VX_EXPORT BOOL WINAPI vx_PathCchIsRoot(PCWSTR path) { return path && *path && is_root(path); }
+
+VX_EXPORT HRESULT WINAPI vx_PathCchSkipRoot(PCWSTR path, PCWSTR *after)
+{
+    SIZE_T a;
+    if (!path || !*path || !after) return E_INVALIDARG;
+    if (!root_len(path, &a)) return E_INVALIDARG;
+    *after = path + a;
+    return S_OK;
 }
 
 VX_EXPORT BOOL WINAPI vx_PathIsUNCEx(PCWSTR path, PCWSTR *server)
 {
+    SIZE_T at = 0;
     if (server) *server = NULL;
     if (!path) return FALSE;
-    if (pre(path, L"\\\\?\\UNC\\")) { if (server) *server = path + 8; return TRUE; }
-    if (path[0] == '\\' && path[1] == '\\' && path[2] != '?') { if (server) *server = path + 2; return TRUE; }
-    return FALSE;
+    if (pre(path, L"\\\\?\\UNC\\")) at = 8;
+    else if (path[0] == '\\' && path[1] == '\\' && path[2] != '?') at = 2;
+    if (at && server) *server = path + at;
+    return at != 0;
+}
+
+/* ---- results in memory of their own (LocalFree) ----------------------------------------------------- */
+static HRESULT alloc_result(HRESULT hr, WCHAR *tmp, PWSTR *out)
+{
+    SIZE_T l;
+    if (SUCCEEDED(hr)) {
+        l = (vx_wcslen(tmp) + 1) * sizeof(WCHAR);
+        if ((*out = LocalAlloc(LMEM_FIXED, l))) vx_memcpy(*out, tmp, l);
+        else hr = E_OUTOFMEMORY;
+    }
+    HeapFree(GetProcessHeap(), 0, tmp);
+    return hr;
+}
+
+static WCHAR *alloc_start(PWSTR *out, HRESULT *hr)
+{
+    WCHAR *t;
+    *hr = E_INVALIDARG;
+    if (!out) return NULL;
+    *out = NULL;
+    *hr = E_OUTOFMEMORY;
+    if ((t = HeapAlloc(GetProcessHeap(), 0, PATHCCH_MAX_CCH * sizeof(WCHAR)))) *t = 0;
+    return t;
+}
+
+VX_EXPORT HRESULT WINAPI vx_PathAllocCanonicalize(PCWSTR in, ULONG flags, PWSTR *out)
+{
+    HRESULT hr;
+    WCHAR *t = alloc_start(out, &hr);
+    return t ? alloc_result(canon(t, PATHCCH_MAX_CCH, in, flags), t, out) : hr;
+}
+
+VX_EXPORT HRESULT WINAPI vx_PathAllocCombine(PCWSTR a, PCWSTR b, ULONG flags, PWSTR *out)
+{
+    HRESULT hr;
+    WCHAR *t = alloc_start(out, &hr);
+    return t ? alloc_result(combine(t, PATHCCH_MAX_CCH, a, b, flags), t, out) : hr;
 }

@@ -20,9 +20,19 @@ int wmain(int argc, WCHAR **argv)
     FILETIME ft;
     DWORD code = 99;
     HANDLE proc = NULL;
+    BOOL shell = FALSE;
     if (argc < 2) { con_print(L"usage: spawntest <program> [/shell]\r\n"); return 2; }
 #ifdef VX_NATIVE_SETUP
     GetSystemTimeAsFileTime(&ft);                   /* runs by itself */
+    {
+        /* is VistaExt watching this process (its jump at the start of
+         * ntdll's NtCreateUserProcess)? Printed for the log */
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        const BYTE *p = nt ? (const BYTE *)(void *)GetProcAddress(nt, "NtCreateUserProcess") : NULL;
+        con_print(L"watch: vxload %s, NtCreateUserProcess %s (%02x %02x %02x %02x %02x)\r\n",
+                  GetModuleHandleW(L"vxload.dll") ? L"loaded" : L"NOT loaded", p && p[0] == 0xE9 ? L"hooked" : L"NOT hooked",
+                  p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, p ? p[3] : 0, p ? p[4] : 0);
+    }
 #else
     GetSystemTimePreciseAsFileTime(&ft);            /* Windows 8: this program needs VistaExt itself */
 #endif
@@ -37,7 +47,11 @@ int wmain(int argc, WCHAR **argv)
     }
     wsprintfW(child, L"%svxchild-%u.exe", tmp, GetTickCount() ^ ft.dwLowDateTime);
     if (!CopyFileW(argv[1], child, FALSE)) { con_print(L"cannot copy %s (error %u)\r\n", argv[1], GetLastError()); return 3; }
-    if (argc > 2 && !vx_wcsicmp(argv[2], L"/shell")) {      /* (the second argument only) */
+    {
+        int i;
+        for (i = 2; i < argc; i++) if (!vx_wcsicmp(argv[i], L"/shell")) shell = TRUE;
+    }
+    if (shell) {
         SHELLEXECUTEINFOW se;
         vx_memset(&se, 0, sizeof(se));
         se.cbSize = sizeof(se);

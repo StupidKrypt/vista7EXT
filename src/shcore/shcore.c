@@ -1,17 +1,20 @@
-/* shcore.dll for Windows Vista: DPI functions (Windows 8.1). The stream and
- * registry helpers are forwarded to shlwapi (see the generated .def). */
+/* shcore.dll for Vista and 7, which have none: the DPI functions of Windows
+ * 8.1. The stream and registry helpers are forwarded to shlwapi (see the
+ * generated .def). On Windows 8.0, whose own shcore.dll lacks the DPI
+ * functions, this adds them and forwards the rest to it. On 8.1 (same build)
+ * Windows' own answer. */
 #include "../common/vx.h"
+#include "../common/dpi.h"
 
-static UINT system_dpi(void)
-{
-    HDC dc = GetDC(NULL);
-    UINT d = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSY) : 96;
-    if (dc) ReleaseDC(NULL, dc);
-    return d ? d : 96;
-}
+#if VX_OS >= 602
+#define OWN(name, rettype, params, args) VX_NATIVE_UPDATE(L"shcore.dll", name, rettype, params, args)
+#else
+#define OWN(name, rettype, params, args) VX_TRACE(#name)
+#endif
 
 VX_EXPORT HRESULT WINAPI vx_GetDpiForMonitor(HMONITOR m, int type, UINT *x, UINT *y)
 {
+    OWN(GetDpiForMonitor, HRESULT, (HMONITOR m, int type, UINT *x, UINT *y), (m, type, x, y));
     if (!x || !y) return E_INVALIDARG;
     *x = *y = system_dpi();      /* Vista has one DPI for every monitor */
     return S_OK;
@@ -19,6 +22,7 @@ VX_EXPORT HRESULT WINAPI vx_GetDpiForMonitor(HMONITOR m, int type, UINT *x, UINT
 
 VX_EXPORT HRESULT WINAPI vx_SetProcessDpiAwareness(int v)
 {
+    OWN(SetProcessDpiAwareness, HRESULT, (int v), (v));
     if (v < 0 || v > 2) return E_INVALIDARG;
     if (v) SetProcessDPIAware();
     return S_OK;
@@ -26,6 +30,7 @@ VX_EXPORT HRESULT WINAPI vx_SetProcessDpiAwareness(int v)
 
 VX_EXPORT HRESULT WINAPI vx_GetProcessDpiAwareness(HANDLE p, int *v)
 {
+    OWN(GetProcessDpiAwareness, HRESULT, (HANDLE p, int *v), (p, v));
     if (!v) return E_INVALIDARG;
     *v = IsProcessDPIAware() ? 1 : 0;
     return S_OK;
@@ -42,13 +47,33 @@ static int scale_factor(void)
     return best;
 }
 
-VX_EXPORT HRESULT WINAPI vx_GetScaleFactorForMonitor(HMONITOR m, int *s) { if (!s) return E_INVALIDARG; *s = scale_factor(); return S_OK; }
+VX_EXPORT HRESULT WINAPI vx_GetScaleFactorForMonitor(HMONITOR m, int *s)
+{
+    OWN(GetScaleFactorForMonitor, HRESULT, (HMONITOR m, int *s), (m, s));
+    if (!s) return E_INVALIDARG;
+    *s = scale_factor();
+    return S_OK;
+}
+VX_EXPORT UINT WINAPI vx_GetDpiForShellUIComponent(int c)
+{
+    OWN(GetDpiForShellUIComponent, UINT, (int c), (c));
+    return system_dpi();
+}
+VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeEvent(HANDLE ev, DWORD_PTR *cookie)
+{
+    OWN(RegisterScaleChangeEvent, HRESULT, (HANDLE ev, DWORD_PTR *cookie), (ev, cookie));
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_UnregisterScaleChangeEvent(DWORD_PTR cookie)
+{
+    OWN(UnregisterScaleChangeEvent, HRESULT, (DWORD_PTR cookie), (cookie));
+    return E_NOTIMPL;
+}
+#if VX_OS < 602   /* Windows 8.0 has these (third_party/winexports/shcore.txt) */
 VX_EXPORT int WINAPI vx_GetScaleFactorForDevice(int dev) { return scale_factor(); }
-VX_EXPORT UINT WINAPI vx_GetDpiForShellUIComponent(int c) { return system_dpi(); }
 VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeNotifications(int dev, HWND h, UINT msg, DWORD *cookie) { return E_NOTIMPL; }
 VX_EXPORT HRESULT WINAPI vx_RevokeScaleChangeNotifications(int dev, DWORD cookie) { return E_NOTIMPL; }
-VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeEvent(HANDLE ev, DWORD_PTR *cookie) { return E_NOTIMPL; }
-VX_EXPORT HRESULT WINAPI vx_UnregisterScaleChangeEvent(DWORD_PTR cookie) { return E_NOTIMPL; }
+#endif
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
 {

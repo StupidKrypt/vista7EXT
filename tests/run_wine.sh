@@ -21,6 +21,9 @@ export WINEPREFIX=${VX_TEST_PREFIX:-$T/prefix} WINEDEBUG=-all WINEDLLOVERRIDES="
 WINEINC=/usr/include/wine
 mkdir -p "$T"
 [ -d "$WINEPREFIX/drive_c" ] || wineboot -i >/dev/null 2>&1
+# Wine links the prefix's Desktop, Downloads... to the real ones: cut, so that
+# no test (VistaExt's service looks at every user's Downloads) reaches them
+find "$WINEPREFIX/drive_c/users" -maxdepth 3 -type l | while IFS= read -r l; do rm "$l" && mkdir "$l"; done
 # no crash dialog (it would wait forever with nobody to close it)
 command wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1
 WINEBIN=$(command -v wine)
@@ -145,6 +148,13 @@ PY
     unset VX_SYSDIR
     wineserver -k 2>/dev/null; sleep 1
 done
+
+note "GetAddrInfoExW without waiting"
+tests/lookup/run.sh; expect "GetAddrInfoExW without waiting" 0 $?
+
+note "PathCch against Windows 8's answers"
+tests/path/run.sh; expect "PathCch answers like Windows 8" 0 $?
+wineserver -k 2>/dev/null
 
 echo
 [ $total_fail = 0 ] && echo "ALL WINE TESTS PASSED" || echo "$total_fail WINE TEST(S) FAILED"

@@ -90,7 +90,12 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
     ft->dwHighDateTime = (DWORD)(est >> 32);
 }
 
-/* KUSER_SHARED_DATA.InterruptTime, readable from user mode on every NT. */
+/* KUSER_SHARED_DATA.InterruptTime, readable from user mode on every NT.
+ * Documented differences from Windows 7/8's own functions: Vista keeps no
+ * "unbiased" time (without the time the PC slept), so
+ * QueryUnbiasedInterruptTime here includes sleep; and the "Precise" forms
+ * give the interrupt clock as it is (updated each timer tick), not
+ * interpolated between ticks. */
 static ULONGLONG interrupt_time(void)
 {
     volatile LONG *p = VX_KUSER_INTERRUPT_TIME;
@@ -110,7 +115,13 @@ VX_EXPORT BOOL WINAPI vx_QueryUnbiasedInterruptTime(PULONGLONG t)
 #endif
 VX_EXPORT void WINAPI vx_QueryInterruptTime(PULONGLONG t) { VX_NATIVE_VOID(K32, QueryInterruptTime, (PULONGLONG t), (t)); *t = interrupt_time(); }
 VX_EXPORT void WINAPI vx_QueryInterruptTimePrecise(PULONGLONG t) { VX_NATIVE_VOID(K32, QueryInterruptTimePrecise, (PULONGLONG t), (t)); *t = interrupt_time(); }
-VX_EXPORT void WINAPI vx_QueryUnbiasedInterruptTimePrecise(PULONGLONG t) { VX_NATIVE_VOID(K32, QueryUnbiasedInterruptTimePrecise, (PULONGLONG t), (t)); *t = interrupt_time(); }
+VX_EXPORT void WINAPI vx_QueryUnbiasedInterruptTimePrecise(PULONGLONG t)
+{ VX_NATIVE_VOID(K32, QueryUnbiasedInterruptTimePrecise, (PULONGLONG t), (t));
+#if VX_OS >= 601
+    if (QueryUnbiasedInterruptTime(t)) return;           /* Windows 7's own: without the time the PC slept */
+#endif
+    *t = interrupt_time();
+}
 
 /* ---- processor groups (Windows 7). Vista always has exactly one group. -- */
 static DWORD ncpu(void) { SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors; }

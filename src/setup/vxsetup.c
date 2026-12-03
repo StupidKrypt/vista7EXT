@@ -20,7 +20,7 @@
  *                                  off, then every file it added is removed
  *   /quiet                         no screens, no questions (deployment, tests);
  *                                  /restorepoint makes the restore point there too
- *   /noauto                        install without the automatic mode
+ *   /noauto                        install without the VistaExt service
  *
  * The release folder is packed at the end of this file (tools/mkpayload.py:
  * entries "u16 path length, UTF-16 path, u32 size, data", then a trailer
@@ -29,7 +29,11 @@
  * kept as %ProgramData%\VistaExt\setup.log. Nothing is unpacked or changed
  * before the user has accepted the warning and chosen the backup. */
 #include "../common/vx.h"
+#include "../common/diag.h"
+#include <sddl.h>
 #include "../common/userrun.h"
+#include "../common/ui.h"
+#include "../common/prereq.h"
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -58,14 +62,16 @@ static void msg(const WCHAR *text, UINT icon)
 static HWND g_progtext;
 static void show_progress(const WCHAR *text)
 {
+    const int W = 450, H = 100, PAD = 16;
     if (g_quiet) return;
     if (g_wnd && g_progtext) { SetWindowTextW(g_progtext, text); UpdateWindow(g_wnd); return; }
-    g_wnd = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, L"STATIC", TITLE, WS_POPUP | WS_CAPTION | WS_VISIBLE,
-                            (GetSystemMetrics(SM_CXSCREEN) - 460) / 2, (GetSystemMetrics(SM_CYSCREEN) - 120) / 2,
-                            460, 120, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    g_wnd = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, L"STATIC", TITLE, WS_POPUP | WS_CAPTION, 0, 0, 0, 0,
+                            NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_wnd) return;
-    g_progtext = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_CENTER, 10, 22, 430, 56, g_wnd, NULL, NULL, NULL);
-    SendMessageW(g_progtext, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    g_progtext = ui_add(g_wnd, L"STATIC", text, WS_VISIBLE | SS_CENTER, 0, PAD, PAD, W - 2 * PAD, H - 2 * PAD, -1,
+                        ui_font(100, FALSE));
+    ui_fit_and_center(g_wnd, W, H);
+    ShowWindow(g_wnd, SW_SHOWNORMAL);
     UpdateWindow(g_wnd);
 }
 
@@ -236,7 +242,9 @@ static void remove_tree(const WCHAR *dir)
         do {
             if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
             wsprintfW(p, L"%s\\%s", dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                RemoveDirectoryW(p);                      /* a link: only the link goes, never what it points to */
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
             else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -244,36 +252,52 @@ static void remove_tree(const WCHAR *dir)
     RemoveDirectoryW(dir);
 }
 
-/* ---- checks ------------------------------------------------------------------ */
-static BOOL sys_has(const WCHAR *dll)
+/* A new folder in <base> only SYSTEM and Administrators can change (owner
+ * Administrators, nothing inherited from Temp): what the setup unpacks and
+ * then runs as administrator cannot be swapped by a program running without
+ * those rights in the meantime. A name that exists already is never used.
+ * FALSE: none could be made. */
+static BOOL private_dir(const WCHAR *base, const WCHAR *prefix, WCHAR *out)
 {
-    WCHAR p[MAX_PATH];
-    BOOL wow = FALSE;
-    /* the 64-bit System32 on 64-bit Windows (this setup is 32-bit) */
-    IsWow64Process(GetCurrentProcess(), &wow);
-    GetWindowsDirectoryW(p, MAX_PATH);
-    vx_wcscatn(p, wow ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
-    vx_wcscatn(p, dll, MAX_PATH);
-    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    BOOL ok = FALSE;
+    int i;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
+                                                              &sa.lpSecurityDescriptor, NULL)) return FALSE;
+    for (i = 0; i < 16 && !ok; i++) {
+        wsprintfW(out, L"%s%s.%u.%u", base, prefix, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
+        ok = CreateDirectoryW(out, &sa);
+    }
+    LocalFree(sa.lpSecurityDescriptor);
+    return ok;
 }
 
-static void prerequisites(WCHAR *out, SIZE_T cch, DWORD maj, DWORD min)
+/* ---- checks ------------------------------------------------------------------ */
+/* Vista needs Service Pack 2 and 7 needs Service Pack 1: VistaExt's DLLs are
+ * made for those. FALSE, and what to do, if it is missing. */
+static BOOL service_pack_ok(WCHAR *why, SIZE_T cch)
 {
-    out[0] = 0;
-    if (!sys_has(L"ucrtbase.dll"))
-        vx_wcscatn(out, L"\n\n- Microsoft's Universal C Runtime update (KB2999226) is not installed. Many "
-                        L"current programs (Firefox among them) need it. Get it from Windows Update or "
-                        L"Microsoft's website.", cch);
-    if (maj == 6 && min == 0 && (!sys_has(L"dwrite.dll") || !sys_has(L"d3d11.dll")))
-        vx_wcscatn(out, L"\n\n- The Platform Update for Windows Vista (KB971644) is not installed. Programs "
-                        L"built on Chromium or Electron (browsers, Discord, Epic Games, Spotify...) cannot "
-                        L"start without it. Get it from Windows Update or Microsoft's website.", cch);
+    RTL_OSVERSIONINFOEXW v;
+    LONG (WINAPI *get)(RTL_OSVERSIONINFOEXW *) =
+        (LONG (WINAPI *)(RTL_OSVERSIONINFOEXW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    vx_memset(&v, 0, sizeof(v));
+    v.dwOSVersionInfoSize = sizeof(v);
+    if (!get || get(&v) || v.dwMajorVersion != 6) return TRUE;
+    if (v.dwMinorVersion == 0 && v.wServicePackMajor < 2)
+        vx_wcscpyn(why, L"VistaExt needs Windows Vista with Service Pack 2, which is not installed on this PC.\n\n"
+                        L"Install Service Pack 2 (KB948465), then run this setup again. Service Pack 1 has to be "
+                        L"installed before it.\n\nNothing was changed.", cch);
+    else if (v.dwMinorVersion == 1 && v.wServicePackMajor < 1)
+        vx_wcscpyn(why, L"VistaExt needs Windows 7 with Service Pack 1, which is not installed on this PC.\n\n"
+                        L"Install Service Pack 1 (KB976932), then run this setup again.\n\nNothing was changed.", cch);
+    else return TRUE;
+    return FALSE;
 }
 
 static void setup_log_path(void)
 {
     WCHAR d[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, d))) GetTempPathW(MAX_PATH, d);
+    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) GetTempPathW(MAX_PATH, d);
     vx_wcscatn(d, L"\\VistaExt", MAX_PATH);
     CreateDirectoryW(d, NULL);
     wsprintfW(g_log, L"%s\\setup.log", d);
@@ -382,9 +406,11 @@ static int delete_logged_at_restart(const char *key, BOOL and_off)
 /* ---- the install --------------------------------------------------------------- */
 typedef struct {
     BOOL noauto;
-    DWORD code;              /* install.cmd's exit code; 5: unpacking failed */
+    DWORD code;              /* install.cmd's exit code (0: done, 1: nothing changed, 2: some files
+                              * could not be replaced); 5: unpacking failed, nothing changed */
     WCHAR line[300];         /* its summary line */
     int inuse;               /* files in use, replaced: the old copies go at the restart */
+    BOOL noservice;          /* the service could not be set up or started */
     BOOL off;                /* VistaExt was switched off before this update, and stays off */
     WCHAR offline[300];
 } install_job;
@@ -395,13 +421,8 @@ static DWORD WINAPI install_thread(LPVOID p)
     WCHAR tmp[MAX_PATH], dir[MAX_PATH], script[MAX_PATH + 32], self[MAX_PATH], to[MAX_PATH + 32];
     setup_log_path();
     GetTempPathW(MAX_PATH, tmp);
-    wsprintfW(dir, L"%sVistaExtSetup.%u", tmp, GetCurrentProcessId());
-    CreateDirectoryW(dir, NULL);
-    if (!extract(dir)) {
-        remove_tree(dir);
-        j->code = 5;
-        return 0;
-    }
+    if (!private_dir(tmp, L"VistaExtSetup", dir)) { j->code = 5; return 0; }
+    if (!extract(dir)) { remove_tree(dir); j->code = 5; return 0; }
     /* a copy of this setup goes with it, for uninstalling from Programs and Features */
     GetModuleFileNameW(NULL, self, MAX_PATH);
     wsprintfW(to, L"%s\\VistaExtSetup.exe", dir);
@@ -409,8 +430,8 @@ static DWORD WINAPI install_thread(LPVOID p)
     wsprintfW(script, L"%s\\install.cmd", dir);
     j->code = run_script(script, j->noauto ? L"/quiet /force /noauto" : L"/quiet /force");
     remove_tree(dir);
-    if (j->code) log_line("Please", j->line, 300);
-    else log_line("file(s) added", j->line, 300);
+    log_line("file(s) added", j->line, 300);
+    j->noservice = log_line("service is not running", j->offline, 300);
     /* an update: the old copies running programs still have go at the restart */
     j->inuse = delete_logged_at_restart("old copy deleted at restart: ", FALSE);
     j->off = log_line("is switched off", j->offline, 300);
@@ -428,19 +449,24 @@ static INT64 g_rp_seq;
 static srset_fn g_srset;
 static BOOL g_rp_uninstall;   /* the restore point is for removing VistaExt */
 
-/* 0: done; otherwise a Windows error code */
-static DWORD restore_point(BOOL begin, BOOL ok)
+/* 0: done; otherwise a Windows error code. At the end (not <begin>), a
+ * restore point that is not worth keeping (nothing was changed) is deleted:
+ * that is what CANCELLED_OPERATION does. */
+static DWORD restore_point(BOOL begin, BOOL keep)
 {
     rp_info ri;
     rp_status st;
     if (!g_srset) {
-        HMODULE h = LoadLibraryW(L"srclient.dll");
+        WCHAR p[MAX_PATH];
+        HMODULE h = NULL;
+        UINT n = GetSystemDirectoryW(p, MAX_PATH);          /* System32's, never one next to the setup */
+        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\srclient.dll", MAX_PATH); h = LoadLibraryW(p); }
         if (!h || !(g_srset = (srset_fn)(void *)GetProcAddress(h, "SRSetRestorePointW"))) return ERROR_SERVICE_DISABLED;
     }
     vx_memset(&ri, 0, sizeof(ri));
     vx_memset(&st, 0, sizeof(st));
     ri.dwEventType = begin ? 100 /* BEGIN_SYSTEM_CHANGE */ : 101 /* END_SYSTEM_CHANGE */;
-    ri.dwRestorePtType = ok ? (g_rp_uninstall ? 1 /* APPLICATION_UNINSTALL */ : 0 /* APPLICATION_INSTALL */)
+    ri.dwRestorePtType = keep ? (g_rp_uninstall ? 1 /* APPLICATION_UNINSTALL */ : 0 /* APPLICATION_INSTALL */)
                             : 13 /* CANCELLED_OPERATION */;
     if (begin) ri.dwRestorePtType = g_rp_uninstall ? 1 : 0;
     ri.llSequenceNumber = begin ? 0 : g_rp_seq;
@@ -472,135 +498,231 @@ static void start_tray(void)
 }
 
 /* ---- the wizard --------------------------------------------------------------------- */
-enum { P_EXISTING, P_WARN, P_BACKUP, P_INSTALL, P_FINISH };
+enum { P_EXISTING, P_WARN, P_BACKUP, P_INSTALL, P_FINISH, P_UPDATES };
 enum { ID_BACK = 10, ID_NEXT, ID_CANCEL, ID_RP, ID_BACKUP, ID_TRAY, ID_PROGRESS, ID_UPDATE, ID_REMOVE };
 #define WM_DONE (WM_APP + 1)
-static HWND g_title, g_text, g_next, g_back, g_cancel, g_rp, g_bk, g_tray, g_prog, g_upd, g_rem;
+static HWND g_band, g_title, g_text, g_line;              /* on every page */
+static HWND g_back, g_next, g_cancel;                     /* the buttons at the bottom */
+static HWND g_rp, g_bk, g_tray, g_prog, g_upd, g_rem;     /* one page's own (page_controls) */
 static BOOL g_existing;          /* VistaExt is installed already */
 static WCHAR g_oldver[64];       /* its version ("" if unknown) */
 static int g_cmp;                /* it against this one: <0 older, 0 the same, >0 newer */
 static BOOL g_go_uninstall;      /* the user chose Uninstall on the first page */
-static HFONT g_font, g_big;
+static HFONT g_font;
 static int g_page;
 static install_job g_job;
 static BOOL g_noauto, g_rp_made;
 static DWORD g_maj, g_min;
 static int g_result = 4;      /* exit code: 4 = declined/cancelled */
+static WCHAR g_missing[1600];    /* the Microsoft updates this Windows lacks */
 
-static void prerequisites(WCHAR *out, SIZE_T cch, DWORD maj, DWORD min);
+/* (1: install.cmd refused, 5: not unpacked, 9009: install.cmd not started) */
+static BOOL changed_anything(void) { return g_job.code != 1 && g_job.code != 5 && g_job.code != 9009; }
+
+/* ---- layout: the text as high as it needs to be, the page's own controls
+ * below it, the buttons at the bottom; the window grows when a page needs it */
+#define WIZ_W    560
+#define WIZ_H    420                      /* at least */
+#define WIZ_PAD  20
+#define WIZ_BAND 64                       /* the white band with the title */
+#define WIZ_BAR  56                       /* the buttons at the bottom */
+#define WIZ_TEXT (WIZ_W - 2 * WIZ_PAD)
+
+static void layout(const WCHAR *text)
+{
+    struct { HWND wnd; int w, h; } own[] = {
+        { g_prog, WIZ_TEXT, 18 }, { g_rp, WIZ_TEXT, 22 }, { g_upd, WIZ_TEXT, 22 }, { g_rem, WIZ_TEXT, 22 },
+        { g_bk, 200, 28 }, { g_tray, WIZ_TEXT, 22 },
+    };
+    static int height;
+    int y = WIZ_BAND + 16, h = ui_text_height(text, g_font, WIZ_TEXT), bar;
+    unsigned i;
+    ui_move(g_text, WIZ_PAD, y, WIZ_TEXT, h);
+    y += h + 16;
+    for (i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        if (!(GetWindowLongW(own[i].wnd, GWL_STYLE) & WS_VISIBLE)) continue;
+        ui_move(own[i].wnd, WIZ_PAD, y, own[i].w, own[i].h);
+        y += own[i].h + 6;
+    }
+    h = y + 10 + WIZ_BAR > WIZ_H ? y + 10 + WIZ_BAR : WIZ_H;
+    bar = h - WIZ_BAR;
+    ui_move(g_line, 0, bar, WIZ_W, 2);
+    ui_move(g_back, WIZ_W - WIZ_PAD - 300, bar + 14, 90, 28);
+    ui_move(g_next, WIZ_W - WIZ_PAD - 190, bar + 14, 90, 28);
+    ui_move(g_cancel, WIZ_W - WIZ_PAD - 90, bar + 14, 90, 28);
+    if (h != height) ui_fit_and_center(g_wnd, WIZ_W, h);
+    height = h;
+}
+
+static void show(HWND c, BOOL on) { ShowWindow(c, on ? SW_SHOW : SW_HIDE); }
+
+/* which controls the page has */
+static void page_controls(int p)
+{
+    show(g_upd,    p == P_EXISTING);
+    show(g_rem,    p == P_EXISTING);
+    show(g_rp,     p == P_BACKUP);
+    show(g_bk,     p == P_BACKUP);
+    show(g_prog,   p == P_INSTALL);
+    show(g_tray,   p == (g_missing[0] ? P_UPDATES : P_FINISH) && !g_job.code);
+    show(g_back,   p == P_BACKUP);
+    show(g_next,   p != P_INSTALL);
+    show(g_cancel, p == P_EXISTING || p == P_WARN || p == P_BACKUP);
+}
+
+static void page_texts(const WCHAR *title, const WCHAR *text)
+{
+    SetWindowTextW(g_title, title);
+    SetWindowTextW(g_text, text);
+    layout(text);
+}
+
+static void page_buttons(const WCHAR *next, const WCHAR *cancel, HWND focus)
+{
+    SetWindowTextW(g_next, next);
+    if (cancel) SetWindowTextW(g_cancel, cancel);
+    SetFocus(focus);
+}
+
+/* VistaExt is installed already: update, reinstall or go back, or uninstall */
+static void page_existing(void)
+{
+    const WCHAR *installed = g_oldver[0] ? g_oldver : L"(an earlier version)";
+    WCHAR title[160], t[1600];
+    if (g_cmp < 0) {
+        wsprintfW(title, L"VistaExt %s is installed", installed);
+        vx_wcscpyn(t, L"This setup has VistaExt " VX_THIS_VERSION L", a newer version.\n\n"
+                      L"Updating keeps your settings, whether VistaExt is on or off, and the programs it made "
+                      L"compatible.\n\n"
+                      L"Programs that are running keep the old version until they are closed; restart Windows "
+                      L"after the update if some are.", 1600);
+        SetWindowTextW(g_upd, L"&Update VistaExt to " VX_THIS_VERSION L" (recommended)");
+    } else if (g_cmp == 0) {
+        vx_wcscpyn(title, L"VistaExt " VX_THIS_VERSION L" is already installed", 160);
+        vx_wcscpyn(t, L"Reinstalling puts back any of VistaExt's files that are missing or damaged. It keeps your "
+                      L"settings and the programs VistaExt made compatible.", 1600);
+        SetWindowTextW(g_upd, L"&Reinstall VistaExt " VX_THIS_VERSION);
+    } else {
+        wsprintfW(title, L"A newer VistaExt is installed (%s)", installed);
+        vx_wcscpyn(t, L"This setup has VistaExt " VX_THIS_VERSION L", which is older than the installed one. Settings "
+                      L"made only for the newer version may do nothing in the older one.\n\n"
+                      L"Unless you have a reason to go back, click Cancel and keep the version you have.", 1600);
+        SetWindowTextW(g_upd, L"&Replace it with the older version " VX_THIS_VERSION);
+    }
+    vx_wcscatn(t, L"\n\nUninstalling removes VistaExt completely (a System Restore point is made first). "
+                  L"Programs you installed stay installed, but those made for newer Windows stop starting.", 1600);
+    SetWindowTextW(g_rem, L"U&ninstall VistaExt");
+    page_texts(title, t);
+    page_buttons(L"&Next >", L"Cancel", g_next);
+}
+
+static void page_warn(void)
+{
+    page_texts(L"Before you install: VistaExt is experimental",
+        L"VistaExt is still in development. It adds files to Windows (it never replaces Windows' own) and "
+        L"changes how programs made for newer Windows start on this PC.\n\n"
+        L"It could damage your Windows installation: programs may behave wrongly or lose data, and in the worst "
+        L"case Windows may need to be repaired or reinstalled. Use it at your own risk, on a PC whose important "
+        L"files are backed up.\n\n"
+        L"VistaExt is free software and comes with no warranty (GNU General Public License 2).\n\n"
+        L"Do you accept this risk?");
+    page_buttons(L"&Accept", L"&Decline", g_cancel);
+}
+
+static void page_backup(void)
+{
+    page_texts(L"Back up first",
+        L"A System Restore point lets you put Windows' system files and settings back to how they are now, "
+        L"if something goes wrong (Control Panel > Recovery, or from the Windows DVD's repair options).\n\n"
+        L"A restore point does not save your own files. For a full copy of the PC (a system image) or of your "
+        L"files, use Windows Backup.");
+    page_buttons(L"&Install", L"Cancel", g_next);
+}
+
+static void page_install(void)
+{
+    const WCHAR *os = g_min == 0 ? L"Vista" : g_min == 1 ? L"7" : g_min == 2 ? L"8" : L"8 (on 8.1)";
+    BOOL wow = FALSE;
+    WCHAR t[300];
+    IsWow64Process(GetCurrentProcess(), &wow);              /* (setup itself is 32-bit) */
+    wsprintfW(t, L"%s the VistaExt build for Windows %s (%s), the background service and the tray icon.\n\n"
+                 L"This takes a minute.", g_existing ? L"Updating to" : L"Installing", os,
+              wow || sizeof(void *) == 8 ? L"64-bit" : L"32-bit");
+    page_texts(g_existing ? L"Updating VistaExt" : L"Installing VistaExt", t);
+}
+
+static void page_failed(void)
+{
+    WCHAR t[1400];
+    if (changed_anything()) {
+        vx_wcscpyn(t, L"Some of VistaExt's files could not be replaced, because a running program or a virus scanner "
+                      L"holds them or the Windows disk is full.\n\n"
+                      L"Restart Windows, check that the disk has free space, and run this setup again. Until then VistaExt "
+                      L"may not work correctly.\n\n", 1400);
+        vx_wcscatn(t, g_job.line, 1400);
+        vx_wcscatn(t, L"\n\nDetails: ", 1400);
+        vx_wcscatn(t, g_log, 1400);
+        if (g_rp_made) vx_wcscatn(t, L"\n\nThe restore point made before installing is kept.", 1400);
+        page_texts(L"VistaExt is only partly installed", t);
+        return;
+    }
+    if (g_job.code == 5)
+        vx_wcscpyn(t, L"Setup could not unpack its files. Nothing was changed.\n\n"
+                      L"Check that the Windows disk has free space. If it has, this setup file is probably damaged: "
+                      L"download it again.", 1400);
+    else {
+        vx_wcscpyn(t, L"Setup stopped before it changed anything.\n\n"
+                      L"Restart Windows and run setup again. If it stops again, the reason is in this file:\n", 1400);
+        vx_wcscatn(t, g_log, 1400);
+    }
+    page_texts(L"VistaExt was not installed", t);
+}
+
+static void page_installed(void)
+{
+    WCHAR t[2600];
+    vx_wcscpyn(t, g_existing ? L"Your settings and the programs VistaExt made compatible are kept."
+                             : L"Programs made for Windows 8, 10 and 11 that you install or download from now on are "
+                               L"made compatible by themselves: double-click them as usual. \"VistaExt\" in the Start menu "
+                               L"(and its icon next to the clock) turns it on or off and sets the Windows version programs "
+                               L"are told.", 2600);
+    if (g_job.inuse)
+        vx_wcscatn(t, L"\n\nSome of VistaExt's files were in use by running programs. They keep the old version "
+                      L"until they are closed: restart Windows to finish.", 2600);
+    if (g_job.off)
+        vx_wcscatn(t, L"\n\nVistaExt is switched off, as it was before. Turn it on in \"VistaExt\" (Start menu).", 2600);
+    if (g_job.noservice)
+        vx_wcscatn(t, L"\n\nThe VistaExt service did not start. Restart Windows. If new programs are still not made "
+                      L"compatible after that, run this setup again and choose Reinstall.", 2600);
+    page_texts(g_existing ? L"VistaExt is updated to " VX_THIS_VERSION : L"VistaExt is installed", t);
+}
+
+static void page_updates(void)
+{
+    WCHAR t[2200];
+    vx_wcscpyn(t, L"VistaExt is installed. Many programs also need these updates from Microsoft, which this PC does "
+                  L"not have:\n\n", 2200);
+    vx_wcscatn(t, g_missing, 2200);
+    vx_wcscatn(t, L"\n\n" PREREQ_WHERE L" You can see this list again in VistaExt's window.", 2200);
+    page_texts(L"Updates to install next", t);
+}
 
 static void page(int p)
 {
-    WCHAR t[2600], pre[1200];
-    BOOL wow = FALSE;
     g_page = p;
-    IsWow64Process(GetCurrentProcess(), &wow);
-    ShowWindow(g_upd, p == P_EXISTING ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_rem, p == P_EXISTING ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_rp, p == P_BACKUP ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_bk, p == P_BACKUP ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_tray, p == P_FINISH && !g_job.code ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_prog, p == P_INSTALL ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_back, p == P_BACKUP ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_cancel, p == P_BACKUP || p == P_EXISTING ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_next, p == P_INSTALL ? SW_HIDE : SW_SHOW);
+    page_controls(p);
     switch (p) {
-    case P_EXISTING: {
-        const WCHAR *v = g_oldver[0] ? g_oldver : L"(an earlier version)";
-        if (g_cmp < 0) {
-            wsprintfW(t, L"VistaExt %s is installed", v);
-            SetWindowTextW(g_title, t);
-            wsprintfW(t, L"This setup has VistaExt %s, a newer version.\n\n"
-                         L"Updating replaces VistaExt's files and keeps everything else: your settings, the Windows "
-                         L"version programs are told, whether VistaExt is on or off, and the programs it made "
-                         L"compatible (they keep working).\n\n"
-                         L"Programs that are running keep the old version until they are closed; restart Windows "
-                         L"after the update if some are.", VX_THIS_VERSION);
-            SetWindowTextW(g_upd, L"&Update VistaExt to " VX_THIS_VERSION L" (recommended)");
-        } else if (g_cmp == 0) {
-            SetWindowTextW(g_title, L"VistaExt " VX_THIS_VERSION L" is already installed");
-            wsprintfW(t, L"This is the version that is installed. Reinstalling puts back any of VistaExt's files "
-                         L"that are missing or damaged and keeps your settings and the programs it made compatible.");
-            SetWindowTextW(g_upd, L"&Reinstall VistaExt " VX_THIS_VERSION);
-        } else {
-            wsprintfW(t, L"A newer VistaExt is installed (%s)", v);
-            SetWindowTextW(g_title, t);
-            wsprintfW(t, L"This setup has VistaExt %s, which is older than the installed one. Installing it replaces the "
-                         L"newer files; settings made only for the newer version may then do nothing.\n\n"
-                         L"Unless you have a reason to go back, click Cancel and keep the version you have.", VX_THIS_VERSION);
-            SetWindowTextW(g_upd, L"&Replace it with the older version " VX_THIS_VERSION);
-        }
-        vx_wcscatn(t, L"\n\nUninstalling removes VistaExt completely (a System Restore point is made first). "
-                      L"Programs you installed stay installed, but those made for newer Windows stop starting.", 2600);
-        SetWindowTextW(g_text, t);
-        SetWindowTextW(g_rem, L"U&ninstall VistaExt");
-        SetWindowTextW(g_next, L"&Next >");
-        SetWindowTextW(g_cancel, L"Cancel");
-        SetFocus(g_next);
-        break;
-    }
-    case P_WARN:
-        SetWindowTextW(g_title, L"Before you install: VistaExt is experimental");
-        SetWindowTextW(g_text,
-            L"VistaExt is still in development. It adds files to Windows (it never replaces Windows' own) and "
-            L"changes how programs made for newer Windows start on this PC.\n\n"
-            L"It could damage your Windows installation: programs may behave wrongly or lose data, and in the worst "
-            L"case Windows may need to be repaired or reinstalled. Use it at your own risk, on a PC whose important "
-            L"files are backed up.\n\n"
-            L"VistaExt is free software and comes with no warranty (GNU General Public License 2).\n\n"
-            L"Do you accept this risk?");
-        SetWindowTextW(g_next, L"&Accept");
-        ShowWindow(g_cancel, SW_SHOW);
-        SetWindowTextW(g_cancel, L"&Decline");
-        SetFocus(g_cancel);
-        break;
-    case P_BACKUP:
-        SetWindowTextW(g_title, L"Back up first");
-        SetWindowTextW(g_text,
-            L"A System Restore point lets you put Windows' system files and settings back to how they are now, "
-            L"if something goes wrong (Control Panel > Recovery, or from the Windows DVD's repair options).\n\n"
-            L"A restore point does not save your own files. For a full copy of the PC (a system image) or of your "
-            L"files, use Windows Backup.");
-        SetWindowTextW(g_next, L"&Install");
-        SetWindowTextW(g_cancel, L"Cancel");
-        SetFocus(g_next);
-        break;
-    case P_INSTALL:
-        SetWindowTextW(g_title, g_existing ? L"Updating VistaExt" : L"Installing VistaExt");
-        wsprintfW(t, L"%s the VistaExt build for Windows %s (%s), the background service and the tray icon.\n\n"
-                     L"This takes a minute.", g_existing ? L"Updating to" : L"Installing", g_min == 0 ? L"Vista" : g_min == 1 ? L"7" : g_min == 2 ? L"8" : L"8 (on 8.1)",
-                  wow || sizeof(void *) == 8 ? L"64-bit" : L"32-bit");
-        SetWindowTextW(g_text, t);
-        break;
+    case P_EXISTING: page_existing(); break;
+    case P_WARN:     page_warn(); break;
+    case P_BACKUP:   page_backup(); break;
+    case P_INSTALL:  page_install(); break;
     case P_FINISH:
-        prerequisites(pre, 1200, g_maj, g_min);
-        if (g_job.code) {
-            SetWindowTextW(g_title, L"VistaExt was not installed");
-            wsprintfW(t, L"%s\n\n%s\n\nDetails: %s%s", g_job.code == 5 ? L"The setup file is damaged (its contents could not "
-                          L"be unpacked). Download it again." : L"Setup stopped with an error. Windows was not changed "
-                          L"beyond the files listed in the details.", g_job.line, g_log,
-                      g_rp_made ? L"\n\nThe restore point made before installing is kept." : L"");
-        } else {
-            if (g_existing) {
-                SetWindowTextW(g_title, L"VistaExt is updated to " VX_THIS_VERSION);
-                wsprintfW(t, L"%s\n\nYour settings and the programs VistaExt made compatible are kept.", g_job.line);
-            } else {
-                SetWindowTextW(g_title, L"VistaExt is installed");
-                wsprintfW(t, L"%s\n\nPrograms made for Windows 8, 10 and 11 that you install or download from now on are "
-                             L"made compatible by themselves: double-click them as usual. \"VistaExt\" in the Start menu "
-                             L"(and its icon next to the clock) turns it on or off and sets the Windows version programs "
-                             L"are told.", g_job.line);
-            }
-            if (g_job.inuse)
-                vx_wcscatn(t, L"\n\nSome of VistaExt's files were in use by running programs. They keep the old version "
-                              L"until they are closed: restart Windows to finish.", 2600);
-            if (g_job.off) vx_wcscatn(t, L"\n\nVistaExt is switched off, as it was before. Turn it on in \"VistaExt\" "
-                                         L"(Start menu).", 2600);
-            if (pre[0]) { vx_wcscatn(t, L"\n\nAlso recommended:", 2600); vx_wcscatn(t, pre, 2600); }
-        }
-        SetWindowTextW(g_text, t);
-        SetWindowTextW(g_next, L"&Finish");
-        SetFocus(g_next);
+        if (g_job.code) page_failed(); else page_installed();
+        page_buttons(!g_job.code && g_missing[0] ? L"&Next >" : L"&Finish", NULL, g_next);
+        break;
+    case P_UPDATES:
+        page_updates();
+        page_buttons(L"&Finish", NULL, g_next);
         break;
     }
 }
@@ -631,8 +753,9 @@ static void begin_install(void)
     if (IsDlgButtonChecked(g_wnd, ID_RP) == BST_CHECKED) {
         DWORD e;
         HCURSOR c = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
-        SetWindowTextW(g_title, L"Creating a restore point...");
-        SetWindowTextW(g_text, L"Windows is saving a System Restore point. This can take a minute or two.");
+        show(g_rp, FALSE);
+        show(g_bk, FALSE);
+        page_texts(L"Creating a restore point...", L"Windows is saving a System Restore point. This can take a minute or two.");
         EnableWindow(g_next, FALSE); EnableWindow(g_back, FALSE); EnableWindow(g_cancel, FALSE);
         UpdateWindow(g_wnd);
         e = restore_point_pumping(TRUE, TRUE);
@@ -659,9 +782,12 @@ static void begin_install(void)
             }
         CloseHandle(th);
     } else g_job.code = 9009;
-    if (g_rp_made) restore_point_pumping(FALSE, g_job.code == 0);
+    if (g_rp_made) restore_point_pumping(FALSE, changed_anything());
     g_result = (int)g_job.code;
-    if (!g_job.code) CheckDlgButton(g_wnd, ID_TRAY, BST_CHECKED);
+    if (!g_job.code) {
+        CheckDlgButton(g_wnd, ID_TRAY, BST_CHECKED);
+        prereq_missing(g_missing, sizeof(g_missing) / sizeof(WCHAR));
+    }
     page(P_FINISH);
 }
 
@@ -678,7 +804,8 @@ static LRESULT CALLBACK wizproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
                 } else page(P_BACKUP);
             } else if (g_page == P_WARN) page(P_BACKUP);
             else if (g_page == P_BACKUP) begin_install();
-            else if (g_page == P_FINISH) {
+            else if (g_page == P_FINISH && !g_job.code && g_missing[0]) page(P_UPDATES);
+            else if (g_page == P_FINISH || g_page == P_UPDATES) {
                 if (!g_job.code && IsDlgButtonChecked(h, ID_TRAY) == BST_CHECKED) start_tray();
                 DestroyWindow(h);
             }
@@ -715,26 +842,39 @@ static LRESULT CALLBACK wizproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, m, wp, lp);
 }
 
+/* (the order is the Tab key's order) */
+static void make_controls(void)
+{
+    HFONT big = ui_font(150, TRUE);
+#define MK(cls, text, style, id) ui_add(g_wnd, cls, text, style, 0, 0, 0, 0, 0, id, g_font)
+    g_band   = MK(L"STATIC", L"", WS_VISIBLE | SS_WHITERECT, -1);
+    g_title  = ui_add(g_wnd, L"STATIC", L"", WS_VISIBLE | SS_NOPREFIX, 0, WIZ_PAD, 18, WIZ_TEXT, 32, -1, big);
+    ui_move(MK(L"STATIC", L"", WS_VISIBLE | SS_ETCHEDHORZ, -1), 0, WIZ_BAND, WIZ_W, 2);
+    g_text   = MK(L"STATIC", L"", WS_VISIBLE | SS_NOPREFIX, -1);
+    g_rp     = MK(L"BUTTON", L"Create a System Restore point before installing (recommended)", WS_TABSTOP | BS_AUTOCHECKBOX, ID_RP);
+    g_upd    = MK(L"BUTTON", L"", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, ID_UPDATE);
+    g_rem    = MK(L"BUTTON", L"", BS_AUTORADIOBUTTON, ID_REMOVE);
+    g_bk     = MK(L"BUTTON", L"Open Windows Backup...", WS_TABSTOP, ID_BACKUP);
+    g_tray   = MK(L"BUTTON", L"Start VistaExt's tray icon now", WS_TABSTOP | BS_AUTOCHECKBOX, ID_TRAY);
+    g_prog   = MK(PROGRESS_CLASSW, L"", PBS_MARQUEE, ID_PROGRESS);
+    g_line   = MK(L"STATIC", L"", WS_VISIBLE | SS_ETCHEDHORZ, -1);
+    g_back   = MK(L"BUTTON", L"< &Back", WS_TABSTOP, ID_BACK);
+    g_next   = MK(L"BUTTON", L"", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_NEXT);
+    g_cancel = MK(L"BUTTON", L"", WS_TABSTOP, ID_CANCEL);
+#undef MK
+    ui_move(g_band, 0, 0, WIZ_W, WIZ_BAND);
+    CheckDlgButton(g_wnd, ID_RP, BST_CHECKED);
+    CheckDlgButton(g_wnd, ID_UPDATE, BST_CHECKED);
+}
+
 static int wizard(BOOL noauto)
 {
-    WNDCLASSW wc;
-    NONCLIENTMETRICSW ncm;
-    LOGFONTW lf;
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_PROGRESS_CLASS };
-    MSG m;
-    const int W = 560, H = 420, pad = 20;
-    RECT rc = { 0, 0, W, H };
     HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc;
     g_noauto = noauto;
     InitCommonControlsEx(&icc);
-    vx_memset(&ncm, 0, sizeof(ncm));
-    ncm.cbSize = sizeof(ncm);
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
-    lf = ncm.lfMessageFont;
-    lf.lfHeight = lf.lfHeight * 3 / 2;
-    lf.lfWeight = FW_BOLD;
-    g_big = CreateFontIndirectW(&lf);
+    g_font = ui_font(100, FALSE);
     vx_memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wizproc;
     wc.hInstance = inst;
@@ -743,51 +883,14 @@ static int wizard(BOOL noauto)
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     wc.lpszClassName = L"VistaExtSetup";
     RegisterClassW(&wc);
-    AdjustWindowRectEx(&rc, WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
     g_wnd = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName, TITLE, WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                            (GetSystemMetrics(SM_CXSCREEN) - (rc.right - rc.left)) / 2,
-                            (GetSystemMetrics(SM_CYSCREEN) - (rc.bottom - rc.top)) / 2,
-                            rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, inst, NULL);
+                            0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!g_wnd) return 1;
-#define MK(var, cls, text, style, x, y, w, h, id, font) \
-    var = CreateWindowExW(0, cls, text, WS_CHILD | (style), x, y, w, h, g_wnd, (HMENU)(INT_PTR)(id), inst, NULL); \
-    SendMessageW(var, WM_SETFONT, (WPARAM)(font), TRUE)
-    {
-        HWND band;
-        MK(band, L"STATIC", L"", WS_VISIBLE | SS_WHITERECT, 0, 0, W, 64, -1, g_font);
-    }
-    MK(g_title, L"STATIC", L"", WS_VISIBLE | SS_NOPREFIX, pad, 18, W - 2 * pad, 32, -1, g_big);
-    {
-        HWND line;
-        MK(line, L"STATIC", L"", WS_VISIBLE | SS_ETCHEDHORZ, 0, 64, W, 2, -1, g_font);
-    }
-    MK(g_text, L"STATIC", L"", WS_VISIBLE | SS_NOPREFIX, pad, 80, W - 2 * pad, 220, -1, g_font);
-    MK(g_rp, L"BUTTON", L"Create a System Restore point before installing (recommended)", WS_TABSTOP | BS_AUTOCHECKBOX,
-       pad, 250, W - 2 * pad, 22, ID_RP, g_font);
-    MK(g_upd, L"BUTTON", L"", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON, pad, 280, W - 2 * pad, 22, ID_UPDATE, g_font);
-    MK(g_rem, L"BUTTON", L"", BS_AUTORADIOBUTTON, pad, 306, W - 2 * pad, 22, ID_REMOVE, g_font);
-    MK(g_bk, L"BUTTON", L"Open Windows Backup...", WS_TABSTOP, pad, 282, 200, 28, ID_BACKUP, g_font);
-    MK(g_tray, L"BUTTON", L"Start VistaExt's tray icon now", WS_TABSTOP | BS_AUTOCHECKBOX, pad, 310, W - 2 * pad, 22,
-       ID_TRAY, g_font);
-    MK(g_prog, PROGRESS_CLASSW, L"", PBS_MARQUEE, pad, 200, W - 2 * pad, 18, ID_PROGRESS, g_font);
-    {
-        HWND line;
-        MK(line, L"STATIC", L"", WS_VISIBLE | SS_ETCHEDHORZ, 0, H - 56, W, 2, -1, g_font);
-    }
-    MK(g_back, L"BUTTON", L"< &Back", WS_TABSTOP, W - 3 * 100 - pad, H - 42, 90, 28, ID_BACK, g_font);
-    MK(g_next, L"BUTTON", L"", WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, W - 2 * 100 - pad + 10, H - 42, 90, 28, ID_NEXT, g_font);
-    MK(g_cancel, L"BUTTON", L"", WS_VISIBLE | WS_TABSTOP, W - 100 - pad + 10, H - 42, 90, 28, ID_CANCEL, g_font);
-#undef MK
-    CheckDlgButton(g_wnd, ID_RP, BST_CHECKED);
-    CheckDlgButton(g_wnd, ID_UPDATE, BST_CHECKED);
+    make_controls();
     page(g_existing ? P_EXISTING : P_WARN);
     ShowWindow(g_wnd, SW_SHOWNORMAL);
     SetForegroundWindow(g_wnd);
-    while (GetMessageW(&m, NULL, 0, 0)) {
-        if (IsDialogMessageW(g_wnd, &m)) continue;
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
-    }
+    ui_run(g_wnd);
     return g_result;
 }
 
@@ -803,6 +906,10 @@ static int do_install(BOOL noauto, BOOL rp)
                               L"already has what VistaExt adds.\n\nInstall anyway?", TITLE,
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return 3;
     }
+    {
+        WCHAR why[500];
+        if (!service_pack_ok(why, 500)) { msg(why, MB_ICONWARNING); return 3; }
+    }
     g_existing = installed_version(g_oldver, 64);
     g_cmp = g_existing ? cmp_version(g_oldver, VX_THIS_VERSION) : -1;
     if (!g_quiet) {
@@ -814,7 +921,7 @@ static int do_install(BOOL noauto, BOOL rp)
     if (rp && restore_point(TRUE, TRUE) == 0) g_rp_made = TRUE;
     g_job.noauto = noauto;
     install_thread(&g_job);
-    if (g_rp_made) restore_point(FALSE, g_job.code == 0);
+    if (g_rp_made) restore_point(FALSE, changed_anything());
     return (int)g_job.code;
 }
 
@@ -880,17 +987,20 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
     if (!fromtemp && !vx_wcsnicmp(self, vx, vx_wcslen(vx))) {
         /* running from the folder that is about to be removed: continue from a
          * temporary copy, which Windows deletes at the next restart */
-        WCHAR tmp[MAX_PATH], copy[MAX_PATH + 40], c[MAX_PATH + 80];
+        WCHAR tmp[MAX_PATH], pdir[MAX_PATH + 40], copy[MAX_PATH + 80], c[MAX_PATH + 120];
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         GetTempPathW(MAX_PATH, tmp);
-        wsprintfW(copy, L"%sVistaExtUninstall.%u.exe", tmp, GetCurrentProcessId());
-        if (CopyFileW(self, copy, FALSE)) {
+        /* in a folder only administrators can change: the copy runs as
+         * administrator, and loads DLLs from its own folder first */
+        if (private_dir(tmp, L"VistaExtUninstall", pdir) &&
+            (wsprintfW(copy, L"%s\\VistaExtSetup.exe", pdir), CopyFileW(self, copy, FALSE))) {
             wsprintfW(c, L"\"%s\" /uninstall /fromtemp%s%s", copy, g_quiet ? L" /quiet" : L"", rp ? L" /restorepoint" : L"");
             vx_memset(&si, 0, sizeof(si));
             si.cb = sizeof(si);
             if (CreateProcessW(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
                 MoveFileExW(copy, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+                MoveFileExW(pdir, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);   /* after the file: then empty */
                 CloseHandle(pi.hThread);
                 CloseHandle(pi.hProcess);
                 return 0;
@@ -905,14 +1015,11 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
     nprogs = affected_programs(progs, 1500, 12);
     if (!g_quiet) {
         wsprintfW(m, L"Uninstall VistaExt?\n\n"
-                     L"1. A System Restore point is created first (a backup of Windows' system files and settings).\n"
-                     L"2. VistaExt's compatibility layer is turned off.\n"
-                     L"3. Every file VistaExt installed is removed, with its service, tray icon, Start menu entries and "
-                     L"settings. Program files it changed are put back the way they were.\n\n"
-                     L"Programs you installed are NOT removed. But programs made for newer Windows will no longer "
-                     L"start on this PC without VistaExt.");
+                     L"Everything VistaExt installed is removed, with its settings, and programs it changed are put "
+                     L"back as they were. A System Restore point is created first.\n\n"
+                     L"Your programs are not removed. Those that need VistaExt will no longer start.");
         if (nprogs) {
-            vx_wcscatn(m, L" These programs use VistaExt now; you will lose the ability to use them:", 3000);
+            vx_wcscatn(m, L" These use it now:", 3000);
             vx_wcscatn(m, progs, 3000);
         }
         vx_wcscatn(m, L"\n\nClose those programs before you continue.", 3000);
@@ -942,7 +1049,7 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
     /* 2. off: programs stop getting VistaExt, patched files are put back, its
      * system files move aside (also those of a VistaExt without this step
      * are then removed by uninstall.cmd the same way) */
-    show_progress(L"Turning off VistaExt's compatibility layer...");
+    show_progress(L"Turning VistaExt off...");
     wsprintfW(exe, L"%s\\vxauto.exe", vx);
     if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) {
         wsprintfW(cmd, L"\"%s\" /disable", exe);
@@ -962,11 +1069,14 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
         if (log_line("Nothing has been removed", l, 300) || log_line("Run as administrator", l, 300)) { if (!code) code = 1; }
         else if (log_line("VistaExt has been removed", l, 300) || log_line("are in use. Restart Windows", l, 300)) code = 0;
     }
-    if (rp_made) restore_point_pumping(FALSE, code == 0);
+    if (rp_made) restore_point_pumping(FALSE, TRUE);         /* (switched off at least) */
     close_progress();
     if (code) {
-        wsprintfW(m, L"VistaExt is turned off, but it was not removed: some programs it changed are running.\n\n"
-                     L"Close them (or restart Windows) and uninstall VistaExt again.\n\nDetails: %s", g_log);
+        WCHAR l[300];
+        wsprintfW(m, L"VistaExt is turned off, but it was not removed: %s.\n\nDetails: %s",
+                  log_line("because they are running", l, 300)
+                      ? L"some programs it changed are running.\n\nClose them (or restart Windows) and uninstall VistaExt again"
+                      : L"putting the changed programs back did not finish.\n\nRestart Windows and uninstall VistaExt again", g_log);
         msg(m, MB_ICONWARNING);
         return (int)code;
     }
@@ -974,7 +1084,7 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
      * deleted when Windows restarts, with what uninstall.cmd kept for a retry */
     later = delete_logged_at_restart("still in use: ", TRUE);
     if (later) {
-        static const WCHAR *left[] = { L"installed.txt", L"uninstall.cmd", L"VistaExtSetup.exe", NULL };
+        static const WCHAR *left[] = { L"installed.txt", L"uninstall.cmd", L"vxauto.exe", L"VistaExtSetup.exe", NULL };
         WCHAR f[MAX_PATH + 32], d[MAX_PATH + 32];
         int k;
         BOOL (WINAPI *off)(PVOID *) = (BOOL (WINAPI *)(PVOID *))(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
@@ -1005,7 +1115,7 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
          * any, stay: removing them would break repairing those programs) */
         WCHAR d[MAX_PATH];
         MoveFileExW(g_log, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
-        if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, d))) {
+        if (vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) {
             vx_wcscatn(d, L"\\VistaExt", MAX_PATH);
             MoveFileExW(d, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
         }
@@ -1022,11 +1132,24 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
     return 0;
 }
 
+/* DLLs that Windows' own DLLs load by name come from System32 only, never
+ * from the setup's folder (Downloads): Microsoft Learn, "Dynamic-Link Library
+ * Security". SetDefaultDllDirectories is on Windows 8, and on Vista and 7
+ * with KB2533623; without it, SetDllDirectory("") at least takes the current
+ * folder out of the search. */
+static void safe_dll_search(void)
+{
+    BOOL (WINAPI *sdd)(DWORD) = (BOOL (WINAPI *)(DWORD))(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                                             "SetDefaultDllDirectories");
+    if (!sdd || !sdd(0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)) SetDllDirectoryW(L"");
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
 {
     int argc = 0, i;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE;
+    safe_dll_search();
     for (i = 1; argv && i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/quiet") || !vx_wcsicmp(argv[i], L"/S")) g_quiet = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/uninstall")) uninstall = TRUE;

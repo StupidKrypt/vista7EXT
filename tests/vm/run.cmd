@@ -7,7 +7,10 @@ rem Every program runs through nofault.exe, so a failure is an exit code,
 rem never a pop-up waiting for a click.
 rem By hand (any Vista/7 PC or VM): run \vxvm\run.cmd from the test CD as
 rem administrator. The results then go to a folder on the desktop. Do this
-rem on a test system: it installs and removes VistaExt.
+rem on a test system: it installs and removes VistaExt. By hand there is no
+rem Safe Mode part: its next step runs at logon and must be administrator,
+rem which is certain only in the VMs (built-in Administrator, no UAC). Without
+rem it, Windows would start in Safe Mode again and again.
 setlocal enableextensions enabledelayedexpansion
 set "CDR=%~1"
 if "%CDR%"=="" set "CDR=%~d0"
@@ -26,6 +29,12 @@ if defined BYHAND (
     if not defined ADMIN fltmc >nul 2>&1 && set "ADMIN=1"
     if not defined ADMIN (
         echo Right-click run.cmd and choose "Run as administrator".
+        pause
+        exit /b 1
+    )
+    if exist "%ProgramFiles%\VistaExt\vxauto.exe" (
+        echo VistaExt is already installed on this PC, and this test would remove it.
+        echo Uninstall VistaExt first, restart Windows, then run this again.
         pause
         exit /b 1
     )
@@ -131,15 +140,15 @@ if "%OSA%"=="x64" (
     "%T%\bin\x86\probe.exe" > "%R%\probe-after-x86.txt" 2>&1
     call :expect "the same for a 32-bit program" 0 !errorlevel!
 )
-call :exists "tools installed: vxpatch, msifix, VistaExt Center" "%VX%\vxcenter.exe"
+call :exists "tools installed: vxpatch, msifix, the VistaExt window" "%VX%\vxcenter.exe"
 set "SM=%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs"
 call :startmenu
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt\command" >nul 2>&1
 call :expect "Explorer right-click entry for programs" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\VistaExtInstall\command" >nul 2>&1
 call :expect "Explorer right-click entry for .msi packages" 0 !errorlevel!
-reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun" /ve 2>nul | find "Open with VistaExt compatibility mode" >nul
-call :expect "right-click a program: 'Open with VistaExt compatibility mode'" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun" /ve 2>nul | find "Open with VistaExt" >nul
+call :expect "right-click a program: 'Open with VistaExt'" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun\command" /ve 2>nul | find /i "vxcenter.exe" >nul
 call :expect "right-click a shortcut: the same entry" 0 !errorlevel!
 findstr /i /l /c:"System32\kernelbase.dll" "%VX%\installed.txt" >nul
@@ -255,15 +264,15 @@ call :diagtests
 call :switchtests
 
 rem ------------------------------------------------- Safe Mode (two restarts)
-call :safe_prepare
+if defined BYHAND (call :say "### Safe Mode: not tested when run by hand") else call :safe_prepare
 :safe_done
 
 rem ------------------------------------------------------- VistaExt Center
-call :say "### VistaExt Center window (picture: center.png)"
+call :say "### VistaExt window (picture: center.png)"
 >>"%LOG%" 2>&1 "%NF%" 60 "%B%\guishot.exe" "%VX%\vxcenter.exe" "%T%\%OSA%\app\vxtest.exe" "%R%\center.bmp" /onscreen
-call :expect "VistaExt Center opens and lists the program's needs" 0 !errorlevel!
+call :expect "the VistaExt window opens and lists the program's needs" 0 !errorlevel!
 
-call :say "### right-click a program's shortcut: 'Open with VistaExt compatibility mode'"
+call :say "### right-click a program's shortcut: 'Open with VistaExt'"
 set "LR=%T%\lnkrun"
 mkdir "%LR%" 2>nul
 copy /y "%B%\vxtest.exe" "%LR%\vxlnk.exe" >nul
@@ -322,6 +331,8 @@ taskkill /f /im SearchFilterHost.exe >nul 2>&1
 taskkill /f /im SearchProtocolHost.exe >nul 2>&1
 cmd /c ""%VX%\uninstall.cmd"" < nul > "%R%\uninstall.txt" 2>&1
 call :expect "uninstall.cmd succeeds" 0 !errorlevel!
+rem (vxpatch /undoall once crashed here after its work, and nobody noticed)
+call :has "... and vxpatch /undoall got to its end" "%R%\uninstall.txt" "program(s) put back."
 if exist "%SYS%\kernelvx.dll" (
     rem who still has it loaded (diagnosis for the check below)
     >>"%LOG%" echo   processes with kernelvx.dll loaded:
@@ -357,8 +368,9 @@ call :expect "the user's own VistaExt settings are removed" 1 !errorlevel!
 call :absent "no VistaExt.off folder is left in System32" "%SYS%\VistaExt.off"
 call :absent "Start menu: the VistaExt folder is removed" "%SM%\VistaExt"
 call :absent "the change log is removed" "%ProgramData%\VistaExt\VistaExt.log"
-reg query "%IFEO%\vxtest.exe" /v VistaExt >nul 2>&1
-call :expect "no Image File Execution Options entry of VistaExt's is left" 1 !errorlevel!
+reg query "%IFEO%" /s /d /f vxload.dll > "%R%\uninstall-ifeo.txt" 2>&1
+findstr /i /c:"VerifierDlls" "%R%\uninstall-ifeo.txt" >nul
+call :expect "no Image File Execution Options entry of VistaExt's is left, for any program" 1 !errorlevel!
 del /f /q "%REPL%" >nul 2>&1
 call :run 60 "%B%\apitest.exe"
 call :nonzero "API-set program cannot start again once VistaExt is removed" !RC!
@@ -366,6 +378,10 @@ call :nonzero "API-set program cannot start again once VistaExt is removed" !RC!
 rem ---------------------------------------------------------------- the end
 :finish
 wevtutil qe Application /c:40 /rd:true /f:text > "%R%\events.txt" 2>&1
+rem VistaExt's own programs must never crash (event 1000: "Faulting application")
+wevtutil qe Application "/q:*[System[(EventID=1000)]]" /f:text > "%R%\crashes.txt" 2>&1
+findstr /i "vxpatch.exe vxauto.exe vxcenter.exe vxtray.exe vxwatch.exe msifix.exe VistaExtSetup VistaExtUninstall" "%R%\crashes.txt" >nul
+call :expect "none of VistaExt's own programs crashed" 1 !errorlevel!
 call :say "Finished: %DATE% %TIME%"
 call :say "RESULT: !PASS! passed, !FAIL! failed"
 echo done> "%R%\done.marker"
@@ -597,7 +613,7 @@ if !N1! GTR !N0! (
 call :expect "%A% no crash window for a crashed helper process of a program" 1 !HW!
 taskkill /f /im vxwatch.exe >nul 2>&1
 taskkill /f /im crashtest.exe >nul 2>&1
-rem "Restart with this setting": answered by the test hook, Windows 10
+rem "Restart" with another version chosen: answered by the test hook, Windows 10
 set VX_WATCH_TEST_CHOICE=WIN10
 start "" "%W%\crashtest.exe"
 set VX_WATCH_TEST_CHOICE=
@@ -732,8 +748,31 @@ call :run 90 "%DL%\vxnative-setup.exe" "%B%\vxtest.exe" /squirrel
 call :expect "the helper it unpacks into AppData\Local and starts at once runs too" 0 !RC!
 call :run 90 "%DL%\vxnative-setup.exe" "%B%\probe.exe" /squirrel
 call :expect "... and a helper that runs by itself is left alone (it finds none of VistaExt's DLLs)" 0 !RC!
+call :run 90 "%DL%\vxnative-setup.exe" "%B%\probe10.exe" /squirrel /shell
+rem (probe exits with the number of VistaExt's DLLs it finds: it runs with VistaExt)
+set "OK=0"
+if !RC! GEQ 1 if !RC! LEQ 50 set "OK=1"
+call :expect "... and a helper whose header asks for Windows 10 (Discord.exe), started with ShellExecuteEx, runs too, with VistaExt" 1 !OK!
 del /f /q "%DL%\vxnative-setup.exe" >nul 2>&1
 rd /s /q "%LOCALAPPDATA%\VxSquirrelTemp" >nul 2>&1
+if "%OSA%"=="x64" (
+    rem Discord's setup and Squirrel's Update.exe are 32-bit: the same on 64-bit Windows (WOW64)
+    copy /y "%T%\bin\x86\spawnnative.exe" "%DL%\vxnative32-setup.exe" >nul
+    for /l %%w in (1,1,20) do (reg query "%IFEO%\vxnative32-setup.exe" /v VistaExt >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
+    ping -n 3 127.0.0.1 >nul
+    call :run 90 "%DL%\vxnative32-setup.exe" "%T%\bin\x86\vxtest.exe" /squirrel
+    call :expect "32-bit: the helper it unpacks and starts at once runs" 0 !RC!
+    call :run 90 "%DL%\vxnative32-setup.exe" "%T%\bin\x64\probe10.exe" /squirrel /shell
+    set "OK=0"
+    if !RC! GEQ 1 if !RC! LEQ 50 set "OK=1"
+    call :expect "32-bit: a 64-bit helper whose header asks for Windows 10, started with ShellExecuteEx, runs with VistaExt" 1 !OK!
+    "%DL%\vxnative32-setup.exe" "%T%\bin\x86\probe.exe" /squirrel > "%T%\watch32.txt" 2>&1
+    type "%T%\watch32.txt" >> "%LOG%"
+    findstr /c:"NtCreateUserProcess hooked" "%T%\watch32.txt" >nul
+    call :expect "32-bit: VistaExt's watch is in place in the watched setup (Vista's WOW64 stubs too)" 0 !errorlevel!
+    del /f /q "%DL%\vxnative32-setup.exe" >nul 2>&1
+    rd /s /q "%LOCALAPPDATA%\VxSquirrelTemp" >nul 2>&1
+)
 reg query "%IFEO%\notepad.exe" /v VistaExt >nul 2>&1
 call :expect "a setup named like a Windows program (notepad.exe) is never registered by name" 1 !errorlevel!
 find /i "Windows has a program of the same name" "%ProgramData%\VistaExt\VistaExt.log" >nul

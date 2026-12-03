@@ -33,6 +33,7 @@ int wmain(int argc, WCHAR **argv)
     BOOL onscreen = FALSE;
     const WCHAR *cls = L"VistaExtCenter";
     if (argc < 4) return 2;
+    SetProcessDPIAware();                  /* (else sizes come back as at 100%) */
     for (i = 4; i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/onscreen")) onscreen = TRUE;
         else if (!vx_wcsnicmp(argv[i], L"/class:", 7)) cls = argv[i] + 7;

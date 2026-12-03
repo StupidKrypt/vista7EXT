@@ -5,7 +5,7 @@
 static void usage(void)
 {
     con_write(
-L"VistaExt vxpatch - make programs run on Windows Vista and Windows 7\r\n"
+L"VistaExt vxpatch - make newer programs run on Windows Vista, 7, 8 and 8.1\r\n"
 L"\r\n"
 L"  vxpatch [options] <program.exe | folder> ...\r\n"
 L"\r\n"
@@ -76,10 +76,13 @@ int wmain(int argc, WCHAR **argv)
         if (a[0] != '/' && a[0] != '-') continue;
         a++;
         if (!vx_wcsicmp(a, L"undoall")) {
-            int failed, n = vxp_restore_all(con_log, NULL, &failed);
-            con_print(L"%d patched file(s) restored.\r\n", n);
+            int failed, n;
+            vxp_work_begin(INFINITE);
+            n = vxp_restore_all(con_log, NULL, &failed);
+            vxp_work_end();
+            con_print(L"%d program(s) put back.\r\n", n);
             if (failed) {
-                con_print(L"%d file(s) could not be restored. Close those programs and run this again.\r\n", failed);
+                con_print(L"%d program(s) could not be put back. Close them, then run this again as administrator.\r\n", failed);
                 return 3;
             }
             return 0;
@@ -121,6 +124,11 @@ int wmain(int argc, WCHAR **argv)
         con_print(L"vxload.dll is not installed: /memory needs VistaExt installed (install.cmd).\r\n");
         return 2;
     }
+    if (!undo && !vxp_enabled()) {
+        con_print(L"VistaExt is off, so its DLLs are not in place. Turn it on first (vxauto /enable).\r\n");
+        return 2;
+    }
+    if (!(flags & VXP_DRYRUN)) vxp_work_begin(INFINITE);       /* (released when vxpatch ends) */
     if (set && (ver || webview2 || *args)) flags |= VXP_FORCE;
     if (ver) flags |= VXP_LAYER;
 
@@ -132,6 +140,10 @@ int wmain(int argc, WCHAR **argv)
         if (!GetFullPathNameW(argv[i], MAX_PATH, full, NULL)) { con_print(L"%s: bad path\r\n", argv[i]); return 2; }
         attr = GetFileAttributesW(full);
         if (attr == INVALID_FILE_ATTRIBUTES) { con_print(L"%s: not found\r\n", full); st.failed++; continue; }
+        if (!undo && !(flags & VXP_DRYRUN) && vxp_off_limits(full)) {
+            con_print(L"%s: VistaExt does not change Windows' own folder or a whole drive. Choose the program's folder.\r\n", full);
+            return 2;
+        }
         if (autoset && !undo) {
             /* the recommended settings for this program, as if given */
             static WCHAR rec[600];
@@ -156,7 +168,7 @@ int wmain(int argc, WCHAR **argv)
                 con_print(L"%d file(s) restored in %s\r\n", n, full);
                 st.failed += failed;
                 vx_wcscatn(full, L"\\", MAX_PATH);
-                vx_set_layer(full, L"OFF");   /* automatic mode leaves it alone */
+                vx_choose_layer(full, L"OFF");   /* the service leaves it alone from now on */
             } else {
                 vxp_process_dir(full, flags, con_log, NULL, &st);
                 if (set && !(flags & VXP_DRYRUN)) {
@@ -164,7 +176,7 @@ int wmain(int argc, WCHAR **argv)
                     LONG r;
                     vx_make_layer(layer, 600, ver, webview2, args);
                     vx_wcscatn(full, L"\\", MAX_PATH);
-                    if ((r = vx_set_layer(full, layer))) con_print(L"Could not save settings (error %d). Run as administrator.\r\n", (int)r);
+                    if ((r = vx_choose_layer(full, layer))) con_print(L"Could not save settings (error %d). Run as administrator.\r\n", (int)r);
                     else con_print(L"Settings for every program in %s: %s\r\n", full, layer[0] ? layer : L"(default)");
                 }
             }
@@ -174,7 +186,7 @@ int wmain(int argc, WCHAR **argv)
                 int r = vxp_restore_file(full, con_log, NULL);
                 if (r < 0) st.failed++;
                 else if (!r && !had) con_print(L"%s: no backup found\r\n", full);
-                vx_set_layer(full, L"OFF");   /* automatic mode leaves it alone */
+                vx_choose_layer(full, L"OFF");   /* the service leaves it alone from now on */
             } else {
                 DWORD f = flags;
                 /* in memory: also when only a DLL next to it needs VistaExt */
@@ -184,14 +196,14 @@ int wmain(int argc, WCHAR **argv)
                     WCHAR layer[600];
                     LONG r;
                     vx_make_layer(layer, 600, ver, webview2, args);
-                    if ((r = vx_set_layer(full, layer))) con_print(L"Could not save settings (error %d). Run as administrator.\r\n", (int)r);
+                    if ((r = vx_choose_layer(full, layer))) con_print(L"Could not save settings (error %d). Run as administrator.\r\n", (int)r);
                     else con_print(L"Settings saved: %s\r\n", layer[0] ? layer : L"(default)");
                 }
             }
         }
     }
     if (!any) { usage(); return 2; }
-    if (undo && st.failed) con_print(L"%d file(s) could not be restored. Close the program and try again.\r\n", st.failed);
+    if (undo && st.failed) con_print(L"%d program(s) could not be put back. Close them, then try again as administrator.\r\n", st.failed);
     if (!undo)
         con_print(L"\r\n%d file(s) checked, %d %s, %d function(s) still missing, %d error(s)\r\n",
                   st.files, st.patched, (flags & VXP_DRYRUN) ? L"would be patched" : L"patched",

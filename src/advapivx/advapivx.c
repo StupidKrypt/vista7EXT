@@ -59,6 +59,31 @@ static BOOL boot_driver(DWORD type, DWORD start)
            (start == SERVICE_BOOT_START || start == SERVICE_SYSTEM_START);
 }
 
+/* Can somebody see and answer a message? Not in a service (its window station
+ * is not a visible one, and session 0 is nobody's) and not in a silent
+ * install: the program would wait for ever. */
+static BOOL somebody_there(HMODULE u)
+{
+    static const WCHAR *const quiet[] = { L"s", L"q", L"qn", L"qb", L"quiet", L"silent", L"verysilent", L"passive" };
+    HWINSTA (WINAPI *station)(void) = (HWINSTA (WINAPI *)(void))(void *)GetProcAddress(u, "GetProcessWindowStation");
+    BOOL (WINAPI *info)(HANDLE, int, PVOID, DWORD, LPDWORD) =
+        (BOOL (WINAPI *)(HANDLE, int, PVOID, DWORD, LPDWORD))(void *)GetProcAddress(u, "GetUserObjectInformationW");
+    USEROBJECTFLAGS f;
+    DWORD session = 0, n;
+    const WCHAR *c = GetCommandLineW();
+    unsigned i;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session) return FALSE;
+    if (!station || !info || !info(station(), UOI_FLAGS, &f, sizeof(f), &n) || !(f.dwFlags & WSF_VISIBLE)) return FALSE;
+    for (; *c; c++) {
+        if ((*c != '/' && *c != '-') || (c != GetCommandLineW() && c[-1] != ' ' && c[-1] != '-')) continue;
+        for (i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++) {
+            SIZE_T l = vx_wcslen(quiet[i]);
+            if (!vx_wcsnicmp(c + 1, quiet[i], l) && (!c[1 + l] || c[1 + l] == ' ')) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static BOOL refuse_driver(const WCHAR *service)
 {
     WCHAR ver[40], exe[MAX_PATH], m[1200];
@@ -86,7 +111,8 @@ static BOOL refuse_driver(const WCHAR *service)
                       L"Run the setup again: it now sees this Windows' real version. If it then refuses this Windows, "
                       L"the program is not made for it.\n\n", 1200);
         vx_wcscatn(m, exe, 1200);
-        if (mb && !GetEnvironmentVariableW(L"VX_NO_DIALOGS", NULL, 0)) mb(NULL, m, L"VistaExt", 0x30 | 0x10000 /* MB_ICONWARNING | MB_SETFOREGROUND */);
+        if (mb && !GetEnvironmentVariableW(L"VX_NO_DIALOGS", NULL, 0) && somebody_there(u))
+            mb(NULL, m, L"VistaExt", 0x30 | 0x10000 /* MB_ICONWARNING | MB_SETFOREGROUND */);
     }
     SetLastError(ERROR_ACCESS_DENIED);
     return TRUE;
