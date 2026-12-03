@@ -568,6 +568,23 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
     FindClose(h);
 }
 
+/* A program deeper in the folder can need settings the whole does not: Steam
+ * is none, but its bin\cef\...\steamwebhelper.exe is Chromium. They are
+ * saved for the folder that program is in. Returns the patch flags. */
+static DWORD own_folder_settings(const WCHAR *exe)
+{
+    WCHAR layer[600], key[MAX_PATH + 2];
+    HANDLE imp;
+    if (vx_lookup_layer(exe, layer, 600)) return vxp_flags_for_layer(layer);
+    if (!vxp_recommend(exe, layer, 600) || !layer[0]) return 0;
+    file_dir(exe, key);
+    vx_wcscatn(key, L"\\", MAX_PATH + 2);
+    imp = vxp_unimpersonate();
+    if (vx_set_layer(key, layer) == 0) decided(L"%s: settings %s", key, layer);
+    vxp_reimpersonate(imp);
+    return vxp_flags_for_layer(layer);
+}
+
 /* file work as "user" (if not NULL); settings are saved as the service.
  * Only programs that cannot start on this Windows by themselves are set up:
  * a program that can is never changed automatically, whatever else is in
@@ -610,9 +627,11 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
         for (i = 0; i < ex.n; i++) {
             vxp_stats st = { 0 };
             BOOL was = vxp_memory_registered(ex.p[i]);
+            DWORD flags = w.flags;
             int r;
             if (stopping()) { w.failed++; break; }          /* the rest at the next start */
-            r = change_program(ex.p[i], w.flags | VXP_REGALL | VXP_QUIET, &st);
+            if (!layer[0]) flags |= own_folder_settings(ex.p[i]);
+            r = change_program(ex.p[i], flags | VXP_REGALL | VXP_QUIET, &st);
             if (r < 0) w.failed++;
             else if (r > 0) {
                 n++;
@@ -1329,18 +1348,26 @@ static BOOL by_microsoft(const WCHAR *path)
     return r;
 }
 
-/* written in the last hour (part of what a setup is installing right now) */
+/* written in the last hour (part of what a setup is installing right now).
+ * Setups often give what they unpack the times it has in their archive
+ * (Discord's Update.exe: weeks old), the creation time too; NTFS's own time
+ * of the last change (ChangeTime) is not among those SetFileTime sets. */
 static BOOL recent_file(const WCHAR *path)
 {
-    WIN32_FILE_ATTRIBUTE_DATA a;
+    FILE_BASIC_INFO b;
     FILETIME now;
-    ULONGLONG c, w, t;
-    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return FALSE;
+    ULONGLONG t, c;
+    BOOL ok;
+    HANDLE f = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    ok = GetFileInformationByHandleEx(f, FileBasicInfo, &b, sizeof(b));
+    CloseHandle(f);
+    if (!ok) return FALSE;
     GetSystemTimeAsFileTime(&now);
     t = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
-    c = ((ULONGLONG)a.ftCreationTime.dwHighDateTime << 32) | a.ftCreationTime.dwLowDateTime;
-    w = ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
-    if (w > c) c = w;
+    c = (ULONGLONG)b.CreationTime.QuadPart;
+    if ((ULONGLONG)b.LastWriteTime.QuadPart > c) c = (ULONGLONG)b.LastWriteTime.QuadPart;
+    if ((ULONGLONG)b.ChangeTime.QuadPart > c) c = (ULONGLONG)b.ChangeTime.QuadPart;         /* (0 on FAT) */
     return c + 3600ULL * 10000000ULL > t;
 }
 
@@ -1441,7 +1468,9 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, 
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
     if (system_place(path) || is_off(path, FALSE)) return 0;
     if (vxp_memory_registered(path)) return 1;
-    if (known_native(path)) return 0;               /* looked at before, unchanged: runs by itself */
+    /* looked at before, unchanged: runs by itself (a setup's fresh helper is
+     * watched all the same, whoever asked about it before) */
+    if (known_native(path) && !(from_setup && recent_file(path))) return 0;
     file_dir(path, dir);
     /* can it run on this Windows by itself? Then it is left exactly as it
      * is: the program, the DLLs it loads at start, its header - not DLLs it
@@ -1479,7 +1508,11 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, 
         DWORD t = GetTickCount();
         BOOL su = from_setup ? recent_file(path) : is_setup(path), ms;
         slow_step(path, L"recognising a setup", t);
-        if (!su) { remember_native(path); return 0; }
+        if (!su) {
+            if (from_setup) logf(L"%s (%s): runs on this Windows by itself; started as it is", path, why);
+            remember_native(path);
+            return 0;
+        }
         t = GetTickCount();
         ms = by_microsoft(path);
         slow_step(path, L"checking its signature", t);
@@ -2226,6 +2259,20 @@ static int open_with(HANDLE pipe, const WCHAR *given)
     if (code == VXP_OPEN_READY) decided(L"%s: opened with VistaExt by the user%s", path, setup ? L" (a setup)" : L"");
     else if (code == VXP_OPEN_FAILED) logf(L"%s: could not be set up for \"Open with VistaExt\"", path);
     return code;
+}
+
+/* A setup that starts by itself and was only watched, but then stopped for
+ * want of a DLL or function it loads later (Spotify's on Windows 7: Windows
+ * 8's api-ms-win-core-winrt): from now on it runs with VistaExt. As its user. */
+BOOL set_up_after_all(const WCHAR *path, HANDLE user)
+{
+    int code;
+    if (!user || !vxp_enabled() || is_off(path, FALSE) || !ImpersonateLoggedOnUser(user)) return FALSE;
+    code = vxp_open_with(path, TRUE);
+    RevertToSelf();
+    vxp_cache_flush();
+    if (code == VXP_OPEN_READY) decided(L"%s: stopped because this Windows lacks something it loads; runs with VistaExt from now on", path);
+    return code == VXP_OPEN_READY;
 }
 
 static void status_text(WCHAR *out, SIZE_T cch)

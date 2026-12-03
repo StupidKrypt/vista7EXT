@@ -540,6 +540,9 @@ static BOOL runtime_dll(const WCHAR *s)
 /* what to do next, for somebody who is not a programmer */
 static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, text *t)
 {
+    if (p->again)
+        lines(t, L"Start it again: VistaExt only watched it, because it starts on this Windows by itself. It has set it up now, so it "
+                 L"finds what it looked for.");
     if (miss[0] && runtime_dll(miss))
         lines(t, L"Install the Microsoft Visual C++ runtime this program needs (its maker's page says which one; for a 32-bit "
                  L"program the x86 one, also on 64-bit Windows), then start it again.");
@@ -554,7 +557,7 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
         lines(t, p->said[0] ? L"Read the messages it showed (below): they often name what is missing."
                             : L"If it said what is missing (an update, .NET, the Visual C++ runtime), install that first.");
         lines(t, L"The logs it wrote (folder \"logs\") usually have the reason near their end.");
-        if (p->kind == 'w')
+        if (p->kind == 'w' && !p->again)
             lines(t, L"It ran as it is. If it refused this Windows, right-click it and choose \"Open with VistaExt\".");
     } else {
         lines(t, L"Try it again told another Windows version: hold Shift, right-click the program, \"VistaExt settings...\".");

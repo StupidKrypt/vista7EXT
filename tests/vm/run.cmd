@@ -1141,7 +1141,9 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFile
 rem (switched off first: the file is in VistaExt.off by then)
 findstr /i /r /c:"System32\\kernelvx\.dll" /c:"System32\\VistaExt\.off\\kernelvx\.dll" "%R%\uninst-pending.txt" >nul
 call :expect "a VistaExt file the open program uses is deleted when Windows restarts" 0 !errorlevel!
-call :absent "the service is gone" "%VX%\vxauto.exe"
+rem (its file stays for another run of uninstall.cmd until the restart)
+sc query VistaExtAuto >nul 2>&1
+call :expect "the service is gone" 1060 !errorlevel!
 reg query "HKLM\SOFTWARE\VistaExt" >nul 2>&1
 call :expect "settings are gone" 1 !errorlevel!
 > "%SAFESTATE%" echo !PASS! !FAIL!

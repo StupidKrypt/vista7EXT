@@ -10,8 +10,14 @@
  * Windows tells about a new dialog (EVENT_SYSTEM_DIALOGSTART). That event is
  * "not sent consistently by the system" (Microsoft Learn, Event Constants),
  * and programs draw boxes of their own, so a window coming to the front
- * (EVENT_SYSTEM_FOREGROUND) is looked at as well. */
+ * (EVENT_SYSTEM_FOREGROUND) is looked at as well.
+ *
+ * A task dialog (Vista's newer message box) has no windows for its texts:
+ * they are asked for the way a screen reader does (Microsoft Active
+ * Accessibility, oleacc.dll, loaded only then). */
+#define COBJMACROS
 #include "vxtray_int.h"
+#include <oleacc.h>
 
 #define LOOK_MS 300                  /* a box is there before its text is */
 #define TEXTS   1400                 /* characters (a request holds 1023: cut there) */
@@ -30,6 +36,71 @@ static void text_of(HWND w, WCHAR *out, int cch)
 
 typedef struct { WCHAR t[TEXTS], buttons[300]; int controls; } box;
 
+/* ---- a task dialog's texts ---------------------------------------------------- */
+static const GUID iid_accessible = { 0x618736e0, 0x3c3d, 0x11cf, { 0x81, 0x0c, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static struct {
+    HRESULT (WINAPI *from_window)(HWND, DWORD, REFIID, void **);
+    HRESULT (WINAPI *children)(IAccessible *, LONG, LONG, VARIANT *, LONG *);
+    void (WINAPI *free_string)(BSTR);
+} g_acc;
+
+static BOOL acc_ready(void)
+{
+    static BOOL tried;
+    if (!tried) {
+        HMODULE a = LoadLibraryW(L"oleacc.dll"), o = LoadLibraryW(L"oleaut32.dll"), c = LoadLibraryW(L"ole32.dll");
+        HRESULT (WINAPI *init)(void *, DWORD) = c ? (void *)GetProcAddress(c, "CoInitializeEx") : NULL;
+        tried = TRUE;
+        if (a && o && init && SUCCEEDED(init(NULL, COINIT_APARTMENTTHREADED))) {
+            g_acc.from_window = (void *)GetProcAddress(a, "AccessibleObjectFromWindow");
+            g_acc.children = (void *)GetProcAddress(a, "AccessibleChildren");
+            g_acc.free_string = (void *)GetProcAddress(o, "SysFreeString");
+        }
+    }
+    return g_acc.from_window && g_acc.children && g_acc.free_string;
+}
+
+/* static texts only: not the buttons (they are windows) nor anything typed */
+static void acc_text(IAccessible *a, VARIANT self, box *b)
+{
+    VARIANT role;
+    BSTR s = NULL;
+    vx_memset(&role, 0, sizeof(role));
+    if (IAccessible_get_accRole(a, self, &role) != S_OK || V_VT(&role) != VT_I4 || V_I4(&role) != ROLE_SYSTEM_STATICTEXT) return;
+    if (IAccessible_get_accName(a, self, &s) == S_OK && s && s[0]) { vx_wcscatn(b->t, s, TEXTS); vx_wcscatn(b->t, L"\n", TEXTS); }
+    if (s) g_acc.free_string(s);
+}
+
+static void acc_walk(IAccessible *a, box *b, int depth)
+{
+    VARIANT v[24], self;
+    LONG n = 0, i;
+    vx_memset(&self, 0, sizeof(self));
+    V_VT(&self) = VT_I4;                                   /* CHILDID_SELF */
+    acc_text(a, self, b);
+    if (depth > 5 || FAILED(g_acc.children(a, 0, 24, v, &n))) return;
+    for (i = 0; i < n; i++) {
+        IAccessible *c = NULL;
+        if (V_VT(&v[i]) == VT_I4) acc_text(a, v[i], b);
+        else if (V_VT(&v[i]) == VT_DISPATCH && V_DISPATCH(&v[i])) {
+            if (SUCCEEDED(IDispatch_QueryInterface(V_DISPATCH(&v[i]), &iid_accessible, (void **)&c)) && c) {
+                acc_walk(c, b, depth + 1);
+                IAccessible_Release(c);
+            }
+            IDispatch_Release(V_DISPATCH(&v[i]));
+        }
+    }
+}
+
+static void task_dialog(HWND direct_ui, box *b)
+{
+    IAccessible *a = NULL;
+    if (acc_ready() && SUCCEEDED(g_acc.from_window(direct_ui, (DWORD)OBJID_CLIENT, &iid_accessible, (void **)&a)) && a) {
+        acc_walk(a, b, 0);
+        IAccessible_Release(a);
+    }
+}
+
 static BOOL CALLBACK each_child(HWND c, LPARAM lp)
 {
     box *b = (box *)lp;
@@ -39,6 +110,8 @@ static BOOL CALLBACK each_child(HWND c, LPARAM lp)
     if (!vx_wcsicmp(cls, L"Static")) {
         text_of(c, t, 900);
         if (t[0]) { vx_wcscatn(b->t, t, TEXTS); vx_wcscatn(b->t, L"\n", TEXTS); }
+    } else if (!vx_wcsicmp(cls, L"DirectUIHWND")) {
+        task_dialog(c, b);
     } else if (!vx_wcsicmp(cls, L"Button")) {
         text_of(c, t, 60);
         if (t[0]) { vx_wcscatn(b->buttons, L" [", 300); vx_wcscatn(b->buttons, t, 300); vx_wcscatn(b->buttons, L"]", 300); }

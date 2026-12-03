@@ -26,6 +26,7 @@ BOOL client_runs_with_vistaext(HANDLE pipe);
 /* a setup has ended: the program folders it changed are looked at now, not
  * after 20 quiet seconds, because the user starts the program next */
 void folders_due_now(void);
+BOOL set_up_after_all(const WCHAR *path, HANDLE user);       /* a watched setup that needs VistaExt */
 #define VX_REG_PATCHED_LIST VX_REG_ROOT L"\\Patched"
 #define VX_REG_MEMORY_LIST  VX_REG_ROOT L"\\Memory"
 
