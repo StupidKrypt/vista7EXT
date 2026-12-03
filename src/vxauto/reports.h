@@ -20,6 +20,7 @@ typedef struct proc {
     BOOL judged;                    /* its end has been looked at: nothing changes any more */
     BOOL over;                      /* it crashed as often as reports are made for it already */
     BOOL crashed;                   /* it said it was crashing */
+    BOOL again;                     /* it needed VistaExt, which it was not run with: it is now */
     BOOL window;                    /* VistaExt's crash window is shown for it */
     DWORD code;                     /* exit code */
     WCHAR exe[MAX_PATH];

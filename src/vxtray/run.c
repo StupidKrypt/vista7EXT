@@ -14,7 +14,7 @@
 
 #define ANSWER_MS 120000             /* a whole scan of the programs may be running */
 
-static int start(const WCHAR *file, const WCHAR *args, const WCHAR *verb)
+int start_program(const WCHAR *file, const WCHAR *args, const WCHAR *verb)
 {
     SHELLEXECUTEINFOW se;
     vx_memset(&se, 0, sizeof(se));
@@ -39,7 +39,7 @@ int run_with_vistaext(void)
     if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5)) code = rep[5] - '0';
     switch (code) {
     case VXP_OPEN_READY:
-        return start(full, args, NULL);
+        return start_program(full, args, NULL);
     case VXP_OPEN_NOT_PROGRAM: case VXP_OPEN_64BIT: case VXP_OPEN_WINDOWS: case VXP_OPEN_OFF:
         openwith_text(code, full, m);
         MessageBoxW(NULL, m, L"VistaExt", (code == VXP_OPEN_64BIT ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_SETFOREGROUND);
@@ -50,7 +50,7 @@ int run_with_vistaext(void)
     if (!(line = HeapAlloc(GetProcessHeap(), 0, (MAX_PATH + 20 + vx_wcslen(args)) * sizeof(WCHAR)))) return 1;
     wsprintfW(line, L"/run \"%s\" ", full);
     vx_wcscatn(line, args, MAX_PATH + 20 + vx_wcslen(args));
-    code = start(win, line, NULL);             /* (vxcenter asks for the rights itself: its manifest) */
+    code = start_program(win, line, NULL);             /* (vxcenter asks for the rights itself: its manifest) */
     HeapFree(GetProcessHeap(), 0, line);
     return code;
 }

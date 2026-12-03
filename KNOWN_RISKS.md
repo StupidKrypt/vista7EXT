@@ -117,7 +117,7 @@ Measured in the VMs with `tests/vm/mitigtest` (no VistaExt involved): Windows 7 
   - **The program waits** for the service when it starts (at most 2 s, normally under a millisecond) and, when nothing caught an exception, for its dump (at most 30 s). An exception the program itself handles costs nothing.
   - The filter is put in front of kernel32's with ntdll's `RtlSetUnhandledExceptionFilter`, which Microsoft doesn't document. All six system DLL sets (Vista, 7, 8) have it and it is tested on each. A program that ends itself after a crash of its own handler's (Chromium's crashpad) never gets there: then there is a report, but no dump.
   - A dump holds the program's stacks and what they point to: perhaps a document's text or a password. Reports can be read only by that user and administrators.
-  - **Message boxes** are read by the tray icon, only those of programs that are followed, only captions, texts and buttons, never fields. Windows' newer "task dialogs" give only their caption. If the icon is hidden, they are missing in the report.
+  - **Message boxes** are read by the tray icon, only those of programs that are followed, only captions, texts and buttons, never fields. The texts of Windows' newer "task dialogs" are asked for as a screen reader does (`oleacc.dll`). If the icon is hidden, they are missing in the report.
   - At most 3 reports an hour for the same program and code.
 - **Event log watching** needs the Windows Event Log service; if it cannot subscribe, the service says so in its log and works on without it.
 

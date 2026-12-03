@@ -56,6 +56,7 @@ static BOOL g_busy;           /* a change is being made (by the worker thread) *
 static int g_retries;
 static WCHAR g_ver[40], g_label[80];
 static WCHAR g_report[MAX_PATH];        /* the folder a click on the tip now shown opens */
+static WCHAR g_again[MAX_PATH];         /* or the program it starts */
 static const WCHAR *TITLE = L"VistaExt";
 
 /* ---- state (read from the registry: anyone may read it) ---------------------- */
@@ -119,7 +120,7 @@ static void update_icon(BOOL add)
 
 static void balloon(const WCHAR *title, const WCHAR *text, DWORD icon)
 {
-    g_report[0] = 0;
+    g_report[0] = g_again[0] = 0;
     g_nid.uFlags = NIF_INFO;
     vx_wcscpyn(g_nid.szInfoTitle, title, sizeof(g_nid.szInfoTitle) / sizeof(WCHAR));
     vx_wcscpyn(g_nid.szInfo, text, sizeof(g_nid.szInfo) / sizeof(WCHAR));
@@ -552,6 +553,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_TRAY:
         if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) show_menu();
+        else if (lp == NIN_BALLOONUSERCLICK && g_again[0]) { start_program(g_again, NULL, NULL); g_again[0] = 0; }
         else if (lp == NIN_BALLOONUSERCLICK && g_report[0]) open_folder(g_report);
         return 0;
     case WM_CHANGED:
@@ -599,7 +601,7 @@ static DWORD service_tip(const WCHAR *name, const WCHAR *id_name, WCHAR *text, D
 static void service_tips(BOOL show)
 {
     static DWORD hint, report;
-    WCHAR t[400], dir[MAX_PATH], tip[256];
+    WCHAR t[400], dir[MAX_PATH], again[MAX_PATH], tip[256];
     DWORD id, session;
     id = service_tip(L"Hint", L"HintId", t, 400);
     if (id && id != hint && show && t[0]) balloon(L"A program could not run", t, NIIF_WARNING);
@@ -608,10 +610,12 @@ static void service_tips(BOOL show)
     if (id && id != report && show && t[0] && ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
         session == vx_setting(L"ReportSession", 0xFFFFFFFF)) {
         vx_wcscpyn(tip, t, 200);
-        vx_wcscatn(tip, L"\nClick here to open the error report.", 256);
-        balloon(L"A program went wrong", tip, NIIF_WARNING);
+        service_tip(L"ReportRun", L"ReportId", again, MAX_PATH);
+        vx_wcscatn(tip, again[0] ? L"\nClick here to start it again." : L"\nClick here to open the error report.", 256);
+        balloon(again[0] ? L"Start it again" : L"A program went wrong", tip, again[0] ? NIIF_INFO : NIIF_WARNING);
         service_tip(L"ReportDir", L"ReportId", dir, MAX_PATH);
         vx_wcscpyn(g_report, dir, MAX_PATH);
+        vx_wcscpyn(g_again, again, MAX_PATH);
     }
     report = id;
 }

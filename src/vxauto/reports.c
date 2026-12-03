@@ -275,6 +275,8 @@ static void tell_user(const proc *p, const WCHAR *sentence)
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
     RegSetValueExW(k, L"Report", 0, REG_SZ, (const BYTE *)sentence, (DWORD)((vx_wcslen(sentence) + 1) * sizeof(WCHAR)));
     RegSetValueExW(k, L"ReportDir", 0, REG_SZ, (const BYTE *)p->dir, (DWORD)((vx_wcslen(p->dir) + 1) * sizeof(WCHAR)));
+    RegSetValueExW(k, L"ReportRun", 0, REG_SZ, (const BYTE *)(p->again ? p->exe : L""),
+                   (DWORD)(p->again ? (vx_wcslen(p->exe) + 1) * sizeof(WCHAR) : sizeof(WCHAR)));
     RegSetValueExW(k, L"ReportSession", 0, REG_DWORD, (const BYTE *)&p->session, sizeof(p->session));
     RegSetValueExW(k, L"ReportId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
     RegCloseKey(k);
@@ -408,6 +410,13 @@ static const proc *failed_child(const proc *p)
     return NULL;
 }
 
+/* a DLL or function was missing: at start, or one that is loaded on demand
+ * (the Visual C++ delay-load helper's own exceptions) */
+static BOOL lacks_something(DWORD code)
+{
+    return code == 0xC0000135 || code == 0xC0000139 || code == 0xC06D007E || code == 0xC06D007F;
+}
+
 /* p is judged already (nobody changes it any more) */
 static void judge(proc *p)
 {
@@ -441,7 +450,9 @@ static void judge(proc *p)
     /* (its dump is there already, or there were too many of these) */
     if (p->dir[0] || (!p->over && allowed(p->exe, p->code) && report_folder(p))) {
         events_of(p, &ev);
+        if (p->kind == 'w' && lacks_something(p->code)) p->again = set_up_after_all(p->exe, p->token);
         report_write(p, why, tree.p, ev.p, sentence, 400);
+        if (p->again) wsprintfW(sentence, L"%.60s needs VistaExt after all. It is set up now.", base_name(p->exe));
         logf(L"%s: ended with code %d (0x%08X); report: %s", p->exe, p->code, p->code, p->dir);
         /* said to the user, unless they know (the crash window; a setup they
          * probably cancelled) or it is only a helper of a running program */
@@ -465,7 +476,7 @@ static void prune(void)
         proc *top = root_of_tree(p);
         /* a running setup's earlier helpers are worth knowing; a browser's
          * ended tabs are not */
-        BOOL keep = !p->judged || p->users || now - p->tend < KEEP_MS || (!top->ended && IS_SETUP(top) && g_nprocs < MAX_PROCS / 2);
+        BOOL keep = !p->judged || p->users || now - p->tend < KEEP_MS || (!top->judged && IS_SETUP(top) && g_nprocs < MAX_PROCS / 2);
         if (keep) { pp = &p->next; continue; }
         *pp = p->next;
         g_nprocs--;
