@@ -10,10 +10,11 @@
  *   pcdesk install | remove         the service (as administrator)
  *   pcdesk shot <file.bmp>          picture of the whole screen
  *   pcdesk keys <key>...            ret, tab, alt-f4, ctrl-shift-esc, win-r, a...
- *   pcdesk type <text>
+ *   pcdesk type <text>             (or: type /x <the text as UTF-16 in hex>)
  *   pcdesk click <x> <y> [right|double]     (pixels, as in the picture)
  *   pcdesk move <x> <y>
  *   pcdesk windows                  the visible windows: place, process, class, title
+ *   pcdesk front <process>          brings its topmost window to the front
  *   pcdesk run <command line>       as the user at the screen, without waiting;
  *                                   'run explorer "C:\x.exe"' is a double-click
  *
@@ -189,6 +190,62 @@ static BOOL CALLBACK window(HWND h, LPARAM lp)
     return TRUE;
 }
 
+static BOOL letter(WCHAR c)
+{
+    /* programs read Enter and Tab as keys, not as letters */
+    BYTE vk = c == '\n' ? VK_RETURN : c == '\t' ? VK_TAB : 0;
+    BOOL ok = key(vk, vk ? 0 : c, FALSE);
+    key(vk, vk ? 0 : c, TRUE);
+    Sleep(10);
+    if (!ok) con_print(L"text refused (error %u)\r\n", GetLastError());
+    return ok;
+}
+
+static int type(int argc, WCHAR **argv)
+{
+    const WCHAR *p;
+    unsigned v = 0, n = 0;
+    int i;
+    if (argc == 3 && !vx_wcsicmp(argv[1], L"/x")) {
+        for (p = argv[2]; *p; p++) {
+            v = v << 4 | (*p >= 'a' ? *p - 'a' + 10u : *p >= 'A' ? *p - 'A' + 10u : *p - '0' + 0u);
+            if (++n % 4 == 0 && !letter((WCHAR)v)) return 1;
+        }
+        return 0;
+    }
+    for (i = 1; i < argc; i++) {
+        if (i > 1 && !letter(' ')) return 1;
+        for (p = argv[i]; *p; p++) if (!letter(*p)) return 1;
+    }
+    return 0;
+}
+
+typedef struct { DWORD pid; HWND w; } find_t;
+
+static BOOL CALLBACK of_process(HWND h, LPARAM lp)
+{
+    find_t *f = (find_t *)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != f->pid || !IsWindowVisible(h)) return TRUE;
+    f->w = h;                                         /* (the topmost comes first) */
+    return FALSE;
+}
+
+static int front(HDESK d, DWORD pid)
+{
+    find_t f = { pid, NULL };
+    EnumDesktopWindows(d, of_process, (LPARAM)&f);
+    if (!f.w) { con_print(L"process %u has no visible window\r\n", pid); return 1; }
+    /* Windows lets a process do this that received the last input (Microsoft
+     * Learn, SetForegroundWindow); a key without a meaning makes it so */
+    key(0xFF, 0, FALSE);
+    key(0xFF, 0, TRUE);
+    if (IsIconic(f.w)) ShowWindowAsync(f.w, SW_RESTORE);
+    if (!SetForegroundWindow(f.w)) { con_print(L"refused; click on it\r\n"); return 1; }
+    return 0;
+}
+
 static int do_it(int argc, WCHAR **argv)
 {
     HDESK d = OpenInputDesktop(0, FALSE, GENERIC_ALL);
@@ -199,18 +256,8 @@ static int do_it(int argc, WCHAR **argv)
     if (!vx_wcsicmp(argv[0], L"windows")) { EnumDesktopWindows(d, window, 0); return 0; }
     if (!vx_wcsicmp(argv[0], L"click") || !vx_wcsicmp(argv[0], L"move")) return mouse(argc, argv);
     if (!vx_wcsicmp(argv[0], L"keys")) { for (i = 1; i < argc && !rc; i++) rc = press(argv[i]); return rc; }
-    if (!vx_wcsicmp(argv[0], L"type")) {
-        const WCHAR *p;
-        for (i = 1; i < argc; i++) {
-            if (i > 1) { key(0, ' ', FALSE); key(0, ' ', TRUE); }
-            for (p = argv[i]; *p; p++) {
-                if (!key(0, *p, FALSE)) { con_print(L"text refused (error %u)\r\n", GetLastError()); return 1; }
-                key(0, *p, TRUE);
-                Sleep(10);
-            }
-        }
-        return 0;
-    }
+    if (!vx_wcsicmp(argv[0], L"front") && argc == 2) return front(d, (DWORD)number(argv[1]));
+    if (!vx_wcsicmp(argv[0], L"type")) return type(argc, argv);
     con_print(L"unknown command: %s\r\n", argv[0]);
     return 2;
 }
