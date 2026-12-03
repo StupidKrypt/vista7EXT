@@ -91,6 +91,14 @@ void vxp_reimpersonate(HANDLE token);
 /* Explorer entries and .msi double-click (dir: VistaExt's tool folder, with a
  * trailing backslash); off puts the .msi command found before back */
 void vxp_shell_entries(BOOL on, const WCHAR *dir);
+/* "Open with VistaExt" (the service, for the tray program's "/run"; and
+ * VistaExt's window, as administrator, where that is not possible): sets one
+ * program up because the user asked for it, whether or not it seems to need
+ * it. setup: it is a setup program. Does not start it. */
+enum { VXP_OPEN_READY, VXP_OPEN_FAILED, VXP_OPEN_NOT_PROGRAM, VXP_OPEN_64BIT, VXP_OPEN_WINDOWS, VXP_OPEN_OFF };
+int  vxp_open_with(const WCHAR *exe, BOOL setup);
+/* a 64-bit program on 32-bit Windows: nothing can make it run */
+BOOL vxp_wrong_bits(const WCHAR *path);
 /* the on/off switch (HKLM\SOFTWARE\VistaExt "Enabled") */
 BOOL vxp_enabled(void);
 /* Image File Execution Options for every registered program, on or off */

@@ -12,6 +12,7 @@
 #include "../common/ui.h"
 #include "../common/prereq.h"
 #include "../common/setupkind.h"
+#include "../common/openwith.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -126,24 +127,6 @@ static void read_controls(WCHAR *layer, SIZE_T cch)
     }
 }
 
-/* a 64-bit program on 32-bit Windows: nothing can make it run */
-static BOOL too_new_for_32bit(const WCHAR *path)
-{
-    HANDLE h;
-    DWORD got, pe;
-    BYTE b[4];
-    WORD machine = 0;
-    if (sizeof(void *) == 8) return FALSE;                  /* (this window is 32-bit only on 32-bit Windows) */
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return FALSE;
-    if (SetFilePointer(h, 0x3C, NULL, FILE_BEGIN) == 0x3C && ReadFile(h, &pe, 4, &got, NULL) && got == 4 && pe < 0x10000000 &&
-        SetFilePointer(h, (LONG)pe, NULL, FILE_BEGIN) == pe && ReadFile(h, b, 4, &got, NULL) && got == 4 &&
-        b[0] == 'P' && b[1] == 'E' && !b[2] && !b[3])
-        if (!ReadFile(h, &machine, 2, &got, NULL) || got != 2) machine = 0;
-    CloseHandle(h);
-    return machine == 0x8664 /* x64 */ || machine == 0xAA64 /* ARM64 */;
-}
-
 static BOOL take_path(void)
 {
     WCHAR raw[MAX_PATH];
@@ -161,7 +144,7 @@ static BOOL take_path(void)
     n = vx_wcslen(g_path);
     if (g_isdir && n > 3 && g_path[n - 1] == '\\') g_path[n - 1] = 0;
     update_controls();
-    if (!g_isdir && too_new_for_32bit(g_path)) {
+    if (!g_isdir && vxp_wrong_bits(g_path)) {
         status(L"This is a 64-bit program, and this Windows is 32-bit: it cannot run here, also not with VistaExt. "
                L"Look for a 32-bit (x86) version of it.");
         return FALSE;
@@ -806,17 +789,14 @@ static BOOL ends_with_i(const WCHAR *s, const WCHAR *end)
     return n >= e && !vx_wcsicmp(s + n - e, end);
 }
 
-static int do_run(const WCHAR *file)
+static int do_run(const WCHAR *file, const WCHAR *given)
 {
-    WCHAR layer[600], full[MAX_PATH], dir[MAX_PATH], m[MAX_PATH + 400], args[1024];
-    vxp_stats st = { 0 };
-    DWORD flags = 0;
+    WCHAR full[MAX_PATH], dir[MAX_PATH], m[OPENWITH_TEXT], args[1024];
     SIZE_T n;
-    vx_layer l;
-    BOOL saved;
     int r;
     if (!GetFullPathNameW(file, MAX_PATH, full, NULL)) return 2;
-    args[0] = dir[0] = 0;
+    dir[0] = 0;
+    vx_wcscpyn(args, given, 1024);
     if (ends_with_i(full, L".lnk")) {
         WCHAR lnk[MAX_PATH];
         vx_wcscpyn(lnk, full, MAX_PATH);
@@ -826,51 +806,11 @@ static int do_run(const WCHAR *file)
             return 2;
         }
     }
-    if (!ends_with_i(full, L".exe") || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) {
-        wsprintfW(m, L"%s\n\nThis is not a program (.exe), so VistaExt cannot open it.", full);
-        MessageBoxW(NULL, m, L"VistaExt", MB_ICONINFORMATION);
-        return 2;
-    }
-    if (too_new_for_32bit(full)) {
-        wsprintfW(m, L"%s\n\nThis is a 64-bit program, and this Windows is 32-bit: it cannot run here, also not with "
-                     L"VistaExt.\n\nLook for a 32-bit (x86) version of it.", full);
-        MessageBoxW(NULL, m, L"VistaExt", MB_ICONWARNING);
-        return 2;
-    }
-    if (!is_on()) {
-        MessageBoxW(NULL, L"VistaExt is off. Turn it on first: open VistaExt from the Start menu and click \"Turn on\".",
-                    L"VistaExt", MB_ICONINFORMATION);
-        return 2;
-    }
-    if (vxp_off_limits(full)) {
-        wsprintfW(m, L"%s\n\nThis program belongs to Windows. VistaExt does not change those.", full);
-        MessageBoxW(NULL, m, L"VistaExt", MB_ICONINFORMATION);
-        return 2;
-    }
-    /* its own setting, or its folder's; "undone" does not count any more: the
-     * user has just asked for VistaExt */
-    saved = vx_lookup_layer(full, layer, 600);
-    if (saved) {
-        vx_parse_layer(layer, &l);
-        if (l.off) saved = FALSE;
-    }
-    if (!saved) vxp_recommend(full, layer, 600);
-    flags |= vxp_flags_for_layer(layer);
-    /* a setup that refuses this Windows: the helpers it starts are told the
-     * version too */
-    if (is_setup(full)) flags |= VXP_SETUP;
-    flags |= vxp_mode_for(full);          /* in memory: works for setups on a CD too */
-    /* asked for by name: registered even if nothing seems missing (the
-     * program may need its settings, or a DLL it loads later) */
-    if (flags & VXP_MEMORY) flags |= VXP_REGALL | VXP_USER;
-    vxp_work_begin(INFINITE);
-    r = vxp_process_file(full, flags | VXP_QUIET, NULL, NULL, &st);
-    if (r >= 0 && !saved) vx_choose_layer(full, layer);
-    vxp_work_end();
-    if (r < 0) {
-        wsprintfW(m, L"%s\n\nVistaExt could not set this program up. It is probably running, or on a CD or a write-protected "
-                     L"disk.\n\nClose it, or copy it to this PC, and try again. It now starts without VistaExt.", full);
-        MessageBoxW(NULL, m, L"VistaExt", MB_ICONWARNING);
+    r = vxp_open_with(full, is_setup(full));
+    if (r != VXP_OPEN_READY) {
+        openwith_text(r, full, m);
+        MessageBoxW(NULL, m, L"VistaExt", r == VXP_OPEN_FAILED || r == VXP_OPEN_64BIT ? MB_ICONWARNING : MB_ICONINFORMATION);
+        if (r != VXP_OPEN_FAILED) return 2;
     }
     if (!dir[0]) {
         vx_wcscpyn(dir, full, MAX_PATH);
@@ -894,7 +834,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/register")) return do_register(TRUE);
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/unregister")) return do_register(FALSE);
-    if (argc > 2 && !vx_wcsicmp(argv[1], L"/run")) return do_run(argv[2]);
+    if (argc > 2 && !vx_wcsicmp(argv[1], L"/run")) return do_run(argv[2], rest_of_line(3));
     if (argc > 1) vx_wcscpyn(g_path, argv[argc - 1], MAX_PATH);
 
     InitCommonControlsEx(&icc);

@@ -89,10 +89,12 @@ BOOL vx_parse_custom(const WCHAR *s, vx_osver *v, WCHAR *tok, SIZE_T ctok, WCHAR
 /* Windows 10/11 release name for a build ("22H2"), or NULL */
 const WCHAR *vx_release_name(DWORD build, const WCHAR **releaseid);
 
-/* Crash window: kernelvx shares this with vxwatch.exe, which waits for the
- * program and, if it ends with a crash code, explains it and offers another
- * Windows version setting. */
-#define VX_WATCH_MAGIC 0x31575856u                 /* "VXW1" */
+/* What kernelvx notes about the program while it runs (kernelvx/watch.c), in
+ * a shared block: the crash window (vxwatch.exe) and the automatic error
+ * reports (vxauto/reports.c) read it after the program has ended. */
+#define VX_WATCH_MAGIC 0x32575856u                 /* "VXW2" */
+#define VX_MISSING 24
+#define VX_MISSING_TEXT 96
 typedef struct {
     DWORD magic;
     volatile LONG code;    /* last serious exception seen */
@@ -101,6 +103,10 @@ typedef struct {
     WCHAR exe[MAX_PATH];
     WCHAR cwd[MAX_PATH];
     WCHAR cmdline[4096];
+    BYTE bytes[16];        /* the instruction it happened at (nbytes of them) */
+    DWORD nbytes;
+    DWORD nmissing;        /* functions and DLLs the program asked for in vain: how many, */
+    WCHAR missing[VX_MISSING][VX_MISSING_TEXT];    /* and the last ones (a ring) */
 } vx_watch;
 /* HKCU: programs whose crash window the user turned off (value = exe path) */
 #define VX_REG_NOCRASHWND L"SOFTWARE\\VistaExt\\NoCrashWindow"

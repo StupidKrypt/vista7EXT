@@ -39,14 +39,12 @@
 # out/vm/<vm>/screen.png (updated every 30 s).
 set -uo pipefail
 
-# ---- VM TESTING IS PAUSED --------------------------------------------------
-# SKIP_VM_TESTS=true: every command that boots a VM (install, test, apps,
-# video, prepare, deps, perf) prints that it was skipped and runs nothing.
-# Paused on request during the code overhaul (2026-11-24); nothing below is
-# deleted. To test again, set SKIP_VM_TESTS=false (only when asked: "test
-# again"). testcd (only writes the test CD) and shot are not VM tests and
-# still work.
-SKIP_VM_TESTS=true
+# ---- VM TESTS ARE OFF UNLESS ASKED FOR ---------------------------------------
+# Every command that boots a VM (install, test, apps, video, prepare, deps,
+# perf) only says that it was skipped, unless SKIP_VM_TESTS=false is given:
+#   SKIP_VM_TESTS=false tests/vm/vm.sh test win7x64
+# testcd (only writes the test CD) and shot always work.
+SKIP_VM_TESTS=${SKIP_VM_TESTS:-true}
 
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -236,6 +234,26 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             -lntdll -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -o "$O/spawntest.exe" "$O/obj/spawntest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        # errtest: the error reports (windowed, console, a setup that runs by
+        # itself), and two programs that cannot start even with VistaExt
+        local su=--subsystem,windows:6.0 no1=NoSuchFunctionVx
+        [ "$arch" = i686 ] && no1=NoSuchFunctionVx@0
+        printf 'LIBRARY kernel32.dll\nEXPORTS\n  %s\n' $no1 > "$O/obj/nofn.def"
+        printf 'LIBRARY nosuchvx.dll\nEXPORTS\n  %s\n' $no1 > "$O/obj/nodll.def"
+        llvm-dlltool -m $m -k -d "$O/obj/nofn.def" -l "$O/obj/libnofn.a" || return 1
+        llvm-dlltool -m $m -k -d "$O/obj/nodll.def" -l "$O/obj/libnodll.a" || return 1
+        clang "${CF[@]}" -c tests/vm/errtest.c -o "$O/obj/errtest.o" || return 1
+        clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/errtest.c -o "$O/obj/errnative.o" || return 1
+        printf '__declspec(dllimport) void __stdcall NoSuchFunctionVx(void);\nvoid WinMainCRTStartup(void) { NoSuchFunctionVx(); }\n' > "$O/obj/errno.c"
+        clang "${CF[@]}" -c "$O/obj/errno.c" -o "$O/obj/errno.o" || return 1
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errtest.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            "$O/obj/libk32new.a" -lkernel32 -luser32 -ladvapi32 || return 1
+        clang "${LF[@]}" -o "$O/errcon.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            "$O/obj/libk32new.a" -lkernel32 -luser32 -ladvapi32 || return 1
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnative.exe" "$O/obj/errnative.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lkernel32 -luser32 -ladvapi32 || return 1
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnofn.exe" "$O/obj/errno.o" "$O/obj/libnofn.a" || return 1
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnodll.exe" "$O/obj/errno.o" "$O/obj/libnodll.a" || return 1
         # probe.exe with a header that asks for Windows 10 (as Discord.exe and
         # Chromium's setup.exe have): Windows refuses to start it as it is
         clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" \
@@ -279,6 +297,9 @@ make_testcd() {
     cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"
     rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"
     crlf "$H/run.cmd" "$S/vxvm/run.cmd"
+    crlf "$H/menu.vbs" "$S/vxvm/menu.vbs"
+    # VX_VM_ONLY=reports: install, then only the error reports and the menus
+    [ "${VX_VM_ONLY:-}" = reports ] && echo reports > "$S/vxvm/only-reports.txt"
     # VX_VM_ONLY=bench: install, measure performance, nothing else
     [ "${VX_VM_ONLY:-}" = bench ] && echo bench > "$S/vxvm/only-bench.txt"
     # VX_VM_ONLY=diag: install, then the version/helper diagnostics under vxdbg

@@ -5,6 +5,11 @@
  * change it, every user may read and copy it. (A folder every user could
  * write to would let one plant a link there that the service, running as
  * SYSTEM, would then write through.) Uninstalling keeps it.
+ *   errors\<report>\   the service: automatic error reports, a folder each
+ *                      (vxauto/reportfile.c); readable by the user who ran
+ *                      the program, not by every user
+ *   programs.log       the service: the setups and programs that ran, and how
+ *                      they ended
  *   events.log         the service: Windows' own error reports (a program
  *                      crashed, hung, or "could not start"), with whether
  *                      VistaExt runs that program and whether one of its

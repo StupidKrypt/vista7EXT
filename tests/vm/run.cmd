@@ -57,6 +57,7 @@ set "SAFESTATE=%SystemDrive%\vxt-safe.state"
 set "SAFEAFTER=%SystemDrive%\vxt-safe.after"
 set PASS=0
 set FAIL=0
+set ERN=0
 if exist "%SAFESTATE%" for /f "usebackq tokens=1,2" %%a in ("%SAFESTATE%") do (set "PASS=%%a" & set "FAIL=%%b")
 if not exist "%SAFESTATE%" > "%LOG%" echo VistaExt test on real Windows
 
@@ -143,14 +144,14 @@ if "%OSA%"=="x64" (
 call :exists "tools installed: vxpatch, msifix, the VistaExt window" "%VX%\vxcenter.exe"
 set "SM=%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs"
 call :startmenu
-reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt\command" >nul 2>&1
-call :expect "Explorer right-click entry for programs" 0 !errorlevel!
-reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\VistaExtInstall\command" >nul 2>&1
-call :expect "Explorer right-click entry for .msi packages" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" /v Extended >nul 2>&1
+call :expect "right-click a program: 'VistaExt settings...' only with Shift held" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\VistaExtInstall" >nul 2>&1
+call :expect "right-click a package: no entry of VistaExt's (its own 'Install' goes through msifix)" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun" /ve 2>nul | find "Open with VistaExt" >nul
 call :expect "right-click a program: 'Open with VistaExt'" 0 !errorlevel!
-reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun\command" /ve 2>nul | find /i "vxcenter.exe" >nul
-call :expect "right-click a shortcut: the same entry" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
+call :expect "right-click a shortcut: nothing registered (Windows shows the program's entry there)" 1 !errorlevel!
 findstr /i /l /c:"System32\kernelbase.dll" "%VX%\installed.txt" >nul
 set "KB=!errorlevel!"
 if "%CV%"=="6.0" call :expect "Vista: no kernelbase.dll added (kernelvx stands in for it, for programs VistaExt runs)" 1 !KB!
@@ -233,6 +234,13 @@ call :expect "... a renamed Chromium (only V8/ICU data files) is recognized too"
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FE%"
 reg delete "%LAYERS%" /v "%FE%\\" /f >nul 2>&1
 
+if exist "%T%\only-reports.txt" (
+    call :menus
+    call :reports x64
+    call :reports x86
+    call :menuentries
+    goto :finish
+)
 if exist "%T%\only-diag.txt" goto :diag
 if exist "%T%\only-shellx.txt" goto :shellx
 if exist "%T%\only-watch.txt" goto :watchdiag
@@ -272,33 +280,10 @@ call :say "### VistaExt window (picture: center.png)"
 >>"%LOG%" 2>&1 "%NF%" 60 "%B%\guishot.exe" "%VX%\vxcenter.exe" "%T%\%OSA%\app\vxtest.exe" "%R%\center.bmp" /onscreen
 call :expect "the VistaExt window opens and lists the program's needs" 0 !errorlevel!
 
-call :say "### right-click a program's shortcut: 'Open with VistaExt'"
-set "LR=%T%\lnkrun"
-mkdir "%LR%" 2>nul
-copy /y "%B%\vxtest.exe" "%LR%\vxlnk.exe" >nul
->"%T%\mklnk.vbs" echo Set s = CreateObject("WScript.Shell").CreateShortcut(WScript.Arguments(0))
->>"%T%\mklnk.vbs" echo s.TargetPath = WScript.Arguments(1)
->>"%T%\mklnk.vbs" echo s.Arguments = "/wait:90"
->>"%T%\mklnk.vbs" echo s.WorkingDirectory = WScript.Arguments(2)
->>"%T%\mklnk.vbs" echo s.Save
-cscript //nologo "%T%\mklnk.vbs" "%LR%\VxLnk.lnk" "%LR%\vxlnk.exe" "%LR%" >>"%LOG%" 2>&1
-call :run 60 "%LR%\vxlnk.exe"
-call :nonzero "before: the program cannot start without VistaExt's mode" !RC!
-rem the command Explorer runs for the entry, %%1 = the shortcut
-set "LCMD="
-for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun\command" /ve 2^>nul ^| find "REG_"') do set "LCMD=%%b"
-set "LCMD=!LCMD:%%1=%LR%\VxLnk.lnk!"
->>"%LOG%" echo   command: !LCMD!
-cmd /c "!LCMD!"
-call :expect "the entry's command succeeds" 0 !errorlevel!
-set "LUP="
-for /l %%w in (1,1,15) do if not defined LUP (tasklist /fi "imagename eq vxlnk.exe" 2>nul | find /i "vxlnk.exe" >nul && set "LUP=1" || ping -n 2 127.0.0.1 >nul)
-if defined LUP (call :pass "the shortcut's program starts with VistaExt and its own arguments (/wait keeps it open)") else (call :fail "the shortcut's program starts with VistaExt and its own arguments")
-taskkill /f /im vxlnk.exe >nul 2>&1
-ping -n 3 127.0.0.1 >nul
-call :run 60 "%LR%\vxlnk.exe"
-call :expect "after: a plain double-click runs it too (it stays set up)" 0 !RC!
-call :run 120 "%VX%\vxpatch.exe" /undo /q "%LR%"
+call :menuentries
+call :menus
+call :reports x64
+call :reports x86
 
 rem -------------------------------------------------------------- uninstall
 call :say "### uninstall.cmd while a patched program is running"
@@ -351,7 +336,7 @@ call :expect "VistaExt settings removed" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "Explorer entries removed" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
-call :expect "... also the shortcut entry" 1 !errorlevel!
+call :expect "... none on shortcuts" 1 !errorlevel!
 fc /b "%APP%" "%T%\bin\%OSA%\vxtest.exe" >nul
 call :expect "uninstall puts patched programs back" 0 !errorlevel!
 fc /b "%BUSY%\vxbusy.exe" "%B%\vxtest.exe" >nul
@@ -629,6 +614,204 @@ call :expect "%A% memory: /undo removes the Image File Execution Options entry" 
 goto :eof
 
 rem ---------------------------------------------------------------------------
+:menuentries
+call :say "### right-click a program's shortcut: 'Open with VistaExt'"
+set "LR=%T%\lnkrun"
+mkdir "%LR%" 2>nul
+copy /y "%B%\vxtest.exe" "%LR%\vxlnk.exe" >nul
+>"%T%\mklnk.vbs" echo Set s = CreateObject("WScript.Shell").CreateShortcut(WScript.Arguments(0))
+>>"%T%\mklnk.vbs" echo s.TargetPath = WScript.Arguments(1)
+>>"%T%\mklnk.vbs" echo s.Arguments = "/wait:90"
+>>"%T%\mklnk.vbs" echo s.WorkingDirectory = WScript.Arguments(2)
+>>"%T%\mklnk.vbs" echo s.Save
+cscript //nologo "%T%\mklnk.vbs" "%LR%\VxLnk.lnk" "%LR%\vxlnk.exe" "%LR%" >>"%LOG%" 2>&1
+call :run 60 "%LR%\vxlnk.exe"
+call :nonzero "before: the program cannot start without VistaExt's mode" !RC!
+rem the menus as Explorer has them: one entry each, and the shortcut's is chosen
+cscript //nologo "%T%\menu.vbs" "%LR%\vxlnk.exe" >>"%LOG%" 2>&1
+call :expect "a program's right-click menu has one VistaExt entry" 1 !errorlevel!
+cscript //nologo "%T%\menu.vbs" "%LR%" >>"%LOG%" 2>&1
+call :expect "a folder's right-click menu has one VistaExt entry" 1 !errorlevel!
+cscript //nologo "%T%\menu.vbs" "%LR%\VxLnk.lnk" "Open with VistaExt" >>"%LOG%" 2>&1
+call :expect "a shortcut's right-click menu has one VistaExt entry" 1 !errorlevel!
+set "LUP="
+for /l %%w in (1,1,15) do if not defined LUP (tasklist /fi "imagename eq vxlnk.exe" 2>nul | find /i "vxlnk.exe" >nul && set "LUP=1" || ping -n 2 127.0.0.1 >nul)
+if defined LUP (call :pass "the shortcut's program starts with VistaExt and its own arguments (/wait keeps it open)") else (call :fail "the shortcut's program starts with VistaExt and its own arguments")
+taskkill /f /im vxlnk.exe >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+call :run 60 "%LR%\vxlnk.exe"
+call :expect "after: a plain double-click runs it too (it stays set up)" 0 !RC!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%LR%"
+goto :eof
+
+rem ---------------------------------------------------------------------------
+:reports
+rem automatic error reports: every way a program goes wrong, and what the
+rem report says then (tests/vm/errtest.c)
+set "A=%~1"
+if "%OSA%"=="x86" if "%A%"=="x64" goto :eof
+call :say "### %A%: automatic error reports"
+set "E=%T%\err-%A%"
+mkdir "%E%" 2>nul
+for %%f in (errtest.exe errcon.exe errnofn.exe errnodll.exe) do copy /y "%T%\bin\%A%\%%f" "%E%\" >nul
+copy /y "%T%\bin\%A%\errtest.exe" "%E%\errsetup.exe" >nul
+copy /y "%T%\bin\%A%\errtest.exe" "%E%\errfile.exe" >nul
+copy /y "%T%\bin\%A%\errnative.exe" "%E%\errwatchsetup.exe" >nul
+rem "Open with VistaExt", as the tray program asks the service for it
+for %%f in (errtest errcon errnofn errnodll errsetup) do (
+    "%VX%\vxauto.exe" /pipe OPENWITH "%E%\%%f.exe" > "%T%\ow.txt" 2>&1
+    find "open=0" "%T%\ow.txt" >nul
+    call :expect "%A% the service sets %%f.exe up (Open with VistaExt)" 0 !errorlevel!
+)
+tasklist /fi "imagename eq vxtray.exe" 2>nul | find /i "vxtray.exe" >nul || start "" "%VX%\vxtray.exe"
+
+call :errcase "%E%\errtest.exe" /av
+call :expect "%A% crash: the program ends as it does without reports" -1073741819 !RC!
+call :rhas "what happened, in words" "errtest.exe stopped unexpectedly: memory access violation"
+call :rhas "where it stopped" "Place         errtest.exe+0x"
+call :rhas "the processor" "It has no"
+call :rhas "what ran" "errtest.exe  (run with VistaExt"
+call :exists "%A% ... a crash dump" "!REP!\crash.dmp"
+set "SZ=0"
+for %%z in ("!REP!\crash.dmp") do set "SZ=%%~zz"
+set "BIG=1"
+if !SZ! GTR 8000 set "BIG=0"
+call :expect "%A% ... the dump has something in it (!SZ! bytes)" 0 !BIG!
+find "it wrote to 0x" "!REP!\stack.txt" >nul 2>&1
+call :expect "%A% ... stack.txt: what it did" 0 !errorlevel!
+find "   0  errtest.exe+0x" "!REP!\stack.txt" >nul 2>&1
+call :expect "%A% ... stack.txt: the stack starts in the program" 0 !errorlevel!
+findstr /i /r /c:"kernel32.*BaseThreadInitThunk" "!REP!\stack.txt" >nul 2>&1
+call :expect "%A% ... stack.txt: and reaches Windows' start of the program" 0 !errorlevel!
+tasklist /fi "imagename eq vxwatch.exe" 2>nul | find /i "vxwatch.exe" >nul
+call :expect "%A% ... the crash window is shown too" 0 !errorlevel!
+2>nul >COM1 echo SHOT report-window-%A%
+ping -n 4 127.0.0.1 >nul
+taskkill /f /im vxwatch.exe >nul 2>&1
+icacls "!REP!" > "%T%\acl.txt" 2>&1
+type "%T%\acl.txt" >> "%LOG%"
+find "BUILTIN\Users" "%T%\acl.txt" >nul
+call :expect "%A% ... other users cannot read it" 1 !errorlevel!
+
+call :errcase "%E%\errcon.exe" /so
+call :expect "%A% stack overflow: the same end" -1073741571 !RC!
+call :rhas "in words" "stack overflow"
+call :exists "%A% ... a crash dump" "!REP!\crash.dmp"
+
+call :errcase "%E%\errcon.exe" /trap
+call :rhas "a deliberate stop is told from a processor that is too old" "put there to stop the program"
+
+call :errcase "%E%\errcon.exe" /cpp
+call :rhas "a C++ exception: its class and text" "runtime_error@std@@: VistaExt test: the answer is missing"
+
+call :errcase "%E%\errtest.exe" /early:7
+call :rhas "a program that closes at once" "closed right after it started (code 7)"
+call :rhas "the function it asked for in vain" "NoSuchFunctionVx in "
+call :rhas "the DLL it asked for in vain" "nosuchvx.dll (file)"
+
+call :errcase "%E%\errnofn.exe"
+call :expect "%A% a function nobody has: refused" -1073741511 !RC!
+call :rhas "named" "NoSuchFunctionVx"
+call :rhas "in words" "errnofn.exe could not start"
+call :errcase "%E%\errnodll.exe"
+call :expect "%A% a DLL nobody has: refused" -1073741515 !RC!
+call :rhas "named" "nosuchvx.dll"
+
+call :errcase "%E%\errsetup.exe" /setup:1603
+call :rhas "a setup that fails" "The setup errsetup.exe ended with an error (code 1603)"
+call :rhas "the message box it showed" "This setup needs the update KB1234567."
+call :rhas "what it started, and how that ended" "ended with 9, 0x00000009"
+find "the reason is here" "!REP!\logs\vxerrsetup.log" >nul 2>&1
+call :expect "%A% ... the log it wrote is in the report" 0 !errorlevel!
+2>nul >COM1 echo SHOT report-tip-%A%
+ping -n 4 127.0.0.1 >nul
+
+call :errcase "%E%\errsetup.exe" /helper
+call :rhas "a setup's helper that crashes" "vxerrhelper.exe stopped unexpectedly"
+call :rhas "and the setup with it, in the same report" "Then errsetup.exe, which had started it, ended too, with code 5"
+taskkill /f /im vxwatch.exe >nul 2>&1
+
+"%VX%\vxauto.exe" /prepare "%E%\errwatchsetup.exe" >> "%LOG%" 2>&1
+call :errcase "%E%\errwatchsetup.exe" /setup:4
+call :rhas "a setup that is only watched" "watches it (a setup that runs by itself"
+call :rhas "its message box" "KB1234567"
+call :rhas "what it started" "ended with 9, 0x00000009"
+
+call :run 120 "%VX%\vxpatch.exe" /file /q "%E%\errfile.exe"
+call :errcase "%E%\errfile.exe" /av
+call :rhas "a program changed on disk" "its file was changed"
+call :exists "%A% ... a crash dump" "!REP!\crash.dmp"
+taskkill /f /im vxwatch.exe >nul 2>&1
+
+call :errcase "%E%\errsetup.exe" /exit:0
+call :expect "%A% a setup that ends well: no report" "" "!REP!"
+call :errcase "%E%\errsetup.exe" /exit:3010
+call :expect "%A% a setup that asks for a restart: no report" "" "!REP!"
+find "errsetup.exe" "%DIAG%\programs.log" >nul 2>&1
+call :expect "%A% ... but both are in programs.log" 0 !errorlevel!
+
+"%VX%\vxauto.exe" /pipe REPORTS 0 | find "reports=0" >nul
+call :expect "%A% the reports can be turned off" 0 !errorlevel!
+call :errcase "%E%\errcon.exe" /av
+call :expect "%A% ... then a crash makes none" "" "!REP!"
+"%VX%\vxauto.exe" /pipe REPORTS 1 | find "reports=1" >nul
+call :expect "%A% ... and on again" 0 !errorlevel!
+call :errcase "%E%\errcon.exe" /av
+call :rhas "reports again" "errcon.exe stopped unexpectedly"
+
+rem too many of the same: three in an hour
+for /l %%w in (1,1,3) do call :errcase "%E%\errcon.exe" /av
+call :expect "%A% the same crash again and again: no more than three reports" "" "!REP!"
+xcopy "%DIAG%\programs.log" "%R%\" /y /q >nul 2>&1
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%E%"
+goto :eof
+
+:errcase
+rem errcase <program> [arguments]: runs it; REP is the new report's folder ("": none)
+if exist "%DIAG%\errors" rd /s /q "%DIAG%\errors" >nul 2>&1
+set "REP="
+call :run 60 %*
+set "ERC=!RC!"
+ping -n 5 127.0.0.1 >nul
+for /f "delims=" %%d in ('dir /b /ad "%DIAG%\errors" 2^>nul') do set "REP=%DIAG%\errors\%%d"
+set "RC=!ERC!"
+if not defined REP goto :eof
+set /a ERN+=1
+xcopy "!REP!" "%R%\errors\%A%-!ERN!" /e /i /q /y >nul 2>&1
+goto :eof
+
+:rhas
+rem rhas <what> <text in report.txt>
+findstr /l /c:%2 "!REP!\report.txt" >nul 2>&1
+call :expect "%A% ... report: %~1" 0 !errorlevel!
+goto :eof
+
+:menus
+rem what Explorer shows, as pictures (the menus' entries are counted elsewhere)
+call :say "### pictures of the right-click menus (shots\menu-*.png)"
+set "MD=%T%\menus"
+mkdir "%MD%" "%MD%\A folder" 2>nul
+copy /y "%B%\errtest.exe" "%MD%\A program.exe" >nul
+copy /y "%B%\errtest.exe" "%MD%\A setup.msi" >nul
+>"%T%\mklnk2.vbs" echo Set s = CreateObject("WScript.Shell").CreateShortcut(WScript.Arguments(0))
+>>"%T%\mklnk2.vbs" echo s.TargetPath = WScript.Arguments(1)
+>>"%T%\mklnk2.vbs" echo s.Save
+cscript //nologo "%T%\mklnk2.vbs" "%MD%\A shortcut.lnk" "%MD%\A program.exe" >nul
+for %%f in ("A folder" "A program.exe" "A setup.msi" "A shortcut.lnk") do (
+    start "" explorer.exe /select,"%MD%\%%~f"
+    ping -n 6 127.0.0.1 >nul
+    2>nul >COM1 echo KEYS shift-f10
+    ping -n 4 127.0.0.1 >nul
+    2>nul >COM1 echo SHOT menu-%%~nf
+    ping -n 4 127.0.0.1 >nul
+    2>nul >COM1 echo KEYS esc
+    ping -n 2 127.0.0.1 >nul
+    2>nul >COM1 echo KEYS alt-f4
+    ping -n 3 127.0.0.1 >nul
+)
+goto :eof
+
+rem ---------------------------------------------------------------------------
 :bench
 rem VistaExt's cost: the same measurements on plain Windows, in file mode and
 rem in in-memory mode (numbers only: nothing here passes or fails)
@@ -817,7 +1000,7 @@ call :nonzero "off: the API-set program cannot start, as before installing" !RC!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "off: Explorer's VistaExt entries are gone" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
-call :expect "off: ... also on shortcuts" 1 !errorlevel!
+call :expect "off: ... none on shortcuts" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\Open\command" /ve 2>nul | find /i "msifix" >nul
 call :expect "off: double-clicking an .msi is Windows' own again" 1 !errorlevel!
 tasklist /fi "imagename eq vxbusy2.exe" 2>nul | find /i "vxbusy2.exe" >nul
@@ -844,8 +1027,8 @@ call :run 60 "%SW%\file\vxfile.exe"
 call :expect "on: the patched program runs again" 0 !RC!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "on: Explorer's entries are back" 0 !errorlevel!
-reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
-call :expect "on: ... also on shortcuts" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun\command" /ve 2>nul | find /i "vxtray.exe" >nul
+call :expect "on: ... 'Open with VistaExt' too" 0 !errorlevel!
 call :say "### a switch interrupted midway (power cut) is finished when the service starts"
 reg add "HKLM\SOFTWARE\VistaExt" /v Enabled /t REG_DWORD /d 0 /f >nul
 net stop VistaExtAuto >nul 2>&1

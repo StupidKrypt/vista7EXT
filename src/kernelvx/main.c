@@ -12,6 +12,9 @@ static vx_layer g_layer;
 static WCHAR *g_cmdW;
 static char  *g_cmdA;
 void vx_init_errmode(void);                 /* thread.c */
+void vx_start_watch(const WCHAR *exe);      /* watch.c */
+void vx_note_missing(HMODULE h, const char *name);
+void vx_note_missing_dll(const WCHAR *name);
 
 /* ---- Windows version reporting ------------------------------------------
  * GetVersion, GetVersionEx, VerifyVersionInfo and RtlGetVersion all read the
@@ -385,7 +388,11 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     err = GetLastError();
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */
-    if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) { SetLastError(err); return p; }
+    if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
+        if (!p && err == ERROR_PROC_NOT_FOUND) vx_note_missing(h, name);
+        SetLastError(err);
+        return p;
+    }
     if (p && !implemented(m, name)) { SetLastError(err); return p; }   /* the usual case: nothing to change */
     c = GetProcAddress(comp, name);
     if (p) {
@@ -402,6 +409,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
         b[n] = 0;
         vx_trace(b);
     }
+    if (!c) vx_note_missing(h, name);
     SetLastError(c ? 0 : err);
     return c;
 }
@@ -508,6 +516,7 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flag
     if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && private_dll(name, alt) &&
         (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
         return h;
+    vx_note_missing_dll(name);
     SetLastError(e);
     return NULL;
 }
@@ -762,280 +771,6 @@ VX_EXPORT HMODULE WINAPI vx_LoadPackagedLibrary(LPCWSTR name, DWORD reserved)
 }
 
 /* ---- start-up ----------------------------------------------------------- */
-/* ---- crash window ---------------------------------------------------------
- * For a windowed program's main process, kernelvx starts vxwatch.exe, which
- * waits for the program to end. If it ends with a crash code, vxwatch shows
- * what happened and lets the user restart it told another Windows version.
- * The program records its last serious exception (and, for programs that
- * stop themselves on a failed check, the message they formatted) in a small
- * shared block; vxwatch gets that and a handle to the process by
- * inheritance, so it works even if the program dies at once. */
-static vx_watch *g_watch;
-static HANDLE g_watch_sec;
-
-static void hex32(WCHAR *o, ULONG_PTR v)
-{
-    int i, n = sizeof(ULONG_PTR) * 2, lead = 1, k = 0;
-    o[k++] = '0'; o[k++] = 'x';
-    for (i = n - 1; i >= 0; i--) {
-        int d = (int)((v >> (i * 4)) & 15);
-        if (d || !lead || i == 0) { o[k++] = L"0123456789abcdef"[d]; lead = 0; }
-    }
-    o[k] = 0;
-}
-
-static BOOL serious(DWORD c)
-{
-    switch (c) {
-    case 0xC0000005: case 0x80000003: case 0xC000001D: case 0xC0000409: case 0xC0000374:
-    case 0xC00000FD: case 0xC0000094: case 0xC0000096: case 0xC0000602: case 0xC0000417:
-        return TRUE;
-    }
-    return FALSE;
-}
-
-/* The program's own last words: programs that stop themselves on a failed
- * check usually format the reason on the stack just before (Chromium's
- * "FATAL: Check failed", C/C++ "Assertion failed", Rust "panicked at",
- * .NET and Qt "Unhandled exception" / "fatal error", abort messages). The
- * first text near the stack pointer, ANSI or UTF-16, of at least 20
- * characters that contains one of these words is kept. */
-static const char *const g_last_words[] = { "fatal", "check failed", "assert", "panic", "unhandled", "abort", "terminate" };
-
-static char low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
-
-/* run of n characters at s (step 1 = ANSI, 2 = UTF-16): does it contain a keyword? */
-static BOOL has_last_words(const BYTE *s, ULONG_PTR n, int step)
-{
-    unsigned w;
-    ULONG_PTR k, j;
-    for (w = 0; w < sizeof(g_last_words) / sizeof(g_last_words[0]); w++) {
-        const char *kw = g_last_words[w];
-        ULONG_PTR kl = vx_strlen(kw);
-        for (k = 0; k + kl <= n; k++) {
-            for (j = 0; j < kl && low((char)s[(k + j) * step]) == kw[j]; j++) ;
-            if (j == kl) return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-static BOOL printable(BYTE c) { return c >= 0x20 && c < 0x7f; }
-
-static void stack_message(ULONG_PTR sp)
-{
-    ULONG_PTR top = (ULONG_PTR)((NT_TIB *)NtCurrentTeb())->StackBase, end = sp + 16384, i;
-    const BYTE *m = (const BYTE *)sp;
-    int step;
-    if (!sp || sp >= top) return;
-    if (end > top) end = top;
-    for (step = 1; step <= 2; step++) {
-        ULONG_PTR run = 0, start = 0, align;
-        for (align = 0; align < (ULONG_PTR)step; align++) {
-            run = 0;
-            for (i = align; i <= end - sp; i += step) {          /* (one past the end: ends a run there) */
-                BOOL ok = i + step <= end - sp && printable(m[i]) && (step == 1 || m[i + 1] == 0);
-                if (ok) { if (!run) start = i; run++; continue; }
-                if (run >= 20 && has_last_words(m + start, run, step)) {
-                    ULONG_PTR n = run < 399 ? run : 399, q;
-                    for (q = 0; q < n; q++) g_watch->message[q] = (WCHAR)m[start + q * step];
-                    g_watch->message[n] = 0;
-                    return;
-                }
-                run = 0;
-            }
-        }
-    }
-}
-
-/* Was this process started by the same program (a helper process of a
- * multi-process program: browsers' renderers, Electron helpers, ...)? Then
- * its main process is the one users see and restart. */
-LONG WINAPI NtQueryInformationProcess(HANDLE, int, PVOID, ULONG, PULONG);
-
-static BOOL started_by_itself(const WCHAR *exe)
-{
-    struct { LONG ExitStatus; PVOID Peb; ULONG_PTR Affinity; LONG Prio; ULONG_PTR Pid, ParentPid; } pbi;
-    WCHAR parent[MAX_PATH];
-    DWORD n = MAX_PATH;
-    HANDLE h;
-    BOOL same = FALSE;
-    if (NtQueryInformationProcess(GetCurrentProcess(), 0 /* ProcessBasicInformation */, &pbi, sizeof(pbi), NULL) < 0)
-        return FALSE;
-    if (!(h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, FALSE, (DWORD)pbi.ParentPid))) return FALSE;
-    if (QueryFullProcessImageNameW(h, 0, parent, &n)) {
-        GetLongPathNameW(parent, parent, MAX_PATH);
-        same = !vx_wcsicmp(parent, exe);
-    }
-    CloseHandle(h);
-    return same;
-}
-
-/* The module an address belongs to, without the loader's lock (an
- * exception can come while another thread holds it): the image mapping that
- * contains the address, and that mapping's file name. */
-LONG WINAPI NtQueryVirtualMemory(HANDLE, PVOID, int, PVOID, SIZE_T, PSIZE_T);
-
-/* the last region looked up (watch_veh runs one at a time): Java, .NET and
- * WebAssembly raise access violations on purpose, many in the same module
- * or the same generated-code region - those then cost no system call */
-static ULONG_PTR g_last_lo, g_last_hi, g_last_base;
-static WCHAR g_last_name[104];
-static BOOL g_last_image;
-
-static void where_of(void *a)
-{
-    static union { struct { USHORT len, max; WCHAR *buf; } us; BYTE raw[sizeof(void *) * 2 + 1040]; } nb;
-    MEMORY_BASIC_INFORMATION mbi;
-    WCHAR *w = g_watch->where, *b, *e;
-    SIZE_T n;
-    if ((ULONG_PTR)a >= g_last_lo && (ULONG_PTR)a < g_last_hi) {
-        if (!g_last_image) { hex32(w, (ULONG_PTR)a); return; }
-        vx_wcscpyn(w, g_last_name, 104);
-        n = vx_wcslen(w);
-        hex32(w + n, (ULONG_PTR)a - g_last_base);
-        return;
-    }
-    g_last_lo = g_last_hi = 0;
-    if (!VirtualQuery(a, &mbi, sizeof(mbi))) { hex32(w, (ULONG_PTR)a); return; }
-    if (mbi.Type != MEM_IMAGE) {
-        g_last_lo = (ULONG_PTR)mbi.BaseAddress;
-        g_last_hi = g_last_lo + mbi.RegionSize;
-        g_last_image = FALSE;
-        hex32(w, (ULONG_PTR)a);
-        return;
-    }
-    if (mbi.Type == MEM_IMAGE && mbi.AllocationBase &&
-        NtQueryVirtualMemory(GetCurrentProcess(), mbi.AllocationBase, 2 /* MemoryMappedFilenameInformation */,
-                             &nb, sizeof(nb) - sizeof(WCHAR), NULL) >= 0 && nb.us.buf && nb.us.len) {
-        e = nb.us.buf + nb.us.len / sizeof(WCHAR);
-        for (b = e; b > nb.us.buf && b[-1] != '\\'; b--) ;
-        for (n = 0; b < e && n < 100; ) w[n++] = *b++;
-        w[n++] = '+';
-        w[n] = 0;
-        /* the whole image counts for the next time: its size from its own header */
-        {
-            const IMAGE_DOS_HEADER *dh = mbi.AllocationBase;
-            const IMAGE_NT_HEADERS *nh = (const IMAGE_NT_HEADERS *)((const BYTE *)dh + dh->e_lfanew);
-            if (dh->e_magic == IMAGE_DOS_SIGNATURE && dh->e_lfanew > 0 && dh->e_lfanew < 0x1000 &&
-                nh->Signature == IMAGE_NT_SIGNATURE) {
-                g_last_base = g_last_lo = (ULONG_PTR)mbi.AllocationBase;
-                g_last_hi = g_last_lo + nh->OptionalHeader.SizeOfImage;
-                g_last_image = TRUE;
-                vx_wcscpyn(g_last_name, w, 104);
-            }
-        }
-        hex32(w + n, (ULONG_PTR)a - (ULONG_PTR)mbi.AllocationBase);
-    } else hex32(w, (ULONG_PTR)a);
-}
-
-/* Called for every exception in the program, also for ones it handles
- * itself (Java, .NET and WebAssembly use access violations on purpose), so
- * it does very little: no loader calls, little stack (it may run on the
- * last page of an overflowed stack), and one thread at a time. */
-static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
-{
-    static volatile LONG busy;
-    DWORD c = ep->ExceptionRecord->ExceptionCode;
-    ULONG_PTR sp;
-    if (!g_watch || !serious(c) || InterlockedExchange(&busy, 1)) return EXCEPTION_CONTINUE_SEARCH;
-    g_watch->code = (LONG)c;
-    where_of(ep->ExceptionRecord->ExceptionAddress);
-#ifdef _WIN64
-    sp = ep->ContextRecord->Rsp;
-#else
-    sp = ep->ContextRecord->Esp;
-#endif
-    if (c == 0x80000003 || c == 0xC000001D || c == 0xC0000409) stack_message(sp);
-    InterlockedExchange(&busy, 0);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
-/* A process starts with its parent's error mode, so a program this one starts
- * would have no crash box either, also one VistaExt does not run. The mode
- * VistaExt set is taken off while a process is being started. */
-static SRWLOCK g_mode_lock = SRWLOCK_INIT;
-static BOOL g_no_box;           /* VistaExt set SEM_NOGPFAULTERRORBOX (the program had not) */
-static LONG g_starting;         /* processes being started now */
-
-void vx_child_begin(void)
-{
-    AcquireSRWLockExclusive(&g_mode_lock);
-    if (!g_starting++ && g_no_box) SetErrorMode(GetErrorMode() & ~SEM_NOGPFAULTERRORBOX);
-    ReleaseSRWLockExclusive(&g_mode_lock);
-}
-
-void vx_child_end(void)
-{
-    DWORD e = GetLastError();
-    AcquireSRWLockExclusive(&g_mode_lock);
-    if (!--g_starting && g_no_box) SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
-    ReleaseSRWLockExclusive(&g_mode_lock);
-    SetLastError(e);
-}
-
-static DWORD WINAPI watch_launch(LPVOID unused)
-{
-    WCHAR path[MAX_PATH + 20], cmd[MAX_PATH + 80];
-    HANDLE self = GetCurrentProcess(), hp = NULL, hs = NULL, list[2];
-    STARTUPINFOEXW si;
-    PROCESS_INFORMATION pi;
-    SIZE_T sz = 0;
-    LPPROC_THREAD_ATTRIBUTE_LIST attr = NULL;
-    BOOL ok = FALSE;
-    GetSystemDirectoryW(path, MAX_PATH);
-    vx_wcscatn(path, L"\\vxwatch.exe", MAX_PATH + 20);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
-    if (!DuplicateHandle(self, self, self, &hp, SYNCHRONIZE | PROCESS_QUERY_INFORMATION, TRUE, 0) ||
-        !DuplicateHandle(self, g_watch_sec, self, &hs, 0, TRUE, DUPLICATE_SAME_ACCESS)) goto done;
-    /* only these two handles go to vxwatch, none of the program's own */
-    InitializeProcThreadAttributeList(NULL, 1, 0, &sz);
-    if (!(attr = HeapAlloc(GetProcessHeap(), 0, sz)) || !InitializeProcThreadAttributeList(attr, 1, 0, &sz)) goto done;
-    list[0] = hp; list[1] = hs;
-    if (!UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, sizeof(list), NULL, NULL)) goto done;
-    vx_memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = sizeof(si);
-    si.lpAttributeList = attr;
-    cmd[0] = '"';
-    vx_wcscpyn(cmd + 1, path, MAX_PATH + 20);
-    vx_wcscatn(cmd, L"\" ", MAX_PATH + 80);
-    vx_cat_num(cmd, MAX_PATH + 80, (ULONG_PTR)hp);
-    vx_wcscatn(cmd, L" ", MAX_PATH + 80);
-    vx_cat_num(cmd, MAX_PATH + 80, (ULONG_PTR)hs);
-    /* outside the program's job if allowed, so that it survives the program */
-    ok = CreateProcessW(path, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB,
-                        NULL, NULL, &si.StartupInfo, &pi) ||
-         CreateProcessW(path, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi);
-    if (ok) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        /* VistaExt's window replaces Windows Error Reporting's "has stopped
-         * working" box, which would otherwise come first and keep the program
-         * alive until it is closed. Only now: without vxwatch, Windows' box
-         * is the only one there is. */
-        AcquireSRWLockExclusive(&g_mode_lock);
-        g_no_box = !(GetErrorMode() & SEM_NOGPFAULTERRORBOX);
-        if (g_no_box && !g_starting) SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
-        ReleaseSRWLockExclusive(&g_mode_lock);
-    }
-done:
-    if (attr) { DeleteProcThreadAttributeList(attr); HeapFree(GetProcessHeap(), 0, attr); }
-    if (hp) CloseHandle(hp);
-    if (hs) CloseHandle(hs);
-    return 0;
-}
-
-static BOOL crash_window_off(const WCHAR *exe)
-{
-    HKEY k;
-    BOOL off = FALSE;
-    if (!RegOpenKeyExW(HKEY_CURRENT_USER, VX_REG_NOCRASHWND, 0, KEY_QUERY_VALUE, &k)) {
-        off = !RegQueryValueExW(k, exe, NULL, NULL, NULL, NULL);
-        RegCloseKey(k);
-    }
-    return off;
-}
-
 /* an import's (ASCII) DLL name against a wide one, ignoring case */
 static BOOL dll_is(const char *a, const WCHAR *w)
 {
@@ -1092,30 +827,6 @@ static BOOL runs_here(void)
     return vistaext_runs(base, (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew));
 }
 
-static void start_watch(const WCHAR *exe)
-{
-    IMAGE_NT_HEADERS *nh;
-    BYTE *base = (BYTE *)GetModuleHandleW(NULL);
-    const WCHAR *c = GetCommandLineW();
-    HANDLE th;
-    if (GetEnvironmentVariableW(L"VX_NO_WATCH", NULL, 0) || !base) return;
-    nh = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nh->OptionalHeader.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI) return;   /* windowed programs only */
-    if (!vistaext_runs(base, nh)) return;                                      /* VistaExt's programs only */
-    /* helper processes of multi-process programs: the main process has the window */
-    if (started_by_itself(exe)) return;
-    if (crash_window_off(exe)) return;
-    if (!(g_watch_sec = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(vx_watch), NULL))) return;
-    if (!(g_watch = MapViewOfFile(g_watch_sec, FILE_MAP_WRITE, 0, 0, sizeof(vx_watch)))) return;
-    g_watch->magic = VX_WATCH_MAGIC;
-    vx_wcscpyn(g_watch->exe, exe, MAX_PATH);
-    vx_wcscpyn(g_watch->cmdline, c, 4096);
-    GetCurrentDirectoryW(MAX_PATH, g_watch->cwd);
-    AddVectoredExceptionHandler(0, watch_veh);
-    /* the thread starts once the loader is done (no process start under the loader lock) */
-    if ((th = CreateThread(NULL, 0, watch_launch, NULL, 0, NULL))) CloseHandle(th);
-}
-
 BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -1133,7 +844,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
          * real Windows version, its own command line and no crash window -
          * it must behave exactly as without VistaExt. */
         if (!runs_here()) return TRUE;
-        if (n && n < MAX_PATH) start_watch(exe);
+        if (n && n < MAX_PATH) vx_start_watch(exe);
         if (n && n < MAX_PATH && (g_layer_ready = TRUE, vx_effective_layer(exe, &g_layer))) {
             if (g_layer.ver) apply_version(g_layer.ver);
             /* Chromium/Electron helper processes (same program, "--type=...")

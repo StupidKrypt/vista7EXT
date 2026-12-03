@@ -559,6 +559,24 @@ L"The original package is never changed. Without a second name the fixed\r\n"
 L"copy is saved next to it as <name>.fixed.msi.\r\n");
 }
 
+/* Windows Installer's own log of this installation, for an error report
+ * (vxauto/reports.c); "" while those are switched off. In the user's Temp
+ * folder; a report keeps its end, the file itself goes in any case. */
+static void log_name(WCHAR *out)
+{
+    DWORD n;
+    out[0] = 0;
+    if (!vx_setting(L"Reports", 1) || !(n = GetTempPathW(MAX_PATH, out)) || n > MAX_PATH - 40) { out[0] = 0; return; }
+    wsprintfW(out + n, L"VistaExt-msi-%u.log", GetCurrentProcessId());
+}
+
+static void tell_failed(DWORD code, const WCHAR *log, const WCHAR *package)
+{
+    WCHAR req[MAX_PATH * 2 + 40], rep[64];
+    wsprintfW(req, L"MSIFAIL %u %s|%s", code, log, package);
+    vx_pipe_call(req, rep, 64, 15000, TRUE);
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL install = FALSE, all = FALSE, bins = TRUE, arm = FALSE, chainer = TRUE, outside;
@@ -673,7 +691,7 @@ int wmain(int argc, WCHAR **argv)
     }
 
     if (install) {
-        WCHAR cmd[MAX_PATH * 2], exe[MAX_PATH];
+        WCHAR cmd[MAX_PATH * 3 + 40], exe[MAX_PATH], log[MAX_PATH];
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         DWORD code = 1;
@@ -684,6 +702,8 @@ int wmain(int argc, WCHAR **argv)
         GetSystemDirectoryW(exe, MAX_PATH);
         vx_wcscatn(exe, L"\\msiexec.exe", MAX_PATH);
         wsprintfW(cmd, L"\"%s\" /i \"%s\"", exe, out);
+        log_name(log);
+        if (log[0]) wsprintfW(cmd + vx_wcslen(cmd), L" /l*v \"%s\"", log);
         con_print(L"Starting the installer...\r\n");
         if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
             con_print(L"Could not start msiexec (error %d)\r\n", (int)GetLastError());
@@ -693,15 +713,21 @@ int wmain(int argc, WCHAR **argv)
         GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
+        if (log[0]) {
+            if (code && code != 3010 && code != 1602 && code != 1641) tell_failed(code, log, src);
+            DeleteFileW(log);
+        }
         if (code == 0 || code == 3010)
             con_print(L"Installed. If the program does not start, right-click it and choose\r\n"
-                      L"\"VistaExt settings...\" (or run vxpatch on its folder).\r\n");
+                      L"\"Open with VistaExt\" (or run vxpatch on its folder).\r\n");
         else con_print(L"msiexec finished with code %u\r\n", code);
         if (g_gui) {
             /* msiexec showed its own messages; 1602 = cancelled by the user */
             if (code && code != 3010 && code != 1602 && code != 1641) {
                 WCHAR m[400];
-                wsprintfW(m, L"The installation did not finish.\n\n%s\n\n(Windows Installer code %u)", msi_reason(code), code);
+                wsprintfW(m, L"The installation did not finish.\n\n%s\n\n(Windows Installer code %u)%s", msi_reason(code), code,
+                          log[0] ? L"\n\nAn error report was saved: the VistaExt icon next to the clock, \"Help\", "
+                                   L"\"Open error reports\"." : L"");
                 fail(0, m);
             }
         } else {   /* run in a console it owns: keep it open so the result can be read */

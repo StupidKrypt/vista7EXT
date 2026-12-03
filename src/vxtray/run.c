@@ -1,0 +1,56 @@
+/* run.c - "Open with VistaExt" (Explorer's right-click menu on a program):
+ *
+ *   vxtray /run <program> [its arguments]
+ *
+ * VistaExt's service sets the program up (registers it, saves the
+ * recommended settings unless there are some), then this starts it like a
+ * double-click: as the user, without an administrator question of VistaExt's
+ * own. Where the service is not there or may not (the user is no
+ * administrator; a folder only administrators write to), VistaExt's window
+ * does the same as administrator (vxcenter /run). */
+#include "vxtray_int.h"
+#include "../common/openwith.h"
+#include <shellapi.h>
+
+#define ANSWER_MS 120000             /* a whole scan of the programs may be running */
+
+static int start(const WCHAR *file, const WCHAR *args, const WCHAR *verb)
+{
+    SHELLEXECUTEINFOW se;
+    vx_memset(&se, 0, sizeof(se));
+    se.cbSize = sizeof(se);
+    se.fMask = SEE_MASK_NOASYNC;               /* (this program ends right after) */
+    se.lpVerb = verb;
+    se.lpFile = file;
+    se.lpParameters = args && args[0] ? args : NULL;
+    se.nShow = SW_SHOWNORMAL;                  /* in the folder Explorer chose: a shortcut's "Start in" */
+    return ShellExecuteExW(&se) || GetLastError() == ERROR_CANCELLED ? 0 : 1;
+}
+
+int run_with_vistaext(void)
+{
+    int argc = 0, code = -1;
+    WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    WCHAR full[MAX_PATH], req[MAX_PATH + 16], rep[256], m[OPENWITH_TEXT], win[MAX_PATH], *line;
+    const WCHAR *args = rest_of_line(3);
+    if (!argv || argc < 3 || !GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) return 2;
+    vx_wcscpyn(req, L"OPENWITH ", MAX_PATH + 16);
+    vx_wcscatn(req, full, MAX_PATH + 16);
+    if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5)) code = rep[5] - '0';
+    switch (code) {
+    case VXP_OPEN_READY:
+        return start(full, args, NULL);
+    case VXP_OPEN_NOT_PROGRAM: case VXP_OPEN_64BIT: case VXP_OPEN_WINDOWS: case VXP_OPEN_OFF:
+        openwith_text(code, full, m);
+        MessageBoxW(NULL, m, L"VistaExt", (code == VXP_OPEN_64BIT ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_SETFOREGROUND);
+        return 2;
+    }
+    /* as administrator */
+    tool_path(L"vxcenter.exe", win);
+    if (!(line = HeapAlloc(GetProcessHeap(), 0, (MAX_PATH + 20 + vx_wcslen(args)) * sizeof(WCHAR)))) return 1;
+    wsprintfW(line, L"/run \"%s\" ", full);
+    vx_wcscatn(line, args, MAX_PATH + 20 + vx_wcslen(args));
+    code = start(win, line, NULL);             /* (vxcenter asks for the rights itself: its manifest) */
+    HeapFree(GetProcessHeap(), 0, line);
+    return code;
+}

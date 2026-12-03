@@ -23,20 +23,19 @@ UPDATE
   has set up, are kept. Restart Windows afterwards if programs were running.
 
 USING PROGRAMS
-  Install programs as usual. A few seconds after a setup or an updater has
-  finished, the VistaExt service makes the new program work (it watches
-  Program Files and every user's AppData\Local).
+  Install programs as usual, then start them. The VistaExt service makes
+  a new program work as soon as its setup or updater has finished (it
+  watches Program Files and every user's AppData).
   Games and programs with an anti-cheat system are NOT changed by itself:
   a changed game can get an account banned.
 
   A program does not start, or its setup refuses this Windows?
-    Right-click it, or its shortcut, and choose "Open with VistaExt". It
-    asks for administrator rights once. After that a plain double-click
-    works too.
+    Right-click it, or its shortcut, and choose "Open with VistaExt".
+    After that a plain double-click works too.
 
   It still does not start?
-    Right-click it, or its folder, and choose "VistaExt settings...". The
-    window shows what is missing and lets you choose the Windows version
+    Hold Shift, right-click it, and choose "VistaExt settings..." (for a
+    folder: without Shift). The window shows what is missing and lets you choose the Windows version
     the program is told. "Undo changes" puts everything back, and the
     service then leaves that program alone.
 
@@ -83,16 +82,28 @@ COMMAND LINE (in %ProgramFiles%\VistaExt)
   msifix.exe /install <package.msi>          correct and install a package
   vxauto.exe /scan                           set up all installed programs now
   vxauto.exe /enable   or   /disable         turn VistaExt on or off
+  vxauto.exe /reports 0   or   1             automatic error reports off or on
   To stop the service from setting up programs: set
   HKLM\SOFTWARE\VistaExt\Auto (DWORD) to 0.
 
 WHEN SOMETHING GOES WRONG
+  VistaExt saves an error report by itself when a setup or program it runs
+  crashes, cannot start, or ends with an error: what happened, what you can
+  do, the messages it showed, its logs, and a crash dump. A tip next to the
+  clock says so; click it to open the report. All of them: right-click the
+  icon next to the clock, "Help", "Open error reports". To turn this off:
+  the same menu, "Automatic error reports". Nothing is ever sent.
+
+  For a full snapshot of this PC as well:
   In the VistaExt window choose "More...", "Save diagnostics", or right-click
   the icon next to the clock, "Help", "Save diagnostics...". It collects a
   report and opens the folder %ProgramData%\VistaExt Diagnostics. Copy that
   whole folder to send it. Nothing is sent by itself.
   Crash dumps in it can contain what a program had open (web pages, for
   example): look through it first.
+    errors          the error reports, a folder each (the last 40; only you
+                    and administrators can open yours)
+    programs.log    the setups and programs VistaExt ran, and how they ended
     events.log      every program crash Windows reported
     decisions.log   which programs VistaExt set up, and which it left alone
   Crashes are also in each user's %LOCALAPPDATA%\VistaExt\crashes.log.
