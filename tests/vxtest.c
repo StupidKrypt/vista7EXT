@@ -724,6 +724,27 @@ static void behaviour_checks(void)
             CHECK(!r && !ghn(a, sizeof(a)) && MultiByteToWideChar(CP_ACP, 0, a, -1, a2w, 257) && !vx_wcsicmp(w, a2w),
                   L"GetHostNameW gives the name gethostname gives");
             CHECK(ghnw(w, 1) == -1 && wsae() == 10014 /* WSAEFAULT */, L"GetHostNameW: too small a buffer is WSAEFAULT");
+            {   /* a socket that programs started later do not get (a flag of Windows 7 SP1) */
+                typedef UINT_PTR (WINAPI *sock_fn)(int, int, int, void *, UINT, DWORD);
+                sock_fn mk = (sock_fn)any(L"ws2_32.dll", "WSASocketW");
+                int (WINAPI *cl)(UINT_PTR) = (void *)any(L"ws2_32.dll", "closesocket");
+                UINT_PTR s = mk ? mk(2 /* AF_INET */, 1 /* SOCK_STREAM */, 6 /* TCP */, NULL, 0, 0x01 | 0x80) : (UINT_PTR)-1;
+                DWORD hf = 99;
+                if (s != (UINT_PTR)-1) GetHandleInformation((HANDLE)s, &hf);
+                CHECK(s != (UINT_PTR)-1 && !(hf & HANDLE_FLAG_INHERIT), L"WSASocketW: a socket that is not inherited");
+                if (s != (UINT_PTR)-1) cl(s);
+            }
+            {   /* what Rust's network library does with the socket driver: opened with SYNCHRONIZE only */
+                typedef BOOL (WINAPI *modes_fn)(HANDLE, UCHAR);
+                modes_fn modes = (modes_fn)any(L"kernel32.dll", "SetFileCompletionNotificationModes");
+                HANDLE d = CreateFileW(L"\\\\.\\GLOBALROOT\\Device\\Afd\\VxTest", SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+                if (d == INVALID_HANDLE_VALUE) con_print(L"  info  the socket driver cannot be opened by name here (%u)\r\n", GetLastError());
+                else {
+                    CHECK(modes && modes(d, 2 /* FILE_SKIP_SET_EVENT_ON_HANDLE */), L"SetFileCompletionNotificationModes on a handle without write access");
+                    CloseHandle(d);
+                }
+            }
         } else CHECK(ghnw != NULL, L"GetHostNameW is found through ws2_32");
     }
 

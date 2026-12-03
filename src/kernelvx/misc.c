@@ -857,3 +857,26 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
     }
     return ok;
 }
+
+/* ---- SetFileCompletionNotificationModes ----------------------------------------
+ * Vista refuses it (ERROR_ACCESS_DENIED) for a handle without write access;
+ * later Windows does not (measured on \Device\Afd, tests/vm/afdtest.c). The
+ * network part of Rust programs (mio, tokio) opens that driver with SYNCHRONIZE
+ * only, so no connection was ever made: Discord's updater, "tcp connect error,
+ * Access is denied".
+ * FILE_SKIP_SET_EVENT_ON_HANDLE only saves work: without it "the event for the
+ * file object" is set too (Microsoft Learn), so refused alone it counts as done.
+ * FILE_SKIP_COMPLETION_PORT_ON_SUCCESS changes what the program receives, so
+ * that refusal stays one. */
+#if VX_OS < 601   /* Windows 7 and later: their .def forwards there */
+#ifndef FILE_SKIP_SET_EVENT_ON_HANDLE
+#define FILE_SKIP_SET_EVENT_ON_HANDLE 0x2
+#endif
+VX_EXPORT BOOL WINAPI vx_SetFileCompletionNotificationModes(HANDLE h, UCHAR flags)
+{
+    if (SetFileCompletionNotificationModes(h, flags)) return TRUE;
+    if (flags != FILE_SKIP_SET_EVENT_ON_HANDLE || GetLastError() != ERROR_ACCESS_DENIED) return FALSE;
+    VX_TRACE("SetFileCompletionNotificationModes: refused, not needed");
+    return TRUE;
+}
+#endif

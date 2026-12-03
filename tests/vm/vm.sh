@@ -269,6 +269,12 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${CF[@]}" -c tests/vm/dltest.c -o "$O/obj/dltest.o" || return 1
         clang "${LF[@]}" -Wl,--entry=mainCRTStartup -o "$O/dltest.exe" "$O/obj/dltest.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lwininet -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        clang "${CF[@]}" -c tests/vm/afdtest.c -o "$O/obj/afdtest.o" || return 1
+        clang "${LF[@]}" -o "$O/afdtest.exe" "$O/obj/afdtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lws2_32 -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        clang "${CF[@]}" -c tests/vm/tlstest.c -o "$O/obj/tlstest.o" || return 1
+        clang "${LF[@]}" -o "$O/tlstest.exe" "$O/obj/tlstest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lws2_32 -lsecur32 -lbcrypt -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/vercheck.c -o "$O/obj/vercheck.o" || return 1
         clang "${LF[@]}" -o "$O/vercheck.exe" "$O/obj/vercheck.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1

@@ -98,6 +98,8 @@ if not "!WANT: net =!"=="!WANT!" call :net
 if not "!WANT: spotdbg =!"=="!WANT!" call :spotdbg
 if not "!WANT: spotapp =!"=="!WANT!" call :spotapp
 if not "!WANT: vxtest =!"=="!WANT!" call :vxtest
+if not "!WANT: afd =!"=="!WANT!" "%B%\afdtest.exe" >> "%LOG%" 2>&1
+if not "!WANT: tls =!"=="!WANT!" call :tls
 if not "!WANT: brave =!"=="!WANT!" if exist "%CDR%\apps\brave\brave.exe" call :app brave "brave.exe" "--no-first-run"
 if not "!WANT: discord =!"=="!WANT!" if exist "%CDR%\apps\discord\app\Discord.exe" call :app discord "app\Discord.exe" ""
 if not "!WANT: firefox =!"=="!WANT!" if exist "%CDR%\apps\firefox\firefox.exe" call :app firefox "firefox.exe" ""
@@ -201,12 +203,24 @@ goto :eof
 
 rem Spotify's setup by itself, watched by vxdbg behind its three WinINet calls
 rem (offsets in the SpotifySetup.exe of 2026-11; its "error code 50")
+rem what this Windows' own TLS 1.2 can do with the servers the setups use,
+rem before and after adding cipher suites
+:tls
+set "HOSTS=updates.discord.com cdn.discordapp.com client-update.fastly.steamstatic.com upgrade.scdn.co"
+"%B%\tlstest.exe" !HOSTS! >> "%LOG%" 2>&1
+"%B%\tlstest.exe" /add !HOSTS! >> "%LOG%" 2>&1
+rem (again once SChannel's process had time to see it)
+ping -n 61 127.0.0.1 >nul
+"%B%\tlstest.exe" updates.discord.com >> "%LOG%" 2>&1
+goto :eof
+
 :vxtest
 rem VistaExt's own test program on a system with the updates
 mkdir "%APPS%" 2>nul
 copy /y "%B%\vxtest.exe" "%APPS%\" >nul
 "%VX%\vxpatch.exe" /memory /q "%APPS%\vxtest.exe" >> "%LOG%" 2>&1
 "%APPS%\vxtest.exe" >> "%LOG%" 2>&1
+"%B%\vxdbg.exe" 60 "%APPS%\vxtest.exe" > "%R%\vxtest-trace.txt" 2>&1
 goto :eof
 
 :spotapp
@@ -331,7 +345,8 @@ ping -n 91 127.0.0.1 >nul
 tasklist /v | findstr /i /c:"!TAG!" > "%T%\t2.txt"
 for /f %%c in ('find /c /v "" ^< "%T%\t2.txt"') do call :say "!TAG!: started again, %%c process(es) running after 90 s"
 type "%T%\t2.txt" >> "%LOG%"
-rem (Discord's own program, and what it says on the console)
+rem (Discord's updater log; its own program, and what it says on the console)
+if "!TAG!"=="discord" xcopy "%APPDATA%\discord\logs" "%R%\discord-logs" /e /i /q /y >nul 2>&1
 if "!TAG!"=="discord" find /i "Discord.exe  " "%T%\t2.txt" >nul || for /d %%d in ("%LOCALAPPDATA%\Discord\app-*") do (
     start "" /b "%%~d\Discord.exe" --enable-logging=stderr > "%R%\discord-says.txt" 2>&1
     ping -n 31 127.0.0.1 >nul
