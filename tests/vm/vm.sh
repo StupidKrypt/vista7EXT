@@ -566,7 +566,7 @@ lock_vm() {
 if [ "$SKIP_VM_TESTS" = true ]; then
     case ${1:-} in
         install|test|apps|video|prepare|deps|perf)
-            echo "SKIPPED: VM testing is paused (SKIP_VM_TESTS=true in tests/vm/vm.sh). Nothing was run." >&2
+            echo "SKIPPED: VM commands run only with SKIP_VM_TESTS=false (see the top of tests/vm/vm.sh). Nothing was run." >&2
             exit 0 ;;
     esac
 fi

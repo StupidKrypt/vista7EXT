@@ -28,6 +28,7 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff" /f >
 set "T=%SystemDrive%\vxt"
 set "VX=%ProgramFiles%\VistaExt"
 set "APPS=%SystemDrive%\Apps"
+set "DIAG=%ProgramData%\VistaExt Diagnostics"
 set "ALOG=%ProgramData%\VistaExt\VistaExt.log"
 rem VistaExt reports what the programs ask it for (seen by vxdbg)
 set VX_TRACE=1
@@ -104,6 +105,8 @@ if exist "%CDR%\vxvm\trace.txt" call :trace
 rem ---------------------------------------------------------------- the end
 wevtutil qe Application /c:80 /rd:true /f:text > "%R%\events.txt" 2>&1
 copy /y "%ALOG%" "%R%\auto.log" >nul 2>&1
+xcopy "%DIAG%\errors" "%R%\errors" /e /i /q /y >nul 2>&1
+copy /y "%DIAG%\programs.log" "%R%\" >nul 2>&1
 
 if defined NOVX goto :novx_end
 call :say "### uninstall: VistaExtSetup.exe /uninstall /quiet"
@@ -239,6 +242,25 @@ for /f %%c in ('find /c /v "" ^< "%T%\t2.txt"') do call :say "!TAG!: %%c process
 type "%T%\t2.txt" >> "%LOG%"
 findstr /i /c:"!TAG!" "%ProgramData%\VistaExt\VistaExt.log" >> "%LOG%" 2>nul
 dir /s /b "%ProgramData%\Microsoft\Windows\Start Menu\Programs\*!TAG!*.lnk" "%APPDATA%\Microsoft\Windows\Start Menu\Programs\*!TAG!*.lnk" >> "%LOG%" 2>nul
+call :say "!TAG!: error reports so far:"
+dir /b "%DIAG%\errors" >> "%LOG%" 2>nul
+if not exist "!INST!" goto :eof
+rem closed, and started again as the user does it: from its own shortcut
+call :say "### !TAG!: closed, then started again from its shortcut"
+taskkill /f /t /im "!TAG!.exe" >nul 2>&1
+ping -n 6 127.0.0.1 >nul
+set "LNK="
+for %%d in ("%PUBLIC%\Desktop" "%USERPROFILE%\Desktop" "%ProgramData%\Microsoft\Windows\Start Menu\Programs" "%APPDATA%\Microsoft\Windows\Start Menu\Programs") do (
+    for /f "delims=" %%l in ('dir /s /b "%%~d\!TAG!.lnk" 2^>nul') do set "LNK=%%l"
+)
+if not defined LNK (call :say "!TAG!: no shortcut called !TAG!.lnk" & set "LNK=!INST!")
+call :say "!TAG!: !LNK!"
+explorer.exe "!LNK!"
+ping -n 91 127.0.0.1 >nul
+2>nul >COM1 echo SHOT !TAG!-again
+tasklist /v | findstr /i /c:"!TAG!" > "%T%\t2.txt"
+for /f %%c in ('find /c /v "" ^< "%T%\t2.txt"') do call :say "!TAG!: started again, %%c process(es) running after 90 s"
+type "%T%\t2.txt" >> "%LOG%"
 goto :eof
 
 rem uninstall_app <tag> <name in Programs and Features>: its UninstallString,
