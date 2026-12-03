@@ -613,7 +613,22 @@ and VistaExt does not force it open. So on Vista Discord opens and says "Update
 failed", and Steam says it must be online. A TLS library of VistaExt's own would
 be the way; not started, it needs the user's decision.
 
-RESULTS_HERE
+### Results (build of commit e177d29, VMs, 2026-12-03)
+| Test | 7 SP1 x64 | 7 SP1 x86 | Vista SP2 x64 | Vista SP2 x86 | 8 x64 |
+|---|---|---|---|---|---|
+| Full suite (passed/failed) | 386/0 | 284/0 | 388/0 | 286/0 | 381/0 |
+| Uninstall leaves nothing | in the full suite | 49/0 | in the full suite | 50/0 | 54/0 |
+| Update from Beta 1.1 | | 57/0 | | 57/0 | |
+
+Wine and msi tests pass. Program start and end on 7 x86, in microseconds: 2,843
+without VistaExt, 3,983 with its file changed, 6,070 and 8,164 in memory (two
+runs; before the last new companions 2,964, 3,931, 8,429 and 7,466: no
+difference beyond the spread). The real setups: KNOWN_RISKS.md, section 11.
+
+Not tested: 32-bit Windows 8, any 8.1, real hardware and graphics drivers
+(so also D3DKMTOpenAdapterFromLuid with a real card), logging in, playback,
+voice, games, whether the tray icon reads message boxes of setups that run as
+administrator for a standard user, other languages than English.
 
 ### More sources (learn.microsoft.com unless noted)
 - /windows/win32/seccng/cng-algorithm-pseudo-handles ("Beginning with Windows 10"),
