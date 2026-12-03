@@ -112,6 +112,13 @@ Measured in the VMs with `tests/vm/mitigtest` (no VistaExt involved): Windows 7 
 - **Where:** `%ProgramData%\VistaExt Diagnostics`, with a protected access list (SYSTEM and Administrators write, Users read). The service writes there as SYSTEM, so the folder must not be one users can write to: a planted hard link or junction would make the service write elsewhere. A folder of that name that exists already is taken over (owner Administrators, protected list); a junction of that name is removed; a log file there that is a link or has several names is not written to. If the folder cannot be secured (a user's own access list denies administrators), nothing is written there.
 - **What:** the logs name programs and paths; the snapshot adds Windows' error log and crash dumps, which can contain what a program had in memory. Nothing is sent anywhere: the user copies the folder.
 - **Crash logs of programs VistaExt runs** are written by the crash window as that user, into the user's own `%LOCALAPPDATA%\VistaExt`; the snapshot (as administrator) copies every user's.
+- **Automatic error reports** (`src/vxauto/reports.c`; on by default, the tray icon's menu turns them off):
+  - A program says that it runs; only one registered for VistaExt is believed. The service opens it and waits for its end, so nothing polls.
+  - **The program waits** for the service when it starts (at most 2 s, normally under a millisecond) and, when nothing caught an exception, for its dump (at most 30 s). An exception the program itself handles costs nothing.
+  - The filter is put in front of kernel32's with ntdll's `RtlSetUnhandledExceptionFilter`, which Microsoft doesn't document. All six system DLL sets (Vista, 7, 8) have it and it is tested on each. A program that ends itself after a crash of its own handler's (Chromium's crashpad) never gets there: then there is a report, but no dump.
+  - A dump holds the program's stacks and what they point to: perhaps a document's text or a password. Reports can be read only by that user and administrators.
+  - **Message boxes** are read by the tray icon, only those of programs that are followed, only captions, texts and buttons, never fields. Windows' newer "task dialogs" give only their caption. If the icon is hidden, they are missing in the report.
+  - At most 3 reports an hour for the same program and code.
 - **Event log watching** needs the Windows Event Log service; if it cannot subscribe, the service says so in its log and works on without it.
 
 ## 5. Backward-compatibility risks (things that worked before VistaExt)

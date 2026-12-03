@@ -58,6 +58,10 @@ Two installers would only add a way to download the wrong one.
 - **The tools:** `vxload` (in-memory mode), `vxpatch`, `vxauto` (the service, the on/off switch, the global version), `vxtray` (the tray icon), `vxcenter`, `vxwatch`, `msifix`, and the setup wizard (`VistaExtSetup.exe`, one 32-bit program for all four builds).
   - **`vxpatch` and `vxauto`:** they compare a program against *this PC's* DLLs, which is data, not a version check.
   - **`msifix`:** built per Windows (see below).
+  - **`vxauto`** is four files: `vxauto.c` (service, programs, switch, pipe), `events.c` (Windows' error log), `reports.c` (which programs ran and how they ended) and `reportfile.c` (what an error report contains). They share `vxauto_int.h` and `reports.h`.
+  - **`vxtray`** is three: `vxtray.c` (icon and menu), `messages.c` (the message boxes of programs VistaExt follows) and `run.c` ("Open with VistaExt").
+  - **`vxwatch`** is two: `vxwatch.c` (the crash window) and `dump.c` (writes `crash.dmp` and `stack.txt`).
+  - **`kernelvx/watch.c`** records a crash inside the program and tells the service.
 - **`LoadLibraryEx` search flags:** the emulation stays in both builds and steps aside when Windows has them. That depends on update KB2533623 (available for Vista and 7), not on the Windows version. `AddDllDirectory`, `RemoveDllDirectory` and `SetDefaultDllDirectories` are the only functions that still look for Windows' own version at run time (`VX_NATIVE_UPDATE` in `src/common/vx.h`).
 - **The table of companions** (`src/common/companions.h`) is one list used by `vxload`, `vxpatch` and `kernelvx`. It differs only in its `bcryptprimitives` entry (below).
 - **Shared code, one copy each** (`src/common/`). It is linked as a library (`libvxcommon.a`), so each DLL or program takes only the files it uses, and only their imports:
@@ -65,6 +69,8 @@ Two installers would only add a way to download the wrong one.
   - `pin.c`: `vx_pin`, the only shared code the API-set stubs need;
   - `ntinternals.h`: the undocumented layouts VistaExt reads or writes (the PEB's version fields, KUSER_SHARED_DATA, the TEB's stack base), with where they come from. Header only, so `vxload` (ntdll only) uses it too;
   - `releases.h`: Windows 10/11 release names, build labs and update numbers. One table for `common.c` and `vxload`;
+  - `ntpipe.h`: a client for the service's pipe that needs only ntdll (`vxload`, `kernelvx`); `pipeclient.c` is the one for programs;
+  - `crashcodes.h`: exit codes in words (crash window, service); `openwith.h`: the messages of "Open with VistaExt" (`vxtray`, `vxcenter`);
   - `userrun.c`: starting a program as the signed-in user through Explorer (setup and VistaExt Center, which run as administrator).
 
 ### Diverging: Windows 7 has it, Vista doesn't (64 functions)
