@@ -482,6 +482,9 @@ static void judge(proc *p)
     LeaveCriticalSection(&g_rcs);
 
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
+    /* gone since: it was the last thing of a program being uninstalled */
+    if (why == WHY_EARLY && GetFileAttributesW(p->exe) == INVALID_FILE_ATTRIBUTES &&
+        (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)) why = WHY_NONE;
     if (why == WHY_NONE) {
         EnterCriticalSection(&g_rcs);
         report_drop(p);
