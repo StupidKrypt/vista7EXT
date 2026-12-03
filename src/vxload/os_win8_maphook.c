@@ -45,6 +45,19 @@ static BOOL in_windows_nt(const UNICODE_STRING *u)
     return u->Buffer[g_winnt_len] == '\\' && !windows_temp_rest(u->Buffer, g_winnt_len, n);
 }
 
+/* Is the whole image there? A program can also map a part of one, and
+ * Windows does: shell32 looks at the first 64 KB of an .exe (what kind is it?).
+ * Its import table is then not in memory, and nobody loads it from there. */
+static BOOL whole_image(void *base, const LARGE_INTEGER *off, const SIZE_T *view)
+{
+    const IMAGE_DOS_HEADER *d = base;
+    const IMAGE_NT_HEADERS *nh;
+    if (!view || *view < 0x1000 || (off && off->QuadPart)) return FALSE;
+    if (d->e_magic != IMAGE_DOS_SIGNATURE || d->e_lfanew <= 0 || (SIZE_T)d->e_lfanew + sizeof(*nh) > *view) return FALSE;
+    nh = (const IMAGE_NT_HEADERS *)((const BYTE *)base + d->e_lfanew);
+    return nh->OptionalHeader.SizeOfImage <= *view;         /* (at the same place in 32- and 64-bit headers) */
+}
+
 static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR zb, SIZE_T commit, const LARGE_INTEGER *off,
                                SIZE_T *view, SECTION_INHERIT inh, ULONG at, ULONG prot)
 {
@@ -53,7 +66,7 @@ static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR z
     mapped_name nb;
     if (st >= 0 && g_on && proc == NtCurrentProcess() && base && *base &&
         NtQueryVirtualMemory(proc, *base, MemoryBasicInformation, &mbi, sizeof(mbi), NULL) >= 0 &&
-        mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
+        mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && whole_image(*base, off, view) && name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
         trace_w("mapped:", nb.us.Buffer, nb.us.Length / sizeof(WCHAR));
         RtlAcquireSRWLockExclusive(&g_rw_lock);
         rewrite(*base);

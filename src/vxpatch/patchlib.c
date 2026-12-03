@@ -607,6 +607,36 @@ static expset *locate(job *j, const char *dll)
     return s && s->found ? s : NULL;
 }
 
+/* An API set Windows itself provides (Windows 7 and 8 have them built into
+ * the loader, without a file): asked of Windows directly. Only ever from
+ * System32 (LOAD_LIBRARY_SEARCH_SYSTEM32): the service runs as SYSTEM, and
+ * a name Windows lacks must never make it load a same-named file from the
+ * PATH, where users can put files. Returns 1: has it, 0: lacks it, -1:
+ * cannot tell (Vista has no API-set table at all: there only the file in
+ * System32 counts, which locate() has looked for already; Windows 7 without
+ * update KB2533623 has no LOAD_LIBRARY_SEARCH_SYSTEM32). */
+static int windows_apiset_has(const char *dll, const char *name)
+{
+    WCHAR w[128];
+    HMODULE h;
+    DWORD maj = 0, min = 0;
+    int i;
+    vx_real_version(&maj, &min);
+    if (maj == 6 && min == 0) return 0;
+    /* a plain file name only: the name comes from the program's file, and
+     * "api-x\..\..\..\Users\..." would lead out of System32 */
+    for (i = 0; dll[i]; i++) {
+        char c = dll[i];
+        if (i >= 127 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || c == '.')) return 0;
+        w[i] = (WCHAR)c;
+    }
+    w[i] = 0;
+    if (!(h = GetModuleHandleW(w)) && !(h = LoadLibraryExW(w, NULL, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
+        return GetLastError() == ERROR_INVALID_PARAMETER ? -1 : 0;
+    return GetProcAddress(h, name) != NULL;
+}
+
 /* Does <dll>!<name> exist for this program? Follows forwarders, so a name a
  * DLL only forwards to a function this Windows lacks counts as missing (the
  * C runtime update's API-set DLLs forward to kernel32 functions that only
@@ -626,7 +656,13 @@ static BOOL resolves(job *j, const char *dll, const char *name, int depth)
     /* Windows' own DLLs forward to API sets that its loader resolves itself */
     if (!e || !e->found) return depth > 0 && is_apiset(buf);
     if (name[0] == '#') return TRUE;            /* forwarded by number */
-    if ((i = find(e, name)) < 0) return FALSE;
+    if ((i = find(e, name)) < 0) {
+        /* The loader takes an API set's functions from the DLL behind it, which
+         * has more than the set's own file says. Windows 8's kernel32 relies on
+         * it (InitOnceComplete, SleepConditionVariableSRW...). */
+        int has = is_apiset(buf) && !e->vistaext && in_windows_dir(e->path) ? windows_apiset_has(buf, name) : 0;
+        return has > 0 || (has < 0 && depth > 0);
+    }
     if (!(f = e->fwd[i])) return TRUE;
     for (dot = NULL, q = f; *q; q++) if (*q == '.') dot = q;
     if (!dot || dot == f || (SIZE_T)(dot - f) >= sizeof(buf)) return FALSE;
@@ -1484,36 +1520,6 @@ typedef struct {
     WCHAR (*seen)[MAX_PATH];
     int nseen;
 } natctx;
-
-/* An API set Windows itself provides (Windows 7 and 8 have them built into
- * the loader, without a file): asked of Windows directly. Only ever from
- * System32 (LOAD_LIBRARY_SEARCH_SYSTEM32): the service runs as SYSTEM, and
- * a name Windows lacks must never make it load a same-named file from the
- * PATH, where users can put files. Returns 1: has it, 0: lacks it, -1:
- * cannot tell (Vista has no API-set table at all: there only the file in
- * System32 counts, which locate() has looked for already; Windows 7 without
- * update KB2533623 has no LOAD_LIBRARY_SEARCH_SYSTEM32). */
-static int windows_apiset_has(const char *dll, const char *name)
-{
-    WCHAR w[128];
-    HMODULE h;
-    DWORD maj = 0, min = 0;
-    int i;
-    vx_real_version(&maj, &min);
-    if (maj == 6 && min == 0) return 0;
-    /* a plain file name only: the name comes from the program's file, and
-     * "api-x\..\..\..\Users\..." would lead out of System32 */
-    for (i = 0; dll[i]; i++) {
-        char c = dll[i];
-        if (i >= 127 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                          c == '-' || c == '_' || c == '.')) return 0;
-        w[i] = (WCHAR)c;
-    }
-    w[i] = 0;
-    if (!(h = GetModuleHandleW(w)) && !(h = LoadLibraryExW(w, NULL, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
-        return GetLastError() == ERROR_INVALID_PARAMETER ? -1 : 0;
-    return GetProcAddress(h, name) != NULL;
-}
 
 /* The reason in words, cut to the caller's buffer. Names in it come from any
  * file and can be of any length: wvsprintf stops at 1024 characters. */

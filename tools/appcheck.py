@@ -25,7 +25,7 @@ COMPANION = {'kernel32.dll': 'kernelvx.dll', 'kernelbase.dll': 'kernelvx.dll', '
              'cfgmgr32.dll': 'cfgmgrvx.dll', 'ole32.dll': 'olevx.dll', 'version.dll': 'versvx.dll',
              'dxgi.dll': 'dxvx.dll', 'dnsapi.dll': 'dnsvx.dll', 'winhttp.dll': 'winhtvx.dll', 'userenv.dll': 'uenvvx.dll',
              'wintrust.dll': 'wintrvx.dll',
-             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll'}
+             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll', 'bcrypt.dll': 'bcryvx.dll', 'dwrite.dll': 'dwrvx.dll'}
 APISET_HOSTS = ['kernelvx.dll', 'advapivx.dll', 'uservx.dll', 'shellvx.dll', 'combase.dll', 'shcore.dll',
                 'olevx.dll', 'ntvx.dll', 'ws2vx.dll', 'cfgmgrvx.dll']
 KNOWN = {'kernel32.dll', 'user32.dll', 'advapi32.dll', 'gdi32.dll', 'ole32.dll', 'oleaut32.dll', 'shell32.dll',

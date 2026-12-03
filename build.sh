@@ -66,6 +66,8 @@ build_arch() {
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
+        "dwrvx:src/dwrvx/dwrvx.c::-ldwrite -lkernel32 -ladvapi32"
+        "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
         "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"

@@ -159,6 +159,15 @@ static void code_at(const void *a)
     g_watch->nbytes = (DWORD)got;
 }
 
+/* "module+offset": is the module one of VistaExt's? */
+static BOOL in_vistaext(const WCHAR *w)
+{
+    SIZE_T n = 0;
+    while (w[n] && w[n] != '+') n++;
+    return w[n] && ((n == 10 && !vx_wcsnicmp(w, L"vxload.dll", 10)) || (n > 6 && !vx_wcsnicmp(w + n - 6, L"vx.dll", 6)) ||
+                    !vx_wcsnicmp(w, L"vxs-", 4) || !vx_wcsnicmp(w, L"vxe-", 4));
+}
+
 static volatile LONG g_busy;    /* one thread at a time writes the block */
 static void ask_for_dump(EXCEPTION_POINTERS *ep);
 
@@ -169,7 +178,7 @@ static void ask_for_dump(EXCEPTION_POINTERS *ep);
 static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
 {
     DWORD c = ep->ExceptionRecord->ExceptionCode;
-    BOOL fast = FALSE;
+    BOOL fast = FALSE, now;
     ULONG_PTR sp;
     if (!serious(c) || InterlockedExchange(&g_busy, 1)) return EXCEPTION_CONTINUE_SEARCH;
     g_watch->code = (LONG)c;
@@ -191,11 +200,13 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
     }
     if (c == 0xC000001D) code_at(ep->ExceptionRecord->ExceptionAddress);
     if (c == 0x80000003 || c == 0xC000001D || c == 0xC0000409) stack_message(sp);
+    /* The end of the program for certain, or a mistake of VistaExt's: the dump
+     * is made now. Chrome and Electron programs have a handler of their own
+     * around their scripts, which ends the program before the filter below is
+     * asked. (Other crashes inside their scripts have a place, but no dump.) */
+    now = fast || (c == 0xC0000005 && in_vistaext(g_watch->where));
     InterlockedExchange(&g_busy, 0);
-    /* The end of the program for certain: the dump is made now. Chrome and
-     * Electron programs have a handler of their own around their scripts, which
-     * ends the program before the filter below is asked. */
-    if (fast) ask_for_dump(ep);
+    if (now) ask_for_dump(ep);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

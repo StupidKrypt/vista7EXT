@@ -1,6 +1,6 @@
-/* winhtvx.dll - winhttp companion for Windows Vista and 7.
+/* winhtvx.dll - winhttp companion for Windows Vista, 7 and 8.
  *
- * Added (Windows 8): the asynchronous proxy resolver - WinHttpCreateProxyResolver,
+ * TLS 1.2 is on by default, as on newer Windows (7 and 8). Added (Windows 8): the asynchronous proxy resolver - WinHttpCreateProxyResolver,
  * WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpFreeProxyResult -
  * and the WebSocket functions.
  *
@@ -27,6 +27,40 @@
 #include <winhttp.h>
 
 #define WH L"winhttp.dll"
+
+/* ---- TLS 1.2 by default (Windows 7 and 8) -------------------------------------
+ * Microsoft Learn, WinHTTP option flags, WINHTTP_OPTION_SECURE_PROTOCOLS:
+ * Windows 8.1 and 10 use SSL 3.0 to TLS 1.2 by default, "Windows 8 and Windows
+ * 7 ... only SSL3 and TLS1", although both have TLS 1.1 and 1.2. Most servers
+ * accept nothing older than 1.2. So a session opened by a program VistaExt
+ * runs starts with TLS 1.0 to 1.2 (the values of Microsoft's KB3140245),
+ * unless the PC has its own default for it (DefaultSecureProtocols, which that
+ * update brought). What the program sets itself afterwards counts, as ever. */
+#if VX_OS >= 601
+static BOOL pc_has_default(void)
+{
+    HKEY k;
+    LONG r;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\WinHttp", 0,
+                      KEY_QUERY_VALUE, &k)) return FALSE;
+    r = RegQueryValueExW(k, L"DefaultSecureProtocols", NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+
+VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWSTR bypass, DWORD flags)
+{
+    static volatile LONG own;               /* 1: the PC has a default, 2: it has none */
+    HINTERNET h = WinHttpOpen(agent, access, proxy, bypass, flags);
+    DWORD err = GetLastError(), on = 0x80 | 0x200 | 0x800;
+    VX_TRACE("WinHttpOpen");
+    if (!h) return NULL;
+    if (!own) own = pc_has_default() ? 1 : 2;
+    if (own == 2 && VX_KUSER_NT_MINOR < 3) WinHttpSetOption(h, WINHTTP_OPTION_SECURE_PROTOCOLS, &on, sizeof(on));
+    SetLastError(err);
+    return h;
+}
+#endif
 
 #if VX_OS < 602   /* Windows 8 and later have it all: their .def forwards there */
 

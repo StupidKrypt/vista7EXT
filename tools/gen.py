@@ -245,14 +245,19 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'bcryptprimvx': 'bcryptprimitives', 'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32',
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
-        'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11'}
+        'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
 OLDEST = 'vista'
+
+
+# newer than the oldest Windows, and wrapped all the same (bcryvx: they take a
+# pseudo-handle, which none of these Windows knows)
+WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'}}
 
 
 def has_os_data(os_):
@@ -276,7 +281,7 @@ def native_newer(comp, os_):
     for dll in dlls:
         oldest |= real_exports(dll, OLDEST)
     for dll in dlls:
-        for n in real_exports(dll, os_) - oldest:
+        for n in real_exports(dll, os_) - oldest - WRAPPED.get(comp, set()):
             out.setdefault(n, '%s.%s' % (dll, n))
     return out
 
