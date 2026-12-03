@@ -241,6 +241,7 @@ reg delete "%LAYERS%" /v "%FE%\\" /f >nul 2>&1
 
 if exist "%T%\only-reports.txt" (
     call :menus
+    if exist "%T%\only-menus.txt" goto :finish
     call :reports x64
     call :reports x86
     call :menuentries
@@ -795,34 +796,34 @@ call :expect "%A% ... report: %~1" 0 !errorlevel!
 goto :eof
 
 :menus
-rem what Explorer shows, as pictures (the menus' entries are counted elsewhere)
+rem what Explorer shows, as pictures (the menus' entries are counted elsewhere):
+rem items on the desktop, chosen by their first letter
 call :say "### pictures of the right-click menus (shots\menu-*.png)"
-set "MD=%T%\menus"
-mkdir "%MD%" "%MD%\A folder" 2>nul
-copy /y "%B%\errtest.exe" "%MD%\A program.exe" >nul
-copy /y "%B%\errtest.exe" "%MD%\A setup.msi" >nul
+set "MD=%USERPROFILE%\Desktop"
+mkdir "%MD%\V folder" 2>nul
+copy /y "%B%\errtest.exe" "%MD%\W program.exe" >nul
+copy /y "%B%\errtest.exe" "%MD%\X setup.msi" >nul
 >"%T%\mklnk2.vbs" echo Set s = CreateObject("WScript.Shell").CreateShortcut(WScript.Arguments(0))
 >>"%T%\mklnk2.vbs" echo s.TargetPath = WScript.Arguments(1)
 >>"%T%\mklnk2.vbs" echo s.Save
->"%T%\front.vbs" echo CreateObject("WScript.Shell").AppActivate WScript.Arguments(0)
-cscript //nologo "%T%\mklnk2.vbs" "%MD%\A shortcut.lnk" "%MD%\A program.exe" >nul
-for %%f in ("A folder" "A program.exe" "A setup.msi" "A shortcut.lnk") do (
-    start "" explorer.exe /select,"%MD%\%%~f"
-    ping -n 6 127.0.0.1 >nul
-    cscript //nologo "%T%\front.vbs" menus
-    ping -n 2 127.0.0.1 >nul
-    rem (AppActivate leaves the menu bar chosen)
-    2>nul >COM1 echo KEYS esc
-    ping -n 2 127.0.0.1 >nul
-    2>nul >COM1 echo KEYS shift-f10
-    ping -n 4 127.0.0.1 >nul
-    2>nul >COM1 echo SHOT menu-%%~nf
-    ping -n 4 127.0.0.1 >nul
-    2>nul >COM1 echo KEYS esc
-    ping -n 2 127.0.0.1 >nul
-    2>nul >COM1 echo KEYS alt-f4
+cscript //nologo "%T%\mklnk2.vbs" "%MD%\Y shortcut.lnk" "%MD%\W program.exe" >nul
+ping -n 4 127.0.0.1 >nul
+2>nul >COM1 echo KEYS meta_l-d
+ping -n 4 127.0.0.1 >nul
+for %%k in (v w x y) do (
+    2>nul >COM1 echo KEYS %%k
     ping -n 3 127.0.0.1 >nul
+    2>nul >COM1 echo KEYS compose
+    ping -n 4 127.0.0.1 >nul
+    2>nul >COM1 echo SHOT menu-%%k
+    ping -n 4 127.0.0.1 >nul
+    2>nul >COM1 echo KEYS esc
+    ping -n 2 127.0.0.1 >nul
 )
+rd /s /q "%MD%\V folder"
+del "%MD%\W program.exe" "%MD%\X setup.msi" "%MD%\Y shortcut.lnk"
+2>nul >COM1 echo KEYS meta_l-d
+ping -n 3 127.0.0.1 >nul
 goto :eof
 
 rem ---------------------------------------------------------------------------

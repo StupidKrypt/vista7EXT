@@ -301,6 +301,8 @@ make_testcd() {
     crlf "$H/menu.vbs" "$S/vxvm/menu.vbs"
     # VX_VM_ONLY=reports: install, then only the error reports and the menus
     [ "${VX_VM_ONLY:-}" = reports ] && echo reports > "$S/vxvm/only-reports.txt"
+    # VX_VM_ONLY=menus: only pictures of the right-click menus
+    [ "${VX_VM_ONLY:-}" = menus ] && echo menus > "$S/vxvm/only-menus.txt" && cp "$S/vxvm/only-menus.txt" "$S/vxvm/only-reports.txt"
     # VX_VM_ONLY=bench: install, measure performance, nothing else
     [ "${VX_VM_ONLY:-}" = bench ] && echo bench > "$S/vxvm/only-bench.txt"
     # VX_VM_ONLY=diag: install, then the version/helper diagnostics under vxdbg
