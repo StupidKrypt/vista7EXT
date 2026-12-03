@@ -1068,8 +1068,8 @@ static DWORD next_due(BOOL later)
 }
 
 /* Is this program still being written - downloaded, unpacked? Then it is left
- * alone: reading it the way Windows' loader does keeps its writer from going
- * on (SpotifySetup.exe's download into the Internet cache failed that way).
+ * alone: half a file tells nothing about the program, and mapping it can get
+ * in its writer's way.
  * Windows reports the changes of a file when they reach the disk, so "nothing
  * has changed for a while" alone does not tell. Opened with everything
  * shared, its header says how long it will be (sections and signature); once

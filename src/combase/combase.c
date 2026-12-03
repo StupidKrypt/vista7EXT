@@ -5,13 +5,21 @@
 #include "../common/vx.h"
 #include <objbase.h>
 
-/* Our HSTRING layout. It must fit inside HSTRING_HEADER (5 pointers) so that
- * WindowsCreateStringReference can build one in caller memory. */
+/* An HSTRING as Windows lays it out. Programs written with C++/WinRT do not
+ * call the functions below for most of their strings: they build, share and
+ * free them themselves, and free strings Windows made (Microsoft's source:
+ * github.com/microsoft/cppwinrt, strings/base_string.h: hstring_header,
+ * shared_hstring_header, release_hstring). So the fields, the count behind
+ * them and the heap (the process's) are part of the interface. The first part
+ * is exactly an HSTRING_HEADER, the caller's memory for
+ * WindowsCreateStringReference. */
 typedef struct {
     UINT32 flags;          /* 1 = reference string (not owned) */
     UINT32 len;
+    UINT32 pad[2];
     const WCHAR *buf;
 } vx_hstr;
+typedef struct { vx_hstr h; LONG refs; WCHAR data[1]; } owned_hstr;
 #define HS_REF 1
 
 typedef vx_hstr *HSTR;
@@ -22,14 +30,15 @@ static const WCHAR g_empty[1] = { 0 };
 
 static HSTR alloc_str(UINT32 len, WCHAR **data)
 {
-    vx_hstr *s = len > HS_MAX ? NULL : HeapAlloc(GetProcessHeap(), 0, sizeof(vx_hstr) + ((SIZE_T)len + 1) * sizeof(WCHAR));
+    owned_hstr *s = len > HS_MAX ? NULL : HeapAlloc(GetProcessHeap(), 0, sizeof(owned_hstr) + (SIZE_T)len * sizeof(WCHAR));
     if (!s) return NULL;
-    *data = (WCHAR *)(s + 1);
-    (*data)[len] = 0;
-    s->flags = 0;
-    s->len = len;
-    s->buf = *data;
-    return s;
+    *data = s->data;
+    s->data[len] = 0;
+    s->h.flags = 0;
+    s->h.len = len;
+    s->h.buf = s->data;
+    s->refs = 1;
+    return &s->h;
 }
 
 VX_EXPORT HRESULT WINAPI vx_WindowsCreateString(const WCHAR *src, UINT32 len, HSTR *out)
@@ -61,7 +70,7 @@ VX_EXPORT HRESULT WINAPI vx_WindowsCreateStringReference(const WCHAR *src, UINT3
 
 VX_EXPORT HRESULT WINAPI vx_WindowsDeleteString(HSTR s)
 {
-    if (s && !(s->flags & HS_REF)) HeapFree(GetProcessHeap(), 0, s);
+    if (s && !(s->flags & HS_REF) && !InterlockedDecrement(&((owned_hstr *)s)->refs)) HeapFree(GetProcessHeap(), 0, s);
     return S_OK;
 }
 
@@ -69,6 +78,11 @@ VX_EXPORT HRESULT WINAPI vx_WindowsDuplicateString(HSTR s, HSTR *out)
 {
     if (!out) return E_INVALIDARG;
     if (!s) { *out = NULL; return S_OK; }
+    if (!(s->flags & HS_REF)) {                        /* shared, as Windows does */
+        InterlockedIncrement(&((owned_hstr *)s)->refs);
+        *out = s;
+        return S_OK;
+    }
     return vx_WindowsCreateString(s->buf, s->len, out);
 }
 
@@ -163,8 +177,40 @@ VX_EXPORT HRESULT WINAPI vx_RoInitialize(int type)
     return hr;
 }
 VX_EXPORT void WINAPI vx_RoUninitialize(void) { CoUninitialize(); }
-VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f) { VX_TRACE("RoGetActivationFactory"); if (f) *f = NULL; return REGDB_E_CLASSNOTREG; }
-VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst) { VX_TRACE("RoActivateInstance"); if (inst) *inst = NULL; return REGDB_E_CLASSNOTREG; }
+
+/* the one class there is (json.c); any other: not registered */
+HRESULT vx_json_factory(HSTR cls, REFIID iid, void **out);
+HRESULT vx_json_make(HSTR cls, void **out);
+
+/* with VX_TRACE=1: which class a program asks for */
+static void trace_class(const char *what, HSTR cls)
+{
+    char b[120];
+    SIZE_T n = 0;
+    UINT32 i;
+    if (!vx_tracing) return;
+    while (*what) b[n++] = *what++;
+    for (i = 0; cls && i < cls->len && n < sizeof(b) - 1; i++) b[n++] = cls->buf[i] < 127 ? (char)cls->buf[i] : '?';
+    b[n] = 0;
+    vx_trace(b);
+}
+
+VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
+{
+    trace_class("RoGetActivationFactory ", cls);
+    if (!f) return E_POINTER;
+    *f = NULL;
+    return vx_json_factory(cls, riid, f);
+}
+
+VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst)
+{
+    trace_class("RoActivateInstance ", cls);
+    if (!inst) return E_POINTER;
+    *inst = NULL;
+    return vx_json_make(cls, inst);
+}
+
 VX_EXPORT HRESULT WINAPI vx_RoRegisterActivationFactories(HSTR *c, void *f, UINT32 n, void *cookie) { return E_NOTIMPL; }
 VX_EXPORT void WINAPI vx_RoRevokeActivationFactories(void *cookie) { }
 /* The calling thread's apartment, as COM itself sees it (IComThreadingInfo,

@@ -13,3 +13,6 @@ asks for (Vista's Platform Update, which gives dxgi CreateDXGIFactory1) and
 from Windows 8 RTM, with tools/addwinexports.py. A name only an update adds
 is forwarded like any other: without the update it fails exactly as
 Windows' own DLL would.
+Exception: wintrust.txt does not list CryptCATAdminAcquireContext2 and
+CryptCATAdminCalcHashFromFileHandle2 for Windows 7. Only an update adds them
+there, and wintrvx has its own for a Windows 7 without it.

@@ -68,11 +68,12 @@ build_arch() {
         "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
+        "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lkernel32 -ladvapi32"
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase
-    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c::-lole32 -lkernel32 -ladvapi32 -luuid")
+    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c::-lole32 -lkernel32 -ladvapi32 -luuid")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in

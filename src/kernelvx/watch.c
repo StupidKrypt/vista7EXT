@@ -179,9 +179,9 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
 #else
     sp = ep->ContextRecord->Esp;
 #endif
-    /* "fail fast" (int 29h) on a Windows that does not know it: Intel's manual
-     * has a general protection fault for that, which Windows reports as an
-     * access violation without an address (-1) */
+    /* "fail fast" (int 29h) on a Windows that does not know it: "typically
+     * ... an access violation" (Microsoft Learn, __fastfail), seen on Vista
+     * and 7 without an address (-1) */
     if (c == 0xC0000005 && ep->ExceptionRecord->NumberParameters > 1 && ep->ExceptionRecord->ExceptionInformation[1] == (ULONG_PTR)-1) {
         code_at(ep->ExceptionRecord->ExceptionAddress);
         if (g_watch->nbytes > 1 && g_watch->bytes[0] == 0xCD && g_watch->bytes[1] == 0x29) {
