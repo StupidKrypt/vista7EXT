@@ -24,7 +24,8 @@
  * Programs: it watches Program Files, Program Files (x86) and every user's
  * AppData\Local and AppData\Roaming. When .exe/.dll files in a program's
  * folder change, it waits until the installer or updater has been quiet for
- * 20 s, then gives the folder the recommended settings (unless the user saved
+ * 20 s (after 3 s it already sets up the new programs that certainly need it:
+ * an installer's last page offers to start one), then gives the folder the recommended settings (unless the user saved
  * some) and patches what needs it - exactly what the VistaExt window's Apply
  * does. When a program is removed, what VistaExt kept for it is removed too.
  *
@@ -72,6 +73,8 @@
 #define SVC_NAME L"VistaExtAuto"
 #define PIPE_NAME L"\\\\.\\pipe\\VistaExt"
 #define QUIET_MS 20000
+#define EARLY_MS 3000         /* an early look at the new programs (early_look) */
+#define EARLY_TRIES 5
 #define LOOSE_MS 2000         /* a single file: written completely 2 s ago */
 #define GONE_MS 30000         /* removed, and not back after 30 s (an update replacing it) */
 /* lists grow as needed; these limits only stop a runaway (each is logged) */
@@ -88,7 +91,9 @@ HANDLE g_stop;
 static CRITICAL_SECTION g_cs, g_logcs;
 WCHAR g_logpath[MAX_PATH];
 
-typedef struct { WCHAR dir[MAX_PATH]; DWORD last; int tries; } pending;
+/* looks: early looks so far, the last one at the change of "looked"; saved:
+ * hash of the settings it saved, 0 for none */
+typedef struct { WCHAR dir[MAX_PATH]; DWORD last; int tries, looks; DWORD looked, saved; } pending;
 static pending *g_pend;
 static int g_npend, g_cpend;
 
@@ -316,6 +321,9 @@ static void queue_at(const WCHAR *dir, DWORD when, int tries)
         vx_wcscpyn(g_pend[g_npend].dir, dir, MAX_PATH);
         g_pend[g_npend].last = when;
         g_pend[g_npend].tries = tries;
+        g_pend[g_npend].looks = 0;
+        g_pend[g_npend].looked = when - 1;
+        g_pend[g_npend].saved = 0;
         g_npend++;
     }
     LeaveCriticalSection(&g_cs);
@@ -507,16 +515,18 @@ static BOOL is_link(const WCHAR *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
-static BOOL make_compatible_as(const WCHAR *dir, HANDLE user);
+static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD *saved);
 
 /* make one program folder compatible; FALSE: try again later (file in use,
- * or the owner of the folder is not logged on) */
-static BOOL make_compatible(const WCHAR *dir)
+ * or the owner of the folder is not logged on). early, saved: see
+ * make_compatible_as */
+static BOOL make_compatible(const WCHAR *dir, BOOL early, DWORD *saved)
 {
     const root *r = root_of(dir);
     HANDLE tok = NULL;
     BOOL ok;
     WCHAR m[MAX_PATH + 100];
+    if (early && (is_link(dir) || (r && r->local && !g_ssh))) return TRUE;
     if (is_link(dir)) {                         /* a junction: points somewhere else */
         wsprintfW(m, L"%s: is a link to another folder; left alone", dir);
         logw(m);
@@ -524,13 +534,14 @@ static BOOL make_compatible(const WCHAR *dir)
     }
     if (r && r->local) {
         if (!(tok = user_token(r))) {
+            if (early) return TRUE;
             wsprintfW(m, g_ssh ? L"%s: its user is not logged on; tried again later"
                                : L"%s: another user's folder; VistaExt's service looks at it", dir);
             logw(m);
             return FALSE;
         }
     }
-    ok = make_compatible_as(dir, tok);
+    ok = make_compatible_as(dir, tok, early, saved);
     if (tok) CloseHandle(tok);
     return ok;
 }
@@ -538,7 +549,24 @@ static BOOL make_compatible(const WCHAR *dir)
 /* The programs (.exe) under a folder that cannot start on this Windows by
  * themselves (vxp_runs_natively). Game and anti-cheat folders and links are
  * left out, as in process_files. */
-typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy; } exelist;
+typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy, early; } exelist;
+
+/* Will this reason (vxp_runs_natively) still hold when the installer has put
+ * all its files there? Yes, if the header asks for a newer Windows or if the
+ * function is missing in a DLL that always comes from Windows' own folder (a
+ * "known DLL": Microsoft Learn, "Dynamic-link library search order"); any
+ * other DLL can still arrive with the program. */
+static BOOL final_reason(const WCHAR *why)
+{
+    static const WCHAR *const known[] = { L"kernel32.dll!", L"user32.dll!", L"gdi32.dll!", L"advapi32.dll!", L"shell32.dll!",
+                                          L"ole32.dll!", L"oleaut32.dll!", L"ws2_32.dll!", L"ntdll.dll!", L"its header asks for" };
+    unsigned i;
+    for (; *why; why++)
+        if (why[0] == ':' && why[1] == ' ')
+            for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+                if (!vx_wcsnicmp(why + 2, known[i], vx_wcslen(known[i]))) return TRUE;
+    return FALSE;
+}
 
 static void collect_exes(const WCHAR *dir, exelist *l, int depth)
 {
@@ -562,7 +590,9 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
         }
         if (n < 5 || vx_wcsicmp(fd.cFileName + n - 4, L".exe") || is_off(full, FALSE)) continue;
         if (still_written(full)) { l->busy = TRUE; continue; }
+        if (l->early && vxp_memory_registered(full)) continue;
         if (vxp_runs_natively(full, why, 400)) { l->native++; continue; }
+        if (l->early && !final_reason(why)) continue;
         if (!grow((void **)&l->p, l->n, &l->cap, sizeof(*l->p), 4096, L"programs")) continue;
         vx_wcscpyn(l->p[l->n++], full, MAX_PATH);
         if (!vxp_memory_registered(full)) decided(L"%s: cannot start on this Windows by itself (%s)", full, why);
@@ -587,17 +617,28 @@ static DWORD own_folder_settings(const WCHAR *exe)
     return vxp_flags_for_layer(layer);
 }
 
+static DWORD text_hash(const WCHAR *t)
+{
+    DWORD h = 2166136261u;                                   /* FNV-1a */
+    for (; *t; t++) h = (h ^ *t) * 16777619u;
+    return h ? h : 1;
+}
+
 /* file work as "user" (if not NULL); settings are saved as the service.
+ * early: the installer may not be finished; only programs that certainly need
+ * VistaExt whatever else arrives (final_reason), and nothing is logged about
+ * the others. *saved: the settings an early look has saved (text_hash), which
+ * the full look finds out again, with all the files there.
  * Only programs that cannot start on this Windows by themselves are set up:
  * a program that can is never changed automatically, whatever else is in
  * its folder (DLLs it loads on demand, optional parts made for newer
  * Windows) - a working program must not change because VistaExt is on. */
-static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
+static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD *saved)
 {
     WCHAR layer[600], key[MAX_PATH + 2], probe[MAX_PATH + 4], m[MAX_PATH + 700];
     vx_layer l;
     walkctx w = { 0, 0 };
-    exelist ex = { NULL, 0, 0, 0, FALSE };
+    exelist ex = { NULL, 0, 0, 0, FALSE, early };
     int n = 0, i;
     BOOL ok = TRUE, own;
     if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return TRUE;
@@ -606,7 +647,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
     collect_exes(dir, &ex, 0);
     if (!ex.n) {
         ok = !ex.busy;                               /* still being written: again in a minute */
-        if (ex.native && ok) decided(L"%s: its programs run on this Windows by themselves; left as they are", dir);
+        if (ex.native && ok && !early) decided(L"%s: its programs run on this Windows by themselves; left as they are", dir);
         goto done;
     }
     vx_wcscpyn(key, dir, MAX_PATH);
@@ -615,12 +656,20 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
     vx_wcscatn(probe, L"x", MAX_PATH + 4);
     layer[0] = 0;
     /* nothing saved by the user: the recommended settings */
-    if (!(own = vx_lookup_layer(probe, layer, 600))) vxp_recommend(dir, layer, 600);
+    own = vx_lookup_layer(probe, layer, 600);
+    if (own && *saved && text_hash(layer) == *saved) {
+        WCHAR all[600] = L"";
+        if (vxp_recommend(dir, all, 600) && all[0] && vx_wcsicmp(all, layer)) { vx_wcscpyn(layer, all, 600); own = FALSE; }
+    } else if (!own) vxp_recommend(dir, layer, 600);
     vx_parse_layer(layer, &l);
     w.flags |= vxp_flags_for_layer(layer) | vxp_mode_for(dir);
+    if (early && !(w.flags & VXP_MEMORY)) goto done;         /* files are changed only once they are all there */
     if (!own && layer[0]) {
         HANDLE imp = vxp_unimpersonate();
-        if (vx_set_layer(key, layer) == 0) decided(L"%s: settings %s", dir, layer);
+        if (vx_set_layer(key, layer) == 0) {
+            decided(L"%s: settings %s", dir, layer);
+            if (early) *saved = text_hash(layer);
+        }
         vxp_reimpersonate(imp);
     }
     if (w.flags & VXP_MEMORY) {
@@ -633,7 +682,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
             DWORD flags = w.flags;
             int r;
             if (stopping()) { w.failed++; break; }          /* the rest at the next start */
-            if (!layer[0]) flags |= own_folder_settings(ex.p[i]);
+            if (!layer[0] && !early) flags |= own_folder_settings(ex.p[i]);
             r = change_program(ex.p[i], flags | VXP_REGALL | VXP_QUIET, &st);
             if (r < 0) w.failed++;
             else if (r > 0) {
@@ -998,6 +1047,7 @@ static void find_session_roots(void)
 /* every program folder in every root (first start, and /scan) */
 static void scan_all(void)
 {
+    DWORD none = 0;
     int i;
     logw(L"scanning installed programs");
     for (i = 0; i < g_nroots; i++) {
@@ -1033,17 +1083,23 @@ static void scan_all(void)
                 if ((h2 = FindFirstFileW(pat2, &f2)) != INVALID_HANDLE_VALUE) {
                     do {
                         if (!(f2.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || f2.cFileName[0] == '.') continue;
-                        if (probe_rel(rel, L"Programs\\", f2.cFileName) && app_folder(g_roots[i], rel, app)) make_compatible(app);
+                        if (probe_rel(rel, L"Programs\\", f2.cFileName) && app_folder(g_roots[i], rel, app)) make_compatible(app, FALSE, &none);
                     } while (FindNextFileW(h2, &f2) && WaitForSingleObject(g_stop, 0) != WAIT_OBJECT_0);
                     FindClose(h2);
                 }
                 continue;
             }
-            if (probe_rel(rel, L"", fd.cFileName) && app_folder(g_roots[i], rel, app)) make_compatible(app);
+            if (probe_rel(rel, L"", fd.cFileName) && app_folder(g_roots[i], rel, app)) make_compatible(app, FALSE, &none);
         } while (FindNextFileW(h, &fd) && (!g_stop || WaitForSingleObject(g_stop, 0) != WAIT_OBJECT_0));
         FindClose(h);
     }
     logw(L"scan finished");
+}
+
+/* is an early look at this folder still to come? (under g_cs) */
+static BOOL look_waits(const pending *p)
+{
+    return !p->tries && p->looks < EARLY_TRIES && p->looked != p->last;
 }
 
 /* milliseconds until the next queued item is due; INFINITE if none */
@@ -1058,7 +1114,7 @@ static DWORD next_due(BOOL later)
         if (d < best) best = d;
     }
     for (i = 0; i < g_npend; i++) {
-        LONG left = (LONG)(g_pend[i].last + QUIET_MS - now);   /* signed: "last" may be in the future (a retry) */
+        LONG left = (LONG)(g_pend[i].last + (look_waits(&g_pend[i]) ? EARLY_MS : QUIET_MS) - now);   /* signed: "last" may be in the future (a retry) */
         DWORD d = left > 0 ? (DWORD)left : 0;
         if (d < best) best = d;
     }
@@ -1140,12 +1196,65 @@ static void do_due_files(void)
     if (forgot) { lock(); vxp_cleanup_missing(log_cb, NULL); unlock(); }
 }
 
+/* Program folders quiet for 3 s: an installer has probably finished, and its
+ * last page offers to start the program - often through Explorer (NSIS'
+ * StdUtils, as Steam's setup does), where VistaExt cannot look at it first. So
+ * the new programs that certainly need VistaExt are set up now. The folder
+ * stays in the queue for the full look. */
+static void early_look(void)
+{
+    for (;;) {
+        WCHAR dir[MAX_PATH];
+        DWORD saved = 0;
+        int i;
+        EnterCriticalSection(&g_cs);
+        for (i = 0; i < g_npend; i++)
+            if (look_waits(&g_pend[i]) && (LONG)(GetTickCount() - g_pend[i].last) >= EARLY_MS) break;
+        if (i < g_npend) {
+            vx_wcscpyn(dir, g_pend[i].dir, MAX_PATH);
+            saved = g_pend[i].saved;
+            g_pend[i].looks++;
+            g_pend[i].looked = g_pend[i].last;
+        } else dir[0] = 0;
+        LeaveCriticalSection(&g_cs);
+        if (!dir[0]) return;
+        if (!auto_on()) continue;
+        make_compatible(dir, TRUE, &saved);
+        EnterCriticalSection(&g_cs);
+        for (i = 0; i < g_npend; i++) if (!vx_wcsicmp(g_pend[i].dir, dir)) { g_pend[i].saved = saved; break; }
+        LeaveCriticalSection(&g_cs);
+    }
+}
+
+/* Is a program of this name in a folder still waiting for its look? Then that
+ * look comes now. */
+BOOL program_waits(const WCHAR *name)
+{
+    WCHAR p[MAX_PATH];
+    BOOL r = FALSE;
+    int i;
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < g_npend && !r; i++) {
+        if (vx_wcslen(g_pend[i].dir) + vx_wcslen(name) + 2 > MAX_PATH) continue;
+        vx_wcscpyn(p, g_pend[i].dir, MAX_PATH);
+        vx_wcscatn(p, L"\\", MAX_PATH);
+        vx_wcscatn(p, name, MAX_PATH);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+        g_pend[i].last = GetTickCount() - QUIET_MS;
+        r = TRUE;
+    }
+    LeaveCriticalSection(&g_cs);
+    if (r) SetEvent(g_work);
+    return r;
+}
+
 /* program folders quiet for 20 s: made compatible; one with a file in use
  * (the program runs) is tried again a minute later, 10 times at most */
 static void do_due_folders(void)
 {
     for (;;) {
         WCHAR dir[MAX_PATH];
+        DWORD saved = 0;
         int i, tries = 0;
         BOOL found = FALSE;
         EnterCriticalSection(&g_cs);
@@ -1153,6 +1262,7 @@ static void do_due_folders(void)
             if ((LONG)(GetTickCount() - g_pend[i].last) >= QUIET_MS) {
                 vx_wcscpyn(dir, g_pend[i].dir, MAX_PATH);
                 tries = g_pend[i].tries;
+                saved = g_pend[i].saved;
                 g_pend[i] = g_pend[--g_npend];
                 found = TRUE;
                 break;
@@ -1160,7 +1270,7 @@ static void do_due_folders(void)
         LeaveCriticalSection(&g_cs);
         if (!found) return;
         if (!auto_on()) continue;
-        if (!make_compatible(dir)) {
+        if (!make_compatible(dir, FALSE, &saved)) {
             if (tries < 10) queue_at(dir, GetTickCount() + 40000, tries + 1);
             else logf(L"%s: still in use after 10 tries; left until it changes again", dir);
         }
@@ -1217,6 +1327,7 @@ static DWORD WINAPI worker(LPVOID p)
                 lock(); restore_later(); unlock();
             }
             do_due_folders();
+            early_look();
             log_close();
         }
         if (rk) RegCloseKey(rk);

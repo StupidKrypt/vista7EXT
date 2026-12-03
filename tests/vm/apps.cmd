@@ -370,6 +370,8 @@ start "" cmd /c "!US!"
 for /l %%k in (1,1,4) do (
     ping -n 16 127.0.0.1 >nul
     2>nul >COM1 echo SHOT !TAG!-uninstall-%%k
+    rem (Spotify asks with "Cancel" chosen: OK is left of it)
+    if "!TAG!"=="spotify" if %%k==1 2>nul >COM1 echo KEYS left
     2>nul >COM1 echo KEYS ret
 )
 ping -n 61 127.0.0.1 >nul

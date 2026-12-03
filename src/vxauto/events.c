@@ -137,10 +137,16 @@ static void hint_missing(const WCHAR *app, const WCHAR *what)
     HKEY k;
     DWORD id = GetTickCount();
     if (!vxp_enabled()) return;
-    decided(L"%s: VistaExt left it alone (it starts by itself), but it then failed: %s. "
-            L"Right-click it, \"Open with VistaExt\".", app, what);
-    wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
-              app, what);
+    if (program_waits(app)) {
+        /* just installed, and started before VistaExt had looked at it */
+        decided(L"%s: started before VistaExt had looked at it (%s); looked at now", app, what);
+        wsprintfW(t, L"%.120s was started before VistaExt had looked at it. It is being set up now: start it again in a moment.", app);
+    } else {
+        decided(L"%s: VistaExt left it alone (it starts by itself), but it then failed: %s. "
+                L"Right-click it, \"Open with VistaExt\".", app, what);
+        wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
+                  app, what);
+    }
     if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
         RegSetValueExW(k, L"Hint", 0, REG_SZ, (const BYTE *)t, (DWORD)((vx_wcslen(t) + 1) * sizeof(WCHAR)));
         RegSetValueExW(k, L"HintId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));

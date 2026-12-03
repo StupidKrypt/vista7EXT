@@ -1240,6 +1240,13 @@ copy /y "%B%\memdll.dll" "%NN%\memdll.dll" >nul
 copy /y "%B%\memdll.dll" "%NN%\memdll2.dll" >nul
 rem (memdll imports WaitOnAddress from kernel32: even Windows 8 has it only in
 rem kernelbase, so on every Windows it cannot start by itself)
+rem (the early look, 3 s after the last change: an installer's last page starts the
+rem program at once. The full look comes after 20 s.)
+set "EARLY=1"
+for /l %%w in (1,1,14) do if !EARLY!==1 (
+    reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%NN%\vxneeds.exe" >nul 2>&1 && (set "EARLY=0") || ping -n 2 127.0.0.1 >nul
+)
+call :expect "a new program that certainly needs VistaExt is set up within 14 s" 0 !EARLY!
 for /l %%w in (1,1,40) do (find /i "VxNeedsTest" "%DIAG%\decisions.log" >nul 2>&1 || ping -n 3 127.0.0.1 >nul)
 for /l %%w in (1,1,20) do (find /i "VxNativeTest" "%DIAG%\decisions.log" >nul 2>&1 || ping -n 3 127.0.0.1 >nul)
 ping -n 6 127.0.0.1 >nul
