@@ -43,7 +43,7 @@ static int wv2_register(const WCHAR *arch, const WCHAR *folder)
     WCHAR full[MAX_PATH], exe[MAX_PATH + 32];
     const WCHAR *value = !vx_wcsicmp(arch, L"x64") ? L"RuntimeFolder64" : !vx_wcsicmp(arch, L"x86") ? L"RuntimeFolder32" : NULL;
     if (!value) { con_print(L"Use /wv2runtime:x86 or /wv2runtime:x64\r\n"); return 2; }
-    if (!GetFullPathNameW(folder, MAX_PATH, full, NULL)) return 2;
+    if (!vxp_full_path(folder, full)) return 2;
     vx_wcscpyn(exe, full, MAX_PATH);
     vx_wcscatn(exe, L"\\msedgewebview2.exe", MAX_PATH + 32);
     if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
@@ -90,7 +90,7 @@ int wmain(int argc, WCHAR **argv)
         if (!vx_wcsicmp(a, L"native") && i + 1 < argc) {
             /* what the service decides from: can it start without VistaExt? */
             WCHAR full[MAX_PATH], why[400];
-            if (!GetFullPathNameW(argv[i + 1], MAX_PATH, full, NULL)) return 2;
+            if (!vxp_full_path(argv[i + 1], full)) return 2;
             if (vxp_runs_natively(full, why, 400)) { con_print(L"%s: starts on this Windows by itself\r\n", full); return 0; }
             con_print(L"%s: cannot start on this Windows by itself (%s)\r\n", full, why);
             return 1;
@@ -137,7 +137,7 @@ int wmain(int argc, WCHAR **argv)
         DWORD attr;
         if (argv[i][0] == '/' || argv[i][0] == '-') continue;
         any = TRUE;
-        if (!GetFullPathNameW(argv[i], MAX_PATH, full, NULL)) { con_print(L"%s: bad path\r\n", argv[i]); return 2; }
+        if (!vxp_full_path(argv[i], full)) { con_print(L"%s: bad path\r\n", argv[i]); return 2; }
         attr = GetFileAttributesW(full);
         if (attr == INVALID_FILE_ATTRIBUTES) { con_print(L"%s: not found\r\n", full); st.failed++; continue; }
         if (!undo && !(flags & VXP_DRYRUN) && vxp_off_limits(full)) {

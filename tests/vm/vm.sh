@@ -193,6 +193,7 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         O=$VMS/bin/$out; mkdir -p "$O/obj"
         local CF=(--target=$arch-w64-windows-gnu -O2 -ffreestanding -fno-builtin -mno-stack-arg-probe
                   -I"$WINEINC/windows" -I"$WINEINC/msvcrt" -D_ACRTIMP= -D_ACRTIMP_ALT=)
+        [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
         for c in src/common/console.c src/common/common.c src/common/pin.c tests/vm/nofault.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do

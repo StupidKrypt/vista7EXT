@@ -185,6 +185,11 @@ sc query VistaExtAuto | find "RUNNING" >nul
 call :expect "VistaExt's service runs (hidden, no window)" 0 !errorlevel!
 sc qc VistaExtAuto | find "DELAYED" >nul
 call :expect "the service starts with Windows, not delayed (programs started at sign-in need it)" 1 !errorlevel!
+rem Windows 8 starts with its Start screen: to the desktop
+if "%CV%"=="6.2" (
+    2>nul >COM1 echo KEYS meta_l-d
+    ping -n 4 127.0.0.1 >nul
+)
 start "" "%VX%\vxtray.exe" /showmenu
 ping -n 5 127.0.0.1 >nul
 tasklist /fi "imagename eq vxtray.exe" 2>nul | find /i "vxtray.exe" >nul
@@ -681,7 +686,10 @@ find "it wrote to 0x" "!REP!\stack.txt" >nul 2>&1
 call :expect "%A% ... stack.txt: what it did" 0 !errorlevel!
 find "   0  errtest.exe+0x" "!REP!\stack.txt" >nul 2>&1
 call :expect "%A% ... stack.txt: the stack starts in the program" 0 !errorlevel!
-findstr /i /r /c:"kernel32.*BaseThreadInitThunk" "!REP!\stack.txt" >nul 2>&1
+rem (32-bit without frame pointers: kernel32's frame cannot be told, ntdll's can)
+set "BOT=kernel32.*BaseThreadInitThunk"
+if "%A%"=="x86" set "BOT=   [12]  ntdll.dll"
+findstr /i /r /c:"!BOT!" "!REP!\stack.txt" >nul 2>&1
 call :expect "%A% ... stack.txt: and reaches Windows' start of the program" 0 !errorlevel!
 tasklist /fi "imagename eq vxwatch.exe" 2>nul | find /i "vxwatch.exe" >nul
 call :expect "%A% ... the crash window is shown too" 0 !errorlevel!
@@ -796,10 +804,16 @@ copy /y "%B%\errtest.exe" "%MD%\A setup.msi" >nul
 >"%T%\mklnk2.vbs" echo Set s = CreateObject("WScript.Shell").CreateShortcut(WScript.Arguments(0))
 >>"%T%\mklnk2.vbs" echo s.TargetPath = WScript.Arguments(1)
 >>"%T%\mklnk2.vbs" echo s.Save
+>"%T%\front.vbs" echo CreateObject("WScript.Shell").AppActivate WScript.Arguments(0)
 cscript //nologo "%T%\mklnk2.vbs" "%MD%\A shortcut.lnk" "%MD%\A program.exe" >nul
 for %%f in ("A folder" "A program.exe" "A setup.msi" "A shortcut.lnk") do (
     start "" explorer.exe /select,"%MD%\%%~f"
     ping -n 6 127.0.0.1 >nul
+    cscript //nologo "%T%\front.vbs" menus
+    ping -n 2 127.0.0.1 >nul
+    rem (AppActivate leaves the menu bar chosen)
+    2>nul >COM1 echo KEYS esc
+    ping -n 2 127.0.0.1 >nul
     2>nul >COM1 echo KEYS shift-f10
     ping -n 4 127.0.0.1 >nul
     2>nul >COM1 echo SHOT menu-%%~nf

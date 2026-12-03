@@ -191,6 +191,7 @@ static void follow(DWORD pid, WCHAR kind, const WCHAR *cmd, DWORD parent)
     }
     LeaveCriticalSection(&g_rcs);
     if (!(p = open_proc(pid, parent))) return;
+    if (kind == 'c' && !vx_wcsicmp(base_name(p->exe), L"vxwatch.exe")) { free_proc(p); return; }      /* VistaExt's crash window */
     p->kind = kind;
     vx_wcscpyn(p->cmd, cmd, sizeof(p->cmd) / sizeof(WCHAR));
     pp = parent_pid(p->h);

@@ -1423,7 +1423,8 @@ static void remember_native(const WCHAR *path)
 
 static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for)
 {
-    int r = handle_single_(path, why, from_setup, waited_for);
+    WCHAR full[MAX_PATH];
+    int r = vxp_full_path(path, full) ? handle_single_(full, why, from_setup, waited_for) : 0;
     vxp_cache_flush();                  /* nothing kept from one program to the next */
     return r;
 }
@@ -2207,13 +2208,16 @@ static void set_reports(BOOL on)
  * then starts it. Its files are changed with the rights of who asks, except
  * in folders only administrators can write to (Program Files), where the
  * service does it, as for every program installed there. */
-static int open_with(HANDLE pipe, const WCHAR *path)
+static int open_with(HANDLE pipe, const WCHAR *given)
 {
-    const root *r = root_of(path);
+    WCHAR path[MAX_PATH];
+    const root *r;
     BOOL setup;
     int code;
-    if (!path[0] || path[1] != ':' || path[2] != '\\') return VXP_OPEN_NOT_PROGRAM;
+    if (!given[0] || given[1] != ':' || given[2] != '\\') return VXP_OPEN_NOT_PROGRAM;
     if (!ImpersonateNamedPipeClient(pipe)) return VXP_OPEN_FAILED;
+    if (!vxp_full_path(given, path)) { RevertToSelf(); return VXP_OPEN_NOT_PROGRAM; }
+    r = root_of(path);
     setup = is_setup(path);
     if (r && !r->local) RevertToSelf();
     code = vxp_open_with(path, setup);

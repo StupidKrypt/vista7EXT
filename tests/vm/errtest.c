@@ -66,7 +66,7 @@ static DWORD WINAPI close_box(LPVOID title)
 {
     HWND w;
     Sleep(3000);
-    if ((w = FindWindowW(L"#32770", title))) PostMessageW(w, WM_COMMAND, IDOK, 0);
+    if ((w = FindWindowW(L"#32770", title))) PostMessageW(w, WM_CLOSE, 0, 0);
     return 0;
 }
 
