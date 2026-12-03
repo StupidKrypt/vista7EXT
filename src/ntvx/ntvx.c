@@ -39,6 +39,99 @@ VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceFrequency(LARGE_INTEGER *f)
 { VX_NATIVE(NTDLL, RtlQueryPerformanceFrequency, BOOLEAN, (LARGE_INTEGER *f), (f));
     return (BOOLEAN)QueryPerformanceFrequency(f);
 }
+
+/* RtlUTF8ToUnicodeN and RtlUnicodeToUTF8N (Windows 7). Microsoft Learn,
+ * ntifs.h: without a destination they give the size needed; a wrong sequence
+ * becomes U+FFFD and STATUS_SOME_NOT_MAPPED; a destination that is too small
+ * is filled as far as whole characters go (STATUS_BUFFER_TOO_SMALL). Newer
+ * dbghelp.dll files, which programs bring along (the Epic Games Launcher),
+ * import the first and do not load without it. */
+#define ST_SOME_NOT_MAPPED   ((NTSTATUS)0x00000107L)
+#define ST_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
+#define ST_INVALID_PARAM_4   ((NTSTATUS)0xC00000F2L)
+#define ST_INVALID_PARAM_5   ((NTSTATUS)0xC00000F3L)
+#define ST_BUFFER_TOO_SMALL  ((NTSTATUS)0xC0000023L)
+
+/* one character at s (n > 0 bytes left); a wrong sequence: 0xFFFD, *bad set,
+ * and as many bytes used as began like a right one */
+static ULONG utf8_next(const BYTE *s, ULONG n, ULONG *used, BOOL *bad)
+{
+    ULONG c = s[0], need, i;
+    BYTE lo = 0x80, hi = 0xBF;                  /* what the second byte may be */
+    *used = 1;
+    if (c < 0x80) return c;
+    if (c >= 0xC2 && c <= 0xDF) { need = 1; c &= 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) {
+        need = 2;
+        if (c == 0xE0) lo = 0xA0;               /* not longer than needed */
+        if (c == 0xED) hi = 0x9F;               /* no surrogates */
+        c &= 0x0F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        need = 3;
+        if (c == 0xF0) lo = 0x90;
+        if (c == 0xF4) hi = 0x8F;               /* up to U+10FFFF */
+        c &= 0x07;
+    } else { *bad = TRUE; return 0xFFFD; }
+    for (i = 1; i <= need; i++) {
+        if (i >= n || s[i] < lo || s[i] > hi) { *bad = TRUE; return 0xFFFD; }
+        c = c << 6 | (s[i] & 0x3F);
+        *used = i + 1;
+        lo = 0x80; hi = 0xBF;
+    }
+    return c;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlUTF8ToUnicodeN(PWSTR dst, ULONG dstbytes, PULONG actual, PCCH src, ULONG srcbytes)
+{
+    ULONG i = 0, used, out = 0, room = dstbytes / sizeof(WCHAR);
+    BOOL bad = FALSE;
+    VX_TRACE("RtlUTF8ToUnicodeN");
+    if (!dst && !actual) return ST_INVALID_PARAMETER;
+    if (!src) return ST_INVALID_PARAM_4;
+    for (; i < srcbytes; i += used) {
+        ULONG c = utf8_next((const BYTE *)src + i, srcbytes - i, &used, &bad), n = c > 0xFFFF ? 2 : 1;
+        if (dst) {
+            if (out + n > room) { if (actual) *actual = out * sizeof(WCHAR); return ST_BUFFER_TOO_SMALL; }
+            if (n == 2) { dst[out] = (WCHAR)(0xD7C0 + (c >> 10)); dst[out + 1] = (WCHAR)(0xDC00 | (c & 0x3FF)); }
+            else dst[out] = (WCHAR)c;
+        }
+        out += n;
+    }
+    if (actual) *actual = out * sizeof(WCHAR);
+    return bad ? ST_SOME_NOT_MAPPED : 0;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlUnicodeToUTF8N(PCHAR dst, ULONG dstbytes, PULONG actual, PCWCH src, ULONG srcbytes)
+{
+    ULONG i, n, out = 0, count = srcbytes / sizeof(WCHAR);
+    BOOL bad = FALSE;
+    VX_TRACE("RtlUnicodeToUTF8N");
+    if (!dst && !actual) return ST_INVALID_PARAMETER;
+    if (!src) return ST_INVALID_PARAM_4;
+    if (srcbytes % sizeof(WCHAR)) return ST_INVALID_PARAM_5;
+    for (i = 0; i < count; i++) {
+        ULONG c = src[i];
+        if (c >= 0xD800 && c <= 0xDFFF) {
+            if (c < 0xDC00 && i + 1 < count && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF)
+                c = 0x10000 + ((c - 0xD800) << 10) + (src[++i] - 0xDC00);
+            else { c = 0xFFFD; bad = TRUE; }
+        }
+        n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (dst) {
+            BYTE *d = (BYTE *)dst + out;
+            if (n > dstbytes - out) { if (actual) *actual = out; return ST_BUFFER_TOO_SMALL; }
+            if (n == 1) d[0] = (BYTE)c;
+            else {
+                ULONG k;
+                for (k = n - 1; k; k--, c >>= 6) d[k] = (BYTE)(0x80 | (c & 0x3F));
+                d[0] = (BYTE)((n == 2 ? 0xC0 : n == 3 ? 0xE0 : 0xF0) | c);
+            }
+        }
+        out += n;
+    }
+    if (actual) *actual = out;
+    return bad ? ST_SOME_NOT_MAPPED : 0;
+}
 #endif
 
 /* Windows 10: what kind of device this is. Always a desktop PC here, and the

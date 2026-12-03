@@ -39,7 +39,8 @@ COMPANION = {'kernel32.dll': 'kernelvx.dll', 'kernelbase.dll': 'kernelvx.dll', '
              'bcryptprimitives.dll': 'bcryptprimvx.dll', 'ntdll.dll': 'ntvx.dll', 'ws2_32.dll': 'ws2vx.dll',
              'cfgmgr32.dll': 'cfgmgrvx.dll', 'ole32.dll': 'olevx.dll', 'version.dll': 'versvx.dll',
              'dxgi.dll': 'dxvx.dll', 'dnsapi.dll': 'dnsvx.dll', 'winhttp.dll': 'winhtvx.dll', 'userenv.dll': 'uenvvx.dll',
-             'wintrust.dll': 'wintrvx.dll'}
+             'wintrust.dll': 'wintrvx.dll',
+             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll'}
 
 
 def delay_imports(pe):
@@ -140,7 +141,9 @@ def vistaext_supplies(os_, bits, dll, func):
     cands = []
     if d in COMPANION:
         cands.append(os.path.join(b, COMPANION[d]))
-    cands += [os.path.join(b, d), os.path.join(b, 'apisets', d)]
+    # API-set copies have names of their own (vxs-ms-..., vxe-ms-...)
+    own = 'vxs' + d[3:] if d.startswith('api-') else 'vxe' + d[3:] if d.startswith('ext-') else d
+    cands += [os.path.join(b, d), os.path.join(b, 'apisets', own)]
     for c in cands:
         if os.path.exists(c):
             try:
@@ -160,7 +163,7 @@ def scan(apps, views):
             paths = [root]
         else:
             for dp, _, fs in os.walk(root):
-                paths += [os.path.join(dp, f) for f in fs if f.lower().endswith(('.exe', '.dll'))]
+                paths += [os.path.join(dp, f) for f in fs if f.lower().endswith(('.exe', '.dll', '.node', '.ocx', '.pyd'))]
         # the program's own DLLs, wherever they are in its folders (a
         # launcher and its DLLs can sit in different subfolders)
         own = {os.path.basename(p).lower() for p in paths}
@@ -180,14 +183,9 @@ def scan(apps, views):
                 for dll, names in imps:
                     for os_, v in views[bits].items():
                         h = v.host(dll, local)
-                        if not h:
-                            key = (os_, bits, dll.lower(), None)
-                            it = items[key]
-                            it['apps'].add(app); it['files'].add(os.path.relpath(p, root) if p != root else os.path.basename(p))
-                            it['static'] |= kind == 'static'
-                            continue
-                        for n in names:
-                            if not v.has(dll, n, local):
+                        # no such DLL here: each function must come from VistaExt's
+                        for n in (names if h else names or [None]):
+                            if not h or not v.has(dll, n, local):
                                 key = (os_, bits, dll.lower(), n)
                                 it = items[key]
                                 it['apps'].add(app); it['files'].add(os.path.relpath(p, root) if p != root else os.path.basename(p))

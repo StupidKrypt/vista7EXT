@@ -214,6 +214,137 @@ static FARPROC any(const WCHAR *dll, const char *name)
 
 static BOOL on_wine(void) { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL; }
 
+/* What parts of Discord (discord_utils, discord_voice), Spotify and the Epic
+ * Games Launcher import, and would not load without. */
+static void test_program_imports(void)
+{
+    typedef struct { UINT h; LUID luid; ULONG sources; BOOL ppr; } info_t;
+    typedef struct { ULONG n; info_t a[16]; } enum_t;
+    typedef struct { LUID luid; UINT h; } open_t;
+    LONG (WINAPI *en)(enum_t *) = (LONG (WINAPI *)(enum_t *))any(L"gdi32.dll", "D3DKMTEnumAdapters");
+    LONG (WINAPI *op)(open_t *) = (LONG (WINAPI *)(open_t *))any(L"gdi32.dll", "D3DKMTOpenAdapterFromLuid");
+    LONG (WINAPI *cl)(const UINT *) = (LONG (WINAPI *)(const UINT *))any(L"gdi32.dll", "D3DKMTCloseAdapter");
+    HRESULT (WINAPI *inc)(HANDLE *) = (HRESULT (WINAPI *)(HANDLE *))any(L"ole32.dll", "CoIncrementMTAUsage");
+    HRESULT (WINAPI *dec)(HANDLE) = (HRESULT (WINAPI *)(HANDLE))any(L"ole32.dll", "CoDecrementMTAUsage");
+    FARPROC p;
+    HMODULE m;
+
+    CHECK(en && op, L"D3DKMTEnumAdapters and D3DKMTOpenAdapterFromLuid are found through gdi32");
+    if (en && op && cl) {
+        static enum_t e;
+        open_t o;
+        ULONG i, good = 0;
+        LONG st = en(&e);
+        con_print(L"  info  D3DKMTEnumAdapters: 0x%08x, %u card(s) with a Vista driver\r\n", (UINT)st, st ? 0 : e.n);
+        for (i = 0; !st && i < e.n && i < 16; i++) {
+            o.luid = e.a[i].luid;
+            o.h = 0;
+            if (!op(&o) && o.h) { good++; cl(&o.h); }
+            cl(&e.a[i].h);
+        }
+        CHECK(st || good == e.n, L"D3DKMTOpenAdapterFromLuid opens each card D3DKMTEnumAdapters lists");
+        o.luid.LowPart = 0xFFFFFFF0; o.luid.HighPart = 0x7FFFFFF0; o.h = 0;
+        CHECK(op(&o) < 0, L"D3DKMTOpenAdapterFromLuid: an unknown card is refused");
+    }
+
+    CHECK(inc && dec, L"CoIncrementMTAUsage and CoDecrementMTAUsage are found through ole32");
+    if (inc && dec) {
+        HANDLE c = NULL;
+        HRESULT hr = inc(&c);
+        CHECK(hr == S_OK && c, L"CoIncrementMTAUsage (ole32)");
+        if (hr == S_OK) CHECK(dec(c) == S_OK, L"CoDecrementMTAUsage (ole32)");
+    }
+
+    if ((m = LoadLibraryW(L"d3d11.dll"))) {
+        void *out = (void *)1;
+        p = GetProcAddress(m, "CreateDirect3D11DeviceFromDXGIDevice");
+        CHECK(p != NULL, L"CreateDirect3D11DeviceFromDXGIDevice is found through d3d11");
+        if (p) CHECK(FAILED(((HRESULT (WINAPI *)(void *, void **))p)(NULL, &out)), L"CreateDirect3D11DeviceFromDXGIDevice: no device, no wrapper");
+    } else con_print(L"  info  (no d3d11.dll here)\r\n");
+
+    p = any(L"advapi32.dll", "EnableTraceEx2");
+    CHECK(p != NULL, L"EnableTraceEx2 is found through advapi32");
+    if (p && !on_wine()) {
+        typedef ULONG (WINAPI *et2_fn)(ULONG64, const GUID *, ULONG, UCHAR, ULONGLONG, ULONGLONG, ULONG, void *);
+        typedef ULONG (WINAPI *st_fn)(ULONG64 *, LPCWSTR, void *);
+        typedef ULONG (WINAPI *ct_fn)(ULONG64, LPCWSTR, void *, ULONG);
+        /* Microsoft-Windows-Kernel-Process, on every Windows from Vista on */
+        static const GUID prov = { 0x22fb2cd6, 0x0e7b, 0x422b, { 0xa0, 0xc7, 0x2f, 0xad, 0x1f, 0xd0, 0xe7, 0x16 } };
+        static struct { struct { ULONG size, u1; ULONG64 u2, ts; GUID g; ULONG clock, flags; } w;   /* WNODE_HEADER */
+                        ULONG bufsize, minb, maxb, maxfile, mode, flush, enable; LONG age;
+                        ULONG nb, freeb, lost, written, lostlog, lostrt; HANDLE thread; ULONG logname, name; WCHAR names[256]; } t;
+        st_fn start = (st_fn)any(L"advapi32.dll", "StartTraceW");
+        ct_fn control = (ct_fn)any(L"advapi32.dll", "ControlTraceW");
+        ULONG64 h = 0;
+        ULONG r;
+        CHECK(((et2_fn)p)(0, NULL, 1, 4, 0, 0, 0, NULL) == ERROR_INVALID_PARAMETER, L"EnableTraceEx2: no session, no provider");
+        ZeroMemory(&t, sizeof(t));
+        t.w.size = sizeof(t); t.w.flags = 0x00020000 /* WNODE_FLAG_TRACED_GUID */; t.w.clock = 1;
+        t.mode = 0x100 /* EVENT_TRACE_REAL_TIME_MODE */; t.name = (ULONG)((BYTE *)t.names - (BYTE *)&t);
+        r = start ? start(&h, L"vxtest-trace", &t) : ERROR_PROC_NOT_FOUND;
+        if (r) con_print(L"  info  (no trace session of its own: error %u)\r\n", r);
+        else {
+            CHECK(((et2_fn)p)(h, &prov, 1, 4, 0x10, 0, 0, NULL) == 0, L"EnableTraceEx2 switches a provider on for a session");
+            CHECK(((et2_fn)p)(h, &prov, 0, 0, 0, 0, 0, NULL) == 0, L"EnableTraceEx2 switches it off again");
+            control(h, NULL, &t, 1 /* EVENT_TRACE_CONTROL_STOP */);
+        }
+    }
+
+    {   /* Spotify's launcher: a service on the local network */
+        typedef struct { LPWSTR inst, host; DWORD *ip4; void *ip6; WORD port, prio, weight; DWORD n; PWSTR *k, *v; DWORD ifi; } svc_t;
+        svc_t *(WINAPI *make)(PCWSTR, PCWSTR, const DWORD *, const void *, WORD, WORD, WORD, DWORD, const PCWSTR *, const PCWSTR *) =
+            (void *)any(L"dnsapi.dll", "DnsServiceConstructInstance");
+        void (WINAPI *freeit)(svc_t *) = (void *)any(L"dnsapi.dll", "DnsServiceFreeInstance");
+        CHECK(make && freeit && any(L"dnsapi.dll", "DnsServiceRegister") && any(L"dnsapi.dll", "DnsServiceDeRegister"),
+              L"DnsServiceRegister and its helpers are found through dnsapi");
+        if (make && freeit) {
+            static const PCWSTR k[] = { L"CPath", L"VERSION" }, v[] = { L"/", L"1.0" };
+            static const BYTE six[16] = { 0xfe, 0x80, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+            DWORD ip = 0x0100007F, b;
+            svc_t *i = make(L"vxtest._http._tcp.local", L"vxtest.local", &ip, six, 8080, 1, 2, 2, k, v);
+            CHECK(i && !lstrcmpW(i->inst, L"vxtest._http._tcp.local") && !lstrcmpW(i->host, L"vxtest.local") && i->ip4 && *i->ip4 == ip &&
+                  i->port == 8080 && i->prio == 1 && i->weight == 2 && i->n == 2 && !lstrcmpW(i->k[1], L"VERSION") &&
+                  !lstrcmpW(i->v[0], L"/") && !lstrcmpW(i->v[1], L"1.0") && !i->ifi, L"DnsServiceConstructInstance: the description");
+            for (b = 0; i && b < 16 && ((BYTE *)i->ip6)[b] == six[b]; b++) ;
+            CHECK(b == 16, L"DnsServiceConstructInstance: the IPv6 address");
+            if (i) freeit(i);
+        }
+    }
+    {   /* a newer dbghelp.dll (Epic Games Launcher) */
+        LONG (WINAPI *to16)(PWSTR, ULONG, PULONG, const char *, ULONG) = (void *)any(L"ntdll.dll", "RtlUTF8ToUnicodeN");
+        LONG (WINAPI *to8)(char *, ULONG, PULONG, PCWSTR, ULONG) = (void *)any(L"ntdll.dll", "RtlUnicodeToUTF8N");
+        static const char u8[] = "a\xC3\xA4\xE2\x82\xAC\xF0\x9F\x98\x80z";       /* a, a-umlaut, euro, U+1F600, z */
+        static const WCHAR u16[] = { 'a', 0xE4, 0x20AC, 0xD83D, 0xDE00, 'z', 0 };
+        static const WCHAR lone[] = { 'a', 0xD83D, 'b' };
+        WCHAR w[16];
+        char c[32];
+        ULONG n = 0, n2 = 0;
+        CHECK(to16 && to8, L"RtlUTF8ToUnicodeN and RtlUnicodeToUTF8N are found through ntdll");
+        if (to16 && to8) {
+            CHECK(to16(NULL, 0, &n, u8, sizeof(u8)) == 0 && n == sizeof(u16) && to16(w, sizeof(w), &n2, u8, sizeof(u8)) == 0 &&
+                  n2 == n && !lstrcmpW(w, u16), L"RtlUTF8ToUnicodeN: size, and the text");
+            CHECK(to8(NULL, 0, &n, u16, sizeof(u16)) == 0 && n == sizeof(u8) && to8(c, sizeof(c), &n2, u16, sizeof(u16)) == 0 &&
+                  n2 == n && !lstrcmpA(c, u8), L"RtlUnicodeToUTF8N: size, and the text");
+            CHECK(to16(w, sizeof(w), &n, "a\xFF" "b", 3) == 0x107 && n == 6 && w[0] == 'a' && w[1] == 0xFFFD && w[2] == 'b',
+                  L"RtlUTF8ToUnicodeN: a wrong byte becomes U+FFFD");
+            CHECK(to8(c, sizeof(c), &n, lone, sizeof(lone)) == 0x107 && n == 5 && !memcmp(c, "a\xEF\xBF\xBD" "b", 5),
+                  L"RtlUnicodeToUTF8N: half a pair becomes U+FFFD");
+            CHECK(to16(w, 4, &n, "abc", 3) == (LONG)0xC0000023 && n == 4, L"RtlUTF8ToUnicodeN: too small a buffer");
+            CHECK(to16(NULL, 0, NULL, "a", 1) == (LONG)0xC000000D && to16(w, 4, &n, NULL, 1) == (LONG)0xC00000F2,
+                  L"RtlUTF8ToUnicodeN: wrong parameters");
+        }
+    }
+
+    if (!on_wine()) {
+        m = LoadLibraryW(L"api-ms-win-security-sddl-ansi-l1-1-0.dll");
+        CHECK(m && GetProcAddress(m, "ConvertSidToStringSidA"), L"api-ms-win-security-sddl-ansi-l1-1-0 has ConvertSidToStringSidA");
+        m = LoadLibraryW(L"api-ms-win-shcore-obsolete-l1-1-0.dll");
+        CHECK(m && GetProcAddress(m, "CommandLineToArgvW"), L"api-ms-win-shcore-obsolete-l1-1-0 has CommandLineToArgvW");
+        m = LoadLibraryW(L"api-ms-win-core-winrt-error-l1-1-1.dll");
+        CHECK(m && GetProcAddress(m, "RoOriginateLanguageException"), L"api-ms-win-core-winrt-error-l1-1-1 has RoOriginateLanguageException");
+    }
+}
+
 /* apartments: thread A asks without COM, then joins the MTA and stays in
  * it until thread B (also in the MTA) has asked; so no thread ever uses an
  * apartment another one could end under it */
@@ -895,6 +1026,8 @@ static void behaviour_checks(void)
             }
         }
     }
+
+    test_program_imports();
 
     /* DnsQueryEx: the local machine's own name, synchronously and with a callback */
     {

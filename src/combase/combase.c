@@ -247,6 +247,8 @@ VX_EXPORT BOOL WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **inf
 VX_EXPORT HRESULT WINAPI vx_RoReportUnhandledError(void *info) { return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_RoGetErrorReportingFlags(UINT32 *f) { if (!f) return E_POINTER; *f = 1; return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_RoSetErrorReportingFlags(UINT32 f) { return S_OK; }
+/* (keeps the place of an error for a crash report of Windows' own) */
+VX_EXPORT HRESULT WINAPI vx_RoCaptureErrorContext(HRESULT hr) { return S_OK; }
 VX_EXPORT void WINAPI vx_RoFailFastWithErrorContext(HRESULT hr) { TerminateProcess(GetCurrentProcess(), (UINT)hr); }
 VX_EXPORT HRESULT WINAPI vx_RoClearError(void) { return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_RoGetParameterizedTypeInstanceIID(UINT32 n, PCWSTR *names, const void *meta, GUID *iid, void **ext) { return E_NOTIMPL; }

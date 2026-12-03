@@ -23,27 +23,64 @@ VX_EXPORT HRESULT WINAPI vx_CoGetApartmentType(APTTYPE *type, APTTYPEQUALIFIER *
 }
 #endif
 
+/* A function of Windows' combase (8 and later), else of VistaExt's (combvx,
+ * see companions.h): both from System32 only, never a same-named file from
+ * the program's folder or the PATH */
+static FARPROC in_combase(const char *name)
+{
+    WCHAR sys[MAX_PATH], path[MAX_PATH];
+    HMODULE h;
+    UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    if (!n || n >= MAX_PATH - 16) return NULL;
+    vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combase.dll", MAX_PATH);
+    if (!(h = LoadLibraryW(path))) {
+        vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combvx.dll", MAX_PATH);
+        h = LoadLibraryW(path);
+    }
+    return h ? GetProcAddress(h, name) : NULL;
+}
+
 VX_EXPORT HRESULT WINAPI vx_RoGetAgileReference(int options, REFIID riid, IUnknown *unk, void **ref)
 {
-    static HRESULT (WINAPI *p)(int, REFIID, IUnknown *, void **);
-    if (!p) {
-        /* Windows' combase (8 and later), else VistaExt's (combvx, see
-         * companions.h): both from System32 only, never a same-named file
-         * from the program's folder or the PATH */
-        WCHAR sys[MAX_PATH], path[MAX_PATH];
-        HMODULE h = NULL;
-        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
-        if (n && n < MAX_PATH - 16) {
-            vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combase.dll", MAX_PATH);
-            if (!(h = LoadLibraryW(path))) {
-                vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combvx.dll", MAX_PATH);
-                h = LoadLibraryW(path);
-            }
-        }
-        p = h ? (HRESULT (WINAPI *)(int, REFIID, IUnknown *, void **))(void *)GetProcAddress(h, "RoGetAgileReference") : NULL;
-    }
+    static HRESULT (WINAPI * volatile p)(int, REFIID, IUnknown *, void **);
+    if (!p) p = (HRESULT (WINAPI *)(int, REFIID, IUnknown *, void **))(void *)in_combase("RoGetAgileReference");
     if (!p) { if (ref) *ref = NULL; return E_NOTIMPL; }
     return p(options, riid, unk, ref);
+}
+
+#if VX_OS == 602
+/* RoOriginateLanguageException (Windows 8.1): as RoOriginateError, which 8.0
+ * has, with an exception object for debuggers on top. Both only report; the
+ * result says whether anything was. Spotify imports it and does not start
+ * without it. Microsoft Learn, roerrorapi.h. */
+VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUnknown *exception)
+{
+    static BOOL (WINAPI * volatile own)(HRESULT, void *, IUnknown *), (WINAPI * volatile plain)(HRESULT, void *);
+    static volatile LONG looked;
+    if (!looked) {
+        own = (BOOL (WINAPI *)(HRESULT, void *, IUnknown *))(void *)in_combase("RoOriginateLanguageException");
+        plain = (BOOL (WINAPI *)(HRESULT, void *))(void *)in_combase("RoOriginateError");
+        looked = 1;
+    }
+    return own ? own(hr, msg, exception) : plain ? plain(hr, msg) : FALSE;
+}
+#endif
+
+/* Windows 8's ole32 has these two beside combase; Windows 7's and Vista's
+ * programs get combvx's under both names, so that a cookie from one works
+ * with the other. Microsoft Learn: CoIncrementMTAUsage, combaseapi.h. */
+VX_EXPORT HRESULT WINAPI vx_CoIncrementMTAUsage(HANDLE *cookie)
+{
+    static HRESULT (WINAPI * volatile p)(HANDLE *);
+    if (!p) p = (HRESULT (WINAPI *)(HANDLE *))(void *)in_combase("CoIncrementMTAUsage");
+    if (!p) { if (cookie) *cookie = NULL; return E_NOTIMPL; }
+    return p(cookie);
+}
+VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
+{
+    static HRESULT (WINAPI * volatile p)(HANDLE);
+    if (!p) p = (HRESULT (WINAPI *)(HANDLE))(void *)in_combase("CoDecrementMTAUsage");
+    return p ? p(cookie) : E_NOTIMPL;
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)

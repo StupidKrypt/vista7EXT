@@ -1,5 +1,6 @@
-/* dnsvx.dll - dnsapi companion for Windows Vista and 7. Added: DnsQueryEx and
- * DnsCancelQuery (Windows 8), built on DnsQuery_W (Vista).
+/* dnsvx.dll - dnsapi companion for Windows Vista, 7 and 8. Added: DnsQueryEx and
+ * DnsCancelQuery (Windows 8), built on DnsQuery_W (Vista), and the functions
+ * that offer a service on the local network (Windows 10, at the end).
  *
  * Microsoft Learn (windns.h): DnsQueryEx takes a DNS_QUERY_REQUEST (version
  * 1) and a DNS_QUERY_RESULT (version 1, other members NULL). Without a
@@ -189,6 +190,86 @@ VX_EXPORT DNS_STATUS WINAPI vx_DnsCancelQuery(VX_DNS_QUERY_CANCEL *cancel)
     if (j) InterlockedExchange(&j->cancelled, 1);
     ReleaseSRWLockExclusive(&g_jlock);
     return j ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;         /* finished already, or never started */
+}
+
+/* ---- services on the local network (Windows 10, windns.h) -----------------
+ * DnsServiceRegister offers one (mDNS): SpotifyLauncher.exe imports it and
+ * does not start without it. Windows before 10 has nothing that answers mDNS
+ * questions, so registering fails with ERROR_NOT_SUPPORTED, at once and
+ * without a callback, as Microsoft Learn describes a failure; only finding
+ * this PC's service from another one does not work. The description of a
+ * service is only memory, and made as documented: one block. */
+typedef struct {
+    LPWSTR pszInstanceName, pszHostName;
+    IP4_ADDRESS *ip4Address;
+    IP6_ADDRESS *ip6Address;
+    WORD wPort, wPriority, wWeight;
+    DWORD dwPropertyCount;
+    PWSTR *keys, *values;
+    DWORD dwInterfaceIndex;
+} vx_dns_service;
+
+static SIZE_T wbytes(PCWSTR s) { return s ? (vx_wcslen(s) + 1) * sizeof(WCHAR) : 0; }
+
+static LPWSTR put_str(BYTE **to, PCWSTR s)
+{
+    SIZE_T n = wbytes(s);
+    LPWSTR d = (LPWSTR)*to;
+    if (!s) return NULL;
+    CopyMemory(d, s, n);
+    *to += n;
+    return d;
+}
+
+VX_EXPORT vx_dns_service *WINAPI vx_DnsServiceConstructInstance(PCWSTR name, PCWSTR host, const IP4_ADDRESS *ip4, const IP6_ADDRESS *ip6,
+                                                                WORD port, WORD priority, WORD weight, DWORD count,
+                                                                const PCWSTR *keys, const PCWSTR *values)
+{
+    /* fixed parts first (8-byte aligned), then the strings */
+    SIZE_T size = sizeof(vx_dns_service) + sizeof(IP6_ADDRESS) + sizeof(IP4_ADDRESS) + 8;
+    vx_dns_service *s;
+    BYTE *to;
+    DWORD i;
+    VX_NATIVE_UPDATE(DNSAPI, DnsServiceConstructInstance, vx_dns_service *,
+                     (PCWSTR name, PCWSTR host, const IP4_ADDRESS *ip4, const IP6_ADDRESS *ip6, WORD port, WORD priority, WORD weight,
+                      DWORD count, const PCWSTR *keys, const PCWSTR *values),
+                     (name, host, ip4, ip6, port, priority, weight, count, keys, values));
+    if (!name || (count && (!keys || !values)) || count > 0x10000) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    size += wbytes(name) + wbytes(host) + 2 * (SIZE_T)count * sizeof(PWSTR);
+    for (i = 0; i < count; i++) size += wbytes(keys[i]) + wbytes(values[i]);
+    if (!(s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    to = (BYTE *)(s + 1);
+    if (count) {
+        s->keys = (PWSTR *)to;
+        s->values = s->keys + count;
+        to = (BYTE *)(s->values + count);
+    }
+    if (ip6) { s->ip6Address = (IP6_ADDRESS *)(((ULONG_PTR)to + 7) & ~(ULONG_PTR)7); *s->ip6Address = *ip6; to = (BYTE *)(s->ip6Address + 1); }
+    if (ip4) { s->ip4Address = (IP4_ADDRESS *)to; *s->ip4Address = *ip4; to = (BYTE *)(s->ip4Address + 1); }
+    s->pszInstanceName = put_str(&to, name);
+    s->pszHostName = put_str(&to, host);
+    for (i = 0; i < count; i++) { s->keys[i] = put_str(&to, keys[i]); s->values[i] = put_str(&to, values[i]); }
+    s->wPort = port; s->wPriority = priority; s->wWeight = weight;
+    s->dwPropertyCount = count;
+    return s;
+}
+
+VX_EXPORT void WINAPI vx_DnsServiceFreeInstance(vx_dns_service *s)
+{
+    VX_NATIVE_UPDATE_VOID(DNSAPI, DnsServiceFreeInstance, (vx_dns_service *s), (s));
+    if (s) HeapFree(GetProcessHeap(), 0, s);
+}
+
+VX_EXPORT DWORD WINAPI vx_DnsServiceRegister(void *request, void *cancel)
+{
+    VX_NATIVE_UPDATE(DNSAPI, DnsServiceRegister, DWORD, (void *request, void *cancel), (request, cancel));
+    return request ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
+}
+
+VX_EXPORT DWORD WINAPI vx_DnsServiceDeRegister(void *request, void *cancel)
+{
+    VX_NATIVE_UPDATE(DNSAPI, DnsServiceDeRegister, DWORD, (void *request, void *cancel), (request, cancel));
+    return request ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;         /* nothing was ever registered */
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)

@@ -275,6 +275,9 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${CF[@]}" -c tests/vm/tlstest.c -o "$O/obj/tlstest.o" || return 1
         clang "${LF[@]}" -o "$O/tlstest.exe" "$O/obj/tlstest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lws2_32 -lsecur32 -lbcrypt -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        clang "${CF[@]}" -c tests/vm/loadtest.c -o "$O/obj/loadtest.o" || return 1
+        clang "${LF[@]}" -o "$O/loadtest.exe" "$O/obj/loadtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/vercheck.c -o "$O/obj/vercheck.o" || return 1
         clang "${LF[@]}" -o "$O/vercheck.exe" "$O/obj/vercheck.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
@@ -447,6 +450,10 @@ make_appscd() {
             [ -f "$f" ] && cp "$f" "$S/setups/"
         done ;; esac
     # Spotify's program folder (unpacked from its full setup) for vxdbg
+    # Discord's modules (out/apps/x/discord-modules, unpacked from its update server)
+    case " ${VX_APPS:-} " in *" dmods "*)
+        [ -d out/apps/x/discord-modules ] && { cp -r out/apps/x/discord-modules "$S/apps/dmods"; cp out/apps/x/discord/pkg/lib/net45/ffmpeg.dll "$S/apps/dmods/"; } ;;
+    esac
     case " ${VX_APPS:-} " in *" spotapp "*)
         [ -d $A/x/spotify/app ] || { echo "no $A/x/spotify/app"; return 1; }
         cp -r $A/x/spotify/app "$S/apps/spotify" ;; esac

@@ -65,6 +65,7 @@ build_arch() {
         "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c::-lole32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
+        "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
         "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
@@ -72,8 +73,8 @@ build_arch() {
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase
-    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c::-lole32 -lkernel32 -ladvapi32 -luuid")
+    # Windows 8 has its own combase, and a gdi32 that lacks nothing VistaExt has
+    [ "$os" != win8 ] && comps+=("gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32" "combase:src/combase/combase.c src/combase/json.c::-lole32 -lkernel32 -ladvapi32 -luuid")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in

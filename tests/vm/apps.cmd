@@ -51,6 +51,15 @@ set "B=%T%\bin\%OSA%"
 call :say "### network"
 nslookup discord.com > "%R%\network.txt" 2>&1
 find /c "Address" "%R%\network.txt" >> "%LOG%"
+rem Windows 8 asks about a new network in a panel that takes the keyboard from
+rem the wizard: not asked again, and closed if it is open
+ver | find "6.2." >nul && (
+    reg add "HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff" /f >nul 2>&1
+    2>nul >COM1 echo KEYS esc
+    ping -n 4 127.0.0.1 >nul
+    start "" explorer.exe shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}
+    ping -n 4 127.0.0.1 >nul
+)
 
 call :say "### Microsoft updates from the CD"
 set "OSV=6.0"
@@ -100,6 +109,7 @@ if not "!WANT: spotapp =!"=="!WANT!" call :spotapp
 if not "!WANT: vxtest =!"=="!WANT!" call :vxtest
 if not "!WANT: afd =!"=="!WANT!" "%B%\afdtest.exe" >> "%LOG%" 2>&1
 if not "!WANT: tls =!"=="!WANT!" call :tls
+if not "!WANT: dmods =!"=="!WANT!" call :dmods
 if not "!WANT: brave =!"=="!WANT!" if exist "%CDR%\apps\brave\brave.exe" call :app brave "brave.exe" "--no-first-run"
 if not "!WANT: discord =!"=="!WANT!" if exist "%CDR%\apps\discord\app\Discord.exe" call :app discord "app\Discord.exe" ""
 if not "!WANT: firefox =!"=="!WANT!" if exist "%CDR%\apps\firefox\firefox.exe" call :app firefox "firefox.exe" ""
@@ -214,6 +224,19 @@ ping -n 61 127.0.0.1 >nul
 "%B%\tlstest.exe" updates.discord.com >> "%LOG%" 2>&1
 goto :eof
 
+rem each of Discord's modules loaded by itself, in a program VistaExt runs
+:dmods
+xcopy "%CDR%\apps\dmods" "%APPS%\dmods\" /e /i /q /y >nul
+copy /y "%B%\loadtest.exe" "%APPS%\" >nul
+copy /y "%APPS%\dmods\ffmpeg.dll" "%APPS%\" >nul
+"%VX%\vxpatch.exe" /memory /q /winver:WIN10 "%APPS%\loadtest.exe" >> "%LOG%" 2>&1
+for /r "%APPS%\dmods" %%f in (*.node) do (
+    "%APPS%\loadtest.exe" "\\?\%%f" >> "%LOG%" 2>&1 || (
+        "%B%\vxdbg.exe" 60 "%APPS%\loadtest.exe" "\\?\%%f" > "%R%\load-%%~nf.txt" 2>&1
+    )
+)
+goto :eof
+
 :vxtest
 rem VistaExt's own test program on a system with the updates
 mkdir "%APPS%" 2>nul
@@ -315,7 +338,12 @@ goto :setup_report
 call :say "!TAG!: installed (!INST!)"
 rem the setup (or updater) usually starts the program: give it time to update and open
 ping -n 121 127.0.0.1 >nul
+rem (Discord opens its web page in the browser: closed, it would hide Discord)
+taskkill /f /im iexplore.exe >nul 2>&1
+ping -n 4 127.0.0.1 >nul
 2>nul >COM1 echo SHOT !TAG!-running
+rem (the picture is taken from outside, a little later)
+ping -n 13 127.0.0.1 >nul
 :setup_report
 for /f "tokens=2*" %%a in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\!TAG!" /v DisplayName 2^>nul ^| find "REG_"') do call :say "!TAG!: Programs and Features entry (user): %%b"
 for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\!TAG!" /v DisplayName 2^>nul ^| find "REG_"') do call :say "!TAG!: Programs and Features entry: %%b"
@@ -341,7 +369,12 @@ if not defined LNK (call :say "!TAG!: no shortcut called !TAG!.lnk" & set "LNK=!
 call :say "!TAG!: !LNK!"
 explorer.exe "!LNK!"
 ping -n 91 127.0.0.1 >nul
+rem (Discord opens its web page in the browser: closed, it would hide Discord)
+taskkill /f /im iexplore.exe >nul 2>&1
+ping -n 4 127.0.0.1 >nul
 2>nul >COM1 echo SHOT !TAG!-again
+rem (the picture is taken from outside, a little later)
+ping -n 13 127.0.0.1 >nul
 tasklist /v | findstr /i /c:"!TAG!" > "%T%\t2.txt"
 for /f %%c in ('find /c /v "" ^< "%T%\t2.txt"') do call :say "!TAG!: started again, %%c process(es) running after 90 s"
 type "%T%\t2.txt" >> "%LOG%"

@@ -38,8 +38,19 @@ APISET_NEW = {
                                         {'PowerRegisterForEffectivePowerModeNotifications': 'kernelvx',
                                          'PowerUnregisterFromEffectivePowerModeNotifications': 'kernelvx'}),
 }
+# (One-Core-API has no spec of this one at all. These four are what
+# advapi32 has in ANSI beside api-ms-win-security-sddl-l1-1-0.)
+APISET_NEW['api-ms-win-security-sddl-ansi-l1-1-0'] = (None, {n: 'advapivx' for n in (
+    'ConvertSidToStringSidA', 'ConvertStringSidToSidA', 'ConvertSecurityDescriptorToStringSecurityDescriptorA',
+    'ConvertStringSecurityDescriptorToSecurityDescriptorA')})
 APISET_EXTRA['api-ms-win-core-psm-appnotify-l1-1-0'] = {'RegisterAppStateChangeNotification': 'kernelvx',
                                                         'UnregisterAppStateChangeNotification': 'kernelvx'}
+# Windows 8.0 has combase, but not yet what 8.1 added to it: olevx has that
+# (its own on 8.0, Windows' on 8.1, which runs the same build)
+APISET_WIN8 = {
+    'api-ms-win-core-com-l1-1-1': {'RoGetAgileReference': 'olevx'},
+    'api-ms-win-core-winrt-error-l1-1-1': {'RoGetAgileReference': 'olevx', 'RoOriginateLanguageException': 'olevx'},
+}
 SKIP_TARGETS = {'ole'}
 COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
 
@@ -234,10 +245,10 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'bcryptprimvx': 'bcryptprimitives', 'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32',
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
-        'wintrvx': 'wintrust'}
+        'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -330,6 +341,8 @@ def forwards_all(comp, arch, outdir):
         shl = wine_exports('shlwapi', arch)
         for n in (wine_exports('shcore', arch) | oca_refs({'shcore'}, arch)) & shl:
             f[n] = 'shlwapi.' + n
+        if _OS != 'win8':
+            f['CommandLineToArgvW'] = 'shell32.CommandLineToArgvW'      # Windows 8's shcore has it too
         # Windows 8 has a shcore.dll: what that has comes from there ("!":
         # not from VistaExt's own file, which stands in for it by name)
         for n in real_exports('shcore', _OS) if _OS == 'win8' else ():
@@ -510,6 +523,8 @@ def cmd_apisets(a):
             fwd[exp] = '%s.%s' % (target, func)
         for exp, dll in APISET_EXTRA.get(name, {}).items():
             fwd.setdefault(exp, '%s.%s' % (dll, exp))
+        if a.os == 'win8':
+            fwd.update({exp: '%s.%s' % (dll, exp) for exp, dll in APISET_WIN8.get(name, {}).items()})
         # A "stub" in the spec only means One-Core-API has no code for it.
         # When a DLL this contract already forwards to has the function on
         # this Windows (VistaExt implements it, or Windows' own DLL has it
