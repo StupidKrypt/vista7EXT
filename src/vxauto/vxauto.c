@@ -1675,6 +1675,7 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, 
          * chosen version instead (and then runs with VistaExt). */
         DWORD t = GetTickCount();
         BOOL su = from_setup ? recent_file(path) : is_setup(path), ms;
+        WCHAR says[200];
         slow_step(path, L"recognising a setup", t);
         if (!su) {
             if (from_setup) logf(L"%s (%s): runs on this Windows by itself; started as it is", path, why);
@@ -1694,6 +1695,13 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, 
         }
         setup = TRUE;
         watch_only = !setups_on();
+        /* it would start, only to say that it needs Windows 10 (Spotify's) */
+        t = GetTickCount();
+        if (watch_only && vxp_asks_for_ten(path, says, 200)) {
+            decided(L"%s (%s): starts on this Windows, but is made to say \"%s\"", path, why, says);
+            watch_only = FALSE;
+        }
+        slow_step(path, L"looking for what it says", t);
     }
     if (is_game_dir(dir, NULL)) {
         logf(L"%s (%s): a game or anti-cheat folder; not changed automatically", path, why);

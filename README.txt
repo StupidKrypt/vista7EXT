@@ -51,6 +51,10 @@ USING PROGRAMS
 WHAT CANNOT WORK
   * On 32-bit Windows: 64-bit programs. Current versions of Spotify and
     Steam are 64-bit only.
+  * On Windows Vista: downloads by programs that use Windows' own secure
+    connections. Vista's are too old for many servers. Discord and Steam
+    install and start there, but cannot update themselves, so they stop at
+    that; Spotify's setup cannot download Spotify. Windows 7 and 8 can.
   * Programs that need a processor with newer instructions than yours, a
     newer graphics driver, DirectX 12, touch input or Windows Store (UWP)
     functions.

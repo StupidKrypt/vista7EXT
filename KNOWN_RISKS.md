@@ -47,7 +47,7 @@ These were found by running real programs. They show the *kind* of failure to ex
   - modern touch input
 - **Vista needs Microsoft updates first.** Without KB971512/KB971644 (Direct3D 11, DirectWrite, Direct2D) Chromium and Electron cannot start. Without KB2999226/KB3118401 (Universal C Runtime), many programs, including Firefox, can't start. VistaExt does not ship these; setup only warns.
 - **No GPU in testing.** Chromium runs with `--disable-gpu` under the Chromium setting. Whether a real Direct3D 11 driver on Vista/7 works with current Chromium is unknown. Epic Games needs a D3D11 adapter and stopped there in the VM.
-- **Network security is the operating system's.** Programs that use Windows' TLS (WinHTTP/WinINet/SChannel) need TLS 1.2. Vista has none by itself; Microsoft's KB4019276 for Server 2008 SP2 installed on Vista SP2 x64 in a VM (programs not yet tried with it). Windows 7 needs KB3140245 and a registry setting. Steam's bootstrapper failed to connect for this reason. Old root certificates cause the same symptom. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
+- **Network security is the operating system's.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. **Vista cannot do it well enough:** Microsoft's KB4019276 (for Server 2008 SP2) installs on Vista SP2 x64 and gives SChannel TLS 1.2, but WinHTTP and WinINet don't use it, and SChannel then offers no AES-GCM, the only thing Discord's and Steam's download servers accept (measured, `tests/vm/tlstest.c`). Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
 - **Watched folders only.** The VistaExt service watches:
   - `Program Files`
   - `Program Files (x86)`
@@ -61,7 +61,7 @@ These were found by running real programs. They show the *kind* of failure to ex
   - `ProgramData`
 - **Missed changes.** If Windows' change notification overflows (thousands of files at once), the service checks every program folder in that place that was created or changed in the last hour. An update deep inside an older folder that doesn't change the folder's own time can still be missed until the next change or `vxauto /scan`.
 - **Patching takes time, and a program started before it finishes fails.** On Windows 7 Brave was done about 15 s after the copy. On Vista, with the disk busy, it took over 8 minutes (`chrome.dll` alone is 280 MB and was read whole, more than once). Files are now mapped instead of read, so only the parts VistaExt looks at come from the disk: checking a 200 MB program took 6–13 s instead of 18–46 s on the slow test PC (§8c), using 14–17 MB of memory instead of 220 MB. Brave itself has not been re-measured on Vista.
-- **The first start after an update can fail.** An updater that starts the new version straight away (Discord's Squirrel, Chromium's updater) can start it before the 20-second quiet period ends. That first start fails; the next one works.
+- **The first start right after an installation or update can fail.** A program an installer starts itself is looked at before it starts. One started through Explorer (the last page of Steam's setup and others) is not seen: VistaExt sets up new programs that certainly need it 3 seconds after the last file was written, the rest after 20 seconds or when the setup has ended. Started sooner, the first start fails, the program is set up at once, and the tray icon says to start it again.
 - **Programs in a logged-off user's AppData** are retried for about 10 minutes and then left until the next change.
 - **Extra start-up options** (the `ARGS:` setting, the Chromium option) do not reach programs that use the shared C runtime's `argv`.
 - **Only English Windows was tested.** Paths with non-ASCII characters and long paths (> 260 characters) are not handled specially.
@@ -70,7 +70,7 @@ These were found by running real programs. They show the *kind* of failure to ex
 
 | With | What can happen | What VistaExt does |
 |---|---|---|
-| **Code signatures** | In file mode, every patched file loses its valid Authenticode signature. In the default in-memory mode only files whose header asks for Windows 10 do. Signature checks fail in programs that check themselves, in AppLocker/SRP publisher rules, and in some updaters. | Nothing. Use Undo for such a program. |
+| **Code signatures** | In file mode, every patched file loses its valid Authenticode signature. In the default in-memory mode only files whose header asks for Windows 10 do. Checks by others fail: AppLocker/SRP publisher rules, some updaters, Explorer's Properties. | Programs VistaExt runs that check themselves or their own files through `WinVerifyTrust` pass: the untouched original next to the file (`.vxorig`) is checked instead, and only if nothing but VistaExt's two header fields differs (`src/wintrvx`). Programs with their own check of the file fail: use Undo for them. |
 | **Anti-cheat and DRM** | A changed game file can be treated as cheating (account bans) or tampering. | The VistaExt service now skips game libraries and anti-cheat folders. Manual patching is still possible; don't do it to online games. |
 | **Antivirus** | A service that rewrites other programs' executables behaves like a file infector. Antivirus may quarantine `vxauto.exe` or the patched files, or block the writes. | Untested. Add an exclusion if needed. |
 | **Self-repairing programs / Windows Installer repair** | They put the original file back. The VistaExt service patches it again. | After 3 times in an hour it stops and logs it. |
@@ -148,10 +148,10 @@ Windows 7 SP1 x64 and Vista SP2 x64. Fresh installs plus Microsoft's C runtime u
 | Program | Windows 7 | Vista | Notes |
 |---|---|---|---|
 | **Brave** (Chromium) | auto: **runs**, new-tab page shown. Plain: stops at the Windows-version check. | auto: **runs**, new-tab page shown. Plain: same as 7. | Runs with `--no-sandbox --disable-gpu`; no sandbox means less security. Browsing, sign-in, video and extensions were not tested. |
-| **Discord** (Electron) | auto: Electron starts (5 processes) | auto: Electron starts (5 processes) | The test copies only the app folder. Discord downloads its core module through its own updater on first install, which the test doesn't do, so the app shows "Cannot find module 'discord_desktop_core'". **The full app is unverified.** |
+| **Discord** (Electron) | see section 11: the full app, installed by its own setup | see section 11 | Earlier runs copied only the app folder. |
 | **Firefox** | window opens, **no page loads** | window opens, **no page loads** | Its sandboxed child processes can't start (§8b). The earlier "runs" only checked the process. |
 | **Epic Games Launcher** | installs from the msifix package; the service patches 99 files; the launcher doesn't stay running | installs; patched; crashes at start | Earlier diagnosis: no Direct3D 11 adapter in the VM (no GPU). Not re-diagnosed with the final build. |
-| **Steam** | bootstrapper runs (plain and auto) | runs | Earlier run: can't connect (TLS 1.2 / root certificates). Not a VistaExt problem, but it is what users will see. |
+| **Steam** | see section 11 | see section 11 | |
 | **Setup / uninstall** | `/quiet` install, Programs and Features entry, service, `/uninstall /quiet` removes everything | same | The interactive dialogs were not tested. |
 
 Firefox, Epic and Steam were last run on the build *before* the final two changes (process attributes, service disk priority). Brave and Discord were run on the final build. The basic suites were rerun on the final build (see the README for the totals).
@@ -336,17 +336,19 @@ WMI is answered for synchronous queries from the program, and for those Windows'
 
 Windows' verifier was meant to apply such hooks for VistaExt, but it applied none on Vista or 7. A program that checks its own ntdll code for changes (some anti-cheat and copy-protection systems) will see the jump; such folders are left alone by the VistaExt service.
 
-## 11. Real setup programs (VMs, with network; this build)
+## 11. Real setup programs (VMs with network, 64-bit, 2026-12-03)
 
-VistaExt installed with its own wizard, driven on the VM's keyboard. On all four systems, Accept, the restore point ("Before installing VistaExt" was created), Install and Finish worked, and Finish started the tray icon. Then SpotifySetup.exe, DiscordSetup.exe and SteamSetup.exe were saved to Downloads and started the way a double-click does.
+VistaExt was installed with its own wizard, driven on the VM's keyboard. Then SpotifySetup.exe, DiscordSetup.exe and SteamSetup.exe were saved to Downloads and started the way a double-click does, the program was closed and started again from its shortcut, and uninstalled from Programs and Features. The VMs had Microsoft's updates from the list in the VistaExt window (on 7 also .NET 4.8; its TLS 1.2 settings were taken away again, as on a PC without them). Windows 8 was as it comes, without any update.
 
-| Setup | What VistaExt did | Result | What is missing |
-|---|---|---|---|
-| **Steam** (NSIS) | registered it as a setup program (told Windows 10) | **Installs** on all four systems, into Program Files with its Start menu shortcut and Programs and Features entry; **uninstalls** from Programs and Features | Steam then says "Steam needs to be online to update": its update download uses Windows' own HTTPS, which these VMs can't do with Steam's servers (no TLS 1.2 update or current root certificates). Not VistaExt's part. |
-| **Spotify** (64-bit only) | registered it as a setup program; on Vista it also needs functions Vista lacks | Its own "requires Windows 10" check **passes**; then "Automatic download failed (error code 57)" while downloading the app | The same HTTPS problem as Steam: Spotify's setup only downloads the app. Not tested past this point. |
-| **Discord** (Squirrel) | registered it (it imports a function Vista/7 lack) | Stops at "Install .NET 4.5" | Discord's installer needs Microsoft .NET Framework 4.5 or later, which Vista and 7 don't include. Not tested past this point. |
+| Setup | Windows 7 SP1 x64 and Windows 8 x64 | Vista SP2 x64 |
+|---|---|---|
+| **Spotify** (64-bit only) | **Installs and runs**, also from its shortcut, up to the log-in page. Its setup would start by itself and refuse ("requires Windows 10 or later"); VistaExt finds that sentence in it and sets it up before its first start. | Its setup passes its "requires Windows 10" check, then "Automatic download failed (error code 57)": no TLS 1.2 in Vista's WinINet. |
+| **Discord** (Squirrel, Electron) | **Installs and runs**, also from its shortcut, up to the log-in page; uninstalls. | Installs, makes its shortcuts and starts; then its updater cannot reach Discord's server (TLS, see section 3), so it stays at "Update failed". Uninstalls. |
+| **Steam** (NSIS) | **Installs and runs**, also from its shortcut; uninstalls. | Installs, starts and uninstalls; its own update cannot be downloaded (TLS), and without it there is no Steam. |
 
-So none of the three was seen *running* on Vista/7 from its own setup in this test. What stopped Spotify and Discord, and Steam's first update, is missing system prerequisites (TLS 1.2 for Windows' HTTPS, current root certificates, .NET 4.5+), not functions VistaExt adds. Discord's program itself (copied from its package) starts with VistaExt (section 7).
+Not tested: logging in, playing music or video, voice, games, real graphics drivers, these three on 32-bit Windows, and Windows 8.1.
+
+**Electron programs** (30.5.1 with Chromium 124, 37.2.0 with Chromium 138; 64-bit), copied into Program Files and started, show their page on Vista, 7 and 8.
 
 **Uninstalling while those setups were still open** left VistaExt's DLLs in System32: a running program had them loaded. Fixed after this run: the uninstaller now has Windows delete such files at the next restart and says so (Windows' own mechanism for files in use).
 

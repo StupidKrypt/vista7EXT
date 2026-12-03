@@ -1809,6 +1809,58 @@ static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
     return r;
 }
 
+/* "requires Windows 10 or later", "Windows 10 or newer is required", "requires
+ * at least Windows 11"...: the words around each "Windows 10" and "Windows 11"
+ * in the program itself (not in what an installer carries behind it), ASCII or
+ * UTF-16. "Windows 10" alone says nothing: manifests and version lists have it. */
+static BOOL around_has(const char *t, const char *const *words)
+{
+    const char *p;
+    for (; *words; words++)
+        for (p = t; *p; p++) if (starts_i(p, *words)) return TRUE;
+    return FALSE;
+}
+
+BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
+{
+    static const char win[] = "Windows 1";
+    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
+    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "or greater", "at least", NULL };
+    DWORD size, end = 0, i;
+    BYTE *d = read_file(exe, &size);
+    pe p;
+    BOOL yes = FALSE;
+    if (text && cch) text[0] = 0;
+    if (!d) return FALSE;
+    if (pe_open(&p, d, size)) {
+        IMAGE_SECTION_HEADER *s = p.sec;
+        for (i = 0; i < p.nsec; i++)
+            if (s[i].PointerToRawData < size && s[i].SizeOfRawData <= size - s[i].PointerToRawData &&
+                s[i].PointerToRawData + s[i].SizeOfRawData > end) end = s[i].PointerToRawData + s[i].SizeOfRawData;
+    }
+    if (end > 32u << 20) end = 32u << 20;
+    for (i = 0; i + 40 < end && !yes; i++) {
+        char t[128];
+        DWORD step, k, a, n = 0;
+        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
+        step = d[i + 1] ? 1 : 2;
+        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
+        if (k < sizeof(win) - 1 || (d[i + k * step] != '0' && d[i + k * step] != '1')) continue;
+        /* the sentence: from up to 60 characters before it, to 60 after */
+#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
+        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
+        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
+#undef CH
+        t[n] = 0;
+        if (around_has(t, need) && around_has(t, later)) {
+            yes = TRUE;
+            if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        }
+    }
+    release_file(d);
+    return yes;
+}
+
 /* The mode for one program or folder: the default. (A per-program choice
  * belongs here; Firefox was suspected of needing file mode, but the crash
  * came from VistaExt's process-attribute handling, see kernelvx misc.c.) */
