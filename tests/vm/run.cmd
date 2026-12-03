@@ -710,6 +710,9 @@ call :exists "%A% ... a crash dump" "!REP!\crash.dmp"
 call :errcase "%E%\errcon.exe" /trap
 call :rhas "a deliberate stop is told from a processor that is too old" "put there to stop the program"
 
+call :errcase "%E%\errcon.exe" /fastfail
+call :rhas "fail fast, also where Windows calls it an access violation" "it stopped itself (security check"
+
 call :errcase "%E%\errcon.exe" /cpp
 call :rhas "a C++ exception: its class and text" "runtime_error@std@@: VistaExt test: the answer is missing"
 
@@ -745,6 +748,21 @@ call :errcase "%E%\errwatchsetup.exe" /setup:4
 call :rhas "a setup that is only watched" "watches it (a setup that runs by itself"
 call :rhas "its message box" "KB1234567"
 call :rhas "what it started" "ended with 9, 0x00000009"
+
+call :errcase "%E%\errwatchsetup.exe" /task:6
+call :rhas "a task dialog's main words" "The main words"
+call :rhas "and its smaller ones" "The smaller words say why."
+call :errcase "%E%\errwatchsetup.exe" /old
+findstr /i /c:"vxerrold.exe  (setup, watched only)" "%DIAG%\programs.log" >nul 2>&1
+call :expect "%A% a helper with old dates is watched too" 0 !errorlevel!
+call :errcase "%E%\errwatchsetup.exe" /delay
+call :rhas "a watched setup that lacks a DLL is set up" "Start it again: VistaExt only watched it"
+reg query "HKLM\SOFTWARE\VistaExt" /v ReportRun 2>nul | find /i "errwatchsetup.exe" >nul
+call :expect "%A% ... the tip starts it again" 0 !errorlevel!
+2>nul >COM1 echo SHOT again-tip-%A%
+ping -n 4 127.0.0.1 >nul
+call :errcase "%E%\errwatchsetup.exe" /setup:4
+call :rhas "then it runs with VistaExt" "runs it (a setup)"
 
 call :run 120 "%VX%\vxpatch.exe" /file /q "%E%\errfile.exe"
 call :errcase "%E%\errfile.exe" /av

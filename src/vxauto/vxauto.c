@@ -109,7 +109,7 @@ static volatile LONG g_nroots;
 static int g_nwatched;
 
 /* single files: new ones to look at, removed ones to forget */
-typedef struct { WCHAR path[MAX_PATH]; DWORD last; BOOL gone; const root *r; } pfile;
+typedef struct { WCHAR path[MAX_PATH]; DWORD last; BOOL gone; int tries; const root *r; } pfile;
 static pfile *g_files;
 static int g_nfiles, g_cfiles;
 
@@ -238,6 +238,7 @@ void decided(const WCHAR *fmt, ...)
 static BOOL auto_on(void) { return vx_setting(L"Auto", 1) && vxp_enabled(); }
 
 static void new_file(const WCHAR *path, const root *r);
+static BOOL still_written(const WCHAR *path);
 static void reg_failed(LONG e, const WCHAR *key, const WCHAR *name);
 #define VX_REG_LATER VX_REG_ROOT L"\\RestoreLater"   /* patched, running when switched off */
 static int list_count(const WCHAR *key);
@@ -537,7 +538,7 @@ static BOOL make_compatible(const WCHAR *dir)
 /* The programs (.exe) under a folder that cannot start on this Windows by
  * themselves (vxp_runs_natively). Game and anti-cheat folders and links are
  * left out, as in process_files. */
-typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; } exelist;
+typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy; } exelist;
 
 static void collect_exes(const WCHAR *dir, exelist *l, int depth)
 {
@@ -560,6 +561,7 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
             continue;
         }
         if (n < 5 || vx_wcsicmp(fd.cFileName + n - 4, L".exe") || is_off(full, FALSE)) continue;
+        if (still_written(full)) { l->busy = TRUE; continue; }
         if (vxp_runs_natively(full, why, 400)) { l->native++; continue; }
         if (!grow((void **)&l->p, l->n, &l->cap, sizeof(*l->p), 4096, L"programs")) continue;
         vx_wcscpyn(l->p[l->n++], full, MAX_PATH);
@@ -595,7 +597,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
     WCHAR layer[600], key[MAX_PATH + 2], probe[MAX_PATH + 4], m[MAX_PATH + 700];
     vx_layer l;
     walkctx w = { 0, 0 };
-    exelist ex = { NULL, 0, 0, 0 };
+    exelist ex = { NULL, 0, 0, 0, FALSE };
     int n = 0, i;
     BOOL ok = TRUE, own;
     if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return TRUE;
@@ -603,7 +605,8 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
     if (user && !ImpersonateLoggedOnUser(user)) return FALSE;
     collect_exes(dir, &ex, 0);
     if (!ex.n) {
-        if (ex.native) decided(L"%s: its programs run on this Windows by themselves; left as they are", dir);
+        ok = !ex.busy;                               /* still being written: again in a minute */
+        if (ex.native && ok) decided(L"%s: its programs run on this Windows by themselves; left as they are", dir);
         goto done;
     }
     vx_wcscpyn(key, dir, MAX_PATH);
@@ -640,7 +643,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
         }
     } else n = process_files(dir, &w, 0);          /* file mode: every file that needs a change */
     if (n) { wsprintfW(m, L"%s: %d file(s) made compatible", dir, n); logw(m); }
-    ok = w.failed == 0;
+    ok = w.failed == 0 && !ex.busy;
 done:
     if (ex.p) HeapFree(GetProcessHeap(), 0, ex.p);
     if (user) RevertToSelf();
@@ -728,9 +731,21 @@ static void queue_file(const WCHAR *path, const root *r, BOOL gone)
     }
     g_files[i].last = GetTickCount();
     g_files[i].gone = gone;
+    g_files[i].tries = 0;
     g_files[i].r = r;
     LeaveCriticalSection(&g_cs);
     SetEvent(g_work);
+}
+
+/* one whose turn it was, but not yet (unless something new is known about it) */
+static void file_again(const pfile *f)
+{
+    int i;
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < g_nfiles && vx_wcsicmp(g_files[i].path, f->path); i++) ;
+    if (i == g_nfiles && grow((void **)&g_files, g_nfiles, &g_cfiles, sizeof(pfile), MAXFILES, L"new or removed files"))
+        g_files[g_nfiles++] = *f;
+    LeaveCriticalSection(&g_cs);
 }
 
 /* places in a user's AppData\Local where setups run from: Temp (a setup's
@@ -1052,6 +1067,45 @@ static DWORD next_due(BOOL later)
     return best;
 }
 
+/* Is this program still being written - downloaded, unpacked? Then it is left
+ * alone: reading it the way Windows' loader does keeps its writer from going
+ * on (SpotifySetup.exe's download into the Internet cache failed that way).
+ * Windows reports the changes of a file when they reach the disk, so "nothing
+ * has changed for a while" alone does not tell. Opened with everything
+ * shared, its header says how long it will be (sections and signature); once
+ * it is, it must not be open for writing any more. */
+static BOOL still_written(const WCHAR *path)
+{
+    BYTE b[4096];
+    DWORD got = 0, nt, end = 0, i, n, o;
+    LARGE_INTEGER size;
+    BOOL ok;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    ok = GetFileSizeEx(f, &size) && ReadFile(f, b, sizeof(b), &got, NULL);
+    CloseHandle(f);
+    if (!ok) return FALSE;
+    if (got < 0x40) return TRUE;                              /* only just begun */
+    if (b[0] != 'M' || b[1] != 'Z') return b[0] == 0;         /* (reserved, but not filled yet) */
+    nt = *(DWORD *)(b + 0x3C);
+    if (got < sizeof(b) && nt < sizeof(b) && nt + 24 + 240 > got) return TRUE;
+    if (nt < sizeof(b) - 24 - 240 && *(DWORD *)(b + nt) == IMAGE_NT_SIGNATURE) {
+        n = *(WORD *)(b + nt + 6);
+        o = nt + 24 + *(WORD *)(b + nt + 20);
+        for (i = 0; i < n && o + 40 <= got; i++, o += 40) {
+            DWORD e = *(DWORD *)(b + o + 20) + *(DWORD *)(b + o + 16);          /* raw data: where + how much */
+            if (*(DWORD *)(b + o + 16) && e > end) end = e;
+        }
+        o = nt + 24 + (*(WORD *)(b + nt + 24) == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 112 : 96) + IMAGE_DIRECTORY_ENTRY_SECURITY * 8;
+        if (*(DWORD *)(b + o) && *(DWORD *)(b + o) + *(DWORD *)(b + o + 4) > end) end = *(DWORD *)(b + o) + *(DWORD *)(b + o + 4);
+        if ((ULONGLONG)size.QuadPart < end) return TRUE;
+    }
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(f);
+    return FALSE;
+}
+
 /* single files whose time has come: new setups (2 s after they were
  * written), removed programs (30 s after, so that an update replacing a
  * file does not count as removed) */
@@ -1078,6 +1132,9 @@ static void do_due_files(void)
                 if (vxp_forget(f.path, log_cb, NULL)) forgot = TRUE;
                 unlock();
             }
+        } else if (f.tries < 360 && auto_on() && !is_link(f.path) && still_written(f.path)) {      /* again in 2 s, later 5 s, for half an hour */
+            f.last = GetTickCount() + (f.tries++ < 30 ? 0 : 5000 - LOOSE_MS);
+            file_again(&f);
         } else new_file(f.path, f.r);
     }
     if (forgot) { lock(); vxp_cleanup_missing(log_cb, NULL); unlock(); }

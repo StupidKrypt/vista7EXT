@@ -60,6 +60,11 @@ STEPS = [
     ('restart2', BOTH, 'restart', None, '', 'restart for the platform updates'),
     ('ie11', W7, 'exe', ('cat', 'KB2841134', r'^ie11-windows6\.1-{a}-en-us_'), '/quiet /update-no /norestart', 'Internet Explorer 11 (English)'),
     ('restart3', W7, 'restart', None, '', 'restart for Internet Explorer 11'),
+    # TLS 1.2 for Vista: made for Server 2008 SP2, whose files Vista SP2 shares
+    # (its packages belong to the common "Foundation" packages, not to the server)
+    ('kb4019276', VI, 'msu', ('cat', 'KB4019276', r'windows6\.0-kb4019276-{a}_'), '', 'TLS 1.1/1.2 for SChannel (KB4019276)'),
+    ('restart-tls', VI, 'restart', None, '', 'restart for SChannel'),
+    ('tls', VI, 'tls', None, '', 'TLS 1.1/1.2 enabled: SChannel, WinHTTP, Internet Explorer, .NET'),
     # --- Step 2: .NET
     ('netfx3', W7, 'netfx3', None, '', '.NET Framework 3.5.1 (a Windows 7 feature): make sure it is on'),
     ('dotnetfx35', VI, 'exe', ('url', 'https://download.microsoft.com/download/2/0/E/20E90413-712F-438C-988E-FDAA79A8AC3D/dotnetfx35.exe', 'dotnetfx35.exe'), '/q /norestart', '.NET Framework 3.5 SP1 (includes 2.0 SP2 and 3.0 SP2)'),

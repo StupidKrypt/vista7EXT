@@ -40,6 +40,15 @@ static BOOL crash_code(DWORD c)
     return crash_words(c) != NULL || (c >= 0xC0000000 && c < 0xFFFF0000 && c != 0xC000013A /* Ctrl+C */);
 }
 
+/* A program that stops itself with "fail fast" (int 29h: the C runtime, Rust)
+ * ends with 0xC0000409 on Windows 8 and later. Vista and 7 do not know the
+ * instruction and call it an access violation; kernelvx tells the two apart
+ * (watch.c) and notes the newer code. noted: what it noted last. */
+static DWORD crash_really(DWORD c, DWORD noted)
+{
+    return c == 0xC0000005 && noted == 0xC0000409 ? noted : c;
+}
+
 /* it did not even start: a DLL or a function it loads at start is the matter */
 static BOOL crash_at_start(DWORD c)
 {

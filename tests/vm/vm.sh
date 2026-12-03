@@ -266,6 +266,9 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${CF[@]}" -c tests/vm/nettest.c -o "$O/obj/nettest.o" || return 1
         clang "${LF[@]}" -o "$O/nettest.exe" "$O/obj/nettest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lwinhttp -lwininet -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        clang "${CF[@]}" -c tests/vm/dltest.c -o "$O/obj/dltest.o" || return 1
+        clang "${LF[@]}" -Wl,--entry=mainCRTStartup -o "$O/dltest.exe" "$O/obj/dltest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lwininet -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/vercheck.c -o "$O/obj/vercheck.o" || return 1
         clang "${LF[@]}" -o "$O/vercheck.exe" "$O/obj/vercheck.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
@@ -430,9 +433,11 @@ make_appscd() {
     fi
     [ -f $A/dl/epic/EpicInstaller.msi ] && mkdir -p "$S/apps/epic" && cp $A/dl/epic/EpicInstaller.msi "$S/apps/epic/"
     # VX_APPS="setups": the real setup programs, run as a user runs them
-    case " ${VX_APPS:-} " in *" setups "*)
+    # (VX_SETUPS="discord": only these of them)
+    case " ${VX_APPS:-} " in *" setups "*|*" spotdbg "*)
         mkdir -p "$S/setups"
         for f in $A/dl/spotify/SpotifySetup.exe $A/dl/discord/DiscordSetup.exe $A/dl/steam/SteamSetup.exe; do
+            case " ${VX_SETUPS:-spotify discord steam} " in *" $(basename "$(dirname "$f")") "*) ;; *) continue ;; esac
             [ -f "$f" ] && cp "$f" "$S/setups/"
         done ;; esac
     # Edge (tools/unpack-omaha-msi.sh): 1.3 GB, only when asked for
@@ -481,6 +486,8 @@ cmd_perf() {
 # deps: the runtimes and updates programs expect (tests/vm/deps.cmd), from
 # out/apps/dl/deps/<vista|win7>-<x86|x64>/ (see deps.cmd), installed on top of
 # prepared.qcow2 into deps.qcow2; later runs start from deps.qcow2.
+# VX_DEPS_MORE=1: only the steps it does not have yet, on top of deps.qcow2,
+# into deps2.qcow2 (a run starts from it with VX_VM_BACK=deps2.qcow2).
 # VX_DEPS_ONLY=survey: only record the VM's state (results/survey-before.txt).
 cmd_deps() {
     local name=${1:?vm name}
@@ -502,11 +509,16 @@ cmd_deps() {
     fi
     # on top of prepared.qcow2 (kept as it is: the snapshot to go back to)
     back=prepared.qcow2; [ -f "$D/$back" ] || back=base.qcow2
-    chmod u+w "$D/deps.qcow2" 2>/dev/null; rm -f "$D/deps.qcow2"
+    local out=deps.qcow2
+    if [ "${VX_DEPS_MORE:-0}" = 1 ]; then
+        [ -f "$D/deps.qcow2" ] || die "no $D/deps.qcow2 to add to"
+        back=deps.qcow2; out=deps2.qcow2
+    fi
+    chmod u+w "$D/$out" 2>/dev/null; rm -f "$D/$out"
     VX_VM_NET=1 VX_VM_KEEP=1 VX_VM_BACK=$back boot_cd "$name" "$D/deps.iso" 10800
     if grep -q "DEPS ok" <(tr -d '\r' < "$D/results/install.txt" 2>/dev/null); then
-        mv "$D/run.qcow2" "$D/deps.qcow2" && chmod a-w "$D/deps.qcow2"
-        echo "baseline: $D/deps.qcow2 (later runs start from it; delete it to go back to $back)"
+        mv "$D/run.qcow2" "$D/$out" && chmod a-w "$D/$out"
+        echo "baseline: $D/$out (on top of $back)"
     else
         echo "installing the dependencies on $name did not finish: see $D/results/install.txt"; return 1
     fi

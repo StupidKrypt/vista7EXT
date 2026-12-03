@@ -2,12 +2,16 @@
  *   errtest /av             writes to address 8
  *   errtest /so             endless recursion (stack overflow)
  *   errtest /trap           UD2, as compilers put where a program must not come
+ *   errtest /fastfail       int 29h, "fail fast" (Windows 8 knows it, Vista and 7 do not)
  *   errtest /cpp            a C++ std::runtime_error nothing catches
  *   errtest /exit:N         ends with code N
  *   errtest /early:N        asks for a function and a DLL nobody has, then ends with code N
  *   errtest /setup:N        writes a log, runs "cmd /c exit 9", shows a message box for
  *                           3 s, then ends with code N
  *   errtest /helper         starts a copy of itself from the Temp folder that crashes, ends with 5
+ *   errtest /delay          ends as the Visual C++ delay-load helper does without its DLL
+ *   errtest /old            runs a copy of itself that has the times of 2020 (as from an archive)
+ *   errtest /task:N         shows a task dialog for 3 s, then ends with code N
  * Built windowed (errtest), as a console program (errcon), and without any
  * function Vista lacks (errnative: a setup that runs by itself). */
 #include "../../src/common/vx.h"
@@ -70,6 +74,35 @@ static DWORD WINAPI close_box(LPVOID title)
     return 0;
 }
 
+static DWORD WINAPI close_task(LPVOID title)
+{
+    HWND w;
+    Sleep(3000);
+    if ((w = FindWindowW(L"#32770", title))) PostMessageW(w, WM_USER + 102 /* TDM_CLICK_BUTTON */, IDOK, 0);
+    return 0;
+}
+
+/* TaskDialog is in version 6 of comctl32.dll: asked for with shell32's manifest */
+static void task(void)
+{
+    ACTCTXW a = { sizeof(a) };
+    WCHAR sh[MAX_PATH];
+    ULONG_PTR ck;
+    HANDLE h, t;
+    HRESULT (WINAPI *td)(HWND, HINSTANCE, const WCHAR *, const WCHAR *, const WCHAR *, int, const WCHAR *, int *);
+    int b;
+    GetSystemDirectoryW(sh, MAX_PATH);
+    lstrcatW(sh, L"\\shell32.dll");
+    a.lpSource = sh;
+    a.lpResourceName = (const WCHAR *)124;
+    a.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    if ((h = CreateActCtxW(&a)) == INVALID_HANDLE_VALUE || !ActivateActCtx(h, &ck)) return;
+    td = (void *)GetProcAddress(LoadLibraryW(L"comctl32.dll"), "TaskDialog");
+    if (!td) return;
+    if ((t = CreateThread(NULL, 0, close_task, (LPVOID)L"VistaExt task test", 0, NULL))) CloseHandle(t);
+    td(NULL, NULL, L"VistaExt task test", L"The main words", L"The smaller words say why.", 1, NULL, &b);
+}
+
 static int body(void)
 {
     const WCHAR *o;
@@ -83,6 +116,7 @@ static int body(void)
     if (option(L"/av")) *(volatile int *)8 = 1;
     if (option(L"/so")) return deep(NULL);
     if (option(L"/trap")) __asm__ volatile("ud2");
+    if (option(L"/fastfail")) __asm__ volatile("int $0x29" : : "c"(7));
     if (option(L"/cpp")) cpp();
     if ((o = option(L"/exit:"))) return number(o);
     if ((o = option(L"/early:"))) {
@@ -102,6 +136,22 @@ static int body(void)
         if ((t = CreateThread(NULL, 0, close_box, (LPVOID)L"VistaExt test setup", 0, NULL))) CloseHandle(t);
         MessageBoxW(NULL, L"This setup needs the update KB1234567.", L"VistaExt test setup", MB_OK | MB_ICONERROR);
         return number(o);
+    }
+    if (option(L"/delay")) RaiseException(0xC06D007E, 0, 0, NULL);
+    if ((o = option(L"/task:"))) { task(); return number(o); }
+    if (option(L"/old")) {
+        FILETIME ft = { 0, 0x01D5C000 };                    /* around New Year 2020 */
+        HANDLE f;
+        GetModuleFileNameW(NULL, me, MAX_PATH);
+        GetTempPathW(MAX_PATH, p);
+        lstrcatW(p, L"vxerrold.exe");
+        CopyFileW(me, p, FALSE);
+        f = CreateFileW(p, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING, 0, NULL);
+        SetFileTime(f, &ft, &ft, &ft);
+        CloseHandle(f);
+        wsprintfW(cmd, L"\"%s\" /exit:0", p);
+        run(cmd);
+        return 0;
     }
     if (option(L"/helper")) {
         GetModuleFileNameW(NULL, me, MAX_PATH);

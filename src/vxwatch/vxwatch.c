@@ -393,6 +393,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
          * certain to end inside their fields. */
         static vx_watch copy;
         vx_memcpy(&copy, g_w, sizeof(copy));
+        g_code = crash_really(g_code, (DWORD)copy.code);
         copy.where[sizeof(copy.where) / sizeof(WCHAR) - 1] = 0;
         copy.message[sizeof(copy.message) / sizeof(WCHAR) - 1] = 0;
         copy.exe[MAX_PATH - 1] = 0;

@@ -7,6 +7,10 @@
  *     list of that process (an unhandled exception, or a breakpoint the
  *     program did not expect: Chromium's CHECK failures)
  *   - the program's debug output (OutputDebugString), shortened
+ *   - with VXDBG_AT=<hex>,<hex>,... (64-bit build only): the result register
+ *     and the thread's last error each time the first program comes to these
+ *     offsets in its own file, the places behind its calls (the first few
+ *     times, and whenever the result is 0)
  * Error boxes are switched off as in nofault. Returns the first process's
  * exit code, or 258 (WAIT_TIMEOUT) if it was still running. */
 #include "../../src/common/vx.h"
@@ -175,6 +179,81 @@ static void stack_scan(proc *p, DWORD tid)
 #endif
 }
 
+/* ---- places to watch (VXDBG_AT) ---------------------------------------------- */
+#define MAXAT 16
+static struct { ULONG_PTR addr; BYTE was; int hits; } g_at[MAXAT];
+static int g_nat, g_step = -1;                  /* g_step: to be set again after one instruction */
+static DWORD g_at_pid;
+
+static void put_byte(HANDLE proc, ULONG_PTR a, BYTE b)
+{
+    SIZE_T got;
+    WriteProcessMemory(proc, (void *)a, &b, 1, &got);
+    FlushInstructionCache(proc, (void *)a, 1);
+}
+
+static void set_places(HANDLE proc, DWORD pid, ULONG_PTR base)
+{
+    WCHAR w[300], *s = w;
+    SIZE_T got;
+    if (!GetEnvironmentVariableW(L"VXDBG_AT", w, 300)) return;
+    g_at_pid = pid;
+    while (*s && g_nat < MAXAT) {
+        ULONG_PTR v = 0;
+        for (; *s && *s != ','; s++) v = v * 16 + (*s <= '9' ? *s - '0' : (*s | 32) - 'a' + 10);
+        if (*s) s++;
+        g_at[g_nat].addr = base + v;
+        if (ReadProcessMemory(proc, (void *)(base + v), &g_at[g_nat].was, 1, &got)) put_byte(proc, g_at[g_nat++].addr, 0xCC);
+    }
+}
+
+/* TRUE: the exception was one of these places (or the step behind it) */
+static BOOL at_place(proc *p, const DEBUG_EVENT *ev)
+{
+#ifdef _WIN64
+    const EXCEPTION_RECORD *r = &ev->u.Exception.ExceptionRecord;
+    HANDLE th = NULL;
+    CONTEXT c;
+    int i, k;
+    if (!p || ev->dwProcessId != g_at_pid) return FALSE;
+    if (r->ExceptionCode == EXCEPTION_SINGLE_STEP && g_step >= 0) {
+        put_byte(p->h, g_at[g_step].addr, 0xCC);
+        g_step = -1;
+        return TRUE;
+    }
+    for (i = 0; i < g_nat && g_at[i].addr != (ULONG_PTR)r->ExceptionAddress; i++) ;
+    if (r->ExceptionCode != EXCEPTION_BREAKPOINT || i == g_nat) return FALSE;
+    for (k = 0; k < g_nt; k++) if (g_t[k].tid == ev->dwThreadId) th = g_t[k].h;
+    vx_memset(&c, 0, sizeof(c));
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (!th || !GetThreadContext(th, &c)) return FALSE;
+    if (g_at[i].hits++ < 3 || !c.Rax) {
+        typedef LONG (WINAPI *qit_fn)(HANDLE, int, PVOID, ULONG, PULONG);
+        qit_fn qit = (qit_fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+        struct { LONG exit; PVOID teb; ULONG_PTR cid[2]; ULONG_PTR aff; LONG pri, base; } tbi;
+        DWORD le = 0, ls = 0;
+        SIZE_T got;
+        WCHAR w[120];
+        if (qit && !qit(th, 0, &tbi, sizeof(tbi), NULL)) {
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x68, &le, sizeof(le), &got);
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x1250, &ls, sizeof(ls), &got);
+        }
+        where(p->pid, g_at[i].addr, w);
+        con_print(L"  [%u %s] at %s: result 0x%p, last error %u, last status 0x%08X (time %d, %u ms)\r\n", p->pid, p->name, w,
+                  (void *)c.Rax, le, ls, g_at[i].hits, GetTickCount());
+    }
+    put_byte(p->h, g_at[i].addr, g_at[i].was);
+    c.Rip = g_at[i].addr;
+    c.EFlags |= 0x100;                          /* one instruction, then the breakpoint again */
+    g_step = i;
+    SetThreadContext(th, &c);
+    return TRUE;
+#else
+    (void)p; (void)ev;
+    return FALSE;
+#endif
+}
+
 static void last_lines(proc *p)
 {
     int i, n = p->nring < RING ? p->nring : RING;
@@ -229,6 +308,7 @@ int wmain(int argc, WCHAR **argv)
                 base_name(ev.u.CreateProcessInfo.hFile, p->name, 80);
                 con_print(L"  [%u %s] started\r\n", p->pid, p->name);
                 add_mod(p->pid, (ULONG_PTR)ev.u.CreateProcessInfo.lpBaseOfImage, p->h, ev.u.CreateProcessInfo.hFile);
+                if (g_np == 1) set_places(p->h, p->pid, (ULONG_PTR)ev.u.CreateProcessInfo.lpBaseOfImage);
             }
             if (ev.u.CreateProcessInfo.hFile) CloseHandle(ev.u.CreateProcessInfo.hFile);
             break;
@@ -252,6 +332,7 @@ int wmain(int argc, WCHAR **argv)
             EXCEPTION_RECORD *r = &ev.u.Exception.ExceptionRecord;
             BOOL bp = r->ExceptionCode == EXCEPTION_BREAKPOINT || r->ExceptionCode == 0x4000001F;  /* WOW64 breakpoint */
             if (bp && p && !p->first_bp) { p->first_bp = TRUE; break; }       /* the loader's breakpoint */
+            if (at_place(p, &ev)) break;
             if (r->ExceptionCode == 0x406D1388) break;                         /* thread naming */
             cont = DBG_EXCEPTION_NOT_HANDLED;
             /* also serious exceptions the program catches itself (Unreal and

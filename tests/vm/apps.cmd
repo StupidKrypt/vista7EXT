@@ -94,6 +94,8 @@ rem ------------------------------------------------------------- programs
 rem (only those listed in \vxvm\apps.txt)
 call :say "Programs: !WANT!"
 if not "!WANT: setups =!"=="!WANT!" call :setups
+if not "!WANT: net =!"=="!WANT!" call :net
+if not "!WANT: spotdbg =!"=="!WANT!" call :spotdbg
 if not "!WANT: brave =!"=="!WANT!" if exist "%CDR%\apps\brave\brave.exe" call :app brave "brave.exe" "--no-first-run"
 if not "!WANT: discord =!"=="!WANT!" if exist "%CDR%\apps\discord\app\Discord.exe" call :app discord "app\Discord.exe" ""
 if not "!WANT: firefox =!"=="!WANT!" if exist "%CDR%\apps\firefox\firefox.exe" call :app firefox "firefox.exe" ""
@@ -172,6 +174,45 @@ type "%T%\rp.txt" >> "%LOG%"
 find /i "Before installing VistaExt" "%T%\rp.txt" >nul && (call :say "wizard: restore point 'Before installing VistaExt' exists") || (call :say "wizard: NO restore point found")
 goto :eof
 
+rem Downloads Spotify's whole setup with WinINet, as its small setup does: with
+rem the service stopped, with it running, and run by VistaExt.
+:net
+set "URL=https://download.scdn.co/SpotifyFullSetupX64.exe"
+for %%a in (x86 x64) do if exist "%T%\bin\%%a\dltest.exe" if not "%OSA%%%a"=="x86x64" (
+    mkdir "%APPS%\net-%%a" 2>nul
+    copy /y "%T%\bin\%%a\dltest.exe" "%APPS%\net-%%a\" >nul
+    net stop VistaExtAuto >nul 2>&1
+    call :say "### %%a: the whole file with WinINet, VistaExt's service stopped"
+    "%APPS%\net-%%a\dltest.exe" "%URL%" 900 >> "%LOG%" 2>&1
+    net start VistaExtAuto >nul 2>&1
+    call :say "### %%a: the same, the service running"
+    "%APPS%\net-%%a\dltest.exe" "%URL%" 900 >> "%LOG%" 2>&1
+    call :say "### %%a: the same, run by VistaExt"
+    "%VX%\vxpatch.exe" /memory /q "%APPS%\net-%%a\dltest.exe" >> "%LOG%" 2>&1
+    "%APPS%\net-%%a\dltest.exe" "%URL%" 900 >> "%LOG%" 2>&1
+    call :say "### %%a: the same, told Windows 10"
+    "%VX%\vxpatch.exe" /memory /q /winver:WIN10 "%APPS%\net-%%a\dltest.exe" >> "%LOG%" 2>&1
+    "%APPS%\net-%%a\dltest.exe" "%URL%" 900 >> "%LOG%" 2>&1
+    reg query HKLM\SOFTWARE\VistaExt\Memory >> "%LOG%" 2>&1
+)
+goto :eof
+
+rem Spotify's setup by itself, watched by vxdbg behind its three WinINet calls
+rem (offsets in the SpotifySetup.exe of 2026-11; its "error code 50")
+:spotdbg
+if not exist "%CDR%\setups\SpotifySetup.exe" goto :eof
+set "DL=%USERPROFILE%\Downloads"
+if not exist "%DL%" mkdir "%DL%"
+copy /y "%CDR%\setups\SpotifySetup.exe" "%DL%\" >nul
+ping -n 16 127.0.0.1 >nul
+"%VX%\vxpatch.exe" /memory "%DL%\SpotifySetup.exe" >> "%LOG%" 2>&1
+set "VXDBG_AT=23e01,23e34,23f18,25a46"
+"%B%\vxdbg.exe" 60 "%DL%\SpotifySetup.exe" > "%R%\spotdbg.txt" 2>&1
+set "VXDBG_AT="
+2>nul >COM1 echo SHOT spotdbg
+type "%R%\spotdbg.txt" >> "%LOG%"
+goto :eof
+
 rem Real setup programs, as a user gets them: saved to Downloads (as a browser
 rem does), then double-clicked (Explorer starts them). Nothing else is done
 rem for them. Each runs, installs where it installs, and usually starts the
@@ -213,6 +254,13 @@ call :say "### !TAG!: double-click !SET! in Downloads"
 explorer.exe "%DL%\!SET!"
 ping -n 31 127.0.0.1 >nul
 2>nul >COM1 echo SHOT !TAG!-setup-1
+rem "needs VistaExt after all. Click here to start it again": as the click does
+reg query "HKLM\SOFTWARE\VistaExt" /v ReportRun 2>nul | find /i "!SET!" >nul && (
+    call :say "!TAG!: VistaExt's tip says it is set up now; started again"
+    explorer.exe "%DL%\!SET!"
+    ping -n 31 127.0.0.1 >nul
+    2>nul >COM1 echo SHOT !TAG!-setup-2
+)
 rem a setup with pages (Steam's): Next, Next, Install, Finish
 for /l %%k in (1,1,%~4) do (
     2>nul >COM1 echo KEYS ret
@@ -261,6 +309,12 @@ ping -n 91 127.0.0.1 >nul
 tasklist /v | findstr /i /c:"!TAG!" > "%T%\t2.txt"
 for /f %%c in ('find /c /v "" ^< "%T%\t2.txt"') do call :say "!TAG!: started again, %%c process(es) running after 90 s"
 type "%T%\t2.txt" >> "%LOG%"
+rem (Discord's own program, and what it says on the console)
+if "!TAG!"=="discord" find /i "Discord.exe  " "%T%\t2.txt" >nul || for /d %%d in ("%LOCALAPPDATA%\Discord\app-*") do (
+    start "" /b "%%~d\Discord.exe" --enable-logging=stderr > "%R%\discord-says.txt" 2>&1
+    ping -n 31 127.0.0.1 >nul
+    call :say "discord: what it says is in discord-says.txt"
+)
 goto :eof
 
 rem uninstall_app <tag> <name in Programs and Features>: its UninstallString,

@@ -6,6 +6,8 @@
 #include <objbase.h>
 #include <oleauto.h>
 #include <wbemcli.h>
+#include <shlobj.h>
+#include <propsys.h>
 
 /* The functions are declared by the SDK headers; the test links them
  * against its own import library that says they live in kernel32/user32. */
@@ -265,6 +267,51 @@ static void CALLBACK tp_wait_cb(PTP_CALLBACK_INSTANCE i, PVOID c, PTP_WAIT w, TP
 static DWORD WINAPI wait_on(LPVOID ev) { WaitForSingleObject((HANDLE)ev, 20000); return 0; }
 
 static DWORD CALLBACK device_cb(HANDLE n, PVOID ctx, int action, PVOID data, DWORD size) { return 0; }
+
+/* a shortcut with an application ID, as programs for Windows 7 and later make
+ * theirs (Vista has no such property: olevx/shelllink.c) */
+static void shortcut_check(void)
+{
+    static const PROPERTYKEY id = { { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 5 };
+    IShellLinkW *sl = NULL;
+    IPropertyStore *ps = NULL;
+    IPersistFile *pf = NULL;
+    PROPVARIANT v;
+    WCHAR path[MAX_PATH], exe[MAX_PATH], got[MAX_PATH] = L"";
+    HRESULT hr, hs = E_FAIL, hc = E_FAIL, hf = E_FAIL;
+    BOOL init = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    GetTempPathW(MAX_PATH - 20, path);
+    vx_wcscatn(path, L"vxtest-id.lnk", MAX_PATH);
+    hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl);
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = sl->lpVtbl->QueryInterface(sl, &IID_IPropertyStore, (void **)&ps))) {
+        sl->lpVtbl->SetPath(sl, exe);
+        PropVariantInit(&v);
+        v.vt = VT_LPWSTR;
+        v.pwszVal = (LPWSTR)L"VistaExt.Test";
+        hs = ps->lpVtbl->SetValue(ps, &id, &v);
+        hc = ps->lpVtbl->Commit(ps);
+        if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
+            hf = pf->lpVtbl->Save(pf, path, TRUE);
+            pf->lpVtbl->Release(pf);
+        }
+        ps->lpVtbl->Release(ps);
+    }
+    if (sl) sl->lpVtbl->Release(sl);
+    con_print(L"  info  shortcut with an application ID: store 0x%08X, SetValue 0x%08X, Commit 0x%08X, Save 0x%08X\r\n", hr, hs, hc, hf);
+    if (SUCCEEDED(hr)) {
+        CHECK(SUCCEEDED(hs) && SUCCEEDED(hc) && SUCCEEDED(hf), L"a shortcut with an application ID can be made");
+        sl = NULL; pf = NULL;
+        if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl)) &&
+            SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf)) && SUCCEEDED(pf->lpVtbl->Load(pf, path, 0)))
+            sl->lpVtbl->GetPath(sl, got, MAX_PATH, NULL, 0);
+        CHECK(!vx_wcsicmp(got, exe), L"... and leads to its program");
+        if (pf) pf->lpVtbl->Release(pf);
+        if (sl) sl->lpVtbl->Release(sl);
+        DeleteFileW(path);
+    }
+    if (init) CoUninitialize();
+}
 
 static void behaviour_checks(void)
 {
@@ -998,6 +1045,23 @@ int wmain(int argc, WCHAR **argv)
             CHECK(!VerifyVersionInfoW(&want, VER_MAJORVERSION | VER_MINORVERSION,
                   VerSetConditionMask(VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL), VER_MINORVERSION, VER_GREATER_EQUAL)),
                   L"VerifyVersionInfo(> chosen version) is FALSE");
+            /* Windows' own DLLs are told it too: Internet Explorer 11's go new
+             * ways with it, also on Windows 7 (vxload.c, hook_qit) */
+            if (all) {
+                typedef PVOID (WINAPI *open_fn)(LPCSTR, DWORD, LPCSTR, LPCSTR, DWORD);
+                HMODULE wi = LoadLibraryW(L"wininet.dll");
+                open_fn op = wi ? (open_fn)(void *)GetProcAddress(wi, "InternetOpenA") : NULL;
+                DWORD app = 77, got = 0;
+                HANDLE tok = NULL;
+                PVOID sid = (PVOID)1;
+                CHECK(op && op("vxtest", 0 /* as in the Control Panel */, NULL, NULL, 0), L"WinINet's InternetOpen works with it");
+                CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok) &&
+                      GetTokenInformation(tok, (TOKEN_INFORMATION_CLASS)29 /* TokenIsAppContainer */, &app, sizeof(app), &got) &&
+                      !app && got == sizeof(app), L"the process token says: no app container");
+                CHECK(GetTokenInformation(tok, (TOKEN_INFORMATION_CLASS)31 /* TokenAppContainerSid */, &sid, sizeof(sid), &got) && !sid,
+                      L"... and has no app container SID");
+                if (tok) CloseHandle(tok);
+            }
             /* the file version of kernel32 (what Chromium checks), answered
                by versvx for programs with a version setting */
             {
@@ -1015,6 +1079,7 @@ int wmain(int argc, WCHAR **argv)
             if (all) check_everywhere(maj, min, build);
         }
     }
+    shortcut_check();
     behaviour_checks();
     con_print(fails ? L"%d test(s) FAILED\r\n" : L"all tests passed\r\n", fails);
     return fails;

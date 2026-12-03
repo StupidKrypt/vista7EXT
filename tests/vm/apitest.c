@@ -29,6 +29,15 @@ int wmain(int argc, WCHAR **argv)
         con_print(L"apitest: FAIL (SetThreadDescription 0x%08x)\r\n", (UINT)hr);
         return 1;
     }
+    /* asked for while running: with the Universal C Runtime, Vista and 7 have a
+     * real file of this name, without the function */
+    {
+        HMODULE m = LoadLibraryW(L"api-ms-win-core-synch-l1-2-0.dll");
+        if (!m || !GetProcAddress(m, "WaitOnAddress")) {
+            con_print(L"apitest: FAIL (WaitOnAddress asked for while running: module %p, error %u)\r\n", m, GetLastError());
+            return 1;
+        }
+    }
     con_print(L"apitest: functions imported through API sets work\r\n");
     if (argc > 1 && !vx_wcsnicmp(argv[1], L"/wait:", 6)) {
         for (i = 6; argv[1][i] >= '0' && argv[1][i] <= '9'; i++) secs = secs * 10 + (argv[1][i] - '0');

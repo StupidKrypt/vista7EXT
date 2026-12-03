@@ -14,7 +14,8 @@
  *                         not set it itself); on 64-bit Windows in both views
  *                         support.microsoft.com KB3140245
  * Not checked: root certificates (Windows gets missing ones itself when it
- * needs them), TLS 1.2 on Vista (there is no update for it). */
+ * needs them), TLS 1.2 on Vista (KB4019276, made for Server 2008 SP2,
+ * installs on Vista SP2 x64; not checked or offered yet). */
 #ifndef VX_PREREQ_H
 #define VX_PREREQ_H
 #include "vx.h"

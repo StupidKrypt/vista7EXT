@@ -408,11 +408,18 @@ VX_EXPORT void *WINAPI vx_VxWmiUnwrap(void *obj, REFIID iid)
 
 static const CLSID g_clsid_locator = { 0x4590f811, 0x1d3a, 0x11d0, { 0x89, 0x1f, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24 } };
 
+#if VX_OS < 601
+void vx_link_made(REFCLSID clsid, IUnknown *link);
+#endif
+
 /* the program's own calls (its ole32 imports come here) */
 VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out)
 {
     HRESULT hr = CoCreateInstance(clsid, outer, ctx, iid, out);
     if (SUCCEEDED(hr) && out && *out && clsid && IsEqualCLSID(clsid, &g_clsid_locator)) *out = vx_VxWmiWrap(*out, iid);
+#if VX_OS < 601
+    else if (SUCCEEDED(hr) && out && *out && clsid) vx_link_made(clsid, *out);             /* shelllink.c */
+#endif
     return hr;
 }
 

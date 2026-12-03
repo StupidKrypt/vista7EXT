@@ -47,7 +47,7 @@ These were found by running real programs. They show the *kind* of failure to ex
   - modern touch input
 - **Vista needs Microsoft updates first.** Without KB971512/KB971644 (Direct3D 11, DirectWrite, Direct2D) Chromium and Electron cannot start. Without KB2999226/KB3118401 (Universal C Runtime), many programs, including Firefox, can't start. VistaExt does not ship these; setup only warns.
 - **No GPU in testing.** Chromium runs with `--disable-gpu` under the Chromium setting. Whether a real Direct3D 11 driver on Vista/7 works with current Chromium is unknown. Epic Games needs a D3D11 adapter and stopped there in the VM.
-- **Network security is the operating system's.** Programs that use Windows' TLS (WinHTTP/WinINet/SChannel) need TLS 1.2. Vista has none. Windows 7 needs KB3140245 and a registry setting. Steam's bootstrapper failed to connect for this reason. Old root certificates cause the same symptom. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
+- **Network security is the operating system's.** Programs that use Windows' TLS (WinHTTP/WinINet/SChannel) need TLS 1.2. Vista has none by itself; Microsoft's KB4019276 for Server 2008 SP2 installed on Vista SP2 x64 in a VM (programs not yet tried with it). Windows 7 needs KB3140245 and a registry setting. Steam's bootstrapper failed to connect for this reason. Old root certificates cause the same symptom. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
 - **Watched folders only.** The VistaExt service watches:
   - `Program Files`
   - `Program Files (x86)`

@@ -800,10 +800,13 @@ static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *d
  * and 7 the notification comes before the loader resolves the imports, on
  * Windows 8 the map hook does it) */
 static BOOL g_notified;
+static void real_version_for(BYTE *base, const UNICODE_STRING *full);
 static void NTAPI verifier_load(PWSTR name, PVOID base, SIZE_T size, PVOID reserved)
 {
     LDR_DATA_TABLE_ENTRY *e = NULL;
-    if (g_on && !g_notified && LdrFindEntryForAddress(base, &e) >= 0 && e) loaded(base, &e->FullDllName);
+    if (!g_on || LdrFindEntryForAddress(base, &e) < 0 || !e) return;
+    if (!g_notified) loaded(base, &e->FullDllName);
+    real_version_for(base, &e->FullDllName);          /* (its imports are resolved by now) */
 }
 
 /* ---- keeping the verifier out of the way ------------------------------------
@@ -1599,10 +1602,141 @@ static void watch_hook(void)
     if (nt) stub_hook(nt->DllBase, "NtCreateUserProcess", (void *)watch_cup, &g_real_cup);
 }
 
+/* ---- the real version for Internet Explorer's DLLs -----------------------------
+ * The told version is in the PEB, so Windows' own DLLs are told it too. That is
+ * harmless for DLLs made for this one Windows. Internet Explorer 10 and 11 are
+ * the same files on Windows 7 and 8, and take other ways on each: told Windows
+ * 10 on Windows 7, WinINet cannot open a connection at all (Spotify's setup,
+ * error codes 50 and 52), and every program that downloads with it has that.
+ * So what these DLLs ask for the version is answered with this Windows' own. */
+typedef BOOL (WINAPI *gva_fn)(OSVERSIONINFOA *);
+typedef BOOL (WINAPI *gvw_fn)(OSVERSIONINFOW *);
+typedef NTSTATUS (NTAPI *rgv_fn)(OSVERSIONINFOW *);
+typedef DWORD (WINAPI *gv_fn)(void);
+static void *g_real_gva, *g_real_gvw, *g_real_rgv, *g_real_gv;
+static USHORT g_real_csd;             /* service pack << 8, from the PEB before anything changes it */
+
+static void real_fields(OSVERSIONINFOW *v, BOOL wide)
+{
+    static const char sp[] = "Service Pack ";
+    ULONG maj, min, bld, i = 0, n = wide ? sizeof(OSVERSIONINFOEXW) : sizeof(OSVERSIONINFOEXA);
+    if (!version_told(&maj, &min, &bld)) return;
+    v->dwMajorVersion = VX_KUSER_NT_MAJOR;
+    v->dwMinorVersion = VX_KUSER_NT_MINOR;
+    v->dwBuildNumber = g_real_build;
+    if (g_real_csd >> 8)
+        for (; i < sizeof(sp); i++) {
+            char c = i < sizeof(sp) - 1 ? sp[i] : (char)('0' + (g_real_csd >> 8) % 10);
+            if (wide) v->szCSDVersion[i] = c; else ((OSVERSIONINFOA *)v)->szCSDVersion[i] = c;
+        }
+    if (wide) v->szCSDVersion[i] = 0; else ((OSVERSIONINFOA *)v)->szCSDVersion[i] = 0;
+    if (v->dwOSVersionInfoSize < n) return;
+    if (wide) ((OSVERSIONINFOEXW *)v)->wServicePackMajor = g_real_csd >> 8;
+    else ((OSVERSIONINFOEXA *)v)->wServicePackMajor = g_real_csd >> 8;
+}
+
+static BOOL WINAPI ie_gva(OSVERSIONINFOA *v)
+{
+    if (!((gva_fn)g_real_gva)(v)) return FALSE;
+    real_fields((OSVERSIONINFOW *)v, FALSE);
+    return TRUE;
+}
+
+static BOOL WINAPI ie_gvw(OSVERSIONINFOW *v)
+{
+    if (!((gvw_fn)g_real_gvw)(v)) return FALSE;
+    real_fields(v, TRUE);
+    return TRUE;
+}
+
+static NTSTATUS NTAPI ie_rgv(OSVERSIONINFOW *v)
+{
+    NTSTATUS st = ((rgv_fn)g_real_rgv)(v);
+    if (st >= 0) real_fields(v, TRUE);
+    return st;
+}
+
+static DWORD WINAPI ie_gv(void)
+{
+    ULONG a, b, c;
+    return version_told(&a, &b, &c) ? g_real_build << 16 | VX_KUSER_NT_MINOR << 8 | VX_KUSER_NT_MAJOR : ((gv_fn)g_real_gv)();
+}
+
+static void real_version_for(BYTE *base, const UNICODE_STRING *full)
+{
+    static const WCHAR *const dlls[] = { L"wininet.dll", L"iertutil.dll", L"urlmon.dll", L"ieframe.dll", L"mshtml.dll", L"jscript9.dll" };
+    static const struct { const char *name; void *hook; void **real; } f[] = {
+        { "GetVersionExA", (void *)ie_gva, &g_real_gva }, { "GetVersionExW", (void *)ie_gvw, &g_real_gvw },
+        { "RtlGetVersion", (void *)ie_rgv, &g_real_rgv }, { "GetVersion", (void *)ie_gv, &g_real_gv },
+    };
+    IMAGE_NT_HEADERS *nh;
+    IMAGE_IMPORT_DESCRIPTOR *id;
+    IMAGE_DATA_DIRECTORY *dir;
+    SIZE_T n = full ? full->Length / sizeof(WCHAR) : 0, b = n, i;
+    unsigned d, k;
+    while (b && full->Buffer[b - 1] != '\\') b--;
+    for (d = 0; d < sizeof(dlls) / sizeof(dlls[0]); d++) {
+        for (i = 0; dlls[d][i] && b + i < n && lcw(full->Buffer[b + i]) == dlls[d][i]; i++) ;
+        if (!dlls[d][i] && b + i == n) break;
+    }
+    if (d == sizeof(dlls) / sizeof(dlls[0]) || !in_windows(full) || !(nh = RtlImageNtHeader((HMODULE)base))) return;
+    dir = &nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir->VirtualAddress) return;
+    for (id = (void *)(base + dir->VirtualAddress); id->Name; id++) {
+        IMAGE_THUNK_DATA *names = (void *)(base + id->OriginalFirstThunk);
+        void **iat = (void **)(base + id->FirstThunk);
+        if (!id->OriginalFirstThunk) continue;
+        for (; names->u1.AddressOfData; names++, iat++) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) || *iat == (void *)names->u1.AddressOfData) continue;   /* (not resolved yet) */
+            for (k = 0; k < sizeof(f) / sizeof(f[0]); k++) {
+                if (*iat == f[k].hook || !seq((const char *)((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name, f[k].name)) continue;
+                if (!*f[k].real) *f[k].real = *iat;
+                poke(iat, &f[k].hook, sizeof(void *));
+                trace_w("told this Windows' own version:", full->Buffer + b, n - b);
+            }
+        }
+    }
+}
+
+#if VX_OS < 602
+/* ---- token questions from Windows 8 -------------------------------------------
+ * "Is this an app container?" came with Windows 8; Vista and 7 answer
+ * "invalid parameter". Programs made for Windows 10 ask it, and so do
+ * Windows' own DLLs: Internet Explorer 10 and 11 are the same files on 7 and
+ * 8 and go by the version they are told, so InternetOpen fails in a program
+ * told Windows 10 (Spotify's setup: "unable to connect", error code 50).
+ * The answer is the one every desktop program gets from Windows 8 on.
+ * Microsoft Learn, TOKEN_INFORMATION_CLASS: TokenIsAppContainer "nonzero if
+ * the token is an app container token"; TokenAppContainerSid "if the token is
+ * not associated with an app container ... points to NULL";
+ * TokenAppContainerNumber "for tokens that are not app container tokens,
+ * this value is zero". */
+typedef NTSTATUS (NTAPI *qit_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+static void *g_real_qit;
+
+static NTSTATUS NTAPI hook_qit(HANDLE token, ULONG cls, PVOID buf, ULONG len, PULONG ret)
+{
+    qit_fn real = (qit_fn)g_real_qit;
+    NTSTATUS st = real(token, cls, buf, len, ret);
+    ULONG type, got, need = cls == 31 /* TokenAppContainerSid */ ? sizeof(PVOID) : sizeof(ULONG), i;
+    if (st != (NTSTATUS)0xC0000003 /* STATUS_INVALID_INFO_CLASS */ ||
+        (cls != 29 /* TokenIsAppContainer */ && cls != 31 && cls != 32 /* TokenAppContainerNumber */)) return st;
+    /* a real token, that may be asked? (Windows looks at the question first) */
+    if ((st = real(token, 8 /* TokenType */, &type, sizeof(type), &got)) < 0) return st;
+    if (ret) *ret = need;
+    if (!buf || len < need) return (NTSTATUS)0xC0000023;             /* STATUS_BUFFER_TOO_SMALL */
+    for (i = 0; i < need; i++) ((BYTE *)buf)[i] = 0;
+    return 0;
+}
+#endif
+
 static void version_hooks(void)
 {
     LDR_DATA_TABLE_ENTRY *nt = find_module(L"ntdll.dll"), *ole = find_module(L"ole32.dll");
     if (nt) stub_hook(nt->DllBase, "NtQueryValueKey", (void *)hook_qvk, &g_real_qvk);
+#if VX_OS < 602
+    if (nt) stub_hook(nt->DllBase, "NtQueryInformationToken", (void *)hook_qit, &g_real_qit);
+#endif
     if (ole) ole32_loaded(ole->DllBase, &ole->FullDllName);
 }
 
@@ -1633,6 +1767,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             ULONG a, b;
             RtlGetNtVersionNumbers(&a, &b, &g_real_build);
             g_real_build &= 0xFFFF;
+            g_real_csd = *(USHORT *)(vx_peb() + VX_PEB_CSDNUM);
             if (!env_set(L"VX_NO_REGHOOK")) { g_hooks_on = TRUE; version_hooks(); }
 #if VX_OS >= 602                        /* os_win8_maphook.c */
             map_hook();
