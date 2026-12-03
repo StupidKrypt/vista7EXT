@@ -3,7 +3,8 @@
 Full review requested 2026-11-29: audit every area first, then fix after
 research, one area at a time. Builds on AUDIT.md (2026-11-24, fixed
 2026-11-27) and PERF_AUDIT.md; items listed there are not repeated.
-VM testing stays paused (tests/vm/vm.sh SKIP_VM_TESTS=true).
+VM tests run only when asked for (tests/vm/vm.sh, SKIP_VM_TESTS=true by
+default); the user allowed them from the night of 2026-12-03.
 
 Severity: H crash / broken program / security, M wrong in some cases,
 L minor, nit cosmetic. "Unverified" = needs a real system file or real
@@ -505,8 +506,7 @@ Done with the final build (all six targets, no warnings, no stack frame of
 4 KB or more):
 - tools/apicheck.py: the same result as the old build. No static import is
   missing anywhere; the forwarders left over are A-2.
-- tests/run_wine.sh passed on the build just before the last small window and
-  message fixes; the run on the final build was still going when this was written.
+- tests/run_wine.sh passed.
   New in run_wine.sh: tests/path (PathCch) and tests/lookup (GetAddrInfoExW
   with an event, a routine, cancelled, 200 at once; 32 and 64 bits).
 - Without a display seven checks fail (they need a window): run the tests with
@@ -552,3 +552,120 @@ The test PC is 64-bit with a processor that has no SSSE3, SSE4 or AVX.
   and vista-x64 kernelvx use none of them (disassembly searched). A modern
   program that needs them stops with 0xC000001D there whatever VistaExt does.
 - Next: full build, package.sh, vm.sh testcd.
+
+## Night of 2026-12-03 to 04, branch overnight-2026-12-03
+
+Asked for: one right-click entry, "Open with VistaExt" as easy as possible,
+programs that still run once they are installed, automatic error reports with a
+switch in the tray icon, everything tested on each Windows.
+
+### New or rebuilt
+- **Right-click menu**: one entry for programs and their shortcuts, one for
+  folders. It goes through the service, so it asks no administrator question.
+- **Automatic error reports** (src/vxauto/reports.c, reportfile.c; kernelvx/
+  watch.c): every setup and program VistaExt runs or watches is followed to its
+  end. A crash, a start that fails or a setup's error code makes a folder in
+  ProgramData\VistaExt Diagnostics\errors, with a text in plain words. On by
+  default, switched in the tray icon's menu. Nothing is sent anywhere.
+- **wintrvx** (wintrust companion): a program whose header VistaExt changed is
+  checked by its untouched original, and only if nothing but VistaExt's two
+  header fields differs. Programs that check themselves (Spotify) run.
+- **combase**: HSTRINGs have Windows' own layout and reference count (C++/WinRT
+  builds and frees them itself); an empty Windows.Data.Json.JsonObject.
+
+### Found with the real setups and fixed
+| Where | What happened | Cause | Fix |
+|---|---|---|---|
+| Spotify, 7 | download failed, codes 50 and 52 | WinINet is told Windows 10 and takes Windows 8's way | Internet Explorer's DLLs get the real version (vxload) |
+| Spotify, 7 | stopped without a word | its self-check saw the changed header | wintrvx |
+| Spotify, 7 | Spotify.dll did not load | needs a JsonObject | combase/json.c |
+| Discord, Vista | updater stopped at once | the Commit of a new shortcut's property store fails on Vista | olevx/shelllink.c |
+| Discord, Vista | "tcp open error 10022" | WSA_FLAG_NO_HANDLE_INHERIT is from 7 SP1 | ws2vx, in two steps |
+| Discord, Vista | "tcp connect error, Access is denied" | SetFileCompletionNotificationModes needs write access on Vista | kernelvx (measured: tests/vm/afdtest.c) |
+| Discord, 7 (and Vista) | its window stayed empty ("The specified procedure could not be found", Discord's renderer_js.log) | its modules discord_utils and discord_voice need functions nothing had: D3DKMTOpenAdapterFromLuid, CoIncrementMTAUsage through ole32, CreateDirect3D11DeviceFromDXGIDevice, the API set security-sddl-ansi, CommandLineToArgvW through shcore, on Vista EnableTraceEx2 | gdivx, d11vx (new), olevx, gen.py, advapivx; each module loaded by itself: tests/vm/loadtest.c |
+| Steam, Vista | first start from the setup's last page failed | the setup starts it through Explorer, before the service's 20 quiet seconds | an early look after 3 s (vxauto.c, early_look) |
+| Nearly every program, 8 | set up for nothing, told Windows 10 | Windows 8's kernel32 forwards InitOnceComplete, SleepConditionVariableSRW... to an API set; the loader looks in the DLL behind the set, VistaExt looked in the set's stub file, which has fewer names | patchlib.c, resolves(): Windows itself is asked |
+| Spotify, 8 | its web installer crashed in vxload.dll; no shortcut | shell32 maps the first 64 KB of an .exe, and VistaExt looked for its import table beyond them | os_win8_maphook.c, whole_image() |
+| Discord, 8 | crashed in vxload.dll at the start | the same (two of three reports have the same place) | the same |
+| Discord, 8 | crashed in uxtheme.dll before that | uxtheme's numbers 133 and 135 are Windows 10's dark mode functions; Windows 8 has others there | kernelvx: not found by number, if told Windows 10 |
+| Spotify and others, 7 and 8 | download fails without the TLS 1.2 settings of KB3140245 | WinHTTP and WinINet of 7 and 8 start with TLS 1.0 | winhtvx, vxload: 1.1 and 1.2 are on for the program; the registry is not changed |
+| Steam, 8 | crashed in bcrypt.dll | an algorithm pseudo-handle (0x81), Windows 10 | bcryvx, new |
+| Steam, 8 | its pages crashed in libcef.dll | Chromium 126 uses IDWriteFactory3 without looking whether it got one | dwrvx, new. (Not set up for nothing any more, Steam also takes the version of its pages it has for 7 and 8) |
+| Spotify, 7 and 8 | had to be started twice | its setup starts by itself, only to say that it requires Windows 10 | the sentence is looked for in a setup before its first start (patchlib.c, vxp_asks_for_ten) |
+| Error reports | no dump of a crash in an Electron program | Electron's own handler ends the program before Windows' last filter is asked | in VistaExt's own DLLs the dump is made at once (kernelvx/watch.c); elsewhere in such a program the report has the place, but no stack |
+
+Found by scanning the programs' files with a stricter tools/gapscan.py (it
+now looks into .node, .ocx and .pyd files, and asks for each function of an API
+set this Windows does not know; before, "the set exists" was enough, and that is
+why Discord's modules were missed):
+- Spotify on Windows 8.0: RoOriginateLanguageException is from 8.1 (olevx).
+- SpotifyLauncher.exe: DnsServiceRegister and its helpers, Windows 10 (dnsvx).
+  Registering says "not supported": no Windows before 10 answers mDNS.
+- The Epic Games Launcher's dbghelp.dll on Vista: RtlUTF8ToUnicodeN (ntvx).
+
+### What Vista cannot do
+Discord's and Steam's download servers accept only TLS 1.2 with AES-GCM. Vista
+has no TLS 1.2 at all. KB4019276 (made for Server 2008 SP2) installs on Vista SP2
+x64 and adds it to SChannel, but WinHTTP and WinINet do not use it, and SChannel
+offers no AES-GCM suite: not after BCryptAddContextFunction, not after a restart
+(tests/vm/tlstest.c). The provider's own list is closed even to administrators,
+and VistaExt does not force it open. So on Vista Discord opens and says "Update
+failed", and Steam says it must be online. A TLS library of VistaExt's own would
+be the way; not started, it needs the user's decision.
+
+RESULTS_HERE
+
+### More sources (learn.microsoft.com unless noted)
+- /windows/win32/seccng/cng-algorithm-pseudo-handles ("Beginning with Windows 10"),
+  /windows/win32/api/bcrypt/nf-bcrypt-bcrypthash, -bcryptgenrandom, -bcryptcreatehash
+  and -bcryptgeneratesymmetrickey (objects without a buffer: Windows 7),
+  -bcryptderivekeypbkdf2 (Windows 7); test values: FIPS 180, FIPS 197, RFC 4231, RFC 6070
+- /windows/win32/winhttp/option-flags: "Windows 8 and Windows 7. By default, only SSL3
+  and TLS1 are enabled"; KB3140245
+- Chromium's base/win/dark_mode_support.cc and github.com/ysc3839/win32-darkmode
+  (uxtheme's numbers); the order of IDWriteFactory3's methods: Wine's dwrite_3.idl
+- /windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtopenadapterfromluid,
+  ...-d3dkmtenumadapters, ...-d3dkmtopenadapterfromgdidisplayname (Vista: fails
+  without a WDDM driver)
+- /windows/win32/api/windows.graphics.directx.direct3d11.interop/nf-windows-graphics-directx-direct3d11-interop-createdirect3d11devicefromdxgidevice,
+  /windows/win32/api/combaseapi/nf-combaseapi-coincrementmtausage,
+  /windows/win32/api/roerrorapi/nf-roerrorapi-rooriginatelanguageexception
+- /windows/win32/api/evntrace/nf-evntrace-enabletraceex2 and -enabletraceex (how
+  the arguments of one become the other's), ns-evntrace-enable_trace_parameters
+- /windows/win32/api/windns/nf-windns-dnsserviceregister, -dnsserviceconstructinstance
+- /windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlutf8tounicoden, -rtlunicodetoutf8n
+- /windows/win32/api/winsock2/nf-winsock2-wsasocketw: the flag is "supported on
+  Windows 7 with SP1, Windows Server 2008 R2 with SP1, and later"
+- /windows/win32/api/winbase/nf-winbase-setfilecompletionnotificationmodes; mio's
+  src/sys/windows/afd.rs (github.com/tokio-rs/mio)
+- /windows/win32/secauthn/prioritizing-schannel-cipher-suites,
+  /windows-server/security/tls/manage-tls,
+  /windows/win32/api/bcrypt/nf-bcrypt-bcryptaddcontextfunction,
+  /windows/win32/secauthn/tls-cipher-suites-in-windows-7
+- microsoft.com/en-us/security/blog/2017/07/20/tls-1-2-support-added-to-windows-server-2008/
+  (off by default; Vista not mentioned), catalog.update.microsoft.com KB4019276.
+  Its article on support.microsoft.com is gone (404).
+- /windows/win32/api/winnt/ne-winnt-token_information_class,
+  /cpp/intrinsics/fastfail
+- /windows/win32/shell/appids, /windows/win32/properties/props-system-appusermodel-id
+- /windows/win32/api/mscat/nf-mscat-cryptcatadminacquirecontext2,
+  ...nf-mscat-cryptcatadmincalchashfromfilehandle2,
+  /windows/win32/api/wintrust/ns-wintrust-wintrust_data, ...wintrust_file_info
+- github.com/microsoft/cppwinrt strings/base_string.h (HSTRING); CEF's
+  cef_certificate_util_win.cc and bootstrap_win.cc; Wine's windows.data.json.idl
+- /windows/win32/api/shobjidl_core/nf-shobjidl_core-icontextmenu-querycontextmenu,
+  /windows/win32/shell/context
+- /windows/win32/api/minidumpapiset/nf-minidumpapiset-minidumpwritedump,
+  /windows/win32/api/errhandlingapi/nf-errhandlingapi-seterrormode,
+  /windows/win32/api/winbase/nf-winbase-getnamedpipeclientprocessid
+- /windows/win32/winauto/event-constants, /windows/win32/api/winuser/nf-winuser-setwineventhook,
+  /windows/win32/api/oleacc/nf-oleacc-accessibleobjectfromwindow
+- /windows/win32/msi/error-codes, /windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw
+- /windows/win32/api/winbase/ns-winbase-file_basic_info, /windows/win32/api/fileapi/nf-fileapi-setfiletime
+- /cpp/build/reference/error-handling-and-notification, /cpp/build/exception-handling-x64
+- /windows/win32/secauthn/protocols-in-tls-ssl--schannel-ssp-, KB3140245
+- /windows/win32/dlls/dynamic-link-library-search-order: of a known DLL "the
+  system uses its copy" (the early look relies on it)
+- nsis.sourceforge.io/StdUtils_plug-in: ExecShellAsUser is "ShellExecute() as
+  NON-elevated user from elevated installer". How it does that the page does not
+  say; that Steam.exe comes from Explorer was concluded from the logs.

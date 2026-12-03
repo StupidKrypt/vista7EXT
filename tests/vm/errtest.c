@@ -15,8 +15,13 @@
  *   errtest /old            runs a copy of itself that has the times of 2020 (as from an archive)
  *   errtest /task:N         shows a task dialog for 3 s, then ends with code N
  * Built windowed (errtest), as a console program (errcon), and without any
- * function Vista lacks (errnative: a setup that runs by itself). */
+ * function Vista lacks (errnative: a setup that runs by itself; errten: one that
+ * has the sentence of a setup that wants Windows 10). */
 #include "../../src/common/vx.h"
+
+#ifdef VX_SAYS_TEN
+__attribute__((used)) static const char g_says[] = "This test requires Windows 10 or later. It cannot continue.";
+#endif
 
 static int number(const WCHAR *s) { int v = 0; while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0'); return v; }
 static const WCHAR *option(const WCHAR *name)

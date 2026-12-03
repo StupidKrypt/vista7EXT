@@ -195,6 +195,11 @@ call :say "wizard: NOT installed within 12 minutes"
 ping -n 16 127.0.0.1 >nul
 2>nul >COM1 echo SHOT wizard-4-finish
 ping -n 4 127.0.0.1 >nul
+rem (Next: only there if Windows lacks updates; the list of them is the last page then)
+2>nul >COM1 echo KEYS alt-n
+ping -n 5 127.0.0.1 >nul
+2>nul >COM1 echo SHOT wizard-4b-updates
+ping -n 4 127.0.0.1 >nul
 2>nul >COM1 echo KEYS alt-f
 ping -n 12 127.0.0.1 >nul
 tasklist /fi "imagename eq vxtray.exe" 2>nul | find /i "vxtray.exe" >nul && (call :say "wizard: Finish started the tray icon") || (call :say "wizard: tray icon NOT running after Finish")

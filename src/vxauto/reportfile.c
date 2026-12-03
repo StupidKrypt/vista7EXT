@@ -530,6 +530,9 @@ static BOOL runtime_dll(const WCHAR *s)
     return FALSE;
 }
 
+/* the Universal C Runtime, an update of Windows before 10 (prereq.h) */
+static BOOL needs_ucrt(const WCHAR *miss) { return has_i(miss, L"api-ms-win-crt-") || has_i(miss, L"ucrtbase.dll"); }
+
 /* what to do next, for somebody who is not a programmer */
 static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, text *t)
 {
@@ -539,6 +542,9 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
     if (miss[0] && runtime_dll(miss))
         lines(t, L"Install the Microsoft Visual C++ runtime this program needs (its maker's page says which one; for a 32-bit "
                  L"program the x86 one, also on 64-bit Windows), then start it again.");
+    if (needs_ucrt(miss))
+        lines(t, L"Install Microsoft's Universal C Runtime (update KB2999226), then start it again. VistaExt cannot add "
+                 L"that. It is on Windows Update, support.microsoft.com and catalog.update.microsoft.com.");
     if (set >= 0 && !has_set) {
         t_f(t, L"  This processor has no %s, and the program uses it without asking. VistaExt cannot add that.\r\n", cpu_names[set]);
         lines(t, L"Look for an older version of the program, or one for older processors.");
@@ -552,7 +558,7 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
         lines(t, L"The logs it wrote (folder \"logs\") usually have the reason near their end.");
         if (p->kind == 'w' && !p->again)
             lines(t, L"It ran as it is. If it refused this Windows, right-click it and choose \"Open with VistaExt\".");
-    } else {
+    } else if (!needs_ucrt(miss)) {
         lines(t, L"Try it again told another Windows version: hold Shift, right-click the program, \"VistaExt settings...\".");
         if (why == WHY_CRASH) lines(t, L"If that does not help, an older version of the program often does.");
     }
@@ -687,7 +693,8 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
 
     /* what happened, in a sentence */
     switch (why) {
-    case WHY_NO_START: wsprintfW(sentence, L"%.60s could not start: %.150s.", b, miss[0] ? miss : words ? words : L"Windows could not load it"); break;
+    case WHY_NO_START: wsprintfW(sentence, L"%.60s could not start: %.150s.", b, needs_ucrt(miss) ? L"it needs Microsoft's Universal C Runtime (update KB2999226)" :
+                                   miss[0] ? miss : words ? words : L"Windows could not load it"); break;
     case WHY_CRASH:    wsprintfW(sentence, L"%.60s stopped unexpectedly: %.150s.", b, set >= 0 && !has[set] ? L"it needs a newer processor" :
                                  words ? words : L"it ended with an error"); break;
     case WHY_SETUP:    wsprintfW(sentence, package ? L"The package %.60s was not installed (Windows Installer code %d)." :

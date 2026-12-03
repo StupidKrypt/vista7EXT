@@ -758,6 +758,11 @@ call :rhas "a setup that is only watched" "watches it (a setup that runs by itse
 call :rhas "its message box" "KB1234567"
 call :rhas "what it started" "ended with 9, 0x00000009"
 
+copy /y "%T%\bin\%A%\errten.exe" "%E%\errtensetup.exe" >nul
+"%VX%\vxauto.exe" /prepare "%E%\errtensetup.exe" >> "%LOG%" 2>&1
+reg query "HKLM\SOFTWARE\VistaExt\Memory" 2>nul | findstr /i /r /c:"errtensetup.exe *REG_SZ *setup$" >nul
+call :expect "%A% a setup made to say it needs Windows 10 is set up before it runs" 0 !errorlevel!
+
 call :errcase "%E%\errwatchsetup.exe" /task:6
 call :rhas "a task dialog's main words" "The main words"
 call :rhas "and its smaller ones" "The smaller words say why."

@@ -16,7 +16,7 @@ int wmain(int argc, WCHAR **argv)
     want.dwOSVersionInfoSize = sizeof(want);
     want.dwMajorVersion = 10;
     ten = VerifyVersionInfoW(&want, VER_MAJORVERSION, VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL));
-    con_print(ten ? L"Windows 10 or later: installing\r\n" : L"This program requires Windows 10 or later.\r\n");
+    con_print(ten ? L"Windows 10 or later: installing\r\n" : L"Not for this Windows.\r\n");
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/driver")) {
         SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE), s;
         DWORD e;

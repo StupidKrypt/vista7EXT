@@ -245,6 +245,7 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         llvm-dlltool -m $m -k -d "$O/obj/nodll.def" -l "$O/obj/libnodll.a" || return 1
         clang "${CF[@]}" -c tests/vm/errtest.c -o "$O/obj/errtest.o" || return 1
         clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/errtest.c -o "$O/obj/errnative.o" || return 1
+        clang "${CF[@]}" -DVX_NATIVE_SETUP -DVX_SAYS_TEN -c tests/vm/errtest.c -o "$O/obj/errten.o" || return 1
         printf '__declspec(dllimport) void __stdcall NoSuchFunctionVx(void);\nvoid WinMainCRTStartup(void) { NoSuchFunctionVx(); }\n' > "$O/obj/errno.c"
         clang "${CF[@]}" -c "$O/obj/errno.c" -o "$O/obj/errno.o" || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errtest.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
@@ -252,6 +253,8 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${LF[@]}" -o "$O/errcon.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnative.exe" "$O/obj/errnative.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            -lkernel32 -luser32 -ladvapi32 || return 1
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errten.exe" "$O/obj/errten.o" "$O/obj/common.o" "$O/obj/pin.o" \
             -lkernel32 -luser32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnofn.exe" "$O/obj/errno.o" "$O/obj/libnofn.a" || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnodll.exe" "$O/obj/errno.o" "$O/obj/libnodll.a" || return 1

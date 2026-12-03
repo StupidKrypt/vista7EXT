@@ -86,6 +86,9 @@ BOOL  vxp_folder_needs(const WCHAR *file);
  * check those first) or VistaExt's own files. FALSE: why[] says what is
  * missing. A program that runs by itself is never changed automatically. */
 BOOL  vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
+/* For setups: does it have a sentence ready that says it needs Windows 10 or 11
+ * ("Spotify requires Windows 10 or later...")? text[] gets it. */
+BOOL  vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
 /* registered for the in-memory mode by the user's choice (VXP_USER) */
 BOOL  vxp_user_registered(const WCHAR *path);
 /* the mode for this program or folder (file mode for sandboxed Gecko programs) */
