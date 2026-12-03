@@ -2172,13 +2172,23 @@ static int patch_one(const WCHAR *path, void *arg)
     return vxp_process_file(path, f | VXP_QUIET, dj->fn, dj->ctx, dj->st) == 1;
 }
 
+BOOL vxp_full_path(const WCHAR *path, WCHAR *out)
+{
+    WCHAR full[MAX_PATH];
+    DWORD n = GetFullPathNameW(path, MAX_PATH, full, NULL);
+    if (!n || n >= MAX_PATH) return FALSE;
+    n = GetLongPathNameW(full, out, MAX_PATH);
+    if (!n || n >= MAX_PATH) vx_wcscpyn(out, full, MAX_PATH);          /* (not there any more) */
+    return TRUE;
+}
+
 /* Windows' own folder and whole drives: never changed, whatever is asked for
  * (Windows' TEMP folder is where setups unpack programs: not Windows' own) */
 BOOL vxp_off_limits(const WCHAR *path)
 {
     WCHAR win[MAX_PATH], full[MAX_PATH];
     SIZE_T n;
-    if (!GetFullPathNameW(path, MAX_PATH, full, NULL)) return TRUE;
+    if (!vxp_full_path(path, full)) return TRUE;
     n = vx_wcslen(full);
     while (n && full[n - 1] == '\\') full[--n] = 0;
     if (n <= 2) return TRUE;                                /* "C:" */

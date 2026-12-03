@@ -27,6 +27,11 @@ build_arch() {
         -Wno-missing-braces -Wno-unused-function -fno-builtin -ffreestanding -fno-stack-protector
         -mno-stack-arg-probe -ffunction-sections -fdata-sections
         -I"$WINEINC/windows" -I"$WINEINC/msvcrt" -D_ACRTIMP= -D_ACRTIMP_ALT= -DVX_OS=$vxos)
+    # x64 Windows finds exception handlers by unwinding, with each function's
+    # unwind data (-ffreestanding leaves it out): without it, an exception that
+    # passes through a function of VistaExt's (a callback of the program's that
+    # throws) ends the program, and nothing sees a crash in one of its threads
+    [ "$arch" = x86_64 ] && CFLAGS+=(-fasynchronous-unwind-tables)
     # programs: commit 256 KB of stack up front (no stack probes are compiled
     # in, so a function with a frame over 4 KB must not skip the guard page)
     local EXEFLAGS=(-Xlinker --stack -Xlinker 0x100000,0x40000)
@@ -207,6 +212,11 @@ for f in $(for os in $OSES; do echo out/$os-{x86,x64}/*.dll; done); do
     for h in $(llvm-objdump -d --no-show-raw-insn "$f" | grep -oE 'sub[lq][[:space:]]+\$0x[0-9a-f]+, %(r|e)sp' | grep -oE '0x[0-9a-f]+'); do
         if [ $((h)) -ge 4096 ]; then echo "error: $f has a $h-byte stack frame (limit 4 KB; use the heap)"; big=1; fi
     done
+done
+for f in $(for os in $OSES; do echo out/$os-x64/*.dll out/$os-x64/*.exe; done); do      # (see CFLAGS)
+    llvm-readobj --sections "$f" | grep -q 'Name: .pdata' && continue
+    llvm-objdump -d --no-show-raw-insn "$f" | grep -qE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' || continue        # nothing to unwind
+    echo "error: $f has no unwind data"; big=1
 done
 [ $big = 0 ] || exit 1
 

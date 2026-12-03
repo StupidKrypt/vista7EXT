@@ -1539,6 +1539,14 @@ static BOOL child_registered(const WCHAR *path, SIZE_T n)
     vn.Buffer = (PWSTR)path;
     vn.Length = vn.MaximumLength = (USHORT)(n * sizeof(WCHAR));
     st = NtQueryValueKey(k, &vn, KeyValuePartialInformation, buf, sizeof(buf), &got);
+    if (st == (NTSTATUS)0xC0000034) { /* not there: a short path is registered under its long one */
+        static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
+        static WCHAR lp[MAX_PATH + 4];
+        UNICODE_STRING lv;
+        RtlAcquireSRWLockExclusive(&lock);
+        if (long_path(&vn, lp, MAX_PATH + 4, &lv)) st = NtQueryValueKey(k, &lv, KeyValuePartialInformation, buf, sizeof(buf), &got);
+        RtlReleaseSRWLockExclusive(&lock);
+    }
     NtClose(k);
     return st >= 0 || st == STATUS_BUFFER_OVERFLOW;
 }

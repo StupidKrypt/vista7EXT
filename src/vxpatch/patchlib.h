@@ -58,6 +58,9 @@ BOOL vxp_has_backup(const WCHAR *path);
 BOOL vxp_work_begin(DWORD ms);
 void vxp_work_end(void);
 /* Windows' own folder or a whole drive: not to be changed */
+/* the full path with long names, the one spelling programs are registered
+ * under (Temp is often handed out as C:\Users\ADMINI~1\...); out: MAX_PATH */
+BOOL vxp_full_path(const WCHAR *path, WCHAR *out);
 BOOL vxp_off_limits(const WCHAR *path);
 int  vxp_restore_all(vxp_log_fn log, void *ctx, int *failed);
 

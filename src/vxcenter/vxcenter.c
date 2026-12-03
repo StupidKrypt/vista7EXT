@@ -135,7 +135,7 @@ static BOOL take_path(void)
     GetWindowTextW(item(IDC_PATH), raw, MAX_PATH);
     n = vx_wcslen(raw);
     if (n > 1 && raw[0] == '"' && raw[n - 1] == '"') { raw[n - 1] = 0; memmove(raw, raw + 1, n * sizeof(WCHAR)); }
-    if (!raw[0] || !GetFullPathNameW(raw, MAX_PATH, g_path, NULL) ||
+    if (!raw[0] || !vxp_full_path(raw, g_path) ||
         (a = GetFileAttributesW(g_path)) == INVALID_FILE_ATTRIBUTES) {
         status(L"Choose a program (.exe) or a folder first: click Program... or Folder...");
         return FALSE;
@@ -794,7 +794,7 @@ static int do_run(const WCHAR *file, const WCHAR *given)
     WCHAR full[MAX_PATH], dir[MAX_PATH], m[OPENWITH_TEXT], args[1024];
     SIZE_T n;
     int r;
-    if (!GetFullPathNameW(file, MAX_PATH, full, NULL)) return 2;
+    if (!vxp_full_path(file, full)) return 2;
     dir[0] = 0;
     vx_wcscpyn(args, given, 1024);
     if (ends_with_i(full, L".lnk")) {
