@@ -15,7 +15,7 @@
  *
  * A companion's name is never longer than its DLL's (the in-memory mode
  * renames imports in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
- * uenvvx. These four keep no export numbers (no list of them is kept). */
+ * uenvvx, wintrust -> wintrvx. These five keep no export numbers (no list of them is kept). */
 #ifndef VX_COMPANIONS_H
 #define VX_COMPANIONS_H
 
@@ -54,7 +54,8 @@
     VX_COMPANION(dxgi,       dxvx,     0) \
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \
-    VX_COMPANION(userenv,    uenvvx,   0)
+    VX_COMPANION(userenv,    uenvvx,   0) \
+    VX_COMPANION(wintrust,   wintrvx,  0)
 
 /* DLLs Windows does not have (on this build's Windows), which VistaExt
  * provides under names of its own, so that programs VistaExt does not run

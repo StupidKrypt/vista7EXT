@@ -440,6 +440,10 @@ make_appscd() {
             case " ${VX_SETUPS:-spotify discord steam} " in *" $(basename "$(dirname "$f")") "*) ;; *) continue ;; esac
             [ -f "$f" ] && cp "$f" "$S/setups/"
         done ;; esac
+    # Spotify's program folder (unpacked from its full setup) for vxdbg
+    case " ${VX_APPS:-} " in *" spotapp "*)
+        [ -d $A/x/spotify/app ] || { echo "no $A/x/spotify/app"; return 1; }
+        cp -r $A/x/spotify/app "$S/apps/spotify" ;; esac
     # Edge (tools/unpack-omaha-msi.sh): 1.3 GB, only when asked for
     case " ${VX_APPS:-} " in *" edge "*)
         for a in x64 x86; do [ -d $A/x/edge-$a ] && cp -r $A/x/edge-$a "$S/apps/edge-$a"; done ;; esac

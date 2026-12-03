@@ -96,6 +96,8 @@ call :say "Programs: !WANT!"
 if not "!WANT: setups =!"=="!WANT!" call :setups
 if not "!WANT: net =!"=="!WANT!" call :net
 if not "!WANT: spotdbg =!"=="!WANT!" call :spotdbg
+if not "!WANT: spotapp =!"=="!WANT!" call :spotapp
+if not "!WANT: vxtest =!"=="!WANT!" call :vxtest
 if not "!WANT: brave =!"=="!WANT!" if exist "%CDR%\apps\brave\brave.exe" call :app brave "brave.exe" "--no-first-run"
 if not "!WANT: discord =!"=="!WANT!" if exist "%CDR%\apps\discord\app\Discord.exe" call :app discord "app\Discord.exe" ""
 if not "!WANT: firefox =!"=="!WANT!" if exist "%CDR%\apps\firefox\firefox.exe" call :app firefox "firefox.exe" ""
@@ -199,6 +201,26 @@ goto :eof
 
 rem Spotify's setup by itself, watched by vxdbg behind its three WinINet calls
 rem (offsets in the SpotifySetup.exe of 2026-11; its "error code 50")
+:vxtest
+rem VistaExt's own test program on a system with the updates
+mkdir "%APPS%" 2>nul
+copy /y "%B%\vxtest.exe" "%APPS%\" >nul
+"%VX%\vxpatch.exe" /memory /q "%APPS%\vxtest.exe" >> "%LOG%" 2>&1
+"%APPS%\vxtest.exe" >> "%LOG%" 2>&1
+goto :eof
+
+:spotapp
+rem Spotify's program folder (unpacked from its setup), under the debugger
+xcopy "%CDR%\apps\spotify" "%APPDATA%\Spotify\" /e /i /q /y >nul
+call :wait_auto "%APPDATA%\Spotify"
+call :say "### Spotify.exe under vxdbg"
+start "" /b "%B%\vxdbg.exe" 60 "%APPDATA%\Spotify\Spotify.exe" > "%R%\spotapp.txt" 2>&1
+ping -n 45 127.0.0.1 >nul
+2>nul >COM1 echo SHOT spotapp
+ping -n 25 127.0.0.1 >nul
+type "%R%\spotapp.txt" >> "%LOG%"
+goto :eof
+
 :spotdbg
 if not exist "%CDR%\setups\SpotifySetup.exe" goto :eof
 set "DL=%USERPROFILE%\Downloads"

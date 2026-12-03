@@ -6,6 +6,8 @@
  *   - crashes: exception code and where (module + offset), with the module
  *     list of that process (an unhandled exception, or a breakpoint the
  *     program did not expect: Chromium's CHECK failures)
+ *   - C++ exceptions (64-bit: the type, its text), also those caught later:
+ *     the first few of each process
  *   - the program's debug output (OutputDebugString), shortened
  *   - with VXDBG_AT=<hex>,<hex>,... (64-bit build only): the result register
  *     and the thread's last error each time the first program comes to these
@@ -21,7 +23,7 @@
 #define MAXT 1024
 
 #define RING 60
-typedef struct { DWORD pid; HANDLE h; WCHAR name[80]; BOOL first_bp; DWORD exitcode; BOOL done;
+typedef struct { DWORD pid; HANDLE h; WCHAR name[80]; BOOL first_bp; DWORD exitcode; BOOL done; int cpp;
                  WCHAR ring[RING][160]; int nring; } proc;
 typedef struct { DWORD pid; ULONG_PTR base, size; WCHAR name[64]; } mod;
 
@@ -113,7 +115,7 @@ static void stack_scan(proc *p, DWORD tid)
 {
 #ifdef _WIN64
     CONTEXT c;
-    ULONG_PTR st[256];
+    static ULONG_PTR st[512];
     SIZE_T got = 0;
     HANDLE th = NULL;
     int i, n = 0;
@@ -145,7 +147,7 @@ static void stack_scan(proc *p, DWORD tid)
         where(p->pid, c.Rip, w);
         con_print(L"      %s\r\n", w);
     }
-    for (i = 0; i < (int)(got / sizeof(ULONG_PTR)) && n < 24; i++) {
+    for (i = 0; i < (int)(got / sizeof(ULONG_PTR)) && n < 40; i++) {
         WCHAR w[120];
         int k, hit = 0;
         for (k = g_nm - 1; k >= 0; k--)
@@ -176,6 +178,36 @@ static void stack_scan(proc *p, DWORD tid)
             run = 0;
         }
     }
+#endif
+}
+
+/* A C++ exception (code 0xE06D7363, parameters: magic, object, throw info,
+ * image base on x64): the type's decorated name, and the object's first
+ * fields - std::exception has its text at +8. FALSE: not shown */
+static BOOL cpp_exception(proc *p, const EXCEPTION_RECORD *r)
+{
+#ifdef _WIN64
+    DWORD cta = 0, ct = 0, td = 0;
+    SIZE_T got;
+    ULONG_PTR base = r->ExceptionInformation[3], obj[4] = { 0 };
+    char name[160] = "", text[200] = "";
+    WCHAR w[400];
+    if (r->NumberParameters < 4 || p->cpp++ >= 6) return FALSE;
+    ReadProcessMemory(p->h, (BYTE *)r->ExceptionInformation[2] + 12, &cta, 4, &got);
+    ReadProcessMemory(p->h, (BYTE *)base + cta + 4, &ct, 4, &got);
+    ReadProcessMemory(p->h, (BYTE *)base + ct + 4, &td, 4, &got);
+    ReadProcessMemory(p->h, (BYTE *)base + td + 16, name, sizeof(name) - 1, &got);
+    ReadProcessMemory(p->h, (BYTE *)r->ExceptionInformation[1], obj, sizeof(obj), &got);
+    if (obj[1] > 0x10000) ReadProcessMemory(p->h, (void *)obj[1], text, sizeof(text) - 1, &got);
+    MultiByteToWideChar(CP_ACP, 0, name, -1, w, 160);
+    con_print(L"  [%u %s] C++ exception %s\r\n", p->pid, p->name, w);
+    MultiByteToWideChar(CP_ACP, 0, text, -1, w, 200);
+    con_print(L"    object %p %p %p %p, text \"%s\"\r\n", (void *)obj[0], (void *)obj[1], (void *)obj[2], (void *)obj[3],
+              (unsigned char)text[0] >= 0x20 ? w : L"");
+    return TRUE;
+#else
+    (void)p; (void)r;
+    return FALSE;
 #endif
 }
 
@@ -335,6 +367,10 @@ int wmain(int argc, WCHAR **argv)
             if (at_place(p, &ev)) break;
             if (r->ExceptionCode == 0x406D1388) break;                         /* thread naming */
             cont = DBG_EXCEPTION_NOT_HANDLED;
+            if (r->ExceptionCode == 0xE06D7363 && ev.u.Exception.dwFirstChance) {
+                if (p && cpp_exception(p, r)) stack_scan(p, ev.dwThreadId);
+                break;
+            }
             /* also serious exceptions the program catches itself (Unreal and
              * others turn them into their own crash report and exit) */
             if (!ev.u.Exception.dwFirstChance || bp || r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||

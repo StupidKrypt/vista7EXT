@@ -8,6 +8,8 @@
 #include <wbemcli.h>
 #include <shlobj.h>
 #include <propsys.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 /* The functions are declared by the SDK headers; the test links them
  * against its own import library that says they live in kernel32/user32. */
@@ -313,6 +315,92 @@ static void shortcut_check(void)
     if (init) CoUninitialize();
 }
 
+/* A signed file whose header version VistaExt changed (the original is kept as
+ * .vxorig): its signature still counts, any other change does not
+ * (wintrvx). Windows' own boot loader and kernel carry a signature. */
+static LONG signature_of(const WCHAR *path)
+{
+    static LONG (WINAPI *wvt)(HWND, GUID *, void *);
+    static GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO fi = { sizeof(fi) };
+    WINTRUST_DATA d = { sizeof(d) };
+    LONG r;
+    if (!wvt) wvt = (void *)GetProcAddress(LoadLibraryW(L"wintrust.dll"), "WinVerifyTrust");
+    if (!wvt) return -1;
+    fi.pcwszFilePath = path;
+    d.dwUIChoice = WTD_UI_NONE;
+    d.fdwRevocationChecks = WTD_REVOKE_NONE;
+    d.dwUnionChoice = WTD_CHOICE_FILE;
+    d.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    d.dwStateAction = WTD_STATEACTION_VERIFY;
+    d.pFile = &fi;
+    r = wvt(INVALID_HANDLE_VALUE, &action, &d);
+    d.dwStateAction = WTD_STATEACTION_CLOSE;
+    wvt(INVALID_HANDLE_VALUE, &action, &d);
+    return r;
+}
+
+static void put_byte(const WCHAR *path, DWORD at, BYTE flip)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    BYTE b;
+    DWORD n;
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, (LONG)at, NULL, FILE_BEGIN);
+    if (ReadFile(h, &b, 1, &n, NULL) && n == 1) {
+        b ^= flip;
+        SetFilePointer(h, (LONG)at, NULL, FILE_BEGIN);
+        WriteFile(h, &b, 1, &n, NULL);
+    }
+    CloseHandle(h);
+}
+
+static void signature_check(void)
+{
+    static const WCHAR *const files[] = { L"winload.exe", L"ntoskrnl.exe", L"ci.dll", L"winresume.exe", L"drivers\\ksecdd.sys", L"drivers\\cng.sys" };
+    WCHAR src[MAX_PATH], f[MAX_PATH], o[MAX_PATH];
+    LONG plain = -1, changed, kept, other;
+    DWORD nt = 0, n;
+    BOOL wow = FALSE;
+    HANDLE h;
+    unsigned i;
+    IsWow64Process(GetCurrentProcess(), &wow);
+    GetTempPathW(MAX_PATH - 30, f);
+    vx_wcscatn(f, L"vxtest-signed.exe", MAX_PATH);
+    vx_wcscpyn(o, f, MAX_PATH);
+    vx_wcscatn(o, L".vxorig", MAX_PATH);
+    for (i = 0; i < sizeof(files) / sizeof(files[0]) && plain; i++) {
+        GetWindowsDirectoryW(src, MAX_PATH - 40);
+        vx_wcscatn(src, wow ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
+        vx_wcscatn(src, files[i], MAX_PATH);
+        DeleteFileW(f);
+        if (!CopyFileW(src, f, FALSE)) continue;
+        SetFileAttributesW(f, FILE_ATTRIBUTE_NORMAL);
+        plain = signature_of(f);
+        con_print(L"  info  signature of %s: 0x%08X\r\n", files[i], plain);
+    }
+    if (!plain && (h = CreateFileW(f, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
+        SetFilePointer(h, 0x3C, NULL, FILE_BEGIN);
+        ReadFile(h, &nt, 4, &n, NULL);
+        CloseHandle(h);
+        DeleteFileW(o);
+        CopyFileW(f, o, FALSE);
+        put_byte(f, nt + 24 + 48, 1);                  /* the header version, as VistaExt changes it */
+        kept = signature_of(f);
+        put_byte(f, 0x4000, 1);                        /* and something else */
+        other = signature_of(f);
+        put_byte(f, 0x4000, 1);
+        DeleteFileW(o);
+        changed = signature_of(f);                     /* no original beside it: Windows' own answer */
+        con_print(L"  info  header changed: 0x%08X; more changed: 0x%08X; without the original: 0x%08X\r\n", kept, other, changed);
+        CHECK(kept == 0, L"a signed file keeps its signature when VistaExt changed its header version");
+        CHECK(other != 0, L"... but not when anything else in it changed");
+        CHECK(changed != 0, L"... and not without the original");
+    } else con_print(L"  info  no file with a signature of its own found here: not checked\r\n");
+    DeleteFileW(f);
+    DeleteFileW(o);
+}
+
 static void behaviour_checks(void)
 {
     WCHAR me[MAX_PATH], dir[MAX_PATH], plant[MAX_PATH], *slash = NULL, *q;
@@ -493,6 +581,50 @@ static void behaviour_checks(void)
         if (impl(L"combase.dll", "RoGetApartmentIdentifier") || on_wine())
             CHECK(g_apt.a_hr == S_OK && g_apt.b_hr == S_OK && g_apt.a_id == g_apt.b_id,
                   L"RoGetApartmentIdentifier: two threads in the MTA share one apartment");
+    }
+
+    /* the empty JsonObject VistaExt's combase has (src/combase/json.c), used
+     * the way C++/WinRT makes one */
+    {
+        typedef HRESULT (WINAPI *create_fn)(const WCHAR *, UINT32, void **);
+        typedef HRESULT (WINAPI *factory_fn)(void *, REFIID, void **);
+        typedef struct { HRESULT (WINAPI *qi)(void *, REFIID, void **); ULONG (WINAPI *add)(void *); ULONG (WINAPI *rel)(void *);
+                         void *insp[3]; void *m[7]; } vt;
+        typedef HRESULT (WINAPI *make_fn)(void *, void **);
+        static const GUID iaf = { 0x00000035, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } },
+            obj = { 0x064E24DD, 0x29C2, 0x4F83, { 0x9A, 0xC1, 0x9E, 0xE1, 0x15, 0x78, 0xBE, 0xB3 } },
+            val = { 0xA3219ECB, 0xF0B3, 0x4DCD, { 0xBE, 0xEE, 0x19, 0xD4, 0x8C, 0xD3, 0xED, 0x1E } };
+        static const WCHAR name[] = L"Windows.Data.Json.JsonObject", other[] = L"Windows.Data.Json.JsonArray";
+        factory_fn gaf = (factory_fn)impl(L"combase.dll", "RoGetActivationFactory");
+        create_fn mk = (create_fn)any(L"combase.dll", "WindowsCreateString");
+        const WCHAR *(WINAPI *raw)(void *, UINT32 *) = (void *)any(L"combase.dll", "WindowsGetStringRawBuffer");
+        void *h = NULL, *h2 = NULL, *f = NULL, *o = NULL, *j = NULL, *v = NULL, *s = NULL, *none = &none;
+        int type = -1;
+        /* a string as C++/WinRT builds it itself: Windows' own layout */
+        struct { UINT32 flags, len, pad[2]; const WCHAR *p; } own = { 1, sizeof(name) / 2 - 1, { 0 }, name };
+        if (gaf && mk && raw) {
+            struct { UINT32 flags, len, pad[2]; const WCHAR *p; LONG refs; } *made = NULL;
+            void *dup = NULL;
+            HRESULT (WINAPI *dupl)(void *, void **) = (void *)any(L"combase.dll", "WindowsDuplicateString");
+            void *f2 = NULL;
+            CHECK(gaf(&own, &iaf, &f2) == S_OK && f2, L"a Windows Runtime string the program made itself is understood");
+            mk(name, sizeof(name) / 2 - 1, (void **)&made);
+            CHECK(made && made->flags == 0 && made->len == sizeof(name) / 2 - 1 && made->refs == 1 && !vx_wcsicmp(made->p, name) &&
+                  dupl(made, &dup) == S_OK && dup == made && made->refs == 2, L"... and one made for it has Windows' layout");
+            mk(name, sizeof(name) / 2 - 1, &h);
+            mk(other, sizeof(other) / 2 - 1, &h2);
+            CHECK(gaf(h2, &iaf, &none) == REGDB_E_CLASSNOTREG && !none, L"Windows Runtime classes that are not there: class not registered");
+            CHECK(gaf(h, &iaf, &f) == S_OK && f, L"JsonObject: activation factory");
+            if (f && ((make_fn)(*(vt **)f)->m[0])(f, &o) == S_OK && o && (*(vt **)o)->qi(o, &obj, &j) == S_OK &&
+                (*(vt **)j)->qi(j, &val, &v) == S_OK) {
+                ((HRESULT (WINAPI *)(void *, int *))(*(vt **)v)->m[0])(v, &type);
+                ((HRESULT (WINAPI *)(void *, void **))(*(vt **)v)->m[1])(v, &s);
+                CHECK(type == 5 && s && !vx_wcsicmp(raw(s, NULL), L"{}"), L"JsonObject: an empty object, \"{}\"");
+                (*(vt **)v)->rel(v);
+                (*(vt **)j)->rel(j);
+                CHECK((*(vt **)o)->rel(o) == 0, L"JsonObject: freed with its last reference");
+            } else CHECK(FALSE, L"JsonObject: an empty object, \"{}\"");
+        }
     }
 
     /* power-setting callbacks: Windows reports the current value right after
@@ -1080,6 +1212,7 @@ int wmain(int argc, WCHAR **argv)
         }
     }
     shortcut_check();
+    if (GetModuleHandleW(L"kernelvx.dll")) signature_check();
     behaviour_checks();
     con_print(fails ? L"%d test(s) FAILED\r\n" : L"all tests passed\r\n", fails);
     return fails;
