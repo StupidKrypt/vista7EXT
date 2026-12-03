@@ -15,7 +15,7 @@
  *
  * A companion's name is never longer than its DLL's (the in-memory mode
  * renames imports in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
- * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, gdi32 -> gdivx (Windows 8's gdi32
+ * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, bcrypt -> bcryvx, dwrite -> dwrvx, gdi32 -> gdivx (Windows 8's gdi32
  * lacks nothing VistaExt has). These keep no export numbers (no list of them is kept). */
 #ifndef VX_COMPANIONS_H
 #define VX_COMPANIONS_H
@@ -59,6 +59,8 @@
     VX_COMPANION(version,    versvx,   1) \
     VX_COMPANION(dxgi,       dxvx,     0) \
     VX_COMPANION(d3d11,      d11vx,    0) \
+    VX_COMPANION(bcrypt,     bcryvx,   0) \
+    VX_COMPANION(dwrite,     dwrvx,    0) \
     VX_COMPANION_GDI \
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \

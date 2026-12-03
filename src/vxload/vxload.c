@@ -1122,6 +1122,45 @@ static BOOL fake_value(HANDLE key, int which, ULONG maj, ULONG min, ULONG bld, U
     return TRUE;
 }
 
+#if VX_OS >= 601
+/* ---- TLS 1.2 in WinINet ------------------------------------------------------
+ * Windows 7 and 8 have TLS 1.1 and 1.2, but Windows' network functions use
+ * them by default only from 8.1 on (Microsoft Learn, WinHTTP option flags,
+ * WINHTTP_OPTION_SECURE_PROTOCOLS; winhtvx does the same for WinHTTP). Most
+ * servers accept nothing older, so a program made for Windows 10 that uses
+ * WinINet cannot reach them (Spotify's setup: error 57). WinINet reads what
+ * to use from "SecureProtocols" in Internet Settings: the programs VistaExt
+ * runs find 1.1 and 1.2 switched on there. Nothing is written; every other
+ * program, and Internet Explorer, keeps the PC's own setting, and a policy
+ * (Software\Policies\...) stays as the administrator set it. */
+#define TLS_11_12 0xA00u
+static BOOL is_inet_key(HANDLE key)
+{
+    static const WCHAR suf[] = L"\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", pol[] = L"\\Policies";
+    union { KEY_NAME_INFORMATION k; BYTE b[sizeof(KEY_NAME_INFORMATION) + 600]; } u;
+    ULONG got = 0, n, i, ns = sizeof(suf) / sizeof(WCHAR) - 1, np = sizeof(pol) / sizeof(WCHAR) - 1;
+    if (NtQueryKey(key, KeyNameInformation, &u, sizeof(u) - 2, &got) < 0) return FALSE;
+    n = u.k.NameLength / sizeof(WCHAR);
+    if (n < ns + np) return FALSE;
+    for (i = 0; i < ns; i++) if (lcw(u.k.Name[n - ns + i]) != lcw(suf[i])) return FALSE;
+    for (i = 0; i < np && lcw(u.k.Name[n - ns - np + i]) == lcw(pol[i]); i++) ;
+    return i < np;
+}
+
+static BOOL tls_value(HANDLE key, PUNICODE_STRING name, ULONG *value)
+{
+    union { KEY_VALUE_PARTIAL_INFORMATION i; BYTE b[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 8]; } v;
+    ULONG got;
+    NTSTATUS st;
+    if (!is_inet_key(key)) return FALSE;
+    st = call_real_qvk(key, name, KeyValuePartialInformation, &v, sizeof(v), &got);
+    if (st == (NTSTATUS)0xC0000034) { *value = 0x80 | TLS_11_12; return TRUE; }          /* not set: TLS 1.0 to 1.2 */
+    if (st < 0 || v.i.Type != REG_DWORD || v.i.DataLength != 4) return FALSE;
+    *value = *(ULONG *)v.i.Data | TLS_11_12;
+    return TRUE;
+}
+#endif
+
 static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFORMATION_CLASS cls, PVOID buf, ULONG len, PULONG res)
 {
     ULONG maj, min, bld, type, size = 0, hdr, need, nl;
@@ -1138,6 +1177,16 @@ static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFOR
         static LONG calls;
         if (name && name->Buffer && InterlockedIncrement(&calls) <= 40) trace_w("NtQueryValueKey", name->Buffer, name->Length / 2);
     }
+#if VX_OS >= 601
+    if (which < 0 && name && name->Buffer && name->Length == 30 && cls != KeyValueBasicInformation && ueq(name, L"SecureProtocols") &&
+        (cls == KeyValueFullInformation || cls == KeyValuePartialInformation || cls == KeyValuePartialInformationAlign64) &&
+        tls_value(key, name, (ULONG *)data)) {
+        type = REG_DWORD;
+        size = 4;
+        trace("registry: TLS 1.1 and 1.2 are on for this program", NULL, NULL);
+        goto answer;
+    }
+#endif
     if (which < 0 || (cls != KeyValueBasicInformation && cls != KeyValueFullInformation &&
                       cls != KeyValuePartialInformation && cls != KeyValuePartialInformationAlign64) ||
         !is_cv_key(key))
@@ -1145,6 +1194,9 @@ static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFOR
     if (which == V_CSDBUILD && maj == 6 && min <= 1) return call_real_qvk(key, name, cls, buf, len, res);
     if (!fake_value(key, which, maj, min, bld, &type, data, &size)) return (NTSTATUS)0xC0000034;  /* not found */
     trace("registry: version value answered from the PEB", NULL, NULL);
+#if VX_OS >= 601
+answer:
+#endif
     nl = name->Length;
     switch (cls) {
     case KeyValueBasicInformation:   hdr = FIELD_OFFSET(KEY_VALUE_BASIC_INFORMATION, Name); need = hdr + nl; break;

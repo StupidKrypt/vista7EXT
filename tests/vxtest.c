@@ -290,6 +290,100 @@ static void test_program_imports(void)
         }
     }
 
+    if (GetModuleHandleW(L"vxload.dll") && VX_KUSER_NT_MINOR >= 1) {     /* WinINet finds TLS 1.2 switched on (in memory, 7 and 8) */
+        HKEY k;
+        DWORD v = 0, n = sizeof(v), t = 0;
+        LONG r = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_READ, &k);
+        if (!r) {
+            r = RegQueryValueExW(k, L"SecureProtocols", NULL, &t, (BYTE *)&v, &n);
+            RegCloseKey(k);
+            CHECK(!r && t == REG_DWORD && n == 4 && (v & 0xA00) == 0xA00, L"Internet Settings: TLS 1.1 and 1.2 are on for this program");
+        }
+    }
+    {   /* Windows 10's dark mode numbers in uxtheme mean something else here */
+        ULONG maj, min, bld;
+        vx_peb_version(&maj, &min, &bld);
+        if (maj >= 10 && (m = LoadLibraryW(L"uxtheme.dll"))) {
+            CHECK(!GetProcAddress(m, MAKEINTRESOURCEA(133)) && GetLastError() == ERROR_INVALID_ORDINAL && !GetProcAddress(m, MAKEINTRESOURCEA(135)),
+                  L"uxtheme: no dark mode functions by number");
+            CHECK(GetProcAddress(m, "OpenThemeData") != NULL, L"uxtheme: its own functions are there");
+        } else con_print(L"  info  (dark mode numbers: only for a program told Windows 10)\r\n");
+    }
+    {   /* a part of a program's image, as shell32 maps it to see what kind it is (Windows 8: vxload's map hook) */
+        WCHAR me[MAX_PATH];
+        HANDLE fh, sec = NULL;
+        BYTE *v = NULL;
+        GetModuleFileNameW(NULL, me, MAX_PATH);
+        fh = CreateFileW(me, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (fh != INVALID_HANDLE_VALUE) sec = CreateFileMappingW(fh, NULL, PAGE_READONLY | SEC_IMAGE, 0, 0, NULL);
+        if (sec) v = MapViewOfFile(sec, FILE_MAP_READ, 0, 0, 0x1000);
+        CHECK(v && v[0] == 'M' && v[1] == 'Z', L"the first page of a program's image can be mapped alone");
+        if (v) UnmapViewOfFile(v);
+        if (sec) CloseHandle(sec);
+        if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
+    }
+    {   /* Chromium 110 and later: IDWriteFactory3, told Windows 10 */
+        static const GUID iid_f  = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
+        static const GUID iid_f3 = { 0x9a1b41c3, 0xd3bb, 0x466a, { 0x87, 0xfc, 0xfe, 0x67, 0x55, 0x6a, 0x3b, 0x65 } };
+        HRESULT (WINAPI *mk)(int, REFIID, IUnknown **) = (void *)GetProcAddress(LoadLibraryW(L"dwrite.dll"), "DWriteCreateFactory");
+        IUnknown *f = NULL, *f3 = NULL, *co = NULL, *set = (IUnknown *)1;
+        if (mk && SUCCEEDED(mk(0, &iid_f, &f)) && f) {
+            OSVERSIONINFOW v = { sizeof(v) };
+            GetVersionExW(&v);
+            if (SUCCEEDED(f->lpVtbl->QueryInterface(f, &iid_f3, (void **)&f3)) && f3) {
+                void **t = *(void ***)f3;
+                CHECK(SUCCEEDED(((HRESULT (STDMETHODCALLTYPE *)(void *, IUnknown **, BOOL))t[3])(f3, &co, FALSE)) && co &&
+                      ((UINT (STDMETHODCALLTYPE *)(void *))(*(void ***)co)[3])(co) > 0,
+                      L"DirectWrite: IDWriteFactory3 gives Windows' font families");
+                if (co) co->lpVtbl->Release(co);
+                {   HRESULT hr = ((HRESULT (STDMETHODCALLTYPE *)(void *, IUnknown **))t[35])(f3, &set);
+                    CHECK(SUCCEEDED(hr) ? set != NULL : !set, L"DirectWrite: GetSystemFontSet works or says no");
+                    if (SUCCEEDED(hr) && set) set->lpVtbl->Release(set); }
+                f3->lpVtbl->Release(f3);
+            } else CHECK(v.dwMajorVersion < 10, L"DirectWrite: a program told Windows 10 gets an IDWriteFactory3");
+            f->lpVtbl->Release(f);
+        }
+    }
+    {   /* Steam: algorithm pseudo-handles (Windows 10) */
+        typedef LONG (WINAPI *hash_fn)(ULONG_PTR, BYTE *, ULONG, BYTE *, ULONG, BYTE *, ULONG);
+        typedef LONG (WINAPI *rnd_fn)(ULONG_PTR, BYTE *, ULONG, ULONG);
+        typedef LONG (WINAPI *symkey_fn)(ULONG_PTR, void **, BYTE *, ULONG, BYTE *, ULONG, ULONG);
+        typedef LONG (WINAPI *crypt_fn)(void *, BYTE *, ULONG, void *, BYTE *, ULONG, BYTE *, ULONG, ULONG *, ULONG);
+        typedef LONG (WINAPI *pbk_fn)(ULONG_PTR, BYTE *, ULONG, BYTE *, ULONG, ULONGLONG, BYTE *, ULONG, ULONG);
+        typedef LONG (WINAPI *pair_fn)(ULONG_PTR, void **, ULONG, ULONG);
+        typedef LONG (WINAPI *one_fn)(void *);
+        rnd_fn rnd = (rnd_fn)any(L"bcrypt.dll", "BCryptGenRandom");
+        hash_fn hash = (hash_fn)any(L"bcrypt.dll", "BCryptHash");
+        symkey_fn sym = (symkey_fn)any(L"bcrypt.dll", "BCryptGenerateSymmetricKey");
+        crypt_fn enc = (crypt_fn)any(L"bcrypt.dll", "BCryptEncrypt");
+        pbk_fn pbk = (pbk_fn)any(L"bcrypt.dll", "BCryptDeriveKeyPBKDF2");
+        pair_fn pair = (pair_fn)any(L"bcrypt.dll", "BCryptGenerateKeyPair");
+        one_fn delkey = (one_fn)any(L"bcrypt.dll", "BCryptDestroyKey");
+        /* FIPS 180 "abc"; RFC 4231 case 2; FIPS 197 C.1; RFC 6070, 4096 rounds */
+        static const BYTE sha[32] = { 0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad };
+        static const BYTE mac[32] = { 0x5b,0xdc,0xc1,0x46,0xbf,0x60,0x75,0x4e,0x6a,0x04,0x24,0x26,0x08,0x95,0x75,0xc7,0x5a,0x00,0x3f,0x08,0x9d,0x27,0x39,0x83,0x9d,0xec,0x58,0xb9,0x64,0xec,0x38,0x43 };
+        static const BYTE aes[16] = { 0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a };
+        static const BYTE pbo[20] = { 0x4b,0x00,0x79,0x01,0xb7,0x65,0x48,0x9a,0xbe,0xad,0x49,0xd9,0x26,0xf7,0x21,0xd0,0x65,0xa4,0x29,0xc1 };
+        BYTE a[32], b[32], k16[16], pt[16];
+        void *key = NULL;
+        ULONG got = 0, q;
+        CHECK(rnd && hash && sym && enc && pbk && pair && delkey, L"BCryptHash and BCryptDeriveKeyPBKDF2 are found through bcrypt");
+        if (rnd && hash && sym && enc && pbk && pair && delkey) {
+            ZeroMemory(a, 32); ZeroMemory(b, 32);
+            CHECK(!rnd(0x81, a, 32, 0) && !rnd(0x81, b, 32, 0) && memcmp(a, b, 32), L"BCryptGenRandom with BCRYPT_RNG_ALG_HANDLE");
+            CHECK(!hash(0x41, NULL, 0, (BYTE *)"abc", 3, a, 32) && !memcmp(a, sha, 32), L"BCryptHash: SHA-256 by pseudo-handle");
+            CHECK(!hash(0xB1, (BYTE *)"Jefe", 4, (BYTE *)"what do ya want for nothing?", 28, a, 32) && !memcmp(a, mac, 32),
+                  L"BCryptHash: HMAC-SHA-256 by pseudo-handle");
+            for (q = 0; q < 16; q++) { k16[q] = (BYTE)q; pt[q] = (BYTE)(q * 0x11); }
+            CHECK(!sym(0x1B1, &key, NULL, 0, k16, 16, 0) && key && !enc(key, pt, 16, NULL, NULL, 0, a, 16, &got, 0) && got == 16 && !memcmp(a, aes, 16),
+                  L"AES-ECB key by pseudo-handle, without a buffer of its own");
+            if (key) CHECK(!delkey(key), L"BCryptDestroyKey");
+            CHECK(!pbk(0xA1, (BYTE *)"password", 8, (BYTE *)"salt", 4, 4096, a, 20, 0) && !memcmp(a, pbo, 20), L"BCryptDeriveKeyPBKDF2 (HMAC-SHA-1)");
+            key = NULL;
+            CHECK(!pair(0xF1, &key, 256, 0) && key, L"an ECDSA key pair by the pseudo-handle without a curve");
+            if (key) delkey(key);
+        }
+    }
     {   /* Spotify's launcher: a service on the local network */
         typedef struct { LPWSTR inst, host; DWORD *ip4; void *ip6; WORD port, prio, weight; DWORD n; PWSTR *k, *v; DWORD ifi; } svc_t;
         svc_t *(WINAPI *make)(PCWSTR, PCWSTR, const DWORD *, const void *, WORD, WORD, WORD, DWORD, const PCWSTR *, const PCWSTR *) =

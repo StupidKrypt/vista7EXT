@@ -720,6 +720,11 @@ call :rhas "fail fast, also where Windows calls it an access violation" "it stop
 call :errcase "%E%\errcon.exe" /cpp
 call :rhas "a C++ exception: its class and text" "runtime_error@std@@: VistaExt test: the answer is missing"
 
+call :errcase "%E%\errtest.exe" /electron
+call :rhas "a crash in a DLL of VistaExt, in a program that ends itself then" "Place         kernelvx.dll+0x"
+call :exists "%A% ... a crash dump all the same" "!REP!\crash.dmp"
+call :exists "%A% ... and the stack" "!REP!\stack.txt"
+
 call :errcase "%E%\errtest.exe" /early:7
 call :rhas "a program that closes at once" "closed right after it started (code 7)"
 call :rhas "the function it asked for in vain" "NoSuchFunctionVx in "

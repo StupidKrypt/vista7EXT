@@ -40,7 +40,7 @@ COMPANION = {'kernel32.dll': 'kernelvx.dll', 'kernelbase.dll': 'kernelvx.dll', '
              'cfgmgr32.dll': 'cfgmgrvx.dll', 'ole32.dll': 'olevx.dll', 'version.dll': 'versvx.dll',
              'dxgi.dll': 'dxvx.dll', 'dnsapi.dll': 'dnsvx.dll', 'winhttp.dll': 'winhtvx.dll', 'userenv.dll': 'uenvvx.dll',
              'wintrust.dll': 'wintrvx.dll',
-             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll'}
+             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll', 'bcrypt.dll': 'bcryvx.dll', 'dwrite.dll': 'dwrvx.dll'}
 
 
 def delay_imports(pe):

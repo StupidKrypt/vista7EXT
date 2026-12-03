@@ -4,6 +4,8 @@
  *   errtest /trap           UD2, as compilers put where a program must not come
  *   errtest /fastfail       int 29h, "fail fast" (Windows 8 knows it, Vista and 7 do not)
  *   errtest /cpp            a C++ std::runtime_error nothing catches
+ *   errtest /electron       crashes in one of VistaExt's own functions, and a handler of the program's ends it
+ *                           before Windows is asked (as Electron programs have around their scripts)
  *   errtest /exit:N         ends with code N
  *   errtest /early:N        asks for a function and a DLL nobody has, then ends with code N
  *   errtest /setup:N        writes a log, runs "cmd /c exit 9", shows a message box for
@@ -54,6 +56,19 @@ static void cpp(void)
     x.obj.what = "VistaExt test: the answer is missing";
     a[0] = 0x19930520; a[1] = (ULONG_PTR)&x.obj; a[2] = (ULONG_PTR)&x.ti; a[3] = base;
     RaiseException(0xE06D7363, EXCEPTION_NONCONTINUABLE, sizeof(void *) == 8 ? 4 : 3, a);
+}
+
+static LONG CALLBACK end_now(EXCEPTION_POINTERS *ep)
+{
+    if (ep->ExceptionRecord->ExceptionCode == 0xC0000005) TerminateProcess(GetCurrentProcess(), 0xC0000005);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void electron(void)
+{
+    BOOL (WINAPI *f)(HANDLE, USHORT *, USHORT *) = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2");
+    AddVectoredExceptionHandler(0, end_now);                /* the last one asked */
+    if (f) f(GetCurrentProcess(), (USHORT *)8, NULL);
 }
 
 static void run(WCHAR *cmd)
@@ -118,6 +133,7 @@ static int body(void)
     if (option(L"/trap")) __asm__ volatile("ud2");
     if (option(L"/fastfail")) __asm__ volatile("int $0x29" : : "c"(7));
     if (option(L"/cpp")) cpp();
+    if (option(L"/electron")) electron();
     if ((o = option(L"/exit:"))) return number(o);
     if ((o = option(L"/early:"))) {
         GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "NoSuchFunctionVx");

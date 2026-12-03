@@ -57,7 +57,7 @@ ver | find "6.2." >nul && (
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff" /f >nul 2>&1
     2>nul >COM1 echo KEYS esc
     ping -n 4 127.0.0.1 >nul
-    start "" explorer.exe shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}
+    2>nul >COM1 echo KEYS meta_l-d
     ping -n 4 127.0.0.1 >nul
 )
 
@@ -70,6 +70,22 @@ for %%m in ("%CDR%\prereq\windows!OSV!-*-%OSA%_*.msu") do (
     set "RC=!errorlevel!"
     call :say "%%~nxm: wusa exit !RC! - 0 installed, 3010 installed/restart, 2359302 already there"
     if "!RC!"=="3010" set "NEEDBOOT=1"
+)
+rem "notls": without the settings that switch TLS 1.2 on (deps.cmd), as Windows comes
+findstr /i "notls" "%CDR%\vxvm\apps.txt" >nul 2>&1 && if not exist "%BOOTMARK%" (
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1" /f >nul 2>&1
+    reg delete "HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2" /f >nul 2>&1
+    for %%k in ("HKLM\SOFTWARE" "HKLM\SOFTWARE\Wow6432Node") do (
+        reg delete "%%~k\Microsoft\Windows\CurrentVersion\Internet Settings\WinHttp" /v DefaultSecureProtocols /f >nul 2>&1
+        reg delete "%%~k\Microsoft\.NETFramework\v2.0.50727" /v SystemDefaultTlsVersions /f >nul 2>&1
+        reg delete "%%~k\Microsoft\.NETFramework\v4.0.30319" /v SystemDefaultTlsVersions /f >nul 2>&1
+        reg delete "%%~k\Microsoft\.NETFramework\v2.0.50727" /v SchUseStrongCrypto /f >nul 2>&1
+        reg delete "%%~k\Microsoft\.NETFramework\v4.0.30319" /v SchUseStrongCrypto /f >nul 2>&1
+    )
+    reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings" /v SecureProtocols /f >nul 2>&1
+    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v SecureProtocols /t REG_DWORD /d 0xA0 /f >nul 2>&1
+    call :say "TLS 1.2 settings taken away"
+    set "NEEDBOOT=1"
 )
 if defined NEEDBOOT if not exist "%BOOTMARK%" (
     > "%BOOTMARK%" echo restarted
@@ -110,6 +126,7 @@ if not "!WANT: vxtest =!"=="!WANT!" call :vxtest
 if not "!WANT: afd =!"=="!WANT!" "%B%\afdtest.exe" >> "%LOG%" 2>&1
 if not "!WANT: tls =!"=="!WANT!" call :tls
 if not "!WANT: dmods =!"=="!WANT!" call :dmods
+if not "!WANT: electron =!"=="!WANT!" call :electron
 if not "!WANT: brave =!"=="!WANT!" if exist "%CDR%\apps\brave\brave.exe" call :app brave "brave.exe" "--no-first-run"
 if not "!WANT: discord =!"=="!WANT!" if exist "%CDR%\apps\discord\app\Discord.exe" call :app discord "app\Discord.exe" ""
 if not "!WANT: firefox =!"=="!WANT!" if exist "%CDR%\apps\firefox\firefox.exe" call :app firefox "firefox.exe" ""
@@ -234,6 +251,26 @@ for /r "%APPS%\dmods" %%f in (*.node) do (
     "%APPS%\loadtest.exe" "\\?\%%f" >> "%LOG%" 2>&1 || (
         "%B%\vxdbg.exe" 60 "%APPS%\loadtest.exe" "\\?\%%f" > "%R%\load-%%~nf.txt" 2>&1
     )
+)
+goto :eof
+
+rem Electron programs of several years (VX_APPS="electron"), as users get them:
+rem copied into Program Files, then only the automatic mode acts
+:electron
+for /d %%d in ("%CDR%\apps\electron-*") do (
+    set "PD=%ProgramFiles%\%%~nxd"
+    call :say "### %%~nxd: copied into !PD!"
+    xcopy "%%~fd" "!PD!\" /e /i /q /y >nul
+    call :wait_auto "!PD!"
+    start "" "!PD!\electron.exe"
+    ping -n 41 127.0.0.1 >nul
+    2>nul >COM1 echo SHOT %%~nxd
+    ping -n 6 127.0.0.1 >nul
+    tasklist /fi "imagename eq electron.exe" 2>nul | find /i "electron.exe" > "%T%\running.txt"
+    for /f %%c in ('find /c /v "" ^< "%T%\running.txt"') do call :say "%%~nxd: %%c process(es) running"
+    taskkill /f /im electron.exe >nul 2>&1
+    taskkill /f /im vxwatch.exe >nul 2>&1
+    ping -n 6 127.0.0.1 >nul
 )
 goto :eof
 

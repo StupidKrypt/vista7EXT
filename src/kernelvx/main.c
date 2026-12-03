@@ -391,6 +391,27 @@ static FARPROC from_api_set(HMODULE h, LPCSTR name)
     return c && c != h ? GetProcAddress(c, name) : NULL;
 }
 
+/* Windows 10's dark mode functions have no names, only numbers in uxtheme.dll
+ * (104, 106, 132 to 139), and programs told Windows 10 ask for them: Chromium
+ * for 133 and 135 (base/win/dark_mode_support.cc), and so Discord and every
+ * browser. Windows 7 and 8 have other functions under these numbers; called
+ * with dark mode's parameters, Windows 8's crash the program. Not found is
+ * what a Windows without dark mode says, and Chromium then does without. */
+static BOOL dark_mode_number(ULONG_PTR n) { return n == 104 || n == 106 || (n >= 132 && n <= 139); }
+
+static BOOL told_ten(void)
+{
+    ULONG maj, min, bld;
+    vx_peb_version(&maj, &min, &bld);
+    return maj >= 10;
+}
+
+static BOOL is_uxtheme(HMODULE h)
+{
+    const char *n = export_name(h, TRUE);                  /* (a function was found in it: a loaded image) */
+    return n && !ascii_wicmp(n, L"uxtheme.dll");
+}
+
 /* GetProcAddress for a system DLL that has a VistaExt companion:
  *  - a function the DLL lacks comes from the companion;
  *  - a function the companion implements itself, although the DLL has it too
@@ -404,7 +425,11 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     HMODULE comp;
     BYTE *lo, *hi;
     unsigned m;
-    if (!h || !((ULONG_PTR)name >> 16)) return p;          /* by ordinal */
+    if (!h) return p;
+    if (!((ULONG_PTR)name >> 16)) {                        /* by number */
+        if (p && dark_mode_number((ULONG_PTR)name) && told_ten() && is_uxtheme(h)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
+        return p;
+    }
     err = GetLastError();
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */

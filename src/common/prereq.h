@@ -12,7 +12,8 @@
  *                         Microsoft Learn ".NET Framework & Windows OS versions"
  *   TLS 1.2 on 7          WinHttp "DefaultSecureProtocols" has 0x800 (KB3140245 does
  *                         not set it itself); on 64-bit Windows in both views
- *                         support.microsoft.com KB3140245
+ *                         support.microsoft.com KB3140245. For programs VistaExt
+ *                         runs, winhtvx (WinHTTP) and vxload (WinINet) turn it on
  * Not checked: root certificates (Windows gets missing ones itself when it
  * needs them), TLS 1.2 on Vista: KB4019276, made for
  * Server 2008 SP2, installs on Vista SP2 x64, but WinHTTP and WinINet do not
@@ -80,8 +81,8 @@ static int prereq_missing(WCHAR *out, SIZE_T cch)
         else               MISSING(L".NET Framework 4.8\nDiscord's setup and many other programs need 4.5 or later.");
     }
     if (min == 1 && !prereq_tls12())
-        MISSING(L"TLS 1.2 for Windows' network functions (KB3140245)\nSteam, Spotify and others cannot download without "
-                L"it. Install the update, then follow the steps on its page to turn TLS 1.2 on.");
+        MISSING(L"TLS 1.2 for Windows' network functions (KB3140245)\nVistaExt turns TLS 1.2 on for the programs it runs. "
+                L"Others may not be able to download without it: install the update, then follow the steps on its page.");
 #undef MISSING
     return n;
 }
