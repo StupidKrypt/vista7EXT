@@ -5,7 +5,7 @@ rem
 rem It goes into the diagnostics folder, %ProgramData%\VistaExt Diagnostics
 rem (src/common/diag.h: every user may read it, only administrators write),
 rem as report-<date>-<time>, next to what VistaExt writes there by itself
-rem (events.log, decisions.log). Copy the whole folder to send it. Nothing is
+rem (errors\, programs.log, events.log, decisions.log). Copy the whole folder to send it. Nothing is
 rem sent anywhere by this script.
 rem
 rem   system.txt            Windows, processor, memory, graphics

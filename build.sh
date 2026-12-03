@@ -49,7 +49,7 @@ build_arch() {
 
     # name : sources : extra cflags : libs
     local comps=(
-        "kernelvx:src/kernelvx/main.c src/kernelvx/synch.c src/kernelvx/sysinfo.c src/kernelvx/thread.c src/kernelvx/misc.c src/kernelvx/path.c src/kernelvx/power.c src/kernelvx/pool.c src/kernelvx/xstate.c::-lkernel32 -ladvapi32 -lntdll"
+        "kernelvx:src/kernelvx/main.c src/kernelvx/watch.c src/kernelvx/synch.c src/kernelvx/sysinfo.c src/kernelvx/thread.c src/kernelvx/misc.c src/kernelvx/path.c src/kernelvx/power.c src/kernelvx/pool.c src/kernelvx/xstate.c::-lkernel32 -ladvapi32 -lntdll"
         "uservx:src/uservx/uservx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
         "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
@@ -147,9 +147,14 @@ build_arch() {
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
+    local svc=()
+    for f in events reports reportfile; do
+        clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"
+        svc+=("$OBJ/vxauto_$f.o")
+    done
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv \
-        -lcrypt32 -lwintrust -lversion -lole32 -luuid
+        -lcrypt32 -lwintrust -lversion -lole32 -luuid -lntdll
     # the setup program: one for all four builds (32-bit, so it runs on every
     # Vista/7); it picks the build to install (src/setup/vxsetup.c)
     if [ "$arch" = i686 ] && [ "$os" = vista ]; then
@@ -166,12 +171,15 @@ build_arch() {
     # the crash window (installed next to the DLLs; kernelvx starts it)
     llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxwatch/vxwatch.rc -o "$OBJ/vxwatch.res.o"
     clang "${CFLAGS[@]}" -c src/vxwatch/vxwatch.c -o "$OBJ/vxwatch.o"
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
+    clang "${CFLAGS[@]}" -c src/vxwatch/dump.c -o "$OBJ/vxwatch_dump.o"
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/vxwatch_dump.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -ladvapi32 -luser32 -lgdi32 -lshell32 -lkernel32
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
     clang "${CFLAGS[@]}" -c src/vxtray/vxtray.c -o "$OBJ/vxtray.o"
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "$OBJ/vxtray.o" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
+    clang "${CFLAGS[@]}" -c src/vxtray/run.c -o "$OBJ/vxtray_run.o"
+    clang "${CFLAGS[@]}" -c src/vxtray/messages.c -o "$OBJ/vxtray_messages.o"
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "$OBJ/vxtray.o" "$OBJ/vxtray_run.o" "$OBJ/vxtray_messages.o" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lshell32 -luser32 -lgdi32 -ladvapi32 -lkernel32
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "$OBJ/vxcenter.o" "$OBJ/vxcenter.res.o" "$OBJ/patchlib.o" \
         "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -lcomdlg32 -lshell32 -lole32 \

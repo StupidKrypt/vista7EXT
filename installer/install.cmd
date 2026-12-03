@@ -221,7 +221,7 @@ if not "!FAILED!"=="0" (
     exit /b 2
 )
 echo Done. Open "VistaExt" from the Start menu, or right-click a program
-echo and choose "VistaExt settings...".
+echo and choose "Open with VistaExt".
 if not defined QUIET pause
 exit /b 0
 

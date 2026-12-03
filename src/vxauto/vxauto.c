@@ -13,10 +13,12 @@
  *                        WIN81, WIN10, WIN11, REAL, or VER:10.0.26100[.sp]
  *   vxauto /setups 0|1   setup programs that run as they are are told the
  *                        chosen version too (1, the default) or not
+ *   vxauto /reports 0|1  automatic error reports (1, the default) or none
  *   vxauto /prepare <exe>  what a starting program asks (tests)
  *   vxauto /pipe <request> a request to the running service, as the tray
  *                        icon sends it (STATUS, ENABLE, DISABLE, SETVER <v>,
- *                        SETUPS 0|1)
+ *                        SETUPS 0|1, REPORTS 0|1, OPENWITH <program>); those
+ *                        of the error reports are listed in reports.c
  *   vxauto /service      (run by the service manager)
  *
  * Programs: it watches Program Files, Program Files (x86) and every user's
@@ -50,7 +52,7 @@
  * self-repairing program putting its original back) is left alone;
  * HKLM\SOFTWARE\VistaExt\Auto = 0 turns the automatic part off. Every change
  * is logged to %ProgramData%\VistaExt\VistaExt.log. */
-#include "../vxpatch/patchlib.h"
+#include "vxauto_int.h"
 #include "../common/console.h"
 #include <shlobj.h>
 #include <knownfolders.h>
@@ -59,7 +61,6 @@
 #include <sddl.h>
 #include <stdarg.h>
 #include <wincrypt.h>
-#include "../common/diag.h"
 #include "../common/setupkind.h"
 #include <wintrust.h>
 #include <tlhelp32.h>
@@ -68,7 +69,6 @@
 #define WTS_SESSION_LOGON 5           /* winuser.h; missing from the Wine headers we build with */
 #endif
 
-static void logf(const WCHAR *fmt, ...);
 #define SVC_NAME L"VistaExtAuto"
 #define PIPE_NAME L"\\\\.\\pipe\\VistaExt"
 #define QUIET_MS 20000
@@ -84,9 +84,9 @@ static void logf(const WCHAR *fmt, ...);
 
 static SERVICE_STATUS_HANDLE g_ssh;
 static SERVICE_STATUS g_ss;
-static HANDLE g_stop;
+HANDLE g_stop;
 static CRITICAL_SECTION g_cs, g_logcs;
-static WCHAR g_logpath[MAX_PATH];
+WCHAR g_logpath[MAX_PATH];
 
 typedef struct { WCHAR dir[MAX_PATH]; DWORD last; int tries; } pending;
 static pending *g_pend;
@@ -156,7 +156,7 @@ static HANDLE open_log(DWORD access, DWORD how)
  * fails (removed, disk trouble). */
 static HANDLE g_logh = INVALID_HANDLE_VALUE;
 
-static void logw(const WCHAR *line)
+void logw(const WCHAR *line)
 {
     char buf[4400];                                   /* a line of 1400 characters in UTF-8 fits */
     SYSTEMTIME t;
@@ -205,7 +205,7 @@ static void log_close(void)
 
 static void log_cb(void *ctx, const WCHAR *line) { logw(line); }
 
-static void logf(const WCHAR *fmt, ...)
+void logf(const WCHAR *fmt, ...)
 {
     WCHAR b[1100];
     va_list ap;
@@ -216,7 +216,7 @@ static void logf(const WCHAR *fmt, ...)
 }
 
 /* one line in the diagnostics folder's decisions.log (and VistaExt.log) */
-static void decided(const WCHAR *fmt, ...)
+void decided(const WCHAR *fmt, ...)
 {
     WCHAR m[1400], e[1500];
     SYSTEMTIME st;
@@ -1149,8 +1149,23 @@ static DWORD WINAPI worker(LPVOID p)
     return 0;
 }
 
+/* a setup has ended (vxauto_int.h): the folders still being written to by
+ * something else get two more quiet seconds each time */
+#define AFTER_SETUP_MS 2000
+void folders_due_now(void)
+{
+    DWORD now = GetTickCount();
+    int i;
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < g_npend; i++)
+        if (!g_pend[i].tries && (LONG)(now - g_pend[i].last) >= 0 && now - g_pend[i].last < QUIET_MS - AFTER_SETUP_MS)
+            g_pend[i].last = now - (QUIET_MS - AFTER_SETUP_MS);
+    LeaveCriticalSection(&g_cs);
+    SetEvent(g_work);
+}
+
 /* ---- a single program: a setup in Downloads, or a program about to start --- */
-static void file_dir(const WCHAR *path, WCHAR *dir)
+void file_dir(const WCHAR *path, WCHAR *dir)
 {
     SIZE_T n;
     vx_wcscpyn(dir, path, MAX_PATH);
@@ -1159,14 +1174,14 @@ static void file_dir(const WCHAR *path, WCHAR *dir)
     if (n) dir[n - 1] = 0;
 }
 
-static const WCHAR *base_name(const WCHAR *p)
+const WCHAR *base_name(const WCHAR *p)
 {
     const WCHAR *b = p;
     for (; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
     return b;
 }
 
-static BOOL under(const WCHAR *path, const WCHAR *dir)
+BOOL under(const WCHAR *path, const WCHAR *dir)
 {
     SIZE_T n = vx_wcslen(dir);
     return n && !vx_wcsnicmp(path, dir, n) && (path[n] == '\\' || dir[n - 1] == '\\');
@@ -1544,7 +1559,7 @@ static void new_file(const WCHAR *path, const root *r)
  * running program has loaded can be moved too), and back. */
 #define VX_REG_REPATCH VX_REG_ROOT L"\\Repatch"
 
-static void tool_dir(WCHAR *out)
+void tool_dir(WCHAR *out)
 {
     WCHAR me[MAX_PATH];
     GetModuleFileNameW(NULL, me, MAX_PATH);
@@ -1664,7 +1679,7 @@ static void reg_failed(LONG e, const WCHAR *key, const WCHAR *name)
     if (e) logf(L"could not write %s\\%s (error %d)", key, name && name[0] ? name : L"(default)", (int)e);
 }
 
-static void set_dword(const WCHAR *name, DWORD v)
+void set_dword(const WCHAR *name, DWORD v)
 {
     HKEY k;
     LONG e = RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL);
@@ -1736,8 +1751,7 @@ static BOOL repatch_memory(const WCHAR *p)
  * put back yet. The buffer grows as needed: every entry is listed, however
  * many there are (a cut-off list would leave programs patched while VistaExt
  * says it is off). NULL: out of memory (logged). */
-#define VX_REG_PATCHED_LIST VX_REG_ROOT L"\\Patched"
-static WCHAR *list_entries(const WCHAR *key)
+WCHAR *list_entries(const WCHAR *key)
 {
     HKEY k;
     WCHAR name[MAX_PATH + 8], *buf;
@@ -2183,14 +2197,41 @@ static int set_version(const WCHAR *tok)
     return (int)r;
 }
 
+static void set_reports(BOOL on)
+{
+    set_dword(L"Reports", on);
+    logw(on ? L"automatic error reports are on" : L"automatic error reports are off");
+}
+
+/* "Open with VistaExt" (vxtray /run): sets the program up; the tray program
+ * then starts it. Its files are changed with the rights of who asks, except
+ * in folders only administrators can write to (Program Files), where the
+ * service does it, as for every program installed there. */
+static int open_with(HANDLE pipe, const WCHAR *path)
+{
+    const root *r = root_of(path);
+    BOOL setup;
+    int code;
+    if (!path[0] || path[1] != ':' || path[2] != '\\') return VXP_OPEN_NOT_PROGRAM;
+    if (!ImpersonateNamedPipeClient(pipe)) return VXP_OPEN_FAILED;
+    setup = is_setup(path);
+    if (r && !r->local) RevertToSelf();
+    code = vxp_open_with(path, setup);
+    RevertToSelf();
+    vxp_cache_flush();
+    if (code == VXP_OPEN_READY) decided(L"%s: opened with VistaExt by the user%s", path, setup ? L" (a setup)" : L"");
+    else if (code == VXP_OPEN_FAILED) logf(L"%s: could not be set up for \"Open with VistaExt\"", path);
+    return code;
+}
+
 static void status_text(WCHAR *out, SIZE_T cch)
 {
     WCHAR v[64] = L"", norm[40] = L"";
     const WCHAR *label = L"This Windows' own version";
     if (vx_global_version(v, 64)) valid_version(v, &label, norm, 40);
     DWORD su = vx_setting(L"Setups", 0);
-    wsprintfW(out, L"enabled=%d\nversion=%s\nlabel=%s\nsetups=%d\nrestart=%d\nwaiting=%d\n", vxp_enabled() ? 1 : 0,
-              norm[0] ? norm : L"REAL", label, su ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_LATER));
+    wsprintfW(out, L"enabled=%d\nversion=%s\nlabel=%s\nsetups=%d\nreports=%d\nrestart=%d\nwaiting=%d\n",
+              vxp_enabled() ? 1 : 0, norm[0] ? norm : L"REAL", label, su ? 1 : 0, reports_on() ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_LATER));
 }
 
 /* ---- the pipe: the tray icon, and programs about to start another ------------- */
@@ -2231,7 +2272,7 @@ static BOOL client_is_admin(HANDLE pipe)
  * ask before a program they start (kernelvx, vxload, shellvx), so only those
  * may make the service set one up: anyone else could otherwise have any
  * program set up for every user of this PC. */
-static BOOL client_runs_with_vistaext(HANDLE pipe)
+BOOL client_runs_with_vistaext(HANDLE pipe)
 {
     ULONG pid = 0;
     HANDLE p;
@@ -2280,10 +2321,13 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         wsprintfW(rep, L"%d\n", r);
         return;
     }
+    if (reports_request(pipe, req, arg, rep, cch)) return;
     if (!vx_wcsicmp(req, L"ENABLE") || !vx_wcsicmp(req, L"DISABLE") || !vx_wcsicmp(req, L"SETVER") ||
-        !vx_wcsicmp(req, L"SETUPS")) {
+        !vx_wcsicmp(req, L"SETUPS") || !vx_wcsicmp(req, L"REPORTS") || !vx_wcsicmp(req, L"OPENWITH")) {
         if (!client_is_admin(pipe)) { vx_wcscpyn(rep, L"error=only an administrator can change this\n", cch); return; }
-        if (!vx_wcsicmp(req, L"SETUPS")) {
+        if (!vx_wcsicmp(req, L"OPENWITH")) { wsprintfW(rep, L"open=%d\n", open_with(pipe, arg)); return; }
+        if (!vx_wcsicmp(req, L"REPORTS")) set_reports(arg[0] == '1');
+        else if (!vx_wcsicmp(req, L"SETUPS")) {
             set_dword(L"Setups", arg[0] == '1');
             logf(arg[0] == '1' ? L"setup programs are told the chosen Windows version too"
                                : L"setup programs see the real Windows version unless they need VistaExt");
@@ -2339,56 +2383,92 @@ static DWORD WINAPI pipe_client(LPVOID p)
     return 0;
 }
 
+/* Several instances wait for a client at the same time, so that programs
+ * starting at the same moment (a browser's helpers) need not wait for the
+ * next one to be made. */
+#define LISTENING 4
+typedef struct { HANDLE pipe; OVERLAPPED ov; BOOL waiting; } listener;
+
+/* each request on its own thread: a switch takes a moment, and programs that
+ * are starting must not wait behind it */
+static void serve(HANDLE h)
+{
+    HANDLE th = NULL;
+    if (InterlockedIncrement(&g_clients) <= 64) th = CreateThread(NULL, 0, pipe_client, h, 0, NULL);
+    if (th) { CloseHandle(th); return; }
+    DisconnectNamedPipe(h);
+    CloseHandle(h);
+    InterlockedDecrement(&g_clients);
+}
+
+/* a new instance, waiting; FALSE: none can be made now */
+static BOOL listen_again(listener *l, SECURITY_ATTRIBUTES *sa, BOOL first)
+{
+    for (;;) {
+        l->pipe = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | 0x8 /* reject remote */,
+                                   PIPE_UNLIMITED_INSTANCES, 2048, 2048, 0, sa);
+        if (l->pipe == INVALID_HANDLE_VALUE) return FALSE;
+        ResetEvent(l->ov.hEvent);
+        if (!ConnectNamedPipe(l->pipe, &l->ov)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) return l->waiting = TRUE;
+            if (e != ERROR_PIPE_CONNECTED) { CloseHandle(l->pipe); return FALSE; }
+        }
+        serve(l->pipe);                              /* a client was there already */
+        first = FALSE;
+    }
+}
+
 static DWORD WINAPI pipe_server(LPVOID unused)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
-    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL), hs[2];
-    BOOL first = TRUE, held = FALSE;
+    listener l[LISTENING];
+    HANDLE hs[LISTENING + 1];
+    BOOL first = TRUE, said = FALSE;
+    DWORD w, x;
+    int i;
     /* owned by SYSTEM (clients check that before they send anything, see
      * src/common/pipeclient.c); SYSTEM and administrators; any signed-in
      * user may ask (the requests check who is asking) */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)", SDDL_REVISION_1,
-                                                              &sa.lpSecurityDescriptor, NULL) || !ev)
-        return 0;
-    hs[0] = g_stop; hs[1] = ev;
-    for (;;) {
-        OVERLAPPED ov;
-        /* the first instance must be the first of that name: one that is
-         * there already is not VistaExt's (the clients refuse it anyway) */
-        HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | 0x8 /* reject remote */,
-                                    PIPE_UNLIMITED_INSTANCES, 2048, 2048, 0, &sa);
-        BOOL ok;
-        DWORD x;
-        if (h == INVALID_HANDLE_VALUE) {
-            if (first && !held) {
-                logf(L"another program holds VistaExt's pipe name (error %u); tried again every second", GetLastError());
-                held = TRUE;
+                                                              &sa.lpSecurityDescriptor, NULL)) return 0;
+    vx_memset(l, 0, sizeof(l));
+    hs[LISTENING] = g_stop;
+    for (i = 0; i < LISTENING; i++) if (!(hs[i] = l[i].ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL))) return 0;
+    do {
+        BOOL all = TRUE;
+        for (i = 0; i < LISTENING; i++) {
+            if (l[i].waiting) continue;
+            /* the first instance must be the first of that name: one that is
+             * there already is not VistaExt's (the clients refuse it anyway) */
+            if (listen_again(&l[i], &sa, first)) { first = FALSE; continue; }
+            ResetEvent(hs[i]);
+            all = FALSE;
+            if (first) {
+                if (!said) logf(L"another program holds VistaExt's pipe name (error %u); tried again every second", GetLastError());
+                said = TRUE;
+                break;
             }
-            if (WaitForSingleObject(g_stop, 1000) == WAIT_OBJECT_0) break;
-            continue;
         }
-        first = FALSE;
-        vx_memset(&ov, 0, sizeof(ov));
-        ov.hEvent = ev;
-        ResetEvent(ev);
-        ok = ConnectNamedPipe(h, &ov);
-        if (!ok && GetLastError() == ERROR_IO_PENDING) {
-            if (WaitForMultipleObjects(2, hs, FALSE, INFINITE) == WAIT_OBJECT_0) { CancelIo(h); CloseHandle(h); break; }
-            ok = GetOverlappedResult(h, &ov, &x, FALSE);
-        } else if (!ok && GetLastError() == ERROR_PIPE_CONNECTED) ok = TRUE;
-        if (!ok) { CloseHandle(h); continue; }
-        {
-            /* each request on its own thread: a switch takes a moment, and
-             * programs that are starting must not wait behind it */
-            HANDLE th = NULL;
-            if (InterlockedIncrement(&g_clients) <= 64) th = CreateThread(NULL, 0, pipe_client, h, 0, NULL);
-            if (th) CloseHandle(th);
-            else { DisconnectNamedPipe(h); CloseHandle(h); InterlockedDecrement(&g_clients); }
+        w = WaitForMultipleObjects(LISTENING + 1, hs, FALSE, all ? INFINITE : 1000);
+        if (w < WAIT_OBJECT_0 + LISTENING) {
+            i = (int)(w - WAIT_OBJECT_0);
+            ResetEvent(hs[i]);
+            l[i].waiting = FALSE;
+            if (GetOverlappedResult(l[i].pipe, &l[i].ov, &x, FALSE)) serve(l[i].pipe);
+            else CloseHandle(l[i].pipe);
         }
+    } while (w != WAIT_OBJECT_0 + LISTENING && w != WAIT_FAILED);
+    for (i = 0; i < LISTENING; i++) {
+        if (l[i].waiting) {
+            CancelIo(l[i].pipe);
+            GetOverlappedResult(l[i].pipe, &l[i].ov, &x, TRUE);
+            CloseHandle(l[i].pipe);
+        }
+        CloseHandle(hs[i]);
     }
     LocalFree(sa.lpSecurityDescriptor);
-    CloseHandle(ev);
     return 0;
 }
 
@@ -2436,250 +2516,6 @@ static void init_common(void)
     find_roots();
 }
 
-/* ---- diagnostics: Windows' own error reports, as they come ----------------------
- * Every program that crashes, hangs or "could not start" (a missing DLL or
- * function) is reported by Windows to its event log - also programs VistaExt
- * does not run. The service subscribes to those reports (wevtapi, Vista and
- * later) and writes each to events.log in the diagnostics folder (diag.h),
- * with what support needs to tell whether VistaExt had a part in it: whether
- * VistaExt runs a program of that name, and whether the faulting module is
- * one of VistaExt's files. */
-typedef HANDLE (WINAPI *evt_subscribe_fn)(HANDLE, HANDLE, LPCWSTR, LPCWSTR, HANDLE, PVOID, PVOID, DWORD);
-typedef HANDLE (WINAPI *evt_context_fn)(DWORD, LPCWSTR *, DWORD);
-typedef BOOL (WINAPI *evt_render_fn)(HANDLE, HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD);
-typedef HANDLE (WINAPI *evt_openpub_fn)(HANDLE, LPCWSTR, LPCWSTR, LCID, DWORD);
-typedef BOOL (WINAPI *evt_format_fn)(HANDLE, HANDLE, DWORD, DWORD, PVOID, DWORD, DWORD, LPWSTR, PDWORD);
-typedef BOOL (WINAPI *evt_close_fn)(HANDLE);
-/* winevt.h (Windows SDK) values; Wine's header lacks some of them */
-#define VX_EVT_CONTEXT_SYSTEM   1       /* EvtRenderContextSystem */
-#define VX_EVT_CONTEXT_USER     2       /* EvtRenderContextUser: the event's own data, in order */
-#define VX_EVT_RENDER_VALUES    0       /* EvtRenderEventValues */
-#define VX_EVT_PROVIDER_NAME    0       /* EvtSystemProviderName */
-#define VX_EVT_EVENT_ID         2       /* EvtSystemEventID */
-#define VX_EVT_TIME_CREATED     8       /* EvtSystemTimeCreated */
-#define VX_EVT_FORMAT_EVENT     1       /* EvtFormatMessageEvent */
-#define VX_EVT_FUTURE           1       /* EvtSubscribeToFutureEvents */
-#define VX_EVT_DELIVER          1       /* EvtSubscribeActionDeliver */
-/* EVT_VARIANT: an 8-byte value, a count, a type (EvtVarTypeString 1,
- * UInt16 6, FileTime 17) */
-typedef struct { union { const WCHAR *s; UINT16 u16; ULONGLONG u64; } v; DWORD count, type; } vx_evt_variant;
-static evt_render_fn p_render;
-static evt_openpub_fn p_openpub;
-static evt_format_fn p_format;
-static evt_close_fn p_close;
-static HANDLE g_ctx_sys, g_ctx_user;
-static CRITICAL_SECTION g_evcs;          /* reports can come on two threads at once */
-
-/* the values of one render context, in a static buffer (under g_evcs) */
-static vx_evt_variant *render_values(HANDLE ctx, HANDLE ev, DWORD *count)
-{
-    static vx_evt_variant buf[2048];      /* 32 KB, strings included */
-    DWORD used = 0;
-    *count = 0;
-    if (!ctx || !p_render(ctx, ev, VX_EVT_RENDER_VALUES, sizeof(buf), buf, &used, count)) return NULL;
-    return buf;
-}
-
-static BOOL vistaext_file_name(const WCHAR *n)
-{
-    static const WCHAR *ours[] = { L"vxload.dll", L"vxwatch.exe", L"vxauto.exe", L"vxtray.exe", L"vxcenter.exe",
-                                   L"vxpatch.exe", L"msifix.exe" };
-    SIZE_T l = vx_wcslen(n);
-    unsigned i;
-    for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++) if (!vx_wcsicmp(n, ours[i])) return TRUE;
-    if (l > 6 && !vx_wcsicmp(n + l - 6, L"vx.dll")) return TRUE;           /* kernelvx, uservx, combvx, ... */
-    return !vx_wcsnicmp(n, L"vxs-", 4) || !vx_wcsnicmp(n, L"vxe-", 4);
-}
-
-/* the registered or patched programs called <name> ("chrome.exe"), as text */
-static void runs_by_name(const WCHAR *name, WCHAR *out, SIZE_T cch)
-{
-    static const WCHAR *keys[] = { VX_REG_ROOT L"\\Memory", VX_REG_ROOT L"\\Patched" };
-    unsigned k;
-    out[0] = 0;
-    for (k = 0; k < 2; k++) {
-        WCHAR *list = list_entries(keys[k]), *p;
-        if (!list) continue;
-        for (p = list; *p; p += vx_wcslen(p) + 1) {
-            const WCHAR *b = base_name(p);
-            if (vx_wcsicmp(b, name)) continue;
-            if (out[0]) vx_wcscatn(out, L"; ", cch);
-            vx_wcscatn(out, p, cch);
-            vx_wcscatn(out, k ? L" (patched)" : vxp_user_registered(p) ? L" (in memory, chosen by the user)" : L" (in memory)", cch);
-        }
-        HeapFree(GetProcessHeap(), 0, list);
-    }
-}
-
-/* An event value as a number: Windows writes the exception code as text
- * ("c0000139") or as a number, depending on the version */
-static DWORD event_hex(const vx_evt_variant *v)
-{
-    DWORD r = 0;
-    const WCHAR *s;
-    if (v->type == 8 || v->type == 20) return (DWORD)v->v.u64;          /* UInt32, HexInt32 */
-    if (v->type != 1 || !(s = v->v.s)) return 0;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-    for (; *s; s++) {
-        WCHAR c = *s;
-        r = (r << 4) | (DWORD)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
-                               c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
-    }
-    return r;
-}
-
-/* A program VistaExt left alone (it starts by itself) failed because this
- * Windows lacks a DLL or function: something the check before it starts
- * cannot see (a DLL it loads later, an optional import it calls without
- * checking). VistaExt does not change it on its own - it cannot tell from
- * the event whether it has what is missing, and a guess must not change a
- * program - but says so: in decisions.log, and as a tip at the tray icon
- * (value "Hint", shown once by each signed-in user's tray icon). */
-static BOOL names_dll(const WCHAR *t)
-{
-    for (; *t; t++)
-        if (t[0] == '.' && (t[1] | 32) == 'd' && (t[2] | 32) == 'l' && (t[3] | 32) == 'l') return TRUE;
-    return FALSE;
-}
-
-static void hint_missing(const WCHAR *app, const WCHAR *what)
-{
-    WCHAR t[600];
-    HKEY k;
-    DWORD id = GetTickCount();
-    if (!vxp_enabled()) return;
-    decided(L"%s: VistaExt left it alone (it starts by itself), but it then failed: %s. "
-            L"Right-click it, \"Open with VistaExt\".", app, what);
-    wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
-              app, what);
-    if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
-        RegSetValueExW(k, L"Hint", 0, REG_SZ, (const BYTE *)t, (DWORD)((vx_wcslen(t) + 1) * sizeof(WCHAR)));
-        RegSetValueExW(k, L"HintId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
-        RegCloseKey(k);
-    }
-}
-
-static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
-{
-    DWORD code = 0;
-    WCHAR caption[256] = L"";
-    static WCHAR msg[8192], e[16384];
-    WCHAR prov[128] = L"", app[MAX_PATH] = L"", mod[MAX_PATH] = L"", runs[2048], when[64] = L"?";
-    vx_evt_variant *v;
-    DWORD n = 0, used = 0, id = 0;
-    HANDLE pub;
-    if (action != VX_EVT_DELIVER) return 0;
-    EnterCriticalSection(&g_evcs);
-    /* Windows' own fields: who reported it, which event, when */
-    if ((v = render_values(g_ctx_sys, ev, &n)) && n > VX_EVT_TIME_CREATED) {
-        if (v[VX_EVT_PROVIDER_NAME].type == 1 && v[VX_EVT_PROVIDER_NAME].v.s) vx_wcscpyn(prov, v[VX_EVT_PROVIDER_NAME].v.s, 128);
-        if (v[VX_EVT_EVENT_ID].type == 6) id = v[VX_EVT_EVENT_ID].v.u16;
-        if (v[VX_EVT_TIME_CREATED].type == 17) {
-            FILETIME ft, lt;
-            SYSTEMTIME st;
-            ft.dwLowDateTime = (DWORD)v[VX_EVT_TIME_CREATED].v.u64;
-            ft.dwHighDateTime = (DWORD)(v[VX_EVT_TIME_CREATED].v.u64 >> 32);
-            if (FileTimeToLocalFileTime(&ft, &lt) && FileTimeToSystemTime(&lt, &st))
-                wsprintfW(when, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        }
-    }
-    /* Application Error / Application Hang: the program is the event's first
-     * value, the faulting module (Application Error) the fourth - the same
-     * on Vista, 7 and 8 */
-    if ((!vx_wcsicmp(prov, L"Application Error") || !vx_wcsicmp(prov, L"Application Hang")) &&
-        (v = render_values(g_ctx_user, ev, &n))) {
-        if (n > 0 && v[0].type == 1 && v[0].v.s) vx_wcscpyn(app, v[0].v.s, MAX_PATH);
-        if (n > 3 && v[3].type == 1 && v[3].v.s && !vx_wcsicmp(prov, L"Application Error")) vx_wcscpyn(mod, v[3].v.s, MAX_PATH);
-        if (n > 6 && !vx_wcsicmp(prov, L"Application Error")) code = event_hex(&v[6]);
-    }
-    /* Application Popup: a message box Windows showed for a program (its
-     * caption "<program> - <what>": "Update.exe - Entry Point Not Found") */
-    if (!vx_wcsicmp(prov, L"Application Popup") && (v = render_values(g_ctx_user, ev, &n)) && n > 0 && v[0].type == 1 &&
-        v[0].v.s)
-        vx_wcscpyn(caption, v[0].v.s, 256);
-    /* the event's text as Event Viewer shows it */
-    msg[0] = 0;
-    if (prov[0] && (pub = p_openpub(NULL, prov, NULL, 0, 0))) {
-        if (!p_format(pub, ev, 0, 0, NULL, VX_EVT_FORMAT_EVENT, 8191, msg, &used)) msg[0] = 0;
-        p_close(pub);
-    }
-    wsprintfW(e, L"%s  %s, event %u\r\n", when, prov[0] ? prov : L"?", id);
-    if (app[0]) {
-        runs_by_name(app, runs, 2048);
-        vx_wcscatn(e, L"  program: ", 16384);
-        vx_wcscatn(e, app, 16384);
-        vx_wcscatn(e, runs[0] ? L" - VistaExt runs: " : L" - not a program VistaExt runs", 16384);
-        vx_wcscatn(e, runs, 16384);
-        vx_wcscatn(e, L"\r\n", 16384);
-    }
-    if (mod[0]) {
-        vx_wcscatn(e, L"  faulting module: ", 16384);
-        vx_wcscatn(e, mod, 16384);
-        if (vistaext_file_name(mod)) vx_wcscatn(e, L"  <-- one of VistaExt's files", 16384);
-        vx_wcscatn(e, L"\r\n", 16384);
-    }
-    vx_wcscatn(e, L"  ", 16384);
-    vx_wcscatn(e, msg[0] ? msg : L"(no text)", 16384);
-    vx_wcscatn(e, L"\r\n\r\n", 16384);
-    vx_diag_append(L"events.log", e);
-    /* a DLL or a function this Windows lacks, in a program VistaExt does not run */
-    if (app[0] && !runs[0]) {
-        const WCHAR *what = code == 0xC0000135 ? L"a DLL it needs is missing" :
-                            code == 0xC0000139 ? L"a function it needs is missing" :
-                            code == 0xC06D007E ? L"a DLL it loads on demand is missing" :
-                            code == 0xC06D007F ? L"a function it loads on demand is missing" : NULL;
-        if (what) hint_missing(app, what);
-    }
-    if (caption[0]) {
-        /* only for Windows' "entry point" and "DLL not found" boxes: the
-         * program name, then Windows' own text, which names the DLL in
-         * every language (a crash box names none) */
-        WCHAR *sep = NULL, *c;
-        for (c = caption; *c; c++) if (c[0] == ' ' && c[1] == '-' && c[2] == ' ') { sep = c; break; }
-        if (sep) {
-            *sep = 0;
-            runs_by_name(caption, runs, 2048);
-            if (!runs[0] && vx_wcslen(caption) > 4 && !vx_wcsicmp(caption + vx_wcslen(caption) - 4, L".exe") &&
-                names_dll(msg))
-                hint_missing(caption, sep + 3);
-        }
-    }
-    LeaveCriticalSection(&g_evcs);
-    return 0;
-}
-
-static DWORD WINAPI event_watch(LPVOID unused)
-{
-    HMODULE w = LoadLibraryW(L"wevtapi.dll");
-    evt_subscribe_fn sub;
-    evt_context_fn ctx;
-    HANDLE h1 = NULL, h2 = NULL;
-    if (!w || !(sub = (evt_subscribe_fn)(void *)GetProcAddress(w, "EvtSubscribe")) ||
-        !(ctx = (evt_context_fn)(void *)GetProcAddress(w, "EvtCreateRenderContext")) ||
-        !(p_render = (evt_render_fn)(void *)GetProcAddress(w, "EvtRender")) ||
-        !(p_openpub = (evt_openpub_fn)(void *)GetProcAddress(w, "EvtOpenPublisherMetadata")) ||
-        !(p_format = (evt_format_fn)(void *)GetProcAddress(w, "EvtFormatMessage")) ||
-        !(p_close = (evt_close_fn)(void *)GetProcAddress(w, "EvtClose"))) {
-        logw(L"diagnostics: Windows' event log cannot be watched here (wevtapi.dll)");
-        return 0;
-    }
-    InitializeCriticalSection(&g_evcs);
-    g_ctx_sys = ctx(0, NULL, VX_EVT_CONTEXT_SYSTEM);
-    g_ctx_user = ctx(0, NULL, VX_EVT_CONTEXT_USER);
-    h1 = sub(NULL, NULL, L"Application",
-             L"*[System[(Level=1 or Level=2) and (Provider[@Name='Application Error'] or Provider[@Name='Application Hang']"
-             L" or Provider[@Name='SideBySide'] or Provider[@Name='.NET Runtime'] or Provider[@Name='Windows Error Reporting'])]]",
-             NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
-    h2 = sub(NULL, NULL, L"System", L"*[System[Provider[@Name='Application Popup']]]", NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
-    if (!h1 && !h2) logf(L"diagnostics: could not watch the event log (error %u)", GetLastError());
-    WaitForSingleObject(g_stop, INFINITE);
-    if (h1) p_close(h1);
-    if (h2) p_close(h2);
-    if (g_ctx_sys) p_close(g_ctx_sys);
-    if (g_ctx_user) p_close(g_ctx_user);
-    return 0;
-}
-
 static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
 {
     HANDLE th[64], hs[2];
@@ -2701,6 +2537,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     lock();
     vxp_cleanup_missing(log_cb, NULL);              /* programs removed while it was not running */
     unlock();
+    reports_start();
     if ((th[nth] = CreateThread(NULL, 0, pipe_server, NULL, 0, NULL))) nth++;
     if ((th[nth] = CreateThread(NULL, 0, event_watch, NULL, 0, NULL))) nth++;   /* diagnostics */
     find_session_roots();                           /* signed-in users' real folders */
@@ -3097,7 +2934,7 @@ int wmain(int argc, WCHAR **argv)
     }
     if (argc > 1 && (!vx_wcsicmp(argv[1], L"/enable") || !vx_wcsicmp(argv[1], L"/disable") ||
                      !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") ||
-                     !vx_wcsicmp(argv[1], L"/setups"))) {
+                     !vx_wcsicmp(argv[1], L"/setups") || !vx_wcsicmp(argv[1], L"/reports"))) {
         if (!is_elevated()) {
             con_print(L"This needs administrator rights: run it from an administrator command prompt.\r\n");
             r = 5;
@@ -3118,6 +2955,9 @@ int wmain(int argc, WCHAR **argv)
             set_dword(L"Setups", argc > 2 && argv[2][0] == '1');
             logf(argc > 2 && argv[2][0] == '1' ? L"setup programs are told the chosen Windows version too"
                                                : L"setup programs see the real Windows version unless they need VistaExt");
+            r = print_status();
+        } else if (!vx_wcsicmp(argv[1], L"/reports")) {
+            set_reports(argc > 2 && argv[2][0] == '1');
             r = print_status();
         } else if (!vx_wcsicmp(argv[1], L"/prepare")) {
             r = argc > 2 ? handle_single(argv[2], L"asked from the command line", FALSE, FALSE) : -1;

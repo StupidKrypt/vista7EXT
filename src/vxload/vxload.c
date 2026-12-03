@@ -52,6 +52,7 @@
 #include "../common/companions.h"
 #include "../common/ntinternals.h"
 #include "../common/releases.h"
+#include "../common/ntpipe.h"
 #include "vxload_int.h"
 
 #define DLL_PROCESS_VERIFIER 4
@@ -1449,105 +1450,75 @@ BOOL stub_hook(BYTE *nt, const char *name, void *hook, void **real)
 typedef NTSTATUS (NTAPI *cup_fn)(PHANDLE, PHANDLE, ACCESS_MASK, ACCESS_MASK, PVOID, PVOID, ULONG, ULONG, PVOID, PVOID, PVOID);
 static void *g_real_cup;
 
-/* the pipe's owner is SYSTEM (or Administrators): VistaExt's service sets
- * it so ("O:SY"), and no program without administrator rights can create
- * an object owned by them. A pipe of that name someone else made first is
- * never written to, so it can never impersonate this program (that needs
- * data read from it first). Same rule as src/common/pipeclient.c. */
-static BOOL pipe_is_vistaext(HANDLE h)
-{
-    static const BYTE sys[] = { 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };                      /* S-1-5-18 */
-    static const BYTE adm[] = { 1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0 };       /* S-1-5-32-544 */
-    ULONG_PTR sdbuf[64];
-    PSID owner = NULL;
-    BOOLEAN def;
-    ULONG need = 0, i, n;
-    const BYTE *o;
-    if (NtQuerySecurityObject(h, OWNER_SECURITY_INFORMATION, sdbuf, sizeof(sdbuf), &need) < 0 ||
-        RtlGetOwnerSecurityDescriptor(sdbuf, &owner, &def) < 0 || !owner) return FALSE;
-    o = owner;
-    n = o[1] == 1 ? sizeof(sys) : o[1] == 2 ? sizeof(adm) : 0;
-    if (!n) return FALSE;
-    for (i = 0; i < n; i++) if (o[i] != (n == sizeof(sys) ? sys : adm)[i]) return FALSE;
-    return TRUE;
-}
-
-/* one transfer on the (asynchronous) pipe handle, waited for until the
- * deadline; on time-out it is cancelled and its end waited for (the buffer
- * is on the caller's stack) */
-static BOOL pipe_io(HANDLE h, HANDLE ev, BOOL write, void *buf, ULONG len, LARGE_INTEGER *timeout)
-{
-    IO_STATUS_BLOCK io;
-    NTSTATUS st;
-    io.Status = 0x103;                               /* STATUS_PENDING */
-    st = write ? NtWriteFile(h, ev, NULL, NULL, &io, buf, len, NULL, NULL)
-               : NtReadFile(h, ev, NULL, NULL, &io, buf, len, NULL, NULL);
-    if (st == 0x103) {
-        if (NtWaitForSingleObject(ev, FALSE, timeout) != 0) {          /* not signalled: timed out */
-            IO_STATUS_BLOCK c;
-            NtCancelIoFile(h, &c);
-            NtWaitForSingleObject(ev, FALSE, NULL);
-            return FALSE;
-        }
-        st = io.Status;
-    }
-    return st >= 0;
-}
-
-/* "PREPARE [setup ]<path>" to VistaExt's service; the answer means it is done */
+/* "PREPARE [setup ]<path>" to VistaExt's service; the answer means it is done.
+ * It acts as this program (the file work is this user's) and bounds its own
+ * work (5 s for its lock, then the registration): 30 s at most for all of it. */
 static void ask_service(const WCHAR *path, SIZE_T n)
 {
-    static const WCHAR pipe[] = L"\\??\\pipe\\VistaExt";
-    const WCHAR *pre = g_setup ? L"PREPARE setup " : L"PREPARE ";
     WCHAR req[MAX_PATH + 32];
-    BYTE rep[128];
-    UNICODE_STRING us;
-    OBJECT_ATTRIBUTES oa;
-    SECURITY_QUALITY_OF_SERVICE qos;
-    IO_STATUS_BLOCK io;
-    LARGE_INTEGER wait, limit;
-    HANDLE h = NULL, ev = NULL;
-    SIZE_T k = 0, i;
-    int tries;
+    ULONG k;
     if (n > MAX_PATH) return;
-    for (i = 0; pre[i]; i++) req[k++] = pre[i];
-    for (i = 0; i < n; i++) req[k++] = path[i];
-    req[k++] = 0;
-    us.Buffer = (PWSTR)pipe;
-    us.Length = sizeof(pipe) - sizeof(WCHAR);
-    us.MaximumLength = sizeof(pipe);
-    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    /* the service acts as this program (the file work is this user's) */
-    qos.Length = sizeof(qos);
-    qos.ImpersonationLevel = SecurityImpersonation;
-    qos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
-    qos.EffectiveOnly = FALSE;
-    oa.SecurityQualityOfService = &qos;
-    wait.QuadPart = -100 * 10000;                   /* 100 ms */
-    /* every instance busy: the service makes the next one right away; 3 s at most */
-    for (tries = 0; tries < 30; tries++) {
-        NTSTATUS st = NtCreateFile(&h, GENERIC_READ | GENERIC_WRITE, &oa, &io, NULL, 0, 0, FILE_OPEN,
-                                   FILE_NON_DIRECTORY_FILE, NULL, 0);
-        if (st >= 0) break;
-        h = NULL;
-        if (st != (NTSTATUS)0xC00000AE /* STATUS_PIPE_BUSY */ && st != (NTSTATUS)0xC00000AD /* PIPE_NOT_AVAILABLE */) return;
-        NtDelayExecution(FALSE, &wait);
-    }
-    if (!h) return;
-    if (!pipe_is_vistaext(h)) {
-        trace("pipe: not VistaExt's service (owner not SYSTEM); nothing sent", NULL, NULL);
-        NtClose(h);
-        return;
-    }
-    /* the service bounds its own work (5 s for its lock, then the
-     * registration): 30 s at most for the whole answer */
-    limit.QuadPart = -30LL * 10000000;
-    if (NtCreateEvent(&ev, 0x1F0003 /* EVENT_ALL_ACCESS */, NULL, NotificationEvent, FALSE) >= 0) {
-        if (pipe_io(h, ev, TRUE, req, (ULONG)(k * sizeof(WCHAR)), &limit))
-            pipe_io(h, ev, FALSE, rep, sizeof(rep), &limit);
-        NtClose(ev);
-    }
-    NtClose(h);
+    k = ntpipe_add(req, 0, MAX_PATH + 32, g_setup ? L"PREPARE setup " : L"PREPARE ", 20);
+    k = ntpipe_add(req, k, MAX_PATH + 32, path, (ULONG)n);
+    if (!ntpipe_tell(req, k + 1, 3000, 30000, TRUE)) trace("the service did not answer", NULL, NULL);
+}
+
+/* ---- automatic error reports (the service: src/vxauto/reports.c) -------------
+ * Each program VistaExt runs or watches says so when it starts ("RUNS"), so
+ * that the service can wait for its end, and a setup or a program names each
+ * program it has started that will not say so itself ("CHILD"). The service
+ * opens the process before it answers, so even one that ends at once is seen
+ * with its exit code. Nothing is sent while the reports are switched off
+ * (HKLM\SOFTWARE\VistaExt "Reports" = 0), and a service that is busy or not
+ * there is not waited for. */
+#define TELL_MAX 900             /* characters of a message (the service takes 1023) */
+static BOOL g_reports;
+
+static BOOL reports_on(void)
+{
+    static const WCHAR keyname[] = L"\\Registry\\Machine\\SOFTWARE\\VistaExt", value[] = L"Reports";
+    UNICODE_STRING kn, vn;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE k;
+    ULONG_PTR buf[8];
+    KEY_VALUE_PARTIAL_INFORMATION *v = (void *)buf;
+    ULONG got;
+    BOOL on = TRUE;
+    kn.Buffer = (PWSTR)keyname;
+    kn.Length = sizeof(keyname) - sizeof(WCHAR);
+    kn.MaximumLength = sizeof(keyname);
+    InitializeObjectAttributes(&oa, &kn, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NtOpenKey(&k, KEY_QUERY_VALUE, &oa) < 0) return FALSE;
+    vn.Buffer = (PWSTR)value;
+    vn.Length = sizeof(value) - sizeof(WCHAR);
+    vn.MaximumLength = sizeof(value);
+    if (NtQueryValueKey(k, &vn, KeyValuePartialInformation, buf, sizeof(buf), &got) >= 0 && v->Type == REG_DWORD &&
+        v->DataLength == 4) on = *(ULONG *)v->Data != 0;
+    NtClose(k);
+    return on;
+}
+
+/* the kind of this program, in one letter: w watched only, s setup, m in memory */
+static void tell_started(void)
+{
+    static WCHAR req[TELL_MAX];                       /* (once, before the program has threads) */
+    const UNICODE_STRING *c = &NtCurrentTeb()->Peb->ProcessParameters->CommandLine;
+    ULONG k = ntpipe_add(req, 0, TELL_MAX, g_watch ? L"RUNS w " : g_setup ? L"RUNS s " : L"RUNS m ", 8);
+    k = ntpipe_add(req, k, TELL_MAX, c->Buffer, c->Length / sizeof(WCHAR));
+    ntpipe_tell(req, k + 1, 200, 2000, FALSE);
+}
+
+static void tell_child(HANDLE process, const WCHAR *cmd, SIZE_T n)
+{
+    WCHAR req[TELL_MAX];
+    ULONG k;
+    PROCESS_BASIC_INFORMATION pbi;
+    if (NtQueryInformationProcess(process, ProcessBasicInformation, &pbi, sizeof(pbi), NULL) < 0) return;
+    k = ntpipe_add(req, 0, TELL_MAX, L"CHILD ", 6);
+    k = ntpipe_num(req, k, TELL_MAX, (ULONG_PTR)pbi.UniqueProcessId);
+    k = ntpipe_add(req, k, TELL_MAX, L" ", 1);
+    k = ntpipe_add(req, k, TELL_MAX, cmd, (ULONG)n);
+    ntpipe_tell(req, k + 1, 200, 2000, FALSE);
 }
 
 /* already registered for VistaExt (its exact path)? then there is nothing to ask */
@@ -1572,6 +1543,13 @@ static BOOL child_registered(const WCHAR *path, SIZE_T n)
     return st >= 0 || st == STATUS_BUFFER_OVERFLOW;
 }
 
+/* a text of the new process's parameters: until they are normalized, its
+ * buffer is an offset from the block */
+static const WCHAR *params_text(const RTL_USER_PROCESS_PARAMETERS *pp, const UNICODE_STRING *t)
+{
+    return pp->Flags & 1 ? t->Buffer : (const WCHAR *)((const BYTE *)pp + (ULONG_PTR)t->Buffer);
+}
+
 /* Every process start in Windows ends here, also one made by Windows' own
  * DLLs (ShellExecute, COM): right before it, VistaExt's service is asked
  * about the program, with the path Windows resolved. Windows' own programs
@@ -1582,22 +1560,29 @@ static NTSTATUS NTAPI watch_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_M
                                 ULONG tf, PVOID params, PVOID info, PVOID attrs)
 {
     RTL_USER_PROCESS_PARAMETERS *pp = params;
+    BOOL tell = FALSE;
+    NTSTATUS st;
     if (pp && pp->ImagePathName.Length) {
         UNICODE_STRING img;
-        const WCHAR *b = pp->ImagePathName.Buffer;
-        SIZE_T n = pp->ImagePathName.Length / sizeof(WCHAR), pre;
-        /* not normalized: the buffer is an offset from the block */
-        if (!(pp->Flags & 1)) b = (const WCHAR *)((BYTE *)pp + (ULONG_PTR)b);
-        pre = nt_prefix(b, n);
+        const WCHAR *b = params_text(pp, &pp->ImagePathName);
+        SIZE_T n = pp->ImagePathName.Length / sizeof(WCHAR), pre = nt_prefix(b, n);
         b += pre; n -= pre;
         img.Buffer = (PWSTR)b;
         img.Length = img.MaximumLength = (USHORT)(n * sizeof(WCHAR));
-        if (n > 7 && b[1] == ':' && !in_windows(&img) && !child_registered(b, n)) {
-            trace_w("a program about to start:", b, n);
-            ask_service(b, n);
+        if (n > 7 && b[1] == ':') {
+            if (in_windows(&img)) tell = g_setup;                   /* a setup's msiexec, regsvr32, cmd ... */
+            else if (!child_registered(b, n)) {
+                trace_w("a program about to start:", b, n);
+                ask_service(b, n);
+                tell = !child_registered(b, n);                     /* (a registered one says so itself) */
+            }
         }
     }
-    return ((cup_fn)g_real_cup)(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
+    st = ((cup_fn)g_real_cup)(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
+    /* its first thread does not run yet (Windows starts it afterwards) */
+    if (st >= 0 && tell && g_reports)
+        tell_child(*ph, params_text(pp, &pp->CommandLine), pp->CommandLine.Length / sizeof(WCHAR));
+    return st;
 }
 
 static void watch_hook(void)
@@ -1621,6 +1606,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         /* Safe Mode: Windows as it is, for every program */
         g_on = !VX_KUSER_SAFE_BOOT && registered();
         trace(g_on ? "on for this program" : "not registered for this program (or Safe Mode)", NULL, NULL);
+        if (g_on && (g_reports = reports_on())) tell_started();
         if (g_on && g_watch) {
             /* watched only: nothing of the program is changed */
             g_on = FALSE;

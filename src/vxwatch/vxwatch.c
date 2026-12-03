@@ -9,40 +9,21 @@
  * so no administrator rights are needed; it takes priority over the setting
  * made in the VistaExt window).
  *
- *   vxwatch /demo      shows the window with made-up details (tests) */
+ *   vxwatch /demo      shows the window with made-up details (tests)
+ *   vxwatch /dump ...  a crash dump for the error reports (see dump.c) */
 #include "../common/vx.h"
+#include "dump.h"
+#include "../common/crashcodes.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
 #include <shellapi.h>
 
 static vx_watch *g_w;
-static DWORD g_code;
+static DWORD g_code, g_pid;
 static HWND g_wnd, g_combo, g_check, g_close;
 static WCHAR g_details[3000];
 
-enum { ID_RESTART = 100, ID_COPY, ID_CLOSE, ID_COMBO, ID_CHECK };
-
-static const WCHAR *describe(DWORD c)
-{
-    switch (c) {
-    case 0xC0000005: return L"memory access violation (it used memory it should not have)";
-    case 0x80000003: return L"it stopped itself on purpose (a check inside it failed)";
-    case 0xC000001D: return L"it stopped itself, or needs a newer processor (illegal instruction)";
-    case 0xC0000409: return L"it stopped itself (security check or \"fail fast\")";
-    case 0xC0000602: return L"it stopped itself (\"fail fast\")";
-    case 0xC0000374: return L"its memory got damaged (heap corruption)";
-    case 0xC00000FD: return L"stack overflow";
-    case 0xC0000094: return L"division by zero";
-    case 0xC0000096: return L"privileged instruction";
-    case 0xC0000417: return L"the C runtime found an invalid parameter";
-    case 0xC0000135: return L"a DLL it needs is missing";
-    case 0xC0000139: return L"a function it needs is missing from Windows (entry point not found)";
-    case 0xC000007B: return L"a DLL of the wrong kind (32/64-bit) or a damaged file";
-    case 0xC0000142: return L"a DLL it needs could not start";
-    case 0xE06D7363: return L"an error inside it that nothing caught (C++ exception)";
-    }
-    return NULL;
-}
+enum { ID_RESTART = 100, ID_COPY, ID_REPORT, ID_CLOSE, ID_COMBO, ID_CHECK };
 
 static const WCHAR *exe_name(void)
 {
@@ -132,6 +113,35 @@ static void copy_details(void)
     CloseClipboard();
 }
 
+/* VistaExt's service makes a report of the crash (vxauto/reports.c): its
+ * folder, "" while there is none. Asking also tells the service that this
+ * window is shown, so that the tray icon does not say the same again. */
+static BOOL g_followed;
+static void report_dir(WCHAR *out)
+{
+    WCHAR req[40] = L"WINDOW ", rep[MAX_PATH + 20], *e;
+    out[0] = 0;
+    vx_cat_num(req, 40, g_pid);
+    if (!g_pid || !vx_pipe_call(req, rep, MAX_PATH + 20, 3000, FALSE) || vx_wcsnicmp(rep, L"report=", 7)) return;
+    g_followed = TRUE;
+    for (e = rep; *e && *e != '\n'; e++) ;
+    *e = 0;
+    vx_wcscpyn(out, rep + 7, MAX_PATH);
+}
+
+static void open_report(void)
+{
+    WCHAR d[MAX_PATH];
+    int i;
+    for (i = 0; i < 12; i++) {                  /* (it is written a moment after the crash) */
+        report_dir(d);
+        if (d[0] && (INT_PTR)ShellExecuteW(g_wnd, L"open", d, NULL, NULL, SW_SHOWNORMAL) > 32) return;
+        Sleep(250);
+    }
+    MessageBoxW(g_wnd, L"There is no new report: VistaExt has several about this problem already.\n\nThe icon next to the clock "
+                       L"has them: \"Help\", \"Open error reports\".", L"VistaExt", MB_ICONINFORMATION);
+}
+
 /* ---- window ---------------------------------------------------------------- */
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -140,6 +150,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         switch (LOWORD(wp)) {
         case ID_RESTART: save_quiet(); save_choice(); restart(); DestroyWindow(h); return 0;
         case ID_COPY: copy_details(); return 0;
+        case ID_REPORT: open_report(); return 0;
         case ID_CLOSE: case IDCANCEL: save_quiet(); DestroyWindow(h); return 0;
         }
         break;
@@ -162,7 +173,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 static void crash_text(WCHAR *body, SIZE_T cch)
 {
     WCHAR line[700];
-    const WCHAR *what = describe(g_code);
+    const WCHAR *what = crash_words(g_code);
     wsprintfW(body, L"Error 0x%08X: %s.", g_code, what ? what : L"it ended with an error code");
     if (g_w->code == (LONG)g_code && g_w->where[0]) {
         wsprintfW(line, L"\nWhere: %s", g_w->where);
@@ -255,7 +266,9 @@ static void show_window(void)
     /* buttons, from the right; "Close" is the one the keyboard starts on */
     g_close = add(L"BUTTON", L"Close", BS_DEFPUSHBUTTON | WS_TABSTOP, W - PAD - BTN_W, y, BTN_W, BTN_H, ID_CLOSE, font);
     add(L"BUTTON", L"Copy details", WS_TABSTOP, W - PAD - 2 * BTN_W - GAP, y, BTN_W, BTN_H, ID_COPY, font);
-    add(L"BUTTON", L"Restart", WS_TABSTOP, W - PAD - 3 * BTN_W - 2 * GAP, y, BTN_W, BTN_H, ID_RESTART, font);
+    if (g_followed) add(L"BUTTON", L"Open report", WS_TABSTOP, W - PAD - 3 * BTN_W - 2 * GAP, y, BTN_W, BTN_H, ID_REPORT, font);
+    add(L"BUTTON", L"Restart", WS_TABSTOP, W - PAD - (g_followed ? 4 : 3) * BTN_W - (g_followed ? 3 : 2) * GAP, y, BTN_W, BTN_H,
+        ID_RESTART, font);
     y += BTN_H + PAD;
 
     ui_fit_and_center(g_wnd, W, y);
@@ -264,11 +277,6 @@ static void show_window(void)
     FlashWindow(g_wnd, TRUE);
     MessageBeep(MB_ICONERROR);
     ui_run(g_wnd);
-}
-
-static BOOL crash_code(DWORD c)
-{
-    return describe(c) != NULL || (c >= 0xC0000000 && c != 0xC000013A /* Ctrl+C */);
 }
 
 /* Every crash is also written to %LOCALAPPDATA%\VistaExt\crashes.log (one
@@ -281,7 +289,7 @@ static void log_crash(void)
     SYSTEMTIME st;
     HANDLE f;
     DWORD n, w, len;
-    const WCHAR *d = describe(g_code);
+    const WCHAR *d = crash_words(g_code);
     if (!(n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH)) || n >= MAX_PATH) return;
     vx_wcscatn(path, L"\\VistaExt", MAX_PATH + 40);
     CreateDirectoryW(path, NULL);
@@ -315,7 +323,7 @@ static void diag_crash(void)
     DWORD maj = 0, min = 0, n;
     SYSTEMTIME st;
     vx_layer l;
-    const WCHAR *d = describe(g_code);
+    const WCHAR *d = crash_words(g_code);
     if (!(n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH)) || n >= MAX_PATH) return;
     vx_wcscatn(path, L"\\VistaExt", MAX_PATH + 40);
     CreateDirectoryW(path, NULL);
@@ -366,13 +374,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
         demo.code = (LONG)g_code;
         vx_wcscpyn(demo.where, L"chrome.dll+0xc355254", 128);
         vx_wcscpyn(demo.message, L"[2448:2912:1118/181213.363:FATAL:gpu_data_manager_impl_private.cc:385] GPU process isn't usable. Goodbye.", 400);
+        g_followed = TRUE;
         show_window();
         return 0;
     }
+    if (argc >= 8 && !vx_wcsicmp(argv[1], L"/dump"))
+        return make_dump((HANDLE)num(argv[2]), (DWORD)num(argv[3]), (DWORD)num(argv[4]), num(argv[5]), (HANDLE)num(argv[6]),
+                         (HANDLE)num(argv[7]));
     if (argc < 3) return 2;
     proc = (HANDLE)num(argv[1]);
     sec = (HANDLE)num(argv[2]);
     if (!(g_w = MapViewOfFile(sec, FILE_MAP_READ, 0, 0, sizeof(vx_watch))) || g_w->magic != VX_WATCH_MAGIC) return 3;
+    g_pid = GetProcessId(proc);
     WaitForSingleObject(proc, INFINITE);
     if (!GetExitCodeProcess(proc, &g_code) || !crash_code(g_code)) return 0;
     {   /* The block was written by the program that just crashed - perhaps
@@ -398,6 +411,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
             restart();
             return 0;
         }
+    }
+    {
+        WCHAR d[MAX_PATH];
+        report_dir(d);
     }
     show_window();
     return 0;

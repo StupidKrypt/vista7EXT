@@ -8,8 +8,11 @@
  *     unless a changed program is running - then it says so)
  *   - the Windows version programs are told: presets with their real
  *     numbers, this Windows' own version, or a custom version
- *   - the VistaExt window (settings), the log, diagnostics, "Show this
- *     icon when Windows starts", and hiding it
+ *   - automatic error reports, on or off (the service makes them:
+ *     vxauto/reports.c). A new one is shown as a tip; a click on it opens its
+ *     folder
+ *   - the VistaExt window (settings), the reports, the log, diagnostics,
+ *     "Show this icon when Windows starts", and hiding it
  *
  * It runs as the signed-in user. Changes go through VistaExt's service
  * (\\.\pipe\VistaExt), which accepts them from administrators; for a
@@ -18,8 +21,9 @@
  *
  *   vxtray.exe              show the icon (one per user session)
  *   vxtray.exe /autostart   the same, unless this user turned "Show this
- *                           icon when Windows starts" off (the Run entry passes this) */
-#include "../common/vx.h"
+ *                           icon when Windows starts" off (the Run entry passes this)
+ *   vxtray.exe /run <program> [arguments]   "Open with VistaExt" (run.c) */
+#include "vxtray_int.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
 #include <shellapi.h>
@@ -37,6 +41,8 @@
 #define IDM_EXIT     106
 #define IDM_SETUPS   107
 #define IDM_DIAG     108
+#define IDM_REPORTS  109
+#define IDM_OPENREP  110
 #define IDM_VER0     200            /* + index into vx_osvers */
 #define VX_REG_TRAY  L"SOFTWARE\\VistaExt\\Tray"     /* HKCU: this user's choices */
 
@@ -49,6 +55,7 @@ static DWORD g_waiting;       /* switched off while changed programs ran: put ba
 static BOOL g_busy;           /* a change is being made (by the worker thread) */
 static int g_retries;
 static WCHAR g_ver[40], g_label[80];
+static WCHAR g_report[MAX_PATH];        /* the folder a click on the tip now shown opens */
 static const WCHAR *TITLE = L"VistaExt";
 
 /* ---- state (read from the registry: anyone may read it) ---------------------- */
@@ -68,6 +75,7 @@ static void describe(const WCHAR *tok, WCHAR *out, SIZE_T cch)
 }
 
 static BOOL setups(void) { return vx_setting(L"Setups", 0) != 0; }
+static BOOL reports(void) { return vx_setting(L"Reports", 1) != 0; }
 
 static void read_state(void)
 {
@@ -111,6 +119,7 @@ static void update_icon(BOOL add)
 
 static void balloon(const WCHAR *title, const WCHAR *text, DWORD icon)
 {
+    g_report[0] = 0;
     g_nid.uFlags = NIF_INFO;
     vx_wcscpyn(g_nid.szInfoTitle, title, sizeof(g_nid.szInfoTitle) / sizeof(WCHAR));
     vx_wcscpyn(g_nid.szInfo, text, sizeof(g_nid.szInfo) / sizeof(WCHAR));
@@ -119,7 +128,7 @@ static void balloon(const WCHAR *title, const WCHAR *text, DWORD icon)
 }
 
 /* ---- changing things ---------------------------------------------------------- */
-static void tool_path(const WCHAR *exe, WCHAR *out)
+void tool_path(const WCHAR *exe, WCHAR *out)
 {
     SIZE_T n;
     GetModuleFileNameW(NULL, out, MAX_PATH);
@@ -174,6 +183,13 @@ static void say_setups(void)
                                           L"on it without VistaExt.", NIIF_INFO);
 }
 
+static void say_reports(void)
+{
+    balloon(L"Automatic error reports", reports() ? L"On: when a setup or program VistaExt runs goes wrong, what is needed to find out "
+                                                    L"why is saved on this PC. Nothing is sent."
+                                                  : L"Off: nothing is recorded any more. Reports that are there are kept.", NIIF_INFO);
+}
+
 static void say_version(void)
 {
     WCHAR m[256];
@@ -216,6 +232,7 @@ static void changed(int how, const WCHAR *req)
         return;
     }
     if (!vx_wcsnicmp(req, L"SETUPS", 6)) say_setups();
+    else if (!vx_wcsnicmp(req, L"REPORTS", 7)) say_reports();
     else if (!vx_wcsnicmp(req, L"SETVER", 6)) say_version();
     else say_on_off();
 }
@@ -421,7 +438,9 @@ static HMENU main_menu(void)
     AppendMenuW(m, MF_POPUP | (g_on ? 0 : MF_GRAYED), (UINT_PTR)version_menu(), L"Windows &version told to programs");
     add_item(m, 0, IDM_CENTER, L"&Open VistaExt...");
     add_line(m);
+    add_item(m, reports() ? MF_CHECKED : 0, IDM_REPORTS, L"Automatic error &reports");
     help = CreatePopupMenu();
+    add_item(help, 0, IDM_OPENREP, L"Open error &reports");
     add_item(help, 0, IDM_LOG, L"View &log");
     add_item(help, 0, IDM_DIAG, L"Save &diagnostics...");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)help, L"H&elp");
@@ -471,6 +490,23 @@ static void save_diagnostics(void)
     ShellExecuteW(g_wnd, L"runas", cmd, args, NULL, SW_SHOWNORMAL);
 }
 
+static void open_folder(const WCHAR *dir)
+{
+    if ((INT_PTR)ShellExecuteW(g_wnd, L"open", dir, NULL, NULL, SW_SHOWNORMAL) <= 32)
+        MessageBoxW(g_wnd, L"This report is not there any more.", TITLE, MB_ICONINFORMATION);
+}
+
+static void open_reports(void)
+{
+    WCHAR d[MAX_PATH];
+    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) return;
+    vx_wcscatn(d, L"\\VistaExt Diagnostics\\errors", MAX_PATH);
+    if (GetFileAttributesW(d) == INVALID_FILE_ATTRIBUTES)
+        MessageBoxW(g_wnd, reports() ? L"There are no error reports: nothing VistaExt runs has gone wrong yet."
+                                     : L"There are no error reports. They are turned off in this icon's menu.", TITLE, MB_ICONINFORMATION);
+    else open_folder(d);
+}
+
 static void menu_command(int cmd)
 {
     switch (cmd) {
@@ -478,6 +514,8 @@ static void menu_command(int cmd)
     case IDM_REAL:   set_version(L"REAL"); break;
     case IDM_CUSTOM: custom_dialog(); break;
     case IDM_SETUPS: change(setups() ? L"SETUPS 0" : L"SETUPS 1", setups() ? L"/setups 0" : L"/setups 1"); break;
+    case IDM_REPORTS: change(reports() ? L"REPORTS 0" : L"REPORTS 1", reports() ? L"/reports 0" : L"/reports 1"); break;
+    case IDM_OPENREP: open_reports(); break;
     case IDM_CENTER: open_center(); break;
     case IDM_LOG:    open_log(); break;
     case IDM_DIAG:   save_diagnostics(); break;
@@ -514,6 +552,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_TRAY:
         if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) show_menu();
+        else if (lp == NIN_BALLOONUSERCLICK && g_report[0]) open_folder(g_report);
         return 0;
     case WM_CHANGED:
         g_busy = FALSE;
@@ -537,26 +576,48 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, m, wp, lp);
 }
 
-/* the service's latest tip (a program it left alone failed for something
- * this Windows lacks: vxauto's hint_missing); 0: none */
-static DWORD hint_id(WCHAR *text, DWORD cch)
+/* ---- tips from the service --------------------------------------------------------- */
+/* a text and its number under HKLM\SOFTWARE\VistaExt; 0: none */
+static DWORD service_tip(const WCHAR *name, const WCHAR *id_name, WCHAR *text, DWORD cch)
 {
     HKEY k;
-    DWORD id = 0, cb = sizeof(id), type;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return 0;
-    if (RegQueryValueExW(k, L"HintId", NULL, &type, (BYTE *)&id, &cb) || type != REG_DWORD) id = 0;
-    if (text) {
-        cb = (cch - 1) * sizeof(WCHAR);
-        if (RegQueryValueExW(k, L"Hint", NULL, &type, (BYTE *)text, &cb) || type != REG_SZ) cb = 0;
-        text[cb / sizeof(WCHAR)] = 0;
-    }
+    DWORD id = vx_setting(id_name, 0), cb = (cch - 1) * sizeof(WCHAR), type;
+    text[0] = 0;
+    if (!id || RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return 0;
+    if (RegQueryValueExW(k, name, NULL, &type, (BYTE *)text, &cb) || type != REG_SZ) cb = 0;
+    text[cb / sizeof(WCHAR)] = 0;
     RegCloseKey(k);
     return id;
 }
 
+/* only what comes while the icon runs is shown (show FALSE: what is there
+ * already counts as seen):
+ *   Hint     a program VistaExt left alone failed for something this Windows
+ *            lacks (events.c, hint_missing)
+ *   Report   a new error report (reports.c, tell_user), for the user of the
+ *            session the program ran in */
+static void service_tips(BOOL show)
+{
+    static DWORD hint, report;
+    WCHAR t[400], dir[MAX_PATH], tip[256];
+    DWORD id, session;
+    id = service_tip(L"Hint", L"HintId", t, 400);
+    if (id && id != hint && show && t[0]) balloon(L"A program could not run", t, NIIF_WARNING);
+    hint = id;
+    id = service_tip(L"Report", L"ReportId", t, 400);
+    if (id && id != report && show && t[0] && ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
+        session == vx_setting(L"ReportSession", 0xFFFFFFFF)) {
+        vx_wcscpyn(tip, t, 200);
+        vx_wcscatn(tip, L"\nClick here to open the error report.", 256);
+        balloon(L"A program went wrong", tip, NIIF_WARNING);
+        service_tip(L"ReportDir", L"ReportId", dir, MAX_PATH);
+        vx_wcscpyn(g_report, dir, MAX_PATH);
+    }
+    report = id;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
 {
-    DWORD seen_hint;
     WNDCLASSW wc;
     MSG msg;
     int argc = 0, i;
@@ -565,6 +626,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     HKEY key = NULL;
     BOOL armed = FALSE;
     g_inst = inst;
+    if (argv && argc > 1 && !vx_wcsicmp(argv[1], L"/run")) return run_with_vistaext();
     for (i = 1; argv && i < argc; i++)
         if (!vx_wcsicmp(argv[i], L"/autostart") && !autostart_on()) return 0;
     /* one icon per user session */
@@ -580,7 +642,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     if (!g_wnd) return 1;
     read_state();
     update_icon(TRUE);
-    seen_hint = hint_id(NULL, 0);                /* only tips that come while it runs */
+    service_tips(FALSE);
+    watch_messages();
     if (!g_added && FindWindowW(L"Shell_TrayWnd", NULL)) SetTimer(g_wnd, ID_RETRY, 2000, NULL);
     for (i = 1; argv && i < argc; i++)          /* tests: open the menu at once, for a picture */
         if (!vx_wcsicmp(argv[i], L"/showmenu")) PostMessageW(g_wnd, WM_TRAY, 1, WM_RBUTTONUP);
@@ -622,14 +685,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
             vx_wcscpyn(v, g_ver, 40);
             read_state();
             if (on != g_on || rs != g_restart || wt != g_waiting || vx_wcsicmp(v, g_ver)) update_icon(FALSE);
-            {
-                WCHAR t[256];
-                DWORD id = hint_id(t, 256);
-                if (id && id != seen_hint && t[0]) {
-                    seen_hint = id;
-                    balloon(L"A program could not run", t, NIIF_WARNING);
-                }
-            }
+            service_tips(TRUE);
             continue;
         }
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {

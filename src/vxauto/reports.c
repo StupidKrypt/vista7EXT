@@ -1,0 +1,674 @@
+/* reports.c - automatic error reports: following programs, and deciding
+ * whether one has gone wrong.
+ *
+ * Followed are the programs VistaExt runs or watches - setups above all - and
+ * what they start. Each says so when it starts (vxload; kernelvx for a
+ * program whose file was changed), and names the programs it starts that
+ * will not say so themselves. The service opens the process before it
+ * answers, so it always learns how it ended, also when it ended at once.
+ *
+ * Requests (the pipe, vxauto.c). Who asks is taken from the pipe itself,
+ * never from the request, and a request about another program is checked
+ * (its child; its own session):
+ *   RUNS <kind> <command line>     I have started (w watched only, s setup,
+ *                                  m in memory, p its file was changed)
+ *   CHILD <pid> <command line>     I have started this one
+ *   BLOCK <section handle>         my notes are here (vx_watch, common/vx.h)
+ *   CRASH <thread> <pointers>      nothing caught this exception: the answer
+ *                                  comes when the dump is made
+ *   WINDOW <pid>                   the crash window, shown for this program:
+ *                                  where its report is
+ *   TRACKED <pid>                  the tray icon: is this one followed?
+ *   DIALOG <pid> <text>            the tray icon: a message box it shows
+ *   MSIFAIL <code> <log>|<package> msifix: a package was not installed
+ *
+ * A report is made (reportfile.c) when a program
+ *   - crashes, or cannot start because a DLL or a function is missing,
+ *   - is a setup and ends with an error code,
+ *   - has windows and ends with an error code within 10 seconds.
+ * Switched off with HKLM\SOFTWARE\VistaExt "Reports" = 0 (tray icon): then
+ * nothing is followed and nothing is written. Nothing is ever sent. */
+#include "reports.h"
+#include <winternl.h>
+#include <stdarg.h>
+#include <wtsapi32.h>
+
+#define SETTLE_MS 1500          /* after its end: the event log, the window, a last message box */
+#define KEEP_MS   60000         /* an ended program stays in the picture this long */
+#define MAX_PROCS 1024
+#define PER_HOUR  3             /* reports for the same program and code */
+
+static CRITICAL_SECTION g_rcs;  /* the list, and every proc's fields until it is judged */
+static proc *g_procs;
+static int g_nprocs;
+static HANDLE g_rev;            /* something ended or came (auto-reset) */
+
+BOOL reports_on(void) { return vx_setting(L"Reports", 1) != 0; }
+
+/* ---- small things ---------------------------------------------------------- */
+void t_add(text *t, const WCHAR *s)
+{
+    SIZE_T l = vx_wcslen(s);
+    if (t->n + l + 1 > t->cap) {
+        SIZE_T nc = (t->n + l + 1) * 2 + 1000;
+        WCHAR *np = t->p ? HeapReAlloc(GetProcessHeap(), 0, t->p, nc * sizeof(WCHAR)) : HeapAlloc(GetProcessHeap(), 0, nc * sizeof(WCHAR));
+        if (!np) return;
+        t->p = np;
+        t->cap = nc;
+    }
+    vx_memcpy(t->p + t->n, s, (l + 1) * sizeof(WCHAR));
+    t->n += l;
+}
+
+void t_f(text *t, const WCHAR *fmt, ...)
+{
+    WCHAR b[1100];
+    va_list ap;
+    va_start(ap, fmt);
+    wvsprintfW(b, fmt, ap);
+    va_end(ap);
+    t_add(t, b);
+}
+
+void t_free(text *t)
+{
+    if (t->p) HeapFree(GetProcessHeap(), 0, t->p);
+    t->p = NULL;
+    t->n = t->cap = 0;
+}
+
+ULONGLONG now_ft(void)
+{
+    FILETIME f;
+    GetSystemTimeAsFileTime(&f);
+    return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime;
+}
+
+/* local time; form: six %u (year, month, day, hour, minute, second) */
+void time_text(ULONGLONG ft, WCHAR *out, const WCHAR *form)
+{
+    FILETIME u, l;
+    SYSTEMTIME s;
+    u.dwLowDateTime = (DWORD)ft;
+    u.dwHighDateTime = (DWORD)(ft >> 32);
+    if (!FileTimeToLocalFileTime(&u, &l) || !FileTimeToSystemTime(&l, &s)) { out[0] = 0; return; }
+    wsprintfW(out, form, s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond);
+}
+
+static ULONG_PTR number(const WCHAR **s)
+{
+    ULONG_PTR v = 0;
+    while (**s >= '0' && **s <= '9') v = v * 10 + (ULONG_PTR)(*(*s)++ - '0');
+    if (**s == ' ') (*s)++;
+    return v;
+}
+
+/* a line in programs.log: what ran and how it ended, without command lines
+ * (every user can read that file) */
+static void note(const proc *p, const WCHAR *what)
+{
+    text t = { NULL, 0, 0 };
+    WCHAR when[24];
+    time_text(p->ended ? p->ended_at : p->started, when, L"%04u-%02u-%02u %02u:%02u:%02u");
+    t_f(&t, L"%s  %s  ", when, what);
+    t_add(&t, p->exe);
+    if (p->ended) t_f(&t, L"  exit code %d (0x%08X) after %u s", p->code, p->code, (DWORD)((p->ended_at - p->started) / 10000000));
+    if (p->dir[0]) { t_add(&t, L"  report: "); t_add(&t, base_name(p->dir)); }
+    t_add(&t, L"\r\n");
+    if (t.p) vx_diag_append(L"programs.log", t.p);
+    t_free(&t);
+}
+
+/* ---- the list (under g_rcs) -------------------------------------------------- */
+/* followed, and its end not yet looked at. (While the service holds a handle
+ * to a process, Windows gives its number to no other.) */
+static proc *find(DWORD pid)
+{
+    proc *p;
+    for (p = g_procs; p && (p->pid != pid || p->judged); p = p->next) ;
+    return p;
+}
+
+static proc *root_of_tree(proc *p) { while (p->parent) p = p->parent; return p; }
+
+static BOOL same_program(const proc *a, const proc *b) { return !vx_wcsicmp(a->exe, b->exe); }
+
+static VOID CALLBACK on_end(PVOID ctx, BOOLEAN timed_out)
+{
+    proc *p = ctx;
+    p->tend = GetTickCount();
+    InterlockedExchange(&p->ended, 1);
+    SetEvent(g_rev);
+}
+
+static void free_proc(proc *p)           /* (not in the list any more) */
+{
+    if (p->wait) UnregisterWaitEx(p->wait, INVALID_HANDLE_VALUE);      /* waits for on_end */
+    if (p->block) UnmapViewOfFile(p->block);
+    if (p->token) CloseHandle(p->token);
+    if (p->h) CloseHandle(p->h);
+    HeapFree(GetProcessHeap(), 0, p);
+}
+
+static DWORD parent_pid(HANDLE h)
+{
+    PROCESS_BASIC_INFORMATION b;
+    if (NtQueryInformationProcess(h, ProcessBasicInformation, &b, sizeof(b), NULL) < 0) return 0;
+    return (DWORD)(ULONG_PTR)b.Reserved3;                /* InheritedFromUniqueProcessId */
+}
+
+/* opens a process; parent: it must have been started by that one (0: any) */
+static proc *open_proc(DWORD pid, DWORD parent)
+{
+    proc *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p));
+    FILETIME c, e, k, u;
+    DWORD n = MAX_PATH;
+    if (!p) return NULL;
+    p->pid = pid;
+    p->h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid);
+    if (!p->h || (parent && parent_pid(p->h) != parent) || !QueryFullProcessImageNameW(p->h, 0, p->exe, &n)) { free_proc(p); return NULL; }
+    GetLongPathNameW(p->exe, p->exe, MAX_PATH);
+    ProcessIdToSessionId(pid, &p->session);
+    p->started = GetProcessTimes(p->h, &c, &e, &k, &u) ? ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime : now_ft();
+    if (!OpenProcessToken(p->h, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_IMPERSONATE, &p->token)) p->token = NULL;
+    if (p->token && ImpersonateLoggedOnUser(p->token)) {
+        pe_kind(p->exe, &p->gui, &p->is64);
+        RevertToSelf();
+    }
+    return p;
+}
+
+/* follow this process from now on */
+static void follow(DWORD pid, WCHAR kind, const WCHAR *cmd, DWORD parent)
+{
+    proc *p, *q;
+    DWORD pp;
+    EnterCriticalSection(&g_rcs);
+    if ((p = find(pid))) {                        /* named by its parent before, and now by itself */
+        if (kind != 'c') p->kind = kind;
+        LeaveCriticalSection(&g_rcs);
+        return;
+    }
+    LeaveCriticalSection(&g_rcs);
+    if (!(p = open_proc(pid, parent))) return;
+    p->kind = kind;
+    vx_wcscpyn(p->cmd, cmd, sizeof(p->cmd) / sizeof(WCHAR));
+    pp = parent_pid(p->h);
+    EnterCriticalSection(&g_rcs);
+    if (g_nprocs >= MAX_PROCS || find(pid)) { LeaveCriticalSection(&g_rcs); free_proc(p); return; }
+    for (q = g_procs; q; q = q->next)             /* (one that ended keeps its number here: see find) */
+        if (q->pid == pp && q->started <= p->started) { p->parent = q; break; }
+    p->next = g_procs;
+    g_procs = p;
+    g_nprocs++;
+    if (!RegisterWaitForSingleObject(&p->wait, p->h, on_end, p, INFINITE, WT_EXECUTEONLYONCE)) p->wait = NULL;
+    LeaveCriticalSection(&g_rcs);
+    SetEvent(g_rev);                              /* (its line in programs.log: the program does not wait for it) */
+}
+
+/* ---- the notes kernelvx keeps --------------------------------------------------- */
+/* The handle is the program's word: what it names is made sure of first. A
+ * section in the page file, committed, is always readable here; one over a
+ * file of the program's choosing could make this process wait or fault. */
+typedef struct { PVOID base; ULONG attributes; LARGE_INTEGER size; } section_basic;
+
+static void take_block(proc *p, HANDLE theirs)
+{
+    LONG (WINAPI *query)(HANDLE, int, PVOID, ULONG, PULONG) =
+        (LONG (WINAPI *)(HANDLE, int, PVOID, ULONG, PULONG))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySection");
+    section_basic b;
+    HANDLE sec;
+    if (p->block || !query || !DuplicateHandle(p->h, theirs, GetCurrentProcess(), &sec, SECTION_MAP_READ | SECTION_QUERY, FALSE, 0)) return;
+    if (query(sec, 0, &b, sizeof(b), NULL) >= 0 && (b.attributes & SEC_COMMIT) && !(b.attributes & (SEC_FILE | SEC_IMAGE)) &&
+        b.size.QuadPart >= (LONGLONG)sizeof(vx_watch)) {
+        p->block = MapViewOfFile(sec, FILE_MAP_READ, 0, 0, sizeof(vx_watch));
+        if (p->block && p->block->magic != VX_WATCH_MAGIC) { UnmapViewOfFile(p->block); p->block = NULL; }
+    }
+    CloseHandle(sec);
+}
+
+/* ---- not too many ---------------------------------------------------------------- */
+static BOOL allowed(const WCHAR *exe, DWORD code)
+{
+    static struct { WCHAR exe[MAX_PATH]; DWORD code, when; } seen[64];
+    static int next;
+    int i, n = 0;
+    DWORD now = GetTickCount();
+    BOOL ok;
+    EnterCriticalSection(&g_rcs);
+    for (i = 0; i < 64; i++)
+        if (seen[i].when && now - seen[i].when < 3600000 && seen[i].code == code && !vx_wcsicmp(seen[i].exe, exe)) n++;
+    if ((ok = n < PER_HOUR)) {
+        vx_wcscpyn(seen[next].exe, exe, MAX_PATH);
+        seen[next].code = code;
+        seen[next].when = now ? now : 1;
+        next = (next + 1) % 64;
+    }
+    LeaveCriticalSection(&g_rcs);
+    return ok;
+}
+
+/* ---- Windows' own words (its event log, events.c) ---------------------------------- */
+static struct { WCHAR app[80]; ULONGLONG when; WCHAR t[1500]; } g_events[24];
+static int g_nextevent;
+
+static void events_of(const proc *p, text *t)
+{
+    const WCHAR *b = base_name(p->exe);
+    int i;
+    EnterCriticalSection(&g_rcs);
+    for (i = 0; i < 24; i++) {
+        int k = (g_nextevent + i) % 24;
+        if (!g_events[k].when || g_events[k].when + 20000000 < p->started) continue;
+        if (g_events[k].app[0] ? vx_wcsicmp(g_events[k].app, b) : !IS_SETUP(p)) continue;
+        t_add(t, g_events[k].t);
+    }
+    LeaveCriticalSection(&g_rcs);
+}
+
+/* the tray icon shows it (these values wake it) and opens the folder on a click */
+static void tell_user(const proc *p, const WCHAR *sentence)
+{
+    HKEY k;
+    DWORD id = GetTickCount() | 1;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
+    RegSetValueExW(k, L"Report", 0, REG_SZ, (const BYTE *)sentence, (DWORD)((vx_wcslen(sentence) + 1) * sizeof(WCHAR)));
+    RegSetValueExW(k, L"ReportDir", 0, REG_SZ, (const BYTE *)p->dir, (DWORD)((vx_wcslen(p->dir) + 1) * sizeof(WCHAR)));
+    RegSetValueExW(k, L"ReportSession", 0, REG_DWORD, (const BYTE *)&p->session, sizeof(p->session));
+    RegSetValueExW(k, L"ReportId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
+    RegCloseKey(k);
+}
+
+/* a program that could not start at all: no process to follow */
+static void without_process(const WCHAR *path, int why, DWORD code, const WCHAR *events)
+{
+    proc *p;
+    WCHAR sentence[400];
+    if (!allowed(path, code) || !(p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p)))) return;
+    p->kind = 'p';
+    p->code = code;
+    p->started = p->ended_at = now_ft();
+    p->session = WTSGetActiveConsoleSessionId();
+    WTSQueryUserToken(p->session, &p->token);
+    vx_wcscpyn(p->exe, path, MAX_PATH);
+    if (p->token && ImpersonateLoggedOnUser(p->token)) {
+        pe_kind(p->exe, &p->gui, &p->is64);
+        RevertToSelf();
+    }
+    if (report_folder(p)) {
+        report_write(p, why, NULL, events, sentence, 400);
+        p->ended = 1;
+        note(p, L"FAILED   ");
+        tell_user(p, sentence);
+    }
+    free_proc(p);
+}
+
+void reports_event(const WCHAR *app, const WCHAR *path, const WCHAR *t, BOOL cannot_start)
+{
+    WCHAR dir[MAX_PATH] = L"";
+    BOOL known = FALSE;
+    proc *p;
+    if (!reports_on()) return;
+    EnterCriticalSection(&g_rcs);
+    vx_wcscpyn(g_events[g_nextevent].app, app, 80);
+    vx_wcscpyn(g_events[g_nextevent].t, t, 1500);
+    g_events[g_nextevent].when = now_ft();
+    g_nextevent = (g_nextevent + 1) % 24;
+    for (p = g_procs; p; p = p->next) {
+        if (app[0] ? vx_wcsicmp(base_name(p->exe), app) : !IS_SETUP(p)) continue;
+        known = TRUE;
+        if (p->judged && p->dir[0] && !dir[0]) vx_wcscpyn(dir, p->dir, MAX_PATH);      /* its report is written: added to it */
+    }
+    LeaveCriticalSection(&g_rcs);
+    if (dir[0]) {
+        report_append(dir, L"\r\nWindows' error log, a moment later\r\n");
+        report_append(dir, t);
+    } else if (!known && cannot_start && path[0]) without_process(path, WHY_NO_START, 0, t);
+}
+
+/* ---- the end of a program ------------------------------------------------------------ */
+static const WCHAR *kind_words(const proc *p)
+{
+    switch (p->kind) {
+    case 'w': return L"setup, watched only";
+    case 's': return L"setup, run with VistaExt";
+    case 'm': return L"run with VistaExt";
+    case 'p': return L"changed for VistaExt";
+    case 'i': return L"Windows Installer package";
+    }
+    return L"not changed by VistaExt";
+}
+
+/* (under g_rcs) the programs of p's tree, those it started below it */
+static void tree_text(const proc *top, const proc *mark, int depth, text *t)
+{
+    const proc *q;
+    WCHAR w[24];
+    int i;
+    if (depth > 12) return;
+    time_text(top->started, w, L"%04u-%02u-%02u %02u:%02u:%02u");
+    t_add(t, w + 10);                             /* " 14:03:59" */
+    for (i = 0; i < depth; i++) t_add(t, L"    ");
+    t_add(t, top == mark ? L"> " : L"  ");
+    t_add(t, base_name(top->exe));
+    t_f(t, L"  (%s; process %u", kind_words(top), top->pid);
+    if (top->ended) {
+        DWORD code = top->code;
+        if (!top->judged && top->h) GetExitCodeProcess(top->h, &code);
+        t_f(t, L"; ended with %d, 0x%08X)", code, code);
+    } else t_add(t, L"; still running)");
+    t_add(t, L"\r\n");
+    for (i = 0; i < depth; i++) t_add(t, L"    ");
+    t_add(t, L"               ");
+    t_add(t, top->cmd[0] ? top->cmd : top->exe);
+    t_add(t, L"\r\n");
+    for (q = g_procs; q; q = q->next) if (q->parent == top) tree_text(q, mark, depth + 1, t);
+}
+
+/* how a setup ends when nothing is wrong: done, a restart is needed, another
+ * version started instead, the user cancelled; and ends that say nothing
+ * (Ctrl+C, the user signs out) */
+static BOOL quiet_code(DWORD c)
+{
+    return c == 0 || c == 3010 || c == 1641 || c == 1602 || c == 1223 || c == 0xC000013A || c == 0x40010004 || c == 0x4001000B;
+}
+
+/* (under g_rcs) */
+static int why_report(const proc *p)
+{
+    const proc *q;
+    WCHAR win[MAX_PATH];
+    if (p->crashed || crash_code(p->code)) {
+        /* Windows' own tools only appear in the tree of what started them */
+        if (p->kind == 'c' && GetWindowsDirectoryW(win, MAX_PATH) && under(p->exe, win)) return WHY_NONE;
+        return crash_at_start(p->code) && !p->crashed ? WHY_NO_START : WHY_CRASH;
+    }
+    if (quiet_code(p->code)) return WHY_NONE;
+    if (IS_SETUP(p)) return WHY_SETUP;
+    if ((p->kind != 'm' && p->kind != 'p') || !p->gui || p->ended_at - p->started > 100000000ULL) return WHY_NONE;
+    /* a second start of a program that is running hands over to the first
+     * and ends, often with a code of its own; a helper's end is its program's
+     * business */
+    for (q = g_procs; q; q = q->next) if (q != p && same_program(p, q) && (!q->ended || q == p->parent)) return WHY_NONE;
+    return WHY_EARLY;
+}
+
+/* (under g_rcs) a setup fails because a program it started failed: that
+ * one's report, if it is fresh */
+static const proc *failed_child(const proc *p)
+{
+    const proc *q, *r;
+    for (q = g_procs; q; q = q->next) {
+        if (q == p || !q->dir[0] || !q->judged || p->tend - q->tend > 60000) continue;
+        for (r = q->parent; r && r != p; r = r->parent) ;
+        if (r) return q;
+    }
+    return NULL;
+}
+
+/* p is judged already (nobody changes it any more) */
+static void judge(proc *p)
+{
+    text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
+    WCHAR sentence[400] = L"", line[400];
+    const proc *child = NULL, *q;
+    BOOL helper, setup_done = IS_SETUP(p), main_one;
+    int why;
+    EnterCriticalSection(&g_rcs);
+    why = reports_on() ? why_report(p) : WHY_NONE;
+    helper = p->parent && same_program(p, p->parent);
+    main_one = p->kind != 'c' && !helper;
+    if (why == WHY_SETUP && (child = failed_child(p))) vx_wcscpyn(p->dir, child->dir, MAX_PATH);
+    if (why != WHY_NONE && !child) tree_text(root_of_tree(p), p, 1, &tree);
+    if (setup_done)
+        for (q = g_procs; q; q = q->next)
+            if (IS_SETUP(q) && !q->ended && root_of_tree((proc *)q) == root_of_tree(p)) setup_done = FALSE;
+    LeaveCriticalSection(&g_rcs);
+
+    if (setup_done) folders_due_now();            /* the user starts what it installed next */
+    if (why == WHY_NONE) {
+        if (main_one && reports_on()) note(p, L"ended    ");
+        return;
+    }
+    if (child) {                                  /* the same failure, seen from above */
+        wsprintfW(line, L"\r\nThen %.100s, which had started it, ended too, with code %d (0x%08X).\r\n", base_name(p->exe), p->code, p->code);
+        report_append(p->dir, line);
+        note(p, L"FAILED   ");
+        return;
+    }
+    /* (its dump is there already, or there were too many of these) */
+    if (p->dir[0] || (!p->over && allowed(p->exe, p->code) && report_folder(p))) {
+        events_of(p, &ev);
+        report_write(p, why, tree.p, ev.p, sentence, 400);
+        logf(L"%s: ended with code %d (0x%08X); report: %s", p->exe, p->code, p->code, p->dir);
+        /* said to the user, unless they know (the crash window; a setup they
+         * probably cancelled) or it is only a helper of a running program */
+        if (!p->window && !helper && why != WHY_EARLY &&
+            !(why == WHY_SETUP && !p->said[0] && (p->code == 1 || p->code == 2 || p->code == 5)))
+            tell_user(p, sentence);
+        report_tidy();
+    }
+    note(p, L"FAILED   ");
+    t_free(&tree);
+    t_free(&ev);
+}
+
+/* what is no longer needed for anybody's tree */
+static void prune(void)
+{
+    proc **pp, *p, *q, *gone = NULL;
+    DWORD now = GetTickCount();
+    EnterCriticalSection(&g_rcs);
+    for (pp = &g_procs; (p = *pp); ) {
+        proc *top = root_of_tree(p);
+        /* a running setup's earlier helpers are worth knowing; a browser's
+         * ended tabs are not */
+        BOOL keep = !p->judged || p->users || now - p->tend < KEEP_MS || (!top->ended && IS_SETUP(top) && g_nprocs < MAX_PROCS / 2);
+        if (keep) { pp = &p->next; continue; }
+        *pp = p->next;
+        g_nprocs--;
+        for (q = g_procs; q; q = q->next) if (q->parent == p) q->parent = p->parent;
+        p->next = gone;
+        gone = p;
+    }
+    LeaveCriticalSection(&g_rcs);
+    while ((p = gone)) { gone = p->next; free_proc(p); }
+}
+
+static DWORD WINAPI reports_thread(LPVOID unused)
+{
+    HANDLE hs[2];
+    DWORD wait = INFINITE;
+    hs[0] = g_stop; hs[1] = g_rev;
+    while (WaitForMultipleObjects(2, hs, FALSE, wait) != WAIT_OBJECT_0) {
+        proc *p, *due;
+        do {                                      /* one at a time: the list changes meanwhile */
+            BOOL fresh = FALSE;
+            DWORD now = GetTickCount();
+            wait = INFINITE;
+            due = NULL;
+            EnterCriticalSection(&g_rcs);
+            for (p = g_procs; p && !due; p = p->next) {
+                if (!p->noted && p->kind != 'c' && !(p->parent && same_program(p, p->parent))) { due = p; fresh = TRUE; }
+                else if (p->ended && !p->judged) {
+                    DWORD left = now - p->tend >= SETTLE_MS ? (p->users ? 500 : 0) : SETTLE_MS - (now - p->tend);
+                    if (!left) due = p;
+                    else if (left < wait) wait = left;
+                } else if (p->judged && wait > KEEP_MS) wait = KEEP_MS;      /* (prune looks again) */
+            }
+            if (due) {
+                due->users++;
+                due->noted = TRUE;
+                if (!fresh) {
+                    FILETIME c, e, k, u;
+                    due->judged = TRUE;
+                    if (!GetExitCodeProcess(due->h, &due->code)) due->code = 0;
+                    due->ended_at = GetProcessTimes(due->h, &c, &e, &k, &u) && (e.dwHighDateTime || e.dwLowDateTime)
+                                        ? ((ULONGLONG)e.dwHighDateTime << 32) | e.dwLowDateTime : now_ft();
+                    if (due->ended_at < due->started) due->ended_at = due->started;
+                }
+            }
+            LeaveCriticalSection(&g_rcs);
+            if (due) {
+                if (!fresh) judge(due);
+                else if (reports_on()) {
+                    WCHAR when[24];
+                    text t = { NULL, 0, 0 };
+                    time_text(due->started, when, L"%04u-%02u-%02u %02u:%02u:%02u");
+                    t_f(&t, L"%s  started    ", when);
+                    t_add(&t, due->exe);
+                    t_f(&t, L"  (%s)\r\n", kind_words(due));
+                    if (t.p) vx_diag_append(L"programs.log", t.p);
+                    t_free(&t);
+                }
+                EnterCriticalSection(&g_rcs);
+                due->users--;
+                LeaveCriticalSection(&g_rcs);
+            }
+        } while (due && WaitForSingleObject(g_stop, 0) != WAIT_OBJECT_0);
+        prune();
+    }
+    return 0;
+}
+
+void reports_start(void)
+{
+    HANDLE t;
+    InitializeCriticalSection(&g_rcs);
+    g_rev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if ((t = CreateThread(NULL, 0, reports_thread, NULL, 0, NULL))) {
+        SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+        CloseHandle(t);
+    }
+}
+
+/* ---- the requests ----------------------------------------------------------------------- */
+/* the file and session of who asks; FALSE: cannot be told */
+static BOOL client_of(HANDLE pipe, DWORD *pid, WCHAR *exe)
+{
+    ULONG id = 0;
+    HANDLE h;
+    DWORD n = MAX_PATH;
+    BOOL ok;
+    exe[0] = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &id) || !(h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id))) return FALSE;
+    ok = QueryFullProcessImageNameW(h, 0, exe, &n);
+    if (ok) GetLongPathNameW(exe, exe, MAX_PATH);
+    CloseHandle(h);
+    *pid = id;
+    return ok;
+}
+
+/* asked by one of VistaExt's own programs, in the session of <about> */
+static BOOL own_tool(const WCHAR *exe, const WCHAR *name, DWORD client, DWORD session)
+{
+    WCHAR d[MAX_PATH];
+    DWORD s;
+    if (vx_wcsicmp(base_name(exe), name) || !ProcessIdToSessionId(client, &s) || s != session) return FALSE;
+    tool_dir(d);
+    if (under(exe, d)) return TRUE;
+    return GetWindowsDirectoryW(d, MAX_PATH) && under(exe, d);            /* vxwatch: System32, SysWOW64 */
+}
+
+static void crash_request(DWORD client, const WCHAR *arg)
+{
+    DWORD tid = (DWORD)number(&arg), code;
+    ULONG_PTR ep = number(&arg);
+    proc *p;
+    EnterCriticalSection(&g_rcs);
+    if ((p = find(client)) && (p->crashed || p->ended)) p = NULL;         /* once */
+    if (p) { p->crashed = TRUE; p->users++; }
+    LeaveCriticalSection(&g_rcs);
+    if (!p) return;
+    code = p->block ? (DWORD)p->block->code : 0;
+    if (allowed(p->exe, code)) {
+        if (report_folder(p)) report_dump(p, tid, ep);
+    } else p->over = TRUE;
+    EnterCriticalSection(&g_rcs);
+    p->users--;
+    LeaveCriticalSection(&g_rcs);
+    SetEvent(g_rev);
+}
+
+/* msifix: Windows Installer ended with an error; it wrote a log */
+static void package_failed(DWORD client, const WCHAR *arg)
+{
+    DWORD code = (DWORD)number(&arg);
+    WCHAR sentence[400], log[MAX_PATH];
+    text ev = { NULL, 0, 0 };
+    proc *p;
+    SIZE_T n = 0;
+    while (arg[n] && arg[n] != '|') n++;
+    if (!arg[n] || n >= MAX_PATH || !(p = open_proc(client, 0))) return;
+    vx_wcscpyn(log, arg, n + 1);
+    p->kind = 'i';
+    p->code = code;
+    p->ended = 1;
+    p->ended_at = now_ft();
+    vx_wcscpyn(p->exe, arg + n + 1, MAX_PATH);
+    vx_wcscpyn(p->cmd, arg + n + 1, 900);
+    vx_wcscpyn(p->log, log, MAX_PATH);
+    if (allowed(p->exe, code) && report_folder(p)) {
+        events_of(p, &ev);
+        report_write(p, WHY_SETUP, NULL, ev.p, sentence, 400);
+        note(p, L"FAILED   ");                      /* (msifix tells the user) */
+        t_free(&ev);
+    }
+    free_proc(p);
+}
+
+BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep, SIZE_T cch)
+{
+    static const WCHAR *const names[] = { L"RUNS", L"CHILD", L"BLOCK", L"CRASH", L"WINDOW", L"TRACKED", L"DIALOG", L"MSIFAIL" };
+    enum { RUNS, CHILD, BLOCK, CRASH, WINDOW, TRACKED, DIALOG, MSIFAIL };
+    WCHAR exe[MAX_PATH];
+    DWORD client, pid;
+    proc *p;
+    int i;
+    for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])) && vx_wcsicmp(req, names[i]); i++) ;
+    if (i == sizeof(names) / sizeof(names[0])) return FALSE;
+    vx_wcscpyn(rep, L"0\n", cch);
+    if (!reports_on() || !client_of(pipe, &client, exe)) return TRUE;
+    switch (i) {
+    case RUNS:
+        if (arg[0] && arg[1] == ' ' && (arg[0] == 'w' || arg[0] == 's' || arg[0] == 'm' || arg[0] == 'p') && client_runs_with_vistaext(pipe))
+            follow(client, arg[0], arg + 2, 0);
+        break;
+    case CHILD:
+        EnterCriticalSection(&g_rcs);
+        p = find(client);
+        LeaveCriticalSection(&g_rcs);
+        pid = (DWORD)number(&arg);
+        if (p && pid) follow(pid, 'c', arg, client);
+        break;
+    case BLOCK:
+        EnterCriticalSection(&g_rcs);
+        if ((p = find(client))) take_block(p, (HANDLE)number(&arg));
+        LeaveCriticalSection(&g_rcs);
+        break;
+    case CRASH:
+        crash_request(client, arg);
+        break;
+    case WINDOW: case TRACKED: case DIALOG:
+        pid = (DWORD)number(&arg);
+        EnterCriticalSection(&g_rcs);
+        for (p = g_procs; p && p->pid != pid; p = p->next) ;              /* (the window asks after its end, too) */
+        if (p && own_tool(exe, i == WINDOW ? L"vxwatch.exe" : L"vxtray.exe", client, p->session)) {
+            if (i == WINDOW) { p->window = TRUE; wsprintfW(rep, L"report=%s\n", p->dir); }
+            else {
+                vx_wcscpyn(rep, L"1\n", cch);
+                if (i == DIALOG && !p->judged) {
+                    vx_wcscatn(p->said, arg, 2000);
+                    vx_wcscatn(p->said, L"\n\n", 2000);
+                }
+            }
+        }
+        LeaveCriticalSection(&g_rcs);
+        break;
+    case MSIFAIL:
+        if (own_tool(exe, L"msifix.exe", client, (ProcessIdToSessionId(client, &pid), pid))) package_failed(client, arg);
+        break;
+    }
+    return TRUE;
+}
