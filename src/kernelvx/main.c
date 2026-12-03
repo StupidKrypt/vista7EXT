@@ -371,6 +371,26 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
     return FALSE;
 }
 
+static BOOL private_dll(LPCWSTR name, WCHAR *out);
+
+/* A function missing in an API set that Windows does have: the Universal C
+ * Runtime update brings real files of some of these names to Vista and 7, with
+ * only the functions it needs itself (api-ms-win-core-synch-l1-2-0 without
+ * WaitOnAddress). VistaExt's copy of that API set has the rest. */
+static FARPROC from_api_set(HMODULE h, LPCSTR name)
+{
+    const char *n = export_name(h, TRUE);
+    WCHAR w[80], path[MAX_PATH];
+    HMODULE c;
+    unsigned i;
+    if (!n || ((n[0] | 32) != 'a' && (n[0] | 32) != 'e') || n[3] != '-') return NULL;       /* api-..., ext-... */
+    for (i = 0; n[i] && i < 79; i++) w[i] = (BYTE)n[i];
+    w[i] = 0;
+    if (n[i] || !private_dll(w, path)) return NULL;
+    if (!(c = GetModuleHandleW(path))) c = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    return c && c != h ? GetProcAddress(c, name) : NULL;
+}
+
 /* GetProcAddress for a system DLL that has a VistaExt companion:
  *  - a function the DLL lacks comes from the companion;
  *  - a function the companion implements itself, although the DLL has it too
@@ -389,7 +409,10 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
-        if (!p && err == ERROR_PROC_NOT_FOUND) vx_note_missing(h, name);
+        if (!p && err == ERROR_PROC_NOT_FOUND) {
+            if ((p = from_api_set(h, name))) err = 0;
+            else vx_note_missing(h, name);
+        }
         SetLastError(err);
         return p;
     }

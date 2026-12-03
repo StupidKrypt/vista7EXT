@@ -113,6 +113,12 @@ static ULONGLONG folder_size(const WCHAR *dir, BOOL del)
     return n;
 }
 
+void report_drop(proc *p)
+{
+    if (p->dir[0]) folder_size(p->dir, TRUE);
+    p->dir[0] = 0;
+}
+
 void report_tidy(void)
 {
     static WCHAR names[MAX_REPORTS * 4][100];            /* (one thread calls this) */
@@ -285,23 +291,6 @@ static HANDLE new_file_in(const WCHAR *dir, const WCHAR *name, BOOL inherit)
     return CreateFileW(f, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, inherit ? &sa : NULL, CREATE_NEW, 0, NULL);
 }
 
-/* a token a helper program can start with: a sandboxed process' own (a
- * browser's renderer) is too weak for that, so its parent's */
-static HANDLE dump_token(const proc *p)
-{
-    for (; p; p = p->parent) {
-        BYTE b[128];
-        DWORD n, rid = 0;
-        if (!p->token) continue;
-        if (GetTokenInformation(p->token, TokenIntegrityLevel, b, sizeof(b), &n)) {
-            PSID sid = ((TOKEN_MANDATORY_LABEL *)b)->Label.Sid;
-            rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
-        }
-        if (rid >= SECURITY_MANDATORY_MEDIUM_RID && !IsTokenRestricted(p->token)) return p->token;
-    }
-    return NULL;
-}
-
 /* vxwatch /dump, of the program's own kind (32/64-bit), as the program's user;
  * it inherits the three handles it works with, and nothing else */
 void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
@@ -309,7 +298,7 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
     WCHAR exe[MAX_PATH], win[MAX_PATH], cmd[MAX_PATH + 200], num[24];
     STARTUPINFOEXW si;
     PROCESS_INFORMATION pi;
-    HANDLE token = dump_token(p), hs[3], wait[2];
+    HANDLE token = starting_token(p), hs[3], wait[2];
     SIZE_T n = 0;
     void *env = NULL;
     BOOL wow = FALSE, made = FALSE;
@@ -320,7 +309,10 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
     GetWindowsDirectoryW(win, MAX_PATH - 40);
     vx_wcscpyn(exe, win, MAX_PATH);
     vx_wcscatn(exe, wow ? L"\\SysWOW64\\vxwatch.exe" : L"\\System32\\vxwatch.exe", MAX_PATH);
-    if (!DuplicateHandle(GetCurrentProcess(), p->h, GetCurrentProcess(), &hs[0], PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, TRUE, 0)) return;
+    if (!DuplicateHandle(GetCurrentProcess(), p->h, GetCurrentProcess(), &hs[0], PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, TRUE, 0)) {
+        CloseHandle(token);
+        return;
+    }
     hs[1] = new_file_in(p->dir, L"crash.dmp", TRUE);
     hs[2] = new_file_in(p->dir, L"stack.txt", TRUE);
     vx_memset(&si, 0, sizeof(si));
@@ -356,6 +348,7 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
     }
     if (si.lpAttributeList) HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
     for (i = 0; i < 3; i++) if (hs[i] && hs[i] != INVALID_HANDLE_VALUE) CloseHandle(hs[i]);
+    CloseHandle(token);
     if (!made) {
         WCHAR f[MAX_PATH + 80];
         in_dir(f, p->dir, L"crash.dmp"); DeleteFileW(f);
@@ -682,6 +675,7 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
     int set = -1;
 
     cpu_has(has);
+    if (n && crash_really(code, (DWORD)n->code) != code) words = crash_words(code = (DWORD)n->code);
     if (n && n->nbytes && (DWORD)n->code == 0xC000001D) set = instruction_set(n->bytes, n->nbytes, p->is64);
     if (p->crashed && n && n->code && !crash_code(code)) { code = (DWORD)n->code; words = crash_words(code); }
     if (p->token && ImpersonateLoggedOnUser(p->token)) {

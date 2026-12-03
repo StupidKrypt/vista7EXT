@@ -62,7 +62,7 @@ build_arch() {
         "ntvx:src/ntvx/ntvx.c::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c::-lole32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c::-lole32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
         "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"

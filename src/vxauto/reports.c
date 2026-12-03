@@ -29,6 +29,7 @@
  * Switched off with HKLM\SOFTWARE\VistaExt "Reports" = 0 (tray icon): then
  * nothing is followed and nothing is written. Nothing is ever sent. */
 #include "reports.h"
+#include "../common/setupkind.h"
 #include <winternl.h>
 #include <stdarg.h>
 #include <wtsapi32.h>
@@ -133,6 +134,28 @@ static proc *root_of_tree(proc *p) { while (p->parent) p = p->parent; return p; 
 
 static BOOL same_program(const proc *a, const proc *b) { return !vx_wcsicmp(a->exe, b->exe); }
 
+/* a sandboxed process' own token (a browser's renderer) is too weak to start
+ * a helper program with, so its parent's is taken. A copy: the parent may be
+ * dropped from the list meanwhile. */
+HANDLE starting_token(const proc *p)
+{
+    HANDLE r = NULL;
+    EnterCriticalSection(&g_rcs);
+    for (; p && !r; p = p->parent) {
+        BYTE b[128];
+        DWORD n, rid = 0;
+        if (!p->token) continue;
+        if (GetTokenInformation(p->token, TokenIntegrityLevel, b, sizeof(b), &n)) {
+            PSID sid = ((TOKEN_MANDATORY_LABEL *)b)->Label.Sid;
+            rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+        }
+        if (rid >= SECURITY_MANDATORY_MEDIUM_RID && !IsTokenRestricted(p->token) &&
+            !DuplicateHandle(GetCurrentProcess(), p->token, GetCurrentProcess(), &r, 0, FALSE, DUPLICATE_SAME_ACCESS)) r = NULL;
+    }
+    LeaveCriticalSection(&g_rcs);
+    return r;
+}
+
 static VOID CALLBACK on_end(PVOID ctx, BOOLEAN timed_out)
 {
     proc *p = ctx;
@@ -178,6 +201,20 @@ static proc *open_proc(DWORD pid, DWORD parent)
     return p;
 }
 
+/* A program a setup started is registered like a setup, so that what it
+ * starts is looked at too. For the reports only a real one is (its end code
+ * says whether it worked): by what it is, or unpacked to a "Temp" folder -
+ * not the program that was just installed. */
+static WCHAR setup_kind(const proc *p)
+{
+    WCHAR kind = 's';
+    if (!contains_ci(p->exe, L"temp\\") && p->token && ImpersonateLoggedOnUser(p->token)) {
+        if (!is_setup(p->exe)) kind = 'm';
+        RevertToSelf();
+    }
+    return kind;
+}
+
 /* follow this process from now on */
 static void follow(DWORD pid, WCHAR kind, const WCHAR *cmd, DWORD parent)
 {
@@ -185,14 +222,19 @@ static void follow(DWORD pid, WCHAR kind, const WCHAR *cmd, DWORD parent)
     DWORD pp;
     EnterCriticalSection(&g_rcs);
     if ((p = find(pid))) {                        /* named by its parent before, and now by itself */
+        p->users++;
+        LeaveCriticalSection(&g_rcs);
+        if (kind == 's') kind = setup_kind(p);
+        EnterCriticalSection(&g_rcs);
         if (kind != 'c') p->kind = kind;
+        p->users--;
         LeaveCriticalSection(&g_rcs);
         return;
     }
     LeaveCriticalSection(&g_rcs);
     if (!(p = open_proc(pid, parent))) return;
     if (kind == 'c' && !vx_wcsicmp(base_name(p->exe), L"vxwatch.exe")) { free_proc(p); return; }      /* VistaExt's crash window */
-    p->kind = kind;
+    p->kind = kind == 's' ? setup_kind(p) : kind;
     vx_wcscpyn(p->cmd, cmd, sizeof(p->cmd) / sizeof(WCHAR));
     pp = parent_pid(p->h);
     EnterCriticalSection(&g_rcs);
@@ -382,6 +424,9 @@ static int why_report(const proc *p)
 {
     const proc *q;
     WCHAR win[MAX_PATH];
+    /* its own last filter dealt with the exception (some copy protections
+     * work that way): it went on, and ended well much later */
+    if (p->crashed && !p->code && p->tend - p->tcrash > 10000) return WHY_NONE;
     if (p->crashed || crash_code(p->code)) {
         /* Windows' own tools only appear in the tree of what started them */
         if (p->kind == 'c' && GetWindowsDirectoryW(win, MAX_PATH) && under(p->exe, win)) return WHY_NONE;
@@ -438,6 +483,9 @@ static void judge(proc *p)
 
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
     if (why == WHY_NONE) {
+        EnterCriticalSection(&g_rcs);
+        report_drop(p);
+        LeaveCriticalSection(&g_rcs);
         if (main_one && reports_on()) note(p, L"ended    ");
         return;
     }
@@ -599,6 +647,7 @@ static void crash_request(DWORD client, const WCHAR *arg)
     } else p->over = TRUE;
     EnterCriticalSection(&g_rcs);
     p->users--;
+    p->tcrash = GetTickCount();
     LeaveCriticalSection(&g_rcs);
     SetEvent(g_rev);
 }

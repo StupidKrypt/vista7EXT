@@ -12,6 +12,7 @@ typedef struct proc {
     const vx_watch *block;          /* what kernelvx notes in it (shared memory; the program can write it) */
     ULONGLONG started, ended_at;    /* FILETIMEs (UTC) */
     DWORD tend;                     /* GetTickCount when it ended */
+    DWORD tcrash;                   /* and when its crash had been looked at */
     volatile LONG ended;
     int users;                      /* threads working with it outside the lock */
     WCHAR kind;                     /* w watched only, s setup, m in memory, p patched, c child of one, i a package (.msi) */
@@ -35,6 +36,8 @@ typedef struct proc {
 /* why there is a report */
 enum { WHY_NONE, WHY_CRASH, WHY_NO_START, WHY_SETUP, WHY_EARLY };
 
+HANDLE starting_token(const proc *p);       /* one a helper program can start with (the caller closes it) */
+
 /* a text that grows */
 typedef struct { WCHAR *p; SIZE_T n, cap; } text;
 void t_add(text *t, const WCHAR *s);
@@ -50,6 +53,7 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep);
 /* tree: the process tree as text; events: Windows' own words; short: one
  * sentence for the balloon */
 void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHAR *sentence, SIZE_T cch);
+void report_drop(proc *p);                  /* it was none after all */
 void report_append(const WCHAR *dir, const WCHAR *text);
 void report_tidy(void);                     /* the oldest go */
 void pe_kind(const WCHAR *exe, BOOL *gui, BOOL *is64);

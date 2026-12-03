@@ -160,6 +160,7 @@ static void code_at(const void *a)
 }
 
 static volatile LONG g_busy;    /* one thread at a time writes the block */
+static void ask_for_dump(EXCEPTION_POINTERS *ep);
 
 /* Called for every exception in the program, also for ones it handles
  * itself (Java, .NET and WebAssembly use access violations on purpose), so
@@ -168,6 +169,7 @@ static volatile LONG g_busy;    /* one thread at a time writes the block */
 static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
 {
     DWORD c = ep->ExceptionRecord->ExceptionCode;
+    BOOL fast = FALSE;
     ULONG_PTR sp;
     if (!serious(c) || InterlockedExchange(&g_busy, 1)) return EXCEPTION_CONTINUE_SEARCH;
     g_watch->code = (LONG)c;
@@ -177,9 +179,23 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
 #else
     sp = ep->ContextRecord->Esp;
 #endif
+    /* "fail fast" (int 29h) on a Windows that does not know it: Intel's manual
+     * has a general protection fault for that, which Windows reports as an
+     * access violation without an address (-1) */
+    if (c == 0xC0000005 && ep->ExceptionRecord->NumberParameters > 1 && ep->ExceptionRecord->ExceptionInformation[1] == (ULONG_PTR)-1) {
+        code_at(ep->ExceptionRecord->ExceptionAddress);
+        if (g_watch->nbytes > 1 && g_watch->bytes[0] == 0xCD && g_watch->bytes[1] == 0x29) {
+            g_watch->code = (LONG)(c = 0xC0000409);
+            fast = TRUE;
+        }
+    }
     if (c == 0xC000001D) code_at(ep->ExceptionRecord->ExceptionAddress);
     if (c == 0x80000003 || c == 0xC000001D || c == 0xC0000409) stack_message(sp);
     InterlockedExchange(&g_busy, 0);
+    /* The end of the program for certain: the dump is made now. Chrome and
+     * Electron programs have a handler of their own around their scripts, which
+     * ends the program before the filter below is asked. */
+    if (fast) ask_for_dump(ep);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -255,7 +271,7 @@ static DWORD WINAPI send_crash(LPVOID p)
     return 0;
 }
 
-static LONG WINAPI last_chance(EXCEPTION_POINTERS *ep)
+static void ask_for_dump(EXCEPTION_POINTERS *ep)
 {
     static volatile LONG once;
     if (!*(vx_peb() + 2 /* BeingDebugged */) && !InterlockedExchange(&once, 1)) {
@@ -266,9 +282,10 @@ static LONG WINAPI last_chance(EXCEPTION_POINTERS *ep)
         c.tid = GetCurrentThreadId();
         c.ep = ep;
         if (!InterlockedExchange(&g_busy, 1)) {
-            g_watch->code = (LONG)er->ExceptionCode;
             where_of(er->ExceptionAddress);
             code_at(er->ExceptionAddress);
+            g_watch->code = er->ExceptionCode == 0xC0000005 && g_watch->nbytes > 1 && g_watch->bytes[0] == 0xCD && g_watch->bytes[1] == 0x29
+                                ? (LONG)0xC0000409 : (LONG)er->ExceptionCode;
             cpp_message(er);
             InterlockedExchange(&g_busy, 0);
         }
@@ -280,6 +297,11 @@ static LONG WINAPI last_chance(EXCEPTION_POINTERS *ep)
             CloseHandle(t);
         }
     }
+}
+
+static LONG WINAPI last_chance(EXCEPTION_POINTERS *ep)
+{
+    ask_for_dump(ep);
     return g_windows_filter(ep);
 }
 
