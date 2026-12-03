@@ -302,11 +302,17 @@ static void shortcut_check(void)
     if (sl) sl->lpVtbl->Release(sl);
     con_print(L"  info  shortcut with an application ID: store 0x%08X, SetValue 0x%08X, Commit 0x%08X, Save 0x%08X\r\n", hr, hs, hc, hf);
     if (SUCCEEDED(hr)) {
-        CHECK(SUCCEEDED(hs) && SUCCEEDED(hc) && SUCCEEDED(hf), L"a shortcut with an application ID can be made");
+        /* Vista's own answer is an error; olevx corrects it, where the program's
+         * ole32 imports go there (in memory always, in file mode only if ole32
+         * lacks a function the program needs) */
+        if (FAILED(hc) && !GetModuleHandleW(L"olevx.dll")) con_print(L"  info  olevx is not loaded: that is Windows' own answer\r\n");
+        else CHECK(SUCCEEDED(hs) && SUCCEEDED(hc) && SUCCEEDED(hf), L"a shortcut with an application ID can be made");
         sl = NULL; pf = NULL;
         if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl)) &&
             SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf)) && SUCCEEDED(pf->lpVtbl->Load(pf, path, 0)))
             sl->lpVtbl->GetPath(sl, got, MAX_PATH, NULL, 0);
+        GetLongPathNameW(got, got, MAX_PATH);                /* (the program can have been started by its short path) */
+        GetLongPathNameW(exe, exe, MAX_PATH);
         CHECK(!vx_wcsicmp(got, exe), L"... and leads to its program");
         if (pf) pf->lpVtbl->Release(pf);
         if (sl) sl->lpVtbl->Release(sl);

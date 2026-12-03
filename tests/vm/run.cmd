@@ -17,7 +17,11 @@ if "%CDR%"=="" set "CDR=%~d0"
 set "SELF=%~f0"
 set "R="
 set "BYHAND="
-for %%i in (D E F G H I J K L M N O P) do if exist %%i:\vxresults.marker set "R=%%i:"
+rem (the results disk of a VM can take a moment after the start)
+for /l %%t in (1,1,6) do if not defined R (
+    for %%i in (D E F G H I J K L M N O P) do if exist %%i:\vxresults.marker set "R=%%i:"
+    if not defined R ping -n 3 127.0.0.1 >nul
+)
 mode COM1:115200,n,8,1 >nul 2>&1
 if not defined R (
     set "BYHAND=1"
@@ -482,7 +486,7 @@ call :run 60 "%W%\apitest.exe"
 call :nonzero "%A% undone: as before" !RC!
 call :run 120 "%VX%\vxpatch.exe" /file "%W%\apitest.exe"
 call :expect "%A% file mode: vxpatch points the API-set imports at VistaExt" 0 !RC!
-call :run 60 "%W%\apitest.exe"
+call :run 60 "%W%\apitest.exe" /file
 call :expect "%A% ... and then the program runs" 0 !RC!
 call :run 120 "%VX%\vxpatch.exe" /undo "%W%\apitest.exe"
 fc /b "%W%\apitest.exe" "%T%\bin\%A%\apitest.exe" >nul

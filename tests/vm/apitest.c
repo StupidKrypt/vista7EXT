@@ -30,8 +30,9 @@ int wmain(int argc, WCHAR **argv)
         return 1;
     }
     /* asked for while running: with the Universal C Runtime, Vista and 7 have a
-     * real file of this name, without the function */
-    {
+     * real file of this name, without the function. (Not in file mode, "/file":
+     * there only what the program's import table lacks is redirected.) */
+    if (argc < 2) {
         HMODULE m = LoadLibraryW(L"api-ms-win-core-synch-l1-2-0.dll");
         if (!m || !GetProcAddress(m, "WaitOnAddress")) {
             con_print(L"apitest: FAIL (WaitOnAddress asked for while running: module %p, error %u)\r\n", m, GetLastError());
