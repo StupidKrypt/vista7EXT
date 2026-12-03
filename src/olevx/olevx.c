@@ -27,9 +27,19 @@ VX_EXPORT HRESULT WINAPI vx_RoGetAgileReference(int options, REFIID riid, IUnkno
 {
     static HRESULT (WINAPI *p)(int, REFIID, IUnknown *, void **);
     if (!p) {
-        /* Windows' combase (8 and later), else VistaExt's (combvx, see companions.h) */
-        HMODULE h = LoadLibraryW(L"combase.dll");
-        if (!h) h = LoadLibraryW(L"combvx.dll");
+        /* Windows' combase (8 and later), else VistaExt's (combvx, see
+         * companions.h): both from System32 only, never a same-named file
+         * from the program's folder or the PATH */
+        WCHAR sys[MAX_PATH], path[MAX_PATH];
+        HMODULE h = NULL;
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n && n < MAX_PATH - 16) {
+            vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combase.dll", MAX_PATH);
+            if (!(h = LoadLibraryW(path))) {
+                vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combvx.dll", MAX_PATH);
+                h = LoadLibraryW(path);
+            }
+        }
         p = h ? (HRESULT (WINAPI *)(int, REFIID, IUnknown *, void **))(void *)GetProcAddress(h, "RoGetAgileReference") : NULL;
     }
     if (!p) { if (ref) *ref = NULL; return E_NOTIMPL; }

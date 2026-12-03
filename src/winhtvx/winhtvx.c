@@ -16,7 +16,9 @@
  * To call the right callback, the program's WinHttpSetStatusCallback calls
  * are recorded (and still go to WinHTTP), and WinHttpCloseHandle knows a
  * resolver from WinHTTP's own handles. A resolver closed while its work runs
- * gets no callback.
+ * gets no result any more. Its last callback is HANDLE_CLOSING (if the program
+ * asked for it and gave a context, as documented): after that one the program
+ * may free its context.
  *
  * WebSockets over WinHTTP need Windows 8's HTTP stack: upgrading a request
  * fails with ERROR_NOT_SUPPORTED, so no WebSocket handle ever exists and the
@@ -122,7 +124,12 @@ static void res_free(resolver *r)
 
 static void res_release(resolver *r)
 {
-    if (!InterlockedDecrement(&r->refs)) res_free(r);
+    if (InterlockedDecrement(&r->refs)) return;
+    if (r->cb && r->ctx && (r->flags & WINHTTP_CALLBACK_FLAG_HANDLES)) {
+        HINTERNET h = (HINTERNET)r;
+        r->cb(h, r->ctx, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, &h, sizeof(h));
+    }
+    res_free(r);
 }
 
 static WCHAR *dup(const WCHAR *s)
@@ -185,6 +192,9 @@ VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyForUrlEx(HINTERNET h, PCWSTR url, WINHT
     if (!r) return ERROR_WINHTTP_INCORRECT_HANDLE_TYPE;
     if (!url || !opts) e = ERROR_INVALID_PARAMETER;
     else if (InterlockedCompareExchange(&r->busy, 1, 0)) e = ERROR_WINHTTP_INCORRECT_HANDLE_STATE;   /* one at a time */
+    /* the work's reference, taken while the list is held: a close on another
+     * thread can no longer free r before the work is queued */
+    if (e == ERROR_IO_PENDING) InterlockedIncrement(&r->refs);
     ReleaseSRWLockShared(&g_rlock);
     if (e != ERROR_IO_PENDING) return e;
     if (r->url) HeapFree(GetProcessHeap(), 0, r->url);
@@ -195,8 +205,11 @@ VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyForUrlEx(HINTERNET h, PCWSTR url, WINHT
     r->opts.lpszAutoConfigUrl = r->pac;
     r->ctx = ctx;
     r->done = FALSE;
-    if (!r->url || (opts->lpszAutoConfigUrl && !r->pac)) { InterlockedExchange(&r->busy, 0); return ERROR_NOT_ENOUGH_MEMORY; }
-    InterlockedIncrement(&r->refs);                  /* the work's */
+    if (!r->url || (opts->lpszAutoConfigUrl && !r->pac)) {
+        InterlockedExchange(&r->busy, 0);
+        res_release(r);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
     if (!QueueUserWorkItem(resolve_proc, r, WT_EXECUTELONGFUNCTION)) {
         e = GetLastError();
         InterlockedExchange(&r->busy, 0);

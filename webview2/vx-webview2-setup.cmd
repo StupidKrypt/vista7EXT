@@ -8,7 +8,7 @@ rem not run on Vista, and version 109 was the last for Windows 7. Instead use
 rem a "Fixed Version" runtime (a plain folder, downloaded from Microsoft and
 rem extracted with: expand <file>.cab -F:* <folder>). This script copies it to
 rem Program Files, patches it with VistaExt and tells VistaExt where it is.
-rem Then, in VistaExt Center, tick "Uses Microsoft WebView2" for the program.
+rem Then, in the VistaExt window, tick "Uses Microsoft WebView2" for the program.
 setlocal
 set "ADMIN="
 net session >nul 2>&1 && set "ADMIN=1"
@@ -32,6 +32,6 @@ echo Patching the runtime for this Windows version ...
 "%VX%\vxpatch.exe" /q /wv2runtime:%ARCH% "%DEST%"
 if errorlevel 2 exit /b 1
 echo.
-echo Done. In VistaExt Center, choose the WebView2 program and tick
+echo Done. In the VistaExt window, choose the WebView2 program and tick
 echo "Uses Microsoft WebView2", then click Apply.
 endlocal

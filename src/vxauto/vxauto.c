@@ -4,6 +4,7 @@
  *
  *   vxauto /install      create and start the service (setup does this)
  *   vxauto /uninstall    stop and remove it
+ *   vxauto /remove       remove VistaExt from Windows (uninstall.cmd runs it)
  *   vxauto /scan         make every installed program compatible now
  *   vxauto /enable       switch VistaExt on       } also work without the
  *   vxauto /disable      switch VistaExt off      } service, e.g. in Safe
@@ -22,7 +23,7 @@
  * AppData\Local and AppData\Roaming. When .exe/.dll files in a program's
  * folder change, it waits until the installer or updater has been quiet for
  * 20 s, then gives the folder the recommended settings (unless the user saved
- * some) and patches what needs it - exactly what VistaExt Center's Apply
+ * some) and patches what needs it - exactly what the VistaExt window's Apply
  * does. When a program is removed, what VistaExt kept for it is removed too.
  *
  * Setup programs: a single .exe that appears in a user's Downloads or
@@ -59,7 +60,9 @@
 #include <stdarg.h>
 #include <wincrypt.h>
 #include "../common/diag.h"
+#include "../common/setupkind.h"
 #include <wintrust.h>
+#include <tlhelp32.h>
 #include <mscat.h>
 #ifndef WTS_SESSION_LOGON
 #define WTS_SESSION_LOGON 5           /* winuser.h; missing from the Wine headers we build with */
@@ -84,7 +87,6 @@ static SERVICE_STATUS g_ss;
 static HANDLE g_stop;
 static CRITICAL_SECTION g_cs, g_logcs;
 static WCHAR g_logpath[MAX_PATH];
-static HANDLE g_switch;        /* one switch, patch or setting change at a time (service and command line) */
 
 typedef struct { WCHAR dir[MAX_PATH]; DWORD last; int tries; } pending;
 static pending *g_pend;
@@ -96,6 +98,7 @@ static int g_npend, g_cpend;
 typedef struct {
     WCHAR path[MAX_PATH], profile[MAX_PATH];
     BOOL local, loose;
+    volatile LONG dead;       /* no longer watched (removed, or its disk is gone) */
     HANDLE dir, ev;           /* the watcher's: folder handle, completion event */
     OVERLAPPED ov;
     DWORD *buf;
@@ -134,28 +137,69 @@ static BOOL grow(void **list, int n, int *cap, SIZE_T item, int limit, const WCH
 }
 
 /* ---- log ------------------------------------------------------------------ */
+/* Users can create files in ProgramData: a file that is a link (its content
+ * is another file's) is not VistaExt's log and is never written to. */
+static HANDLE open_log(DWORD access, DWORD how)
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    HANDLE h = CreateFileW(g_logpath, access, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, how, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    if (GetFileInformationByHandle(h, &fi) && fi.nNumberOfLinks == 1 && !(fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return h;
+    CloseHandle(h);
+    return INVALID_HANDLE_VALUE;
+}
+
+/* The log stays open (opened as the service, appending), so a line costs
+ * one write, not an open, a write and a close with an impersonation round
+ * trip; it is opened again when it is started afresh (above 4 MB) or a write
+ * fails (removed, disk trouble). */
+static HANDLE g_logh = INVALID_HANDLE_VALUE;
+
 static void logw(const WCHAR *line)
 {
-    HANDLE h, imp;
-    char buf[1400];
+    char buf[4400];                                   /* a line of 1400 characters in UTF-8 fits */
     SYSTEMTIME t;
     int n;
-    DWORD put;
+    DWORD put, hi = 0;
+    int tries;
     EnterCriticalSection(&g_logcs);
-    imp = vxp_unimpersonate();          /* the log is written as the service */
-    h = CreateFileW(g_logpath, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        if (GetFileSize(h, NULL) > 4 * 1024 * 1024) {      /* keep it small */
-            CloseHandle(h);
-            h = CreateFileW(g_logpath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    GetLocalTime(&t);
+    n = wsprintfA(buf, "%04u-%02u-%02u %02u:%02u:%02u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    n += WideCharToMultiByte(CP_UTF8, 0, line, -1, buf + n, (int)sizeof(buf) - n - 3, NULL, NULL) - 1;
+    if (n > 0) { buf[n++] = '\r'; buf[n++] = '\n'; }
+    for (tries = 0; tries < 2 && n > 0; tries++) {
+        if (g_logh == INVALID_HANDLE_VALUE) {
+            HANDLE imp = vxp_unimpersonate();          /* the log is written as the service */
+            g_logh = open_log(FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, OPEN_ALWAYS);
+            if (g_logh != INVALID_HANDLE_VALUE && GetFileSize(g_logh, &hi) > 4 * 1024 * 1024) {     /* keep it small */
+                CloseHandle(g_logh);
+                g_logh = open_log(GENERIC_WRITE | FILE_READ_ATTRIBUTES, OPEN_EXISTING);
+                if (g_logh != INVALID_HANDLE_VALUE) {
+                    SetEndOfFile(g_logh);              /* (at its start: empties it) */
+                    CloseHandle(g_logh);
+                    g_logh = open_log(FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, OPEN_ALWAYS);
+                }
+            }
+            vxp_reimpersonate(imp);
+            if (g_logh == INVALID_HANDLE_VALUE) break;
         }
-        GetLocalTime(&t);
-        n = wsprintfA(buf, "%04u-%02u-%02u %02u:%02u:%02u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-        n += WideCharToMultiByte(CP_UTF8, 0, line, -1, buf + n, (int)sizeof(buf) - n - 3, NULL, NULL) - 1;
-        if (n > 0) { buf[n++] = '\r'; buf[n++] = '\n'; WriteFile(h, buf, n, &put, NULL); }
-        CloseHandle(h);
+        if (WriteFile(g_logh, buf, (DWORD)n, &put, NULL) && put == (DWORD)n) {
+            if (GetFileSize(g_logh, &hi) > 4 * 1024 * 1024 || hi) { CloseHandle(g_logh); g_logh = INVALID_HANDLE_VALUE; }
+            break;
+        }
+        CloseHandle(g_logh);                          /* failed: opened afresh once */
+        g_logh = INVALID_HANDLE_VALUE;
     }
-    vxp_reimpersonate(imp);
+    LeaveCriticalSection(&g_logcs);
+}
+
+/* the end of a piece of work: the log is closed, so that it can be copied
+ * (Save diagnostics) while the service waits for the next */
+static void log_close(void)
+{
+    EnterCriticalSection(&g_logcs);
+    if (g_logh != INVALID_HANDLE_VALUE) { CloseHandle(g_logh); g_logh = INVALID_HANDLE_VALUE; }
     LeaveCriticalSection(&g_logcs);
 }
 
@@ -199,16 +243,23 @@ static void reg_failed(LONG e, const WCHAR *key, const WCHAR *name);
 static int list_count(const WCHAR *key);
 static void review_if_due(void);
 static int restore_later(void);
-static void lock(void) { if (g_switch) WaitForSingleObject(g_switch, INFINITE); }
-/* the same, waiting "ms" at most (a program waits for the answer) */
-static BOOL lock_for(DWORD ms)
+static void lock(void) { vxp_work_begin(INFINITE); }
+static void unlock(void) { vxp_work_end(); }
+
+/* the service is asked to stop: long work ends at the next program */
+static BOOL stopping(void) { return g_stop && WaitForSingleObject(g_stop, 0) == WAIT_OBJECT_0; }
+
+/* Changes one program (process_file), unless VistaExt was switched off since
+ * the work began: its DLLs are moved away then. The lock is held for this one
+ * program only, so that a program about to start does not wait for a scan. */
+static int change_program(const WCHAR *path, DWORD flags, vxp_stats *st)
 {
-    DWORD w;
-    if (!g_switch) return TRUE;
-    w = WaitForSingleObject(g_switch, ms);
-    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
+    int r = 0;
+    lock();
+    if (vxp_enabled()) r = vxp_process_file(path, flags, log_cb, NULL, st);
+    unlock();
+    return r;
 }
-static void unlock(void) { if (g_switch) ReleaseMutex(g_switch); }
 
 /* ---- which folder is "the program" ---------------------------------------- */
 static BOOL skip_name(const WCHAR *n, BOOL local)
@@ -280,17 +331,26 @@ static int g_nhist;
 static BOOL too_often(const WCHAR *path)
 {
     int i;
+    for (i = 0; i < g_nhist; i++)
+        if (!vx_wcsicmp(g_hist[i].path, path)) return g_hist[i].n >= 3 && GetTickCount() - g_hist[i].first <= 3600 * 1000;
+    return FALSE;
+}
+
+/* the program was really changed */
+static void count_change(const WCHAR *path)
+{
+    int i;
     DWORD now = GetTickCount();
     for (i = 0; i < g_nhist; i++) {
         if (vx_wcsicmp(g_hist[i].path, path)) continue;
         if (now - g_hist[i].first > 3600 * 1000) { g_hist[i].first = now; g_hist[i].n = 0; }
-        return ++g_hist[i].n > 3;
+        g_hist[i].n++;
+        return;
     }
     i = g_nhist < MAXHIST ? g_nhist++ : (int)(now % MAXHIST);
     vx_wcscpyn(g_hist[i].path, path, MAX_PATH);
     g_hist[i].first = now;
     g_hist[i].n = 1;
-    return FALSE;
 }
 
 typedef struct { DWORD flags; int failed; } walkctx;
@@ -310,7 +370,7 @@ static BOOL is_off(const WCHAR *path, BOOL dir)
 /* Games are never changed automatically: a game launcher's folder holds its
  * games too (Steam\steamapps), and a changed game file can look like
  * cheating to an anti-cheat system (and get the account banned). The user
- * can still choose to do it in VistaExt Center. */
+ * can still choose to do it in the VistaExt window. */
 static BOOL exists_in(const WCHAR *dir, const WCHAR *name)
 {
     WCHAR p[MAX_PATH];
@@ -377,8 +437,10 @@ static int process_files(const WCHAR *dir, walkctx *w, int depth)
                 continue;
             }
             vx_memset(&st, 0, sizeof(st));
-            if (vxp_process_file(full, f | VXP_QUIET, log_cb, NULL, &st) < 0) w->failed++;
+            r = change_program(full, f | VXP_QUIET, &st);
+            if (r < 0) w->failed++;
             else n++;
+            if (r > 0) count_change(full);
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -547,10 +609,15 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
          * themselves are not */
         for (i = 0; i < ex.n; i++) {
             vxp_stats st = { 0 };
-            if (too_often(ex.p[i])) continue;
             BOOL was = vxp_memory_registered(ex.p[i]);
-            if (vxp_process_file(ex.p[i], w.flags | VXP_REGALL | VXP_QUIET, log_cb, NULL, &st) < 0) w.failed++;
-            else { n++; if (!was) decided(L"%s: set up for VistaExt (in memory)", ex.p[i]); }
+            int r;
+            if (stopping()) { w.failed++; break; }          /* the rest at the next start */
+            r = change_program(ex.p[i], w.flags | VXP_REGALL | VXP_QUIET, &st);
+            if (r < 0) w.failed++;
+            else if (r > 0) {
+                n++;
+                if (!was) decided(L"%s: set up for VistaExt (in memory)", ex.p[i]);
+            }
         }
     } else n = process_files(dir, &w, 0);          /* file mode: every file that needs a change */
     if (n) { wsprintfW(m, L"%s: %d file(s) made compatible", dir, n); logw(m); }
@@ -558,6 +625,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user)
 done:
     if (ex.p) HeapFree(GetProcessHeap(), 0, ex.p);
     if (user) RevertToSelf();
+    vxp_cache_flush();                  /* the next folder reads its DLLs as they are then */
     return ok;
 }
 
@@ -665,7 +733,28 @@ static BOOL loose_place(const root *r, const WCHAR *rel)
  * comes with a write anyway, and browsers' cache files would otherwise wake
  * the service with every write. */
 #define WATCH_BUF (64 * 1024)
-#define WATCH_WHAT (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)
+#define WATCH_WHAT (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)
+
+/* A folder moved into place as a whole (some setups unpack next to the target
+ * and rename): Windows reports the folder only, not its files. Near the top
+ * only (Vendor\Program), and not empty: programs make folders all the time. */
+static BOOL moved_in(const WCHAR *full, const WCHAR *rel)
+{
+    WCHAR pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    BOOL any = FALSE;
+    int depth = 0;
+    for (; *rel; rel++) if (*rel == '\\') depth++;
+    if (depth > 2) return FALSE;
+    vx_wcscpyn(pat, full, MAX_PATH);
+    vx_wcscatn(pat, L"\\*", MAX_PATH);
+    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return FALSE;     /* a file, or gone */
+    do any = vx_wcsicmp(fd.cFileName, L".") && vx_wcsicmp(fd.cFileName, L"..");
+    while (!any && FindNextFileW(h, &fd));
+    FindClose(h);
+    return any;
+}
 
 static BOOL watch_start(root *r)
 {
@@ -682,14 +771,21 @@ static void watch_handle(root *r, DWORD got)
         WCHAR rel[MAX_PATH], app[MAX_PATH];
         SIZE_T n = fi->FileNameLength / sizeof(WCHAR);
         BOOL removed = fi->Action == FILE_ACTION_REMOVED || fi->Action == FILE_ACTION_RENAMED_OLD_NAME;
+        BOOL appeared = fi->Action == FILE_ACTION_ADDED || fi->Action == FILE_ACTION_RENAMED_NEW_NAME;
+        WCHAR full[MAX_PATH];
         if (n >= MAX_PATH) n = MAX_PATH - 1;
         vx_memcpy(rel, fi->FileName, n * sizeof(WCHAR));
         rel[n] = 0;
+        vx_wcscpyn(full, r->path, MAX_PATH);
+        vx_wcscatn(full, L"\\", MAX_PATH);
+        vx_wcscatn(full, rel, MAX_PATH);
+        if (appeared && !r->loose && !loose_place(r, rel) && !is_pe_name(rel, n) && n + 3 < MAX_PATH) {
+            WCHAR inside[MAX_PATH];
+            vx_wcscpyn(inside, rel, MAX_PATH);
+            vx_wcscatn(inside, L"\\x", MAX_PATH);          /* (app_folder wants a file in it) */
+            if (app_folder(r, inside, app) && moved_in(full, rel)) queue(app);
+        }
         if (is_pe_name(rel, n)) {
-            WCHAR full[MAX_PATH];
-            vx_wcscpyn(full, r->path, MAX_PATH);
-            vx_wcscatn(full, L"\\", MAX_PATH);
-            vx_wcscatn(full, rel, MAX_PATH);
             if (removed) queue_file(full, r, TRUE);               /* uninstalled? */
             else if (r->loose || loose_place(r, rel)) {
                 if (!vx_wcsnicmp(rel + n - 4, L".exe", 4)) queue_file(full, r, FALSE);
@@ -702,6 +798,19 @@ static void watch_handle(root *r, DWORD got)
 }
 
 typedef struct { int from, to; } watch_group;
+
+/* no longer watched: its handles go, and it is watched again when it is found
+ * again (add_root; the entry itself stays, other threads point to it) */
+static void watch_end(root *r)
+{
+    if (r->dir != INVALID_HANDLE_VALUE) CloseHandle(r->dir);
+    if (r->ev) CloseHandle(r->ev);
+    if (r->buf) HeapFree(GetProcessHeap(), 0, r->buf);
+    r->dir = INVALID_HANDLE_VALUE;
+    r->ev = NULL;
+    r->buf = NULL;
+    InterlockedExchange(&r->dead, 1);
+}
 
 static DWORD WINAPI watcher(LPVOID p)
 {
@@ -718,6 +827,7 @@ static DWORD WINAPI watcher(LPVOID p)
         r->buf = HeapAlloc(GetProcessHeap(), 0, WATCH_BUF);
         if (r->dir == INVALID_HANDLE_VALUE || !r->ev || !r->buf || !watch_start(r)) {
             logf(L"%s: cannot be watched (error %u)", r->path, GetLastError());
+            watch_end(r);
             continue;
         }
         rs[n] = r;
@@ -728,13 +838,19 @@ static DWORD WINAPI watcher(LPVOID p)
         DWORD w = WaitForMultipleObjects(n + 1, hs, FALSE, INFINITE), got;
         DWORD k;
         root *r;
-        if (w == WAIT_OBJECT_0 || w > WAIT_OBJECT_0 + (DWORD)n) break;   /* stop, or a wait error */
+        if (w == WAIT_OBJECT_0) break;                                  /* stop */
+        if (w > WAIT_OBJECT_0 + (DWORD)n) {                             /* a wait error: say so */
+            logf(L"folder watching stopped for %d folder(s) (wait error %u); they are looked at again at the next start",
+                 n, GetLastError());
+            break;
+        }
         k = w - WAIT_OBJECT_0 - 1;
         r = rs[k];
         if (GetOverlappedResult(r->dir, &r->ov, &got, FALSE)) watch_handle(r, got);
         ResetEvent(r->ev);
         if (!watch_start(r)) {                        /* the folder is gone: stop watching it */
             logf(L"%s: no longer watched (error %u)", r->path, GetLastError());
+            watch_end(r);
             for (i = (int)k; i < n - 1; i++) { rs[i] = rs[i + 1]; hs[i + 1] = hs[i + 2]; }
             n--;
         }
@@ -762,7 +878,7 @@ static void add_root(const WCHAR *p, const WCHAR *profile, BOOL loose)
     root *r;
     int i;
     if (!p[0] || GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return;
-    for (i = 0; i < g_nroots; i++) if (!vx_wcsicmp(g_roots[i]->path, p)) return;      /* already watched */
+    for (i = 0; i < g_nroots; i++) if (!g_roots[i]->dead && !vx_wcsicmp(g_roots[i]->path, p)) return;  /* already watched */
     if (g_nroots >= MAXROOTS || !(r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r)))) return;
     vx_wcscpyn(r->path, p, MAX_PATH);
     vx_wcscpyn(r->profile, profile ? profile : L"", MAX_PATH);
@@ -990,7 +1106,9 @@ static DWORD WINAPI worker(LPVOID p)
     }
     if (!scanned && auto_on()) {
         scan_all();
-        if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+        log_close();
+        if (!stopping() && auto_on() &&             /* (cut short: scanned again at the next start) */
+            !RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
             v = 1;
             RegSetValueExW(k, L"AutoScanned", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
             RegCloseKey(k);
@@ -1003,8 +1121,10 @@ static DWORD WINAPI worker(LPVOID p)
         HKEY rk = NULL;
         HANDLE regev = CreateEventW(NULL, FALSE, FALSE, NULL), hs[3];
         DWORD last_later = GetTickCount() - 10000;
+        /* VistaExt's own settings only (the key's values): not every
+         * registration the service writes below it, which would wake it again */
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_NOTIFY | VX_REG_VIEW, &rk);
-        if (rk && regev) RegNotifyChangeKeyValue(rk, TRUE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, regev, TRUE);
+        if (rk && regev) RegNotifyChangeKeyValue(rk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, regev, TRUE);
         hs[0] = g_stop; hs[1] = g_work; hs[2] = regev;
         for (;;) {
             /* switched off while changed programs ran: they are put back once
@@ -1014,13 +1134,14 @@ static DWORD WINAPI worker(LPVOID p)
             DWORD w = WaitForMultipleObjects(regev ? 3 : 2, hs, FALSE, next_due(later));
             if (w == WAIT_OBJECT_0 || w == WAIT_FAILED) break;
             if (w == WAIT_OBJECT_0 + 2 && rk)
-                RegNotifyChangeKeyValue(rk, TRUE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, regev, TRUE);
+                RegNotifyChangeKeyValue(rk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, regev, TRUE);
             do_due_files();
             if (later && GetTickCount() - last_later >= 9000) {
                 last_later = GetTickCount();
                 lock(); restore_later(); unlock();
             }
             do_due_folders();
+            log_close();
         }
         if (rk) RegCloseKey(rk);
         if (regev) CloseHandle(regev);
@@ -1055,7 +1176,13 @@ static BOOL under(const WCHAR *path, const WCHAR *dir)
 static BOOL system_place(const WCHAR *path)
 {
     WCHAR w[MAX_PATH], me[MAX_PATH];
-    if (GetWindowsDirectoryW(w, MAX_PATH) && under(path, w)) return TRUE;
+    if (GetWindowsDirectoryW(w, MAX_PATH) && under(path, w)) {
+        /* except Windows\Temp: the Temp folder of programs that run as
+         * SYSTEM, where installers for every user unpack their helpers -
+         * never Windows' own programs */
+        vx_wcscatn(w, L"\\Temp", MAX_PATH);
+        return !under(path, w);
+    }
     GetModuleFileNameW(NULL, me, MAX_PATH);
     file_dir(me, w);
     return under(path, w);
@@ -1079,75 +1206,6 @@ static BOOL setups_on(void)
     if (!vx_setting(L"Setups", 0) || !vx_global_version(g, 64)) return FALSE;
     vx_parse_layer(g, &l);
     return l.ver != NULL;                     /* "this Windows' own version": nothing to tell */
-}
-
-static BOOL contains_ci(const WCHAR *s, const WCHAR *w)
-{
-    SIZE_T n = vx_wcslen(w);
-    for (; s && *s; s++) if (!vx_wcsnicmp(s, w, n)) return TRUE;
-    return FALSE;
-}
-
-/* the version information strings that describe a file */
-static BOOL version_strings_have(const WCHAR *path, const WCHAR **words, int nw)
-{
-    static const WCHAR *fields[] = { L"FileDescription", L"ProductName", L"InternalName", L"OriginalFilename" };
-    DWORD h, size = GetFileVersionInfoSizeW(path, &h);
-    BYTE *d;
-    struct { WORD lang, cp; } *tr;
-    UINT n, f, i;
-    BOOL r = FALSE;
-    if (!size || size > 1 << 20 || !(d = HeapAlloc(GetProcessHeap(), 0, size))) return FALSE;
-    if (GetFileVersionInfoW(path, 0, size, d) && VerQueryValueW(d, L"\\VarFileInfo\\Translation", (void **)&tr, &n) && n >= 4) {
-        for (f = 0; f < 4 && !r; f++) {
-            WCHAR q[80], *v;
-            UINT vl;
-            wsprintfW(q, L"\\StringFileInfo\\%04x%04x\\%s", tr->lang, tr->cp, fields[f]);
-            if (VerQueryValueW(d, q, (void **)&v, &vl) && vl)
-                for (i = 0; i < (UINT)nw && !r; i++) r = contains_ci(v, words[i]);
-        }
-    }
-    HeapFree(GetProcessHeap(), 0, d);
-    return r;
-}
-
-/* the program's manifest names an installer engine */
-static BOOL engine_manifest(const WCHAR *path)
-{
-    static const char *marks[] = { "Nullsoft", "JR.Inno.Setup", "InstallShield", "Squirrel", "WixBundle", "setup" };
-    HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
-    HRSRC r;
-    BOOL found = FALSE;
-    if (!m) return FALSE;
-    if ((r = FindResourceW(m, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24)))) {
-        DWORD n = SizeofResource(m, r), i, j;
-        const char *t = LockResource(LoadResource(m, r));
-        for (j = 0; t && j < sizeof(marks) / sizeof(marks[0]) && !found; j++) {
-            SIZE_T ml = vx_strlen(marks[j]);
-            for (i = 0; i + ml <= n && !found; i++) {
-                SIZE_T k = 0;
-                while (k < ml && (t[i + k] | 32) == (marks[j][k] | 32)) k++;
-                found = k == ml;
-            }
-        }
-    }
-    FreeLibrary(m);
-    return found;
-}
-
-static BOOL is_setup(const WCHAR *path)
-{
-    static const WCHAR *words[] = { L"setup", L"install", L"instal", L"update", L"upgrade", L"bootstrap" };
-    const WCHAR *b = base_name(path);
-    int i;
-    for (i = 0; i < 6; i++) if (contains_ci(b, words[i])) return TRUE;
-    return version_strings_have(path, words, 6) || engine_manifest(path);
-}
-
-static BOOL looks_like_driver(const WCHAR *path)
-{
-    static const WCHAR *words[] = { L"driver" };
-    return contains_ci(base_name(path), L"driver") || version_strings_have(path, words, 1);
 }
 
 /* a program's own signature: the PKCS#7 block the header's security
@@ -1282,7 +1340,80 @@ static void slow_step(const WCHAR *path, const WCHAR *step, DWORD since)
     if (ms >= 2000) logf(L"%s: %s took %u ms", path, step, ms);
 }
 
+static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for);
+
+/* Programs found to run by themselves (and no setup), by path, size and
+ * time: programs VistaExt runs ask before every program they start (a
+ * browser's helpers, a launcher's), and the answer for the same file stays
+ * the same. 256 kept; a changed file is looked at again. */
+#define NATIVE_SEEN 256
+static struct { WCHAR path[MAX_PATH]; ULONGLONG stamp; } g_native[NATIVE_SEEN];
+static int g_nnative, g_native_next;
+static CRITICAL_SECTION g_nativecs;
+static volatile LONG g_nativeinit;
+
+static ULONGLONG file_stamp(const WCHAR *p)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(p, GetFileExInfoStandard, &a)) return 0;
+    return (((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime) ^
+           ((ULONGLONG)a.nFileSizeLow * 0x9E3779B97F4A7C15ULL) ^ a.nFileSizeHigh;
+}
+
+/* the program's, and its folder's: an update that replaces a DLL next to the
+ * program changes the folder */
+static ULONGLONG program_stamp(const WCHAR *p)
+{
+    WCHAR dir[MAX_PATH];
+    ULONGLONG s = file_stamp(p);
+    if (!s) return 0;
+    file_dir(p, dir);
+    return s * 3 + file_stamp(dir);
+}
+
+static void native_lock(void)
+{
+    if (g_nativeinit != 2) {
+        if (InterlockedCompareExchange(&g_nativeinit, 1, 0) == 0) {
+            InitializeCriticalSection(&g_nativecs);
+            InterlockedExchange(&g_nativeinit, 2);
+        } else while (g_nativeinit != 2) SwitchToThread();
+    }
+    EnterCriticalSection(&g_nativecs);
+}
+
+static BOOL known_native(const WCHAR *path)
+{
+    ULONGLONG st = program_stamp(path);
+    int i;
+    BOOL r = FALSE;
+    if (!st) return FALSE;
+    native_lock();
+    for (i = 0; i < g_nnative && !r; i++) r = g_native[i].stamp == st && !vx_wcsicmp(g_native[i].path, path);
+    LeaveCriticalSection(&g_nativecs);
+    return r;
+}
+
+static void remember_native(const WCHAR *path)
+{
+    ULONGLONG st = program_stamp(path);
+    if (!st || vx_wcslen(path) >= MAX_PATH) return;
+    native_lock();
+    vx_wcscpyn(g_native[g_native_next].path, path, MAX_PATH);
+    g_native[g_native_next].stamp = st;
+    g_native_next = (g_native_next + 1) % NATIVE_SEEN;
+    if (g_nnative < NATIVE_SEEN) g_nnative++;
+    LeaveCriticalSection(&g_nativecs);
+}
+
 static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for)
+{
+    int r = handle_single_(path, why, from_setup, waited_for);
+    vxp_cache_flush();                  /* nothing kept from one program to the next */
+    return r;
+}
+
+static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for)
 {
     WCHAR dir[MAX_PATH], layer[600];
     vxp_stats st = { 0 };
@@ -1294,6 +1425,7 @@ static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, B
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
     if (system_place(path) || is_off(path, FALSE)) return 0;
     if (vxp_memory_registered(path)) return 1;
+    if (known_native(path)) return 0;               /* looked at before, unchanged: runs by itself */
     file_dir(path, dir);
     /* can it run on this Windows by itself? Then it is left exactly as it
      * is: the program, the DLLs it loads at start, its header - not DLLs it
@@ -1331,7 +1463,7 @@ static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, B
         DWORD t = GetTickCount();
         BOOL su = from_setup ? recent_file(path) : is_setup(path), ms;
         slow_step(path, L"recognising a setup", t);
-        if (!su) return 0;
+        if (!su) { remember_native(path); return 0; }
         t = GetTickCount();
         ms = by_microsoft(path);
         slow_step(path, L"checking its signature", t);
@@ -1373,10 +1505,11 @@ static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, B
     else logf(L"%s (%s): cannot run on this Windows by itself; made compatible", path, why);
     /* a program is waiting to start this one: if a switch or a scan holds
      * the lock, it starts as it is rather than waiting for them */
-    if (!lock_for(waited_for ? 5000 : INFINITE)) {
+    if (!vxp_work_begin(waited_for ? 5000 : INFINITE)) {
         logf(L"%s: VistaExt was busy (switching or scanning); it starts as it is this time", path);
         return 0;
     }
+    if (!vxp_enabled()) { unlock(); return 0; }             /* switched off while it was looked at */
     {
         DWORD t = GetTickCount();
         r = vxp_process_file(path, flags, log_cb, NULL, &st);
@@ -1449,8 +1582,8 @@ typedef struct { int moved, kept, busy, reboot; } switch_stats;
 
 /* every line of installed.txt (paths of the files VistaExt added to Windows).
  * install.cmd writes it with "echo", in the console's code page (OEM), and
- * uninstall.cmd reads it with "for /f" and findstr, which cannot read UTF-16:
- * so it stays in the OEM code page and is read as such. The paths are under
+ * reads it with "for /f" and findstr, which cannot read UTF-16: so it stays
+ * in that code page and is read as such. The paths are under
  * the Windows folder. */
 static WCHAR *installed_list(void)
 {
@@ -1487,6 +1620,7 @@ static WCHAR *installed_list(void)
 static void move_system_files(BOOL on, switch_stats *ss)
 {
     WCHAR *list = installed_list(), *p, off[MAX_PATH + 20], dir[MAX_PATH + 20];
+    DWORD e;
     if (!list) { logw(L"installed.txt not found: VistaExt's system files left where they are"); return; }
     for (p = list; *p; p += vx_wcslen(p) + 1) {
         off_name(p, off);
@@ -1495,9 +1629,10 @@ static void move_system_files(BOOL on, switch_stats *ss)
             if (!has_marker(p)) { ss->kept++; continue; }             /* Windows' own now: never moved */
             file_dir(off, dir);
             CreateDirectoryW(dir, NULL);
-            if (MoveFileExW(p, off, MOVEFILE_REPLACE_EXISTING)) ss->moved++;
-            else if (MoveFileExW(p, off, MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT)) {
-                logf(L"%s: in use; moved when Windows restarts (error %u)", p, GetLastError());
+            if (MoveFileExW(p, off, MOVEFILE_REPLACE_EXISTING)) { ss->moved++; continue; }
+            e = GetLastError();
+            if (MoveFileExW(p, off, MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT)) {
+                logf(L"%s: in use; moved when Windows restarts (error %u)", p, e);
                 ss->reboot++;
             } else { logf(L"%s: could not be moved (error %u)", p, GetLastError()); ss->busy++; }
         } else {
@@ -1919,6 +2054,7 @@ static int review(void)
     logw(L"looking again at the programs set up earlier (this version's rules)");
     if ((list = list_entries(VX_REG_ROOT L"\\Memory"))) {
         for (p = list; *p; p += vx_wcslen(p) + 1) {
+            if (stopping()) { busy++; break; }
             if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES || vxp_user_registered(p)) continue;
             if (memory_data(p, data, 16) && !vx_wcsicmp(data, L"setup")) {
                 /* a setup told the version (1.2 did that by default): with
@@ -1946,6 +2082,7 @@ static int review(void)
             BOOL native, user;
             WCHAR layer[600];
             vxp_stats st = { 0 };
+            if (stopping()) { busy++; break; }
             if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
             /* the user's own choice is never taken back, only renewed */
             user = vxp_user_registered(p);              /* (restoring removes the entry) */
@@ -2089,6 +2226,36 @@ static BOOL client_is_admin(HANDLE pipe)
     return r;
 }
 
+/* Is the program asking one VistaExt runs - registered for the in-memory
+ * mode (also to be watched), or with a file of its folder patched? Only those
+ * ask before a program they start (kernelvx, vxload, shellvx), so only those
+ * may make the service set one up: anyone else could otherwise have any
+ * program set up for every user of this PC. */
+static BOOL client_runs_with_vistaext(HANDLE pipe)
+{
+    ULONG pid = 0;
+    HANDLE p;
+    WCHAR img[MAX_PATH], dir[MAX_PATH], *list, *e;
+    DWORD n = MAX_PATH;
+    BOOL ok = FALSE;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)))
+        return FALSE;
+    if (QueryFullProcessImageNameW(p, 0, img, &n)) {
+        GetLongPathNameW(img, img, MAX_PATH);
+        ok = vxp_memory_registered(img);
+        if (!ok && (list = list_entries(VX_REG_PATCHED_LIST))) {
+            SIZE_T dl;
+            file_dir(img, dir);
+            dl = vx_wcslen(dir);
+            for (e = list; *e && !ok; e += vx_wcslen(e) + 1)
+                ok = !vx_wcsnicmp(e, dir, dl) && e[dl] == '\\';
+            HeapFree(GetProcessHeap(), 0, list);
+        }
+    }
+    CloseHandle(p);
+    return ok;
+}
+
 static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
 {
     WCHAR *arg = req;
@@ -2101,6 +2268,11 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         int r = 0;
         BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6);
         if (from_setup) arg += 6;
+        if (!client_runs_with_vistaext(pipe) && !client_is_admin(pipe)) {
+            logf(L"%s: asked about by a program VistaExt does not run; not looked at", arg);
+            wsprintfW(rep, L"0\n");
+            return;
+        }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
             r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start", from_setup, TRUE);
             RevertToSelf();
@@ -2143,6 +2315,8 @@ static BOOL pipe_io(HANDLE h, void *buf, DWORD len, DWORD *done, BOOL write)
     return ok;
 }
 
+static volatile LONG g_clients;      /* requests being served (64 at most) */
+
 static DWORD WINAPI pipe_client(LPVOID p)
 {
     HANDLE h = p;
@@ -2152,11 +2326,16 @@ static DWORD WINAPI pipe_client(LPVOID p)
         req[got / sizeof(WCHAR)] = 0;
         rep[0] = 0;
         handle_request(h, req, rep, 1024);
-        pipe_io(h, rep, (DWORD)((vx_wcslen(rep) + 1) * sizeof(WCHAR)), &put, TRUE);
-        FlushFileBuffers(h);
+        log_close();
+        /* the answer is thrown away when the pipe is disconnected, so the
+         * client gets 10 s to read it and close its end (the read then ends);
+         * FlushFileBuffers would wait for ever for one that never reads */
+        if (pipe_io(h, rep, (DWORD)((vx_wcslen(rep) + 1) * sizeof(WCHAR)), &put, TRUE))
+            pipe_io(h, req, sizeof(req), &got, FALSE);
     }
     DisconnectNamedPipe(h);
     CloseHandle(h);
+    InterlockedDecrement(&g_clients);
     return 0;
 }
 
@@ -2164,20 +2343,32 @@ static DWORD WINAPI pipe_server(LPVOID unused)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL), hs[2];
-    /* SYSTEM and administrators; any signed-in user may ask (the requests
-     * check who is asking) */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)", SDDL_REVISION_1,
+    BOOL first = TRUE, held = FALSE;
+    /* owned by SYSTEM (clients check that before they send anything, see
+     * src/common/pipeclient.c); SYSTEM and administrators; any signed-in
+     * user may ask (the requests check who is asking) */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL) || !ev)
         return 0;
     hs[0] = g_stop; hs[1] = ev;
     for (;;) {
         OVERLAPPED ov;
-        HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        /* the first instance must be the first of that name: one that is
+         * there already is not VistaExt's (the clients refuse it anyway) */
+        HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
                                     PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | 0x8 /* reject remote */,
                                     PIPE_UNLIMITED_INSTANCES, 2048, 2048, 0, &sa);
         BOOL ok;
         DWORD x;
-        if (h == INVALID_HANDLE_VALUE) { if (WaitForSingleObject(g_stop, 1000) == WAIT_OBJECT_0) break; continue; }
+        if (h == INVALID_HANDLE_VALUE) {
+            if (first && !held) {
+                logf(L"another program holds VistaExt's pipe name (error %u); tried again every second", GetLastError());
+                held = TRUE;
+            }
+            if (WaitForSingleObject(g_stop, 1000) == WAIT_OBJECT_0) break;
+            continue;
+        }
+        first = FALSE;
         vx_memset(&ov, 0, sizeof(ov));
         ov.hEvent = ev;
         ResetEvent(ev);
@@ -2190,9 +2381,10 @@ static DWORD WINAPI pipe_server(LPVOID unused)
         {
             /* each request on its own thread: a switch takes a moment, and
              * programs that are starting must not wait behind it */
-            HANDLE th = CreateThread(NULL, 0, pipe_client, h, 0, NULL);
+            HANDLE th = NULL;
+            if (InterlockedIncrement(&g_clients) <= 64) th = CreateThread(NULL, 0, pipe_client, h, 0, NULL);
             if (th) CloseHandle(th);
-            else { DisconnectNamedPipe(h); CloseHandle(h); }
+            else { DisconnectNamedPipe(h); CloseHandle(h); InterlockedDecrement(&g_clients); }
         }
     }
     LocalFree(sa.lpSecurityDescriptor);
@@ -2201,8 +2393,14 @@ static DWORD WINAPI pipe_server(LPVOID unused)
 }
 
 /* ---- service plumbing ----------------------------------------------------- */
+#define STOP_HINT 30000        /* at least one sign of life in this time while stopping */
+
 static void report(DWORD state)
 {
+    static volatile LONG step;
+    BOOL pending = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING;
+    g_ss.dwCheckPoint = pending ? (DWORD)InterlockedIncrement(&step) : 0;
+    g_ss.dwWaitHint = pending ? STOP_HINT : 0;
     g_ss.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_ss.dwCurrentState = state;
     g_ss.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN |
@@ -2221,29 +2419,19 @@ static DWORD WINAPI handler(DWORD ctl, DWORD type, LPVOID data, LPVOID ctx)
     return NO_ERROR;
 }
 
-/* one switch, patch or setting change at a time, between the service and
- * the command line (administrators and SYSTEM only) */
-static HANDLE make_mutex(void)
-{
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
-    HANDLE m;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
-                                                              &sa.lpSecurityDescriptor, NULL)) return NULL;
-    m = CreateMutexW(&sa, FALSE, L"Global\\VistaExtSwitch");
-    LocalFree(sa.lpSecurityDescriptor);
-    return m;
-}
-
 static void init_common(void)
 {
     WCHAR d[MAX_PATH];
     InitializeCriticalSection(&g_cs);
     InitializeCriticalSection(&g_logcs);
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, d))) GetWindowsDirectoryW(d, MAX_PATH);
+    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) GetWindowsDirectoryW(d, MAX_PATH);
     vx_wcscatn(d, L"\\VistaExt", MAX_PATH);
     CreateDirectoryW(d, NULL);
-    g_switch = make_mutex();
     vx_wcscpyn(g_logpath, d, MAX_PATH);
+    /* msifix keeps its packages here, in a folder of their own for each user:
+     * made by the service, so that no user owns the folder itself */
+    vx_wcscatn(d, L"\\Packages", MAX_PATH);
+    CreateDirectoryW(d, NULL);
     vx_wcscatn(g_logpath, L"\\VistaExt.log", MAX_PATH);
     find_roots();
 }
@@ -2361,9 +2549,9 @@ static void hint_missing(const WCHAR *app, const WCHAR *what)
     DWORD id = GetTickCount();
     if (!vxp_enabled()) return;
     decided(L"%s: VistaExt left it alone (it starts by itself), but it then failed: %s. "
-            L"Right-click it, \"Open with VistaExt compatibility mode\".", app, what);
-    wsprintfW(t, L"%.120s failed: %.80s. If it should run, right-click it and choose \"Open with VistaExt "
-                 L"compatibility mode\".", app, what);
+            L"Right-click it, \"Open with VistaExt\".", app, what);
+    wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
+              app, what);
     if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
         RegSetValueExW(k, L"Hint", 0, REG_SZ, (const BYTE *)t, (DWORD)((vx_wcslen(t) + 1) * sizeof(WCHAR)));
         RegSetValueExW(k, L"HintId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
@@ -2495,7 +2683,10 @@ static DWORD WINAPI event_watch(LPVOID unused)
 static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
 {
     HANDLE th[64], hs[2];
-    int nth = 0;
+    int nth = 0, i;
+    /* HKEY_CURRENT_USER is the user the service works for at the moment, not
+     * the first one it was asked for (their own settings count) */
+    RegDisablePredefinedCache();
     g_ssh = RegisterServiceCtrlHandlerExW(SVC_NAME, handler, NULL);
     if (!g_ssh) return;
     report(SERVICE_START_PENDING);
@@ -2521,7 +2712,10 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
         find_session_roots();
         watch_new(th, &nth, 63);
     }
-    WaitForMultipleObjects(nth, th, TRUE, 30000);
+    /* a program being changed is finished first, however long a slow disk
+     * takes; everything else stops at once */
+    for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
+        report(SERVICE_STOP_PENDING);
     logw(L"service stopped");
     report(SERVICE_STOPPED);
 }
@@ -2531,6 +2725,7 @@ static int install_service(BOOL on)
     SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS), s;
     WCHAR exe[MAX_PATH + 2], cmd[MAX_PATH + 32];
     SERVICE_STATUS st;
+    DWORD err;
     if (!m) { con_print(L"Cannot open the service manager (error %u). Run as administrator.\r\n", GetLastError()); return 2; }
     if (!on) {
         if ((s = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS))) {
@@ -2541,15 +2736,24 @@ static int install_service(BOOL on)
             CloseServiceHandle(s);
         }
         CloseServiceHandle(m);
-        con_print(L"Automatic mode removed.\r\n");
+        con_print(L"The VistaExt service is removed.\r\n");
         return 0;
     }
     GetModuleFileNameW(NULL, exe, MAX_PATH);
     wsprintfW(cmd, L"\"%s\" /service", exe);
-    s = CreateServiceW(m, SVC_NAME, L"VistaExt automatic mode", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+    s = CreateServiceW(m, SVC_NAME, L"VistaExt service", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
                        SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, cmd, NULL, NULL, NULL, NULL, NULL);
-    if (!s && GetLastError() == ERROR_SERVICE_EXISTS) s = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS);
-    if (!s) { con_print(L"Cannot create the service (error %u).\r\n", GetLastError()); CloseServiceHandle(m); return 2; }
+    if (!s && GetLastError() == ERROR_SERVICE_EXISTS && (s = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS)))
+        ChangeServiceConfigW(s, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE, cmd, NULL, NULL, NULL, NULL, NULL,
+                             L"VistaExt service");          /* (an earlier version's path or name) */
+    if (!s) {
+        err = GetLastError();
+        con_print(err == ERROR_SERVICE_MARKED_FOR_DELETE
+                      ? L"The old VistaExt service is still being removed. Close the Services window, restart Windows and install again.\r\n"
+                      : L"The VistaExt service could not be created (error %u).\r\n", err);
+        CloseServiceHandle(m);
+        return 2;
+    }
     {
         SERVICE_DESCRIPTIONW d = { L"Makes newly installed and updated programs run on this Windows (VistaExt)." };
         /* NOT a delayed start: programs started right after signing in need
@@ -2562,10 +2766,22 @@ static int install_service(BOOL on)
         ChangeServiceConfig2W(s, SERVICE_CONFIG_DESCRIPTION, &d);
         ChangeServiceConfig2W(s, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &dl);
     }
-    StartServiceW(s, 0, NULL);
+    {
+        /* After a crash: started again after 10 s, then after a minute, then
+         * not any more that day - a file that makes it crash is met again at
+         * each start. (The last action repeats: so it must be "none".) */
+        SC_ACTION again[3] = { { SC_ACTION_RESTART, 10000 }, { SC_ACTION_RESTART, 60000 }, { SC_ACTION_NONE, 0 } };
+        SERVICE_FAILURE_ACTIONSW fa = { 24 * 3600, NULL, NULL, 3, again };
+        ChangeServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, &fa);
+    }
+    err = StartServiceW(s, 0, NULL) ? 0 : GetLastError();
     CloseServiceHandle(s);
     CloseServiceHandle(m);
-    con_print(L"Automatic mode installed and started.\r\n");
+    if (err && err != ERROR_SERVICE_ALREADY_RUNNING) {
+        con_print(L"The VistaExt service is installed but did not start (error %u). Restart Windows.\r\n", err);
+        return 3;
+    }
+    con_print(L"The VistaExt service is installed and running.\r\n");
     return 0;
 }
 
@@ -2589,6 +2805,229 @@ static int print_status(void)
     return 0;
 }
 
+/* ---- removing VistaExt (vxauto /remove, run by uninstall.cmd) ------------------
+ * In this order, so that it can stop without harm and be run again:
+ *  1. the service stops (it would make the programs compatible again);
+ *  2. every program VistaExt changed is put back. If one cannot be (it is
+ *     running), nothing is removed: those programs need VistaExt's DLLs;
+ *  3. the Explorer entries, the shortcuts, VistaExt's running windows, its
+ *     settings (also those of every user signed in now);
+ *  4. the files installed.txt lists, but only those that are still
+ *     VistaExt's (marker): one that Windows Update has replaced since stays;
+ *  5. logs and tools. This program and uninstall.cmd are deleted by
+ *     uninstall.cmd, when this one has ended.
+ * Files still in use stay for another run after a restart, and so do
+ * installed.txt, this program and uninstall.cmd. The setup program reads the
+ * lines printed here (src/setup/vxsetup.c: log_line, delete_logged_at_restart).
+ * Returns 0: removed; 3: some files are in use; 1: nothing removed. */
+static BOOL gone(const WCHAR *p)                      /* deletes a file; TRUE if it is not there (any more) */
+{
+    if (DeleteFileW(p) || GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return TRUE;
+    SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);     /* (read-only) */
+    return DeleteFileW(p);
+}
+
+static int remove_file(const WCHAR *p)
+{
+    if (gone(p)) return 0;
+    con_print(L"  still in use: %s\r\n", p);
+    return 1;
+}
+
+static void join(WCHAR *out, const WCHAR *dir, const WCHAR *name)      /* out: MAX_PATH + 40 */
+{
+    vx_wcscpyn(out, dir, MAX_PATH + 40);
+    vx_wcscatn(out, L"\\", MAX_PATH + 40);
+    vx_wcscatn(out, name, MAX_PATH + 40);
+}
+
+/* dir's files of that pattern; with <all>, also its folders and dir itself
+ * (a link is deleted, never followed) */
+static int remove_in(const WCHAR *dir, const WCHAR *pattern, BOOL all)
+{
+    WCHAR *f = HeapAlloc(GetProcessHeap(), 0, (MAX_PATH + 40) * sizeof(WCHAR));
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int left = 0;
+    if (!f) return 1;
+    join(f, dir, pattern);
+    if ((h = FindFirstFileW(f, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            if (!vx_wcsicmp(fd.cFileName, L".") || !vx_wcsicmp(fd.cFileName, L"..")) continue;
+            join(f, dir, fd.cFileName);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) left += remove_file(f);
+            else if (!all) continue;
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(f);
+            else left += remove_in(f, L"*", TRUE);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (all) RemoveDirectoryW(dir);
+    HeapFree(GetProcessHeap(), 0, f);
+    return left;
+}
+
+/* ends VistaExt's own windows, in every session: a program of one of these
+ * names that runs from VistaExt's or Windows' folder */
+static void end_windows(const WCHAR *vx)
+{
+    static const WCHAR *const names[] = { L"vxtray.exe", L"vxcenter.exe", L"vxwatch.exe" };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), p;
+    PROCESSENTRY32W pe;
+    WCHAR win[MAX_PATH], path[MAX_PATH];
+    unsigned i;
+    if (snap == INVALID_HANDLE_VALUE) return;
+    GetWindowsDirectoryW(win, MAX_PATH);
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) do {
+        DWORD n = MAX_PATH;
+        for (i = 0; i < sizeof(names) / sizeof(names[0]) && vx_wcsicmp(pe.szExeFile, names[i]); i++) ;
+        if (i == sizeof(names) / sizeof(names[0])) continue;
+        if (!(p = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pe.th32ProcessID))) continue;
+        if (QueryFullProcessImageNameW(p, 0, path, &n) && (under(path, vx) || under(path, win)) && TerminateProcess(p, 1))
+            WaitForSingleObject(p, 5000);              /* its file can be deleted only then */
+        CloseHandle(p);
+    } while (Process32NextW(snap, &pe));
+    CloseHandle(snap);
+}
+
+static void run_and_wait(WCHAR *cmd)
+{
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    vx_memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return;
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 60000);
+    CloseHandle(pi.hProcess);
+}
+
+static void remove_settings(void)
+{
+    static const WCHAR uninst[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    WCHAR sid[200];
+    HKEY k;
+    DWORD i, n;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegDeleteValueW(k, L"VistaExt");
+        RegCloseKey(k);
+    }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE", 0, KEY_ALL_ACCESS | VX_REG_VIEW, &k)) {
+        RegDeleteTreeW(k, L"VistaExt");
+        RegCloseKey(k);
+    }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, uninst, 0, KEY_ALL_ACCESS | VX_REG_VIEW, &k)) {
+        RegDeleteTreeW(k, L"VistaExt");
+        RegCloseKey(k);
+    }
+    for (i = 0; n = 200, !RegEnumKeyExW(HKEY_USERS, i, sid, &n, NULL, NULL, NULL, NULL); i++) {
+        if (RegOpenKeyExW(HKEY_USERS, sid, 0, DELETE | KEY_READ | KEY_SET_VALUE, &k)) continue;
+        RegDeleteTreeW(k, L"Software\\VistaExt");
+        RegCloseKey(k);
+    }
+}
+
+/* VistaExt.log, and each user's crash logs (AppData\Local\VistaExt) */
+static void remove_logs(void)
+{
+    WCHAR d[MAX_PATH + 40], f[MAX_PATH + 40], users[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    PWSTR up = NULL;
+    if (vx_shared_folder(VX_FOLDER_PROGRAMDATA, users)) {
+        join(d, users, L"VistaExt");
+        join(f, d, L"VistaExt.log"); gone(f);
+        join(f, d, L"auto.log"); gone(f);             /* (an earlier version's) */
+        join(f, d, L"Packages"); RemoveDirectoryW(f); /* empty unless msifix kept a package: Windows needs those for repairs */
+    }
+    if (SHGetKnownFolderPath(&FOLDERID_UserProfiles, 0, NULL, &up)) return;
+    vx_wcscpyn(users, up, MAX_PATH);
+    CoTaskMemFree(up);
+    join(f, users, L"*");
+    if ((h = FindFirstFileW(f, &fd)) == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            fd.cFileName[0] == '.' || vx_wcslen(users) + vx_wcslen(fd.cFileName) > MAX_PATH - 40) continue;
+        join(d, users, fd.cFileName);
+        vx_wcscatn(d, L"\\AppData\\Local\\VistaExt", MAX_PATH + 40);
+        if (GetFileAttributesW(d) == INVALID_FILE_ATTRIBUTES || is_link(d)) continue;
+        join(f, d, L"crashes.log"); gone(f);
+        join(f, d, L"crash-details.log"); gone(f);
+        RemoveDirectoryW(d);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static int remove_all(void)
+{
+    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vx-webview2-setup.cmd",
+                                          L"vx-diagnostics.cmd", L"README.txt", L"installed.new" };
+    static const WCHAR *const sys[] = { L"System32", L"SysWOW64", L"System32\\VistaExt.off", L"SysWOW64\\VistaExt.off" };
+    WCHAR vx[MAX_PATH], win[MAX_PATH], f[MAX_PATH + 40], cmd[MAX_PATH + 60], *list, *p;
+    SC_HANDLE m, s = NULL;
+    int failed, n, left = 0;
+    unsigned i;
+    if (!is_elevated()) {
+        con_print(L"Please right-click uninstall.cmd and choose \"Run as administrator\".\r\n");
+        return 1;
+    }
+    tool_dir(vx);
+    GetWindowsDirectoryW(win, MAX_PATH);
+    if ((m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT))) {
+        if ((s = OpenServiceW(m, SVC_NAME, SERVICE_QUERY_STATUS))) CloseServiceHandle(s);
+        CloseServiceHandle(m);
+    }
+    install_service(FALSE);
+    vxp_work_begin(INFINITE);
+    n = vxp_restore_all(con_log, NULL, &failed);
+    vxp_work_end();
+    con_print(L"%d program(s) put back.\r\n", n);
+    if (failed) {
+        con_print(L"\r\n%d program(s) could not be put back because they are running.\r\n"
+                  L"Close them (or restart Windows) and run uninstall.cmd again.\r\n"
+                  L"Nothing has been removed.\r\n", failed);
+        if (s) install_service(TRUE);
+        return 1;
+    }
+    wsprintfW(cmd, L"\"%s\\vxcenter.exe\" /unregister", vx);
+    run_and_wait(cmd);
+    end_windows(vx);
+    remove_settings();
+
+    if ((list = installed_list())) {
+        for (p = list; *p; p += vx_wcslen(p) + 1) {
+            off_name(p, f);                            /* switched off: it waits there */
+            left += remove_file(f);
+            if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+            if (has_marker(p)) left += remove_file(p);
+            else con_print(L"  kept, replaced by Windows since: %s\r\n", p);
+        }
+        HeapFree(GetProcessHeap(), 0, list);
+    }
+    /* old copies an update set aside because they were in use */
+    remove_in(vx, L"*.vxold*", FALSE);
+    for (i = 0; i < sizeof(sys) / sizeof(sys[0]); i++) {
+        join(f, win, sys[i]);
+        remove_in(f, L"*.vxold*", FALSE);
+        if (i >= 2) RemoveDirectoryW(f);               /* VistaExt.off, once empty */
+    }
+    remove_logs();
+    join(f, vx, L"WebView2");                          /* the patched copy vx-webview2-setup made */
+    if (GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES && !is_link(f)) remove_in(f, L"*", TRUE);
+    for (i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) { join(f, vx, tools[i]); remove_file(f); }
+    join(f, vx, L"VistaExtSetup.exe");                 /* (it may be what runs this: it deletes itself then) */
+    gone(f);
+    if (left) {
+        con_print(L"%d file(s) are in use. Restart Windows and run uninstall.cmd again.\r\n", left);
+        return 3;
+    }
+    join(f, vx, L"installed.txt");
+    gone(f);
+    con_print(L"VistaExt has been removed.\r\n");
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL pause = argc > 2 && !vx_wcsicmp(argv[argc - 1], L"/pause");
@@ -2599,21 +3038,20 @@ int wmain(int argc, WCHAR **argv)
     }
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/install")) return install_service(TRUE);
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/uninstall")) return install_service(FALSE);
+    if (argc > 1 && !vx_wcsicmp(argv[1], L"/remove")) return remove_all();
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/status")) { init_common(); return print_status(); }
     if (argc > 2 && !vx_wcsicmp(argv[1], L"/pipe")) {
         /* a request to the running service, as the tray icon sends it */
         WCHAR req[1024] = L"", rep[1024];
-        DWORD got = 0;
         for (r = 2; r < argc; r++) {
             if (r > 2) vx_wcscatn(req, L" ", 1024);
             vx_wcscatn(req, argv[r], 1024);
         }
-        if (!CallNamedPipeW(PIPE_NAME, req, (DWORD)((vx_wcslen(req) + 1) * sizeof(WCHAR)), rep, sizeof(rep) - sizeof(WCHAR),
-                            &got, 120000)) {
+        /* a switch can take minutes (every program VistaExt changed) */
+        if (!vx_pipe_call(req, rep, 1024, 600000, TRUE)) {
             con_print(L"error=the service did not answer (error %u)\r\n", GetLastError());
             return 1;
         }
-        rep[got / sizeof(WCHAR)] = 0;
         con_write(rep);
         return vx_wcsnicmp(rep, L"error=", 6) ? 0 : 1;
     }

@@ -35,6 +35,7 @@ typedef struct prec {
     BOOL abs;                           /* expiry on the system clock (else interrupt clock) */
     BOOL never;                         /* no due time / time-out: never expires by itself */
     ULONGLONG expiry;
+    ULONGLONG left_by;                  /* abs: the same on the interrupt clock, which nobody can set back */
     DWORD period;
     HANDLE h;                           /* a wait's object */
 } prec;
@@ -92,7 +93,12 @@ static void arm(prec *r, const FILETIME *due, DWORD period)
     r->armed = TRUE;
     r->never = FALSE;
     d = ((LONGLONG)due->dwHighDateTime << 32) | due->dwLowDateTime;
-    if (d > 0) { r->abs = TRUE; r->expiry = (ULONGLONG)d; }
+    if (d > 0) {
+        ULONGLONG now = sys_now();
+        r->abs = TRUE;
+        r->expiry = (ULONGLONG)d;
+        r->left_by = int_now() + (r->expiry > now ? r->expiry - now : 0);
+    }
     else { r->abs = FALSE; r->expiry = int_now() + (ULONGLONG)(-d); }     /* 0: now */
 }
 
@@ -102,8 +108,10 @@ static BOOL not_due_yet(const prec *r)
 {
     ULONGLONG now;
     if (r->never) return TRUE;
-    now = r->abs ? sys_now() : int_now();
-    return now + MARGIN_100NS < r->expiry;
+    now = int_now();
+    if (!r->abs) return now + MARGIN_100NS < r->expiry;
+    /* both clocks must agree: the system clock may have been set meanwhile */
+    return now + MARGIN_100NS < r->left_by && sys_now() + MARGIN_100NS < r->expiry;
 }
 
 /* ---- timers ------------------------------------------------------------------ */

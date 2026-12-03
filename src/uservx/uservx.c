@@ -1,25 +1,9 @@
 /* uservx.dll - user32 companion for Windows Vista: DPI awareness (8.1/10),
  * touch, pointer and gesture input (7/8), display configuration (7). */
 #include "../common/vx.h"
+#include "../common/dpi.h"
 
 /* ---- DPI ------------------------------------------------------------------- */
-/* The system DPI is fixed for a logon session on Vista/7 (changing it needs
- * a new logon), and programs ask for it on every layout pass, so it is read
- * from a screen DC once. */
-static UINT system_dpi(void)
-{
-    static volatile LONG cached;
-    LONG d = cached;
-    if (!d) {
-        HDC dc = GetDC(NULL);
-        d = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 0;
-        if (dc) ReleaseDC(NULL, dc);
-        if (d <= 0) return 96;
-        InterlockedExchange(&cached, d);
-    }
-    return (UINT)d;
-}
-
 /* Pseudo handles defined by the SDK: -1 unaware, -2 system aware,
  * -3 per monitor, -4 per monitor v2, -5 unaware (GDI scaled). */
 #define CTX(x) ((HANDLE)(LONG_PTR)(x))
@@ -59,12 +43,12 @@ VX_EXPORT HANDLE WINAPI vx_SetThreadDpiAwarenessContext(HANDLE ctx)
 VX_EXPORT HANDLE WINAPI vx_GetWindowDpiAwarenessContext(HWND h) { VX_NATIVE(U32, GetWindowDpiAwarenessContext, HANDLE, (HWND h), (h)); return current_ctx(); }
 VX_EXPORT HANDLE WINAPI vx_GetDpiAwarenessContextForProcess(HANDLE p) { VX_NATIVE(U32, GetDpiAwarenessContextForProcess, HANDLE, (HANDLE p), (p)); return current_ctx(); }
 VX_EXPORT int WINAPI vx_GetAwarenessFromDpiAwarenessContext(HANDLE ctx) { VX_NATIVE(U32, GetAwarenessFromDpiAwarenessContext, int, (HANDLE ctx), (ctx)); return awareness_of(ctx); }
-VX_EXPORT BOOL WINAPI vx_AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b) { VX_NATIVE(U32, AreDpiAwarenessContextsEqual, BOOL, (HANDLE a, HANDLE b), (a, b)); return awareness_of(a) == awareness_of(b); }
+VX_EXPORT BOOL WINAPI vx_AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b) { VX_NATIVE(U32, AreDpiAwarenessContextsEqual, BOOL, (HANDLE a, HANDLE b), (a, b)); return a == b && awareness_of(a) >= 0; }   /* (per monitor and per monitor v2 differ) */
 VX_EXPORT BOOL WINAPI vx_IsValidDpiAwarenessContext(HANDLE ctx) { VX_NATIVE(U32, IsValidDpiAwarenessContext, BOOL, (HANDLE ctx), (ctx)); return awareness_of(ctx) >= 0; }
 VX_EXPORT UINT WINAPI vx_GetDpiFromDpiAwarenessContext(HANDLE ctx) { VX_NATIVE(U32, GetDpiFromDpiAwarenessContext, UINT, (HANDLE ctx), (ctx)); int a = awareness_of(ctx); return a == 2 ? 0 : a == 1 ? system_dpi() : a == 0 ? 96 : 0; }
 VX_EXPORT BOOL WINAPI vx_EnableNonClientDpiScaling(HWND h) { VX_NATIVE(U32, EnableNonClientDpiScaling, BOOL, (HWND h), (h)); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_SetProcessDpiAwarenessInternal(int v) { VX_NATIVE(U32, SetProcessDpiAwarenessInternal, BOOL, (int v), (v)); if (v) SetProcessDPIAware(); return TRUE; }
-VX_EXPORT BOOL WINAPI vx_GetProcessDpiAwarenessInternal(HANDLE p, int *v) { VX_NATIVE(U32, GetProcessDpiAwarenessInternal, BOOL, (HANDLE p, int *v), (p, v)); *v = IsProcessDPIAware() ? 1 : 0; return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetProcessDpiAwarenessInternal(HANDLE p, int *v) { VX_NATIVE(U32, GetProcessDpiAwarenessInternal, BOOL, (HANDLE p, int *v), (p, v)); if (!v) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } *v = IsProcessDPIAware() ? 1 : 0; return TRUE; }
 
 static BOOL is_size_metric(int i)
 {
@@ -83,14 +67,60 @@ VX_EXPORT int WINAPI vx_GetSystemMetricsForDpi(int i, UINT dpi)
     return MulDiv(v, dpi, s);
 }
 
+/* Windows 10's ...ForDpi: the system DPI's answer, its sizes scaled to the
+ * DPI asked for (Vista and 7 have one DPI for everything) */
+static int at_dpi(int v, UINT dpi) { UINT s = system_dpi(); return dpi && dpi != s ? MulDiv(v, (int)dpi, (int)s) : v; }
+
 VX_EXPORT BOOL WINAPI vx_AdjustWindowRectExForDpi(LPRECT rc, DWORD style, BOOL menu, DWORD ex, UINT dpi)
 { VX_NATIVE(U32, AdjustWindowRectExForDpi, BOOL, (LPRECT rc, DWORD style, BOOL menu, DWORD ex, UINT dpi), (rc, style, menu, ex, dpi));
-    return AdjustWindowRectEx(rc, style, menu, ex);
+    RECT r;
+    if (!rc) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    r = *rc;
+    if (!AdjustWindowRectEx(&r, style, menu, ex)) return FALSE;
+    /* the frame (what was added on each side), at that DPI */
+    rc->left -= at_dpi(rc->left - r.left, dpi);
+    rc->top -= at_dpi(rc->top - r.top, dpi);
+    rc->right += at_dpi(r.right - rc->right, dpi);
+    rc->bottom += at_dpi(r.bottom - rc->bottom, dpi);
+    return TRUE;
 }
 
+static void font_at(LOGFONTW *f, UINT dpi) { f->lfHeight = at_dpi(f->lfHeight, dpi); }
+
+/* Microsoft Learn: only SPI_GETICONTITLELOGFONT, SPI_GETICONMETRICS and
+ * SPI_GETNONCLIENTMETRICS are valid here; anything else fails */
 VX_EXPORT BOOL WINAPI vx_SystemParametersInfoForDpi(UINT a, UINT p, PVOID pv, UINT ini, UINT dpi)
 { VX_NATIVE(U32, SystemParametersInfoForDpi, BOOL, (UINT a, UINT p, PVOID pv, UINT ini, UINT dpi), (a, p, pv, ini, dpi));
-    return SystemParametersInfoW(a, p, pv, ini);
+    if (a != SPI_GETICONTITLELOGFONT && a != SPI_GETICONMETRICS && a != SPI_GETNONCLIENTMETRICS) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!SystemParametersInfoW(a, p, pv, ini)) return FALSE;
+    if (a == SPI_GETICONTITLELOGFONT) font_at(pv, dpi);
+    else if (a == SPI_GETICONMETRICS) {
+        ICONMETRICSW *m = pv;
+        m->iHorzSpacing = at_dpi(m->iHorzSpacing, dpi);
+        m->iVertSpacing = at_dpi(m->iVertSpacing, dpi);
+        font_at(&m->lfFont, dpi);
+    } else {
+        NONCLIENTMETRICSW *m = pv;
+        m->iBorderWidth = at_dpi(m->iBorderWidth, dpi);
+        m->iScrollWidth = at_dpi(m->iScrollWidth, dpi);
+        m->iScrollHeight = at_dpi(m->iScrollHeight, dpi);
+        m->iCaptionWidth = at_dpi(m->iCaptionWidth, dpi);
+        m->iCaptionHeight = at_dpi(m->iCaptionHeight, dpi);
+        m->iSmCaptionWidth = at_dpi(m->iSmCaptionWidth, dpi);
+        m->iSmCaptionHeight = at_dpi(m->iSmCaptionHeight, dpi);
+        m->iMenuWidth = at_dpi(m->iMenuWidth, dpi);
+        m->iMenuHeight = at_dpi(m->iMenuHeight, dpi);
+        font_at(&m->lfCaptionFont, dpi);
+        font_at(&m->lfSmCaptionFont, dpi);
+        font_at(&m->lfMenuFont, dpi);
+        font_at(&m->lfStatusFont, dpi);
+        font_at(&m->lfMessageFont, dpi);
+        if (m->cbSize >= sizeof(NONCLIENTMETRICSW)) m->iPaddedBorderWidth = at_dpi(m->iPaddedBorderWidth, dpi);
+    }
+    return TRUE;
 }
 
 VX_EXPORT BOOL WINAPI vx_LogicalToPhysicalPointForPerMonitorDPI(HWND h, LPPOINT pt) { VX_NATIVE(U32, LogicalToPhysicalPointForPerMonitorDPI, BOOL, (HWND h, LPPOINT pt), (h, pt)); return TRUE; }
@@ -147,13 +177,13 @@ VX_EXPORT BOOL WINAPI vx_SetWindowFeedbackSetting(HWND h, int f, DWORD fl, UINT3
 VX_EXPORT BOOL WINAPI vx_GetWindowFeedbackSetting(HWND h, int f, DWORD fl, UINT32 *sz, void *c) { VX_NATIVE(U32, GetWindowFeedbackSetting, BOOL, (HWND h, int f, DWORD fl, UINT32 *sz, void *c), (h, f, fl, sz, c)); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 
 typedef struct { int deviceType; int originId; } VX_INPUT_MESSAGE_SOURCE;
-VX_EXPORT BOOL WINAPI vx_GetCurrentInputMessageSource(VX_INPUT_MESSAGE_SOURCE *s) { VX_NATIVE(U32, GetCurrentInputMessageSource, BOOL, (VX_INPUT_MESSAGE_SOURCE *s), (s)); s->deviceType = 0; s->originId = 0; return TRUE; }
-VX_EXPORT BOOL WINAPI vx_GetCIMSSM(VX_INPUT_MESSAGE_SOURCE *s) { VX_NATIVE(U32, GetCIMSSM, BOOL, (VX_INPUT_MESSAGE_SOURCE *s), (s)); s->deviceType = 0; s->originId = 0; return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetCurrentInputMessageSource(VX_INPUT_MESSAGE_SOURCE *s) { VX_NATIVE(U32, GetCurrentInputMessageSource, BOOL, (VX_INPUT_MESSAGE_SOURCE *s), (s)); if (!s) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } s->deviceType = 0; s->originId = 0; return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetCIMSSM(VX_INPUT_MESSAGE_SOURCE *s) { VX_NATIVE(U32, GetCIMSSM, BOOL, (VX_INPUT_MESSAGE_SOURCE *s), (s)); if (!s) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } s->deviceType = 0; s->originId = 0; return TRUE; }
 
 /* ---- display / window ------------------------------------------------------ */
 VX_EXPORT BOOL WINAPI vx_SetDisplayAutoRotationPreferences(int o) { VX_NATIVE(U32, SetDisplayAutoRotationPreferences, BOOL, (int o), (o)); return TRUE; }
-VX_EXPORT BOOL WINAPI vx_GetDisplayAutoRotationPreferences(int *o) { VX_NATIVE(U32, GetDisplayAutoRotationPreferences, BOOL, (int *o), (o)); *o = 0; return TRUE; }
-VX_EXPORT BOOL WINAPI vx_GetAutoRotationState(int *s) { VX_NATIVE(U32, GetAutoRotationState, BOOL, (int *s), (s)); *s = 0x10; /* AR_NOSENSOR */ return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetDisplayAutoRotationPreferences(int *o) { VX_NATIVE(U32, GetDisplayAutoRotationPreferences, BOOL, (int *o), (o)); if (!o) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } *o = 0; return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetAutoRotationState(int *s) { VX_NATIVE(U32, GetAutoRotationState, BOOL, (int *s), (s)); if (!s) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } *s = 0x10; /* AR_NOSENSOR */ return TRUE; }
 /* Suspend/resume notifications (Windows 8). Vista and 7 broadcast them
  * (WM_POWERBROADCAST) to every top-level window, so a top-level window needs
  * nothing more. The callback form, and a window that gets no broadcasts
@@ -172,7 +202,11 @@ static ULONG CALLBACK forward_to_window(PVOID ctx, ULONG type, PVOID setting)
 static FARPROC kvx(const char *name)
 {
     HMODULE k = GetModuleHandleW(L"kernelvx.dll");
-    if (!k) k = LoadLibraryW(L"kernelvx.dll");
+    if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
+        WCHAR p[MAX_PATH];
+        UINT n = GetSystemDirectoryW(p, MAX_PATH);
+        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\kernelvx.dll", MAX_PATH); k = LoadLibraryW(p); }
+    }
     return k ? GetProcAddress(k, name) : NULL;
 }
 
@@ -253,6 +287,18 @@ VX_EXPORT BOOL WINAPI vx_CalculatePopupWindowPosition(const POINT *anchor, const
     if (x < mi.rcWork.left) x = mi.rcWork.left;
     if (y < mi.rcWork.top) y = mi.rcWork.top;
     out->left = x; out->top = y; out->right = x + size->cx; out->bottom = y + size->cy;
+    if (exclude) {
+        /* not over the excluded rectangle (the button that opened it): below
+         * it, else above, else beside it, wherever it fits the work area */
+        RECT t;
+        if (IntersectRect(&t, out, exclude)) {
+            if (exclude->bottom + size->cy <= mi.rcWork.bottom) y = exclude->bottom;
+            else if (exclude->top - size->cy >= mi.rcWork.top) y = exclude->top - size->cy;
+            else if (exclude->right + size->cx <= mi.rcWork.right) x = exclude->right;
+            else if (exclude->left - size->cx >= mi.rcWork.left) x = exclude->left - size->cx;
+            out->left = x; out->top = y; out->right = x + size->cx; out->bottom = y + size->cy;
+        }
+    }
     return TRUE;
 }
 #endif

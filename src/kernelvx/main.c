@@ -11,7 +11,7 @@
 static vx_layer g_layer;
 static WCHAR *g_cmdW;
 static char  *g_cmdA;
-DWORD vx_tls_errmode = TLS_OUT_OF_INDEXES;
+void vx_init_errmode(void);                 /* thread.c */
 
 /* ---- Windows version reporting ------------------------------------------
  * GetVersion, GetVersionEx, VerifyVersionInfo and RtlGetVersion all read the
@@ -153,6 +153,12 @@ static BOOL has_type_switch(const WCHAR *c)
     return FALSE;
 }
 
+/* the program's settings, as looked up at start (versvx asks here instead
+ * of reading the registry again); NULL: kernelvx is not set up for this
+ * program (not one VistaExt runs) */
+static BOOL g_layer_ready;
+VX_EXPORT const vx_layer *WINAPI vx_VxEffectiveLayer(void) { return g_layer_ready ? &g_layer : NULL; }
+
 VX_EXPORT LPWSTR WINAPI vx_GetCommandLineW(void) { return g_cmdW ? g_cmdW : GetCommandLineW(); }
 VX_EXPORT LPSTR  WINAPI vx_GetCommandLineA(void) { return g_cmdA ? g_cmdA : GetCommandLineA(); }
 
@@ -194,8 +200,8 @@ static void setup_webview2(void)
  * not have the function, look in the matching VistaExt companion. */
 #define VX_W_(s) L##s
 #define VX_W(s) VX_W_(s)
-static const struct { const WCHAR *orig, *comp; } g_map[] = {
-#define VX_COMPANION(dll, comp, numbers) { VX_W(#dll) L".dll", VX_W(#comp) L".dll" },
+static const struct { const WCHAR *orig, *comp; int numbers; } g_map[] = {
+#define VX_COMPANION(dll, comp, numbers) { VX_W(#dll) L".dll", VX_W(#comp) L".dll", numbers },
     VX_COMPANIONS
 #undef VX_COMPANION
 };
@@ -293,13 +299,51 @@ static const char *export_name(HMODULE h, BOOL known)
     }
 }
 
+/* the last few modules asked about, with their export name and the
+ * companion entry (-1: none): GetProcAddress is called thousands of times
+ * at start, mostly for the same few modules - one compare instead of 15
+ * name compares. An entry is read and written without waiting: seq is odd
+ * while it is written, and a reader takes it only if seq was the same before
+ * and after. Racing threads only cost a recompute. */
+#define NRECENT 8
+static volatile struct { LONG seq; HMODULE h; const char *name; LONG m; } g_recent[NRECENT];
+static volatile LONG g_recent_next;
+
+static LONG recent_get(HMODULE h, const char *name)      /* -2: not there */
+{
+    unsigned r;
+    for (r = 0; r < NRECENT; r++) {
+        LONG seq = g_recent[r].seq, m;
+        if ((seq & 1) || g_recent[r].h != h || g_recent[r].name != name) continue;
+        m = g_recent[r].m;
+        MemoryBarrier();
+        if (g_recent[r].seq == seq && seq) return m;
+    }
+    return -2;
+}
+
+static void recent_put(HMODULE h, const char *name, LONG m)
+{
+    unsigned r = (unsigned)InterlockedIncrement(&g_recent_next) % NRECENT;
+    LONG seq = g_recent[r].seq;
+    if ((seq & 1) || InterlockedCompareExchange(&g_recent[r].seq, seq + 1, seq) != seq) return;   /* being written */
+    g_recent[r].h = h;
+    g_recent[r].name = name;
+    g_recent[r].m = m;
+    InterlockedExchange(&g_recent[r].seq, seq + 2);
+}
+
 static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE **hi, unsigned *idx)
 {
     const char *name = export_name(h, known);
     unsigned m;
+    LONG cached;
     if (!name) return FALSE;
-    for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
-        if (ascii_wicmp(name, g_map[m].orig)) continue;
+    cached = recent_get(h, name);
+    if (cached == -1) return FALSE;
+    for (m = cached >= 0 ? (unsigned)cached : 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
+        if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers))) continue;
+        if (cached < 0) recent_put(h, name, (LONG)m);
         if (g_comp[m].state != 2) {
             HMODULE c = GetModuleHandleW(g_map[m].comp);
             if (!c) c = LoadLibraryW(g_map[m].comp);
@@ -320,6 +364,7 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
         *comp = g_comp[m].comp; *lo = g_comp[m].lo; *hi = g_comp[m].hi; *idx = m;
         return TRUE;
     }
+    if (cached < 0) recent_put(h, name, -1);        /* no companion: remembered too */
     return FALSE;
 }
 
@@ -365,7 +410,10 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
  * Vista's LoadLibraryEx rejects the LOAD_LIBRARY_SEARCH_* flags with
  * ERROR_INVALID_PARAMETER, which breaks many modern programs at start-up. */
 #define VX_SEARCH_DLL_LOAD_DIR   0x00000100
+#define VX_SEARCH_APP_DIR        0x00000200
+#define VX_SEARCH_USER_DIRS      0x00000400
 #define VX_SEARCH_SYSTEM32       0x00000800
+#define VX_SEARCH_DEFAULT_DIRS   0x00001000
 #define VX_SEARCH_MASK           0x0000FF00
 #define VX_REQUIRE_SIGNED        0x00000080
 
@@ -446,6 +494,9 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out)
 }
 
 static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags);
+typedef struct dll_dir { struct dll_dir *next; WCHAR path[1]; } dll_dir;
+static dll_dir *g_dll_dirs;
+static SRWLOCK g_dll_dirs_lock = SRWLOCK_INIT;
 
 VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 {
@@ -467,7 +518,7 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryA(LPCSTR name)
 {
     WCHAR w[MAX_PATH];
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
-    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH)) return NULL;
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH)) return LoadLibraryA(name);      /* too long: Windows' own */
     return vx_LoadLibraryExW(w, NULL, 0);
 }
 
@@ -511,6 +562,55 @@ VX_EXPORT BOOL WINAPI vx_GetModuleHandleExA(DWORD flags, LPCSTR name, HMODULE *h
     return vx_GetModuleHandleExW(flags, w, h);
 }
 
+/* <dir>\<name> exists (name given ".dll" if it has no extension, as
+ * LoadLibrary does): loaded from exactly there */
+static HMODULE load_from(const WCHAR *dir, LPCWSTR name, HANDLE file, DWORD plain, BOOL *tried)
+{
+    WCHAR path[MAX_PATH];
+    SIZE_T n = vx_wcslen(name), i;
+    BOOL ext = FALSE;
+    if (!dir || !dir[0] || vx_wcslen(dir) + n + 6 >= MAX_PATH) return NULL;
+    for (i = n; i > 0 && name[i - 1] != '\\' && name[i - 1] != '/'; i--) if (name[i - 1] == '.') { ext = TRUE; break; }
+    vx_wcscpyn(path, dir, MAX_PATH);
+    if (path[vx_wcslen(path) - 1] != '\\') vx_wcscatn(path, L"\\", MAX_PATH);
+    vx_wcscatn(path, name, MAX_PATH);
+    if (!ext) vx_wcscatn(path, L".dll", MAX_PATH);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return NULL;
+    *tried = TRUE;
+    return LoadLibraryExW(path, file, plain | LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+/* LoadLibraryEx with the LOAD_LIBRARY_SEARCH_* flags (Windows 8, and 7/Vista
+ * with KB2533623), where Windows has them not: a bare name is searched in
+ * exactly the folders the flags name, in Microsoft's order ("If more than
+ * one directory flag is specified": the program's folder, the folders added
+ * with AddDllDirectory or SetDllDirectory, System32), never in the
+ * standard search order (current folder, PATH) - falling back to it would
+ * load a same-named DLL from there, the planting these flags exist to
+ * prevent. A DLL already loaded (by that name) is returned, as Windows does
+ * ("the loaded DLL, no matter which directory it is in"). */
+/* The added folders, one after another, an empty one at the end (NULL: none).
+ * A copy, so that the lock is not held while a DLL is loaded: its DllMain may
+ * add or remove a folder itself. */
+static WCHAR *copy_dll_dirs(void)
+{
+    dll_dir *d;
+    WCHAR *all = NULL, *p;
+    SIZE_T n = 1;
+    AcquireSRWLockShared(&g_dll_dirs_lock);
+    for (d = g_dll_dirs; d; d = d->next) n += vx_wcslen(d->path) + 1;
+    if (n > 1 && (all = p = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) {
+        for (d = g_dll_dirs; d; d = d->next) {
+            SIZE_T l = vx_wcslen(d->path) + 1;
+            vx_memcpy(p, d->path, l * sizeof(WCHAR));
+            p += l;
+        }
+        *p = 0;
+    }
+    ReleaseSRWLockShared(&g_dll_dirs_lock);
+    return all;
+}
+
 static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags)
 {
     static int native = -1;     /* Windows 7 with KB2533623, or later */
@@ -521,31 +621,44 @@ static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags)
     plain = flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED);
     if (!search && !(flags & VX_REQUIRE_SIGNED) && g_default_dirs && !(flags & LOAD_WITH_ALTERED_SEARCH_PATH))
         search = g_default_dirs;
+    if (search & VX_SEARCH_DEFAULT_DIRS) search |= VX_SEARCH_APP_DIR | VX_SEARCH_USER_DIRS | VX_SEARCH_SYSTEM32;
     if (name && search) {
-        /* System32 only: the DLL comes from there or not at all. Falling back
-         * to the normal search would load a same-named DLL from the program's
-         * folder, the planting this flag exists to prevent. A DLL that is
-         * already loaded (by its name) is returned as Windows does. */
-        if (search == VX_SEARCH_SYSTEM32 && !has_path(name)) {
-            WCHAR path[MAX_PATH];
-            UINT n = GetSystemDirectoryW(path, MAX_PATH);
+        if (has_path(name)) {
+            if (search & VX_SEARCH_DLL_LOAD_DIR) plain |= LOAD_WITH_ALTERED_SEARCH_PATH;
+            return LoadLibraryExW(name, file, plain);
+        }
+        if (search & (VX_SEARCH_APP_DIR | VX_SEARCH_USER_DIRS | VX_SEARCH_SYSTEM32)) {
+            WCHAR dir[MAX_PATH];
             HMODULE h = NULL;
-            /* "the loaded DLL, no matter which directory it is in" (Microsoft's
-             * search-order rules); GetModuleHandleEx takes the reference in
-             * the same step, so no unload can come in between */
+            BOOL tried = FALSE;
+            DWORD n;
             if (!(plain & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) &&
                 GetModuleHandleExW(0, name, &h))
-                return h;
-            if (!n || n >= MAX_PATH || n + vx_wcslen(name) + 2 > MAX_PATH) {
-                SetLastError(ERROR_FILENAME_EXCED_RANGE);
-                return NULL;
+                return h;              /* (GetModuleHandleEx takes the reference: no unload in between) */
+            if (search & VX_SEARCH_APP_DIR) {
+                n = GetModuleFileNameW(NULL, dir, MAX_PATH);
+                while (n && dir[n - 1] != '\\') n--;
+                if (n) { dir[n - 1] = 0; if ((h = load_from(dir, name, file, plain, &tried)) || tried) return h; }
             }
-            vx_wcscatn(path, L"\\", MAX_PATH);
-            vx_wcscatn(path, name, MAX_PATH);
-            return LoadLibraryExW(path, file, plain | LOAD_WITH_ALTERED_SEARCH_PATH);
+            if (search & VX_SEARCH_USER_DIRS) {
+                WCHAR *dirs = copy_dll_dirs(), *d;
+                for (d = dirs; d && *d && !h && !tried; d += vx_wcslen(d) + 1) h = load_from(d, name, file, plain, &tried);
+                if (dirs) {
+                    DWORD e = GetLastError();
+                    HeapFree(GetProcessHeap(), 0, dirs);
+                    SetLastError(e);
+                }
+                if (h || tried) return h;
+                if (GetDllDirectoryW(MAX_PATH, dir) && dir[0] && ((h = load_from(dir, name, file, plain, &tried)) || tried))
+                    return h;
+            }
+            if (search & VX_SEARCH_SYSTEM32) {
+                n = GetSystemDirectoryW(dir, MAX_PATH);
+                if (n && n < MAX_PATH && ((h = load_from(dir, name, file, plain, &tried)) || tried)) return h;
+            }
+            SetLastError(ERROR_MOD_NOT_FOUND);
+            return NULL;
         }
-        if ((search & VX_SEARCH_DLL_LOAD_DIR) && has_path(name))
-            plain |= LOAD_WITH_ALTERED_SEARCH_PATH;
     }
     return LoadLibraryExW(name, file, plain);
 }
@@ -554,7 +667,8 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags
 {
     WCHAR w[MAX_PATH];
     if (!name) return vx_LoadLibraryExW(NULL, file, flags);
-    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH)) return NULL;
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH))
+        return LoadLibraryExA(name, file, flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED));
     return vx_LoadLibraryExW(w, file, flags);
 }
 
@@ -575,10 +689,6 @@ VX_EXPORT BOOL WINAPI vx_SetDefaultDllDirectories(DWORD flags)
  * RemoveDllDirectory with a cookie it did not hand out (or one already
  * removed) fails as Windows' own does instead of freeing foreign memory. One
  * lock keeps two threads from changing PATH at the same time. */
-typedef struct dll_dir { struct dll_dir *next; WCHAR path[1]; } dll_dir;
-static dll_dir *g_dll_dirs;
-static SRWLOCK g_dll_dirs_lock = SRWLOCK_INIT;
-
 VX_EXPORT PVOID WINAPI vx_AddDllDirectory(PCWSTR dir)
 {
     WCHAR *path;
@@ -723,8 +833,8 @@ static void stack_message(ULONG_PTR sp)
         ULONG_PTR run = 0, start = 0, align;
         for (align = 0; align < (ULONG_PTR)step; align++) {
             run = 0;
-            for (i = align; i + step <= end - sp; i += step) {
-                BOOL ok = printable(m[i]) && (step == 1 || m[i + 1] == 0);
+            for (i = align; i <= end - sp; i += step) {          /* (one past the end: ends a run there) */
+                BOOL ok = i + step <= end - sp && printable(m[i]) && (step == 1 || m[i + 1] == 0);
                 if (ok) { if (!run) start = i; run++; continue; }
                 if (run >= 20 && has_last_words(m + start, run, step)) {
                     ULONG_PTR n = run < 399 ? run : 399, q;
@@ -766,19 +876,55 @@ static BOOL started_by_itself(const WCHAR *exe)
  * contains the address, and that mapping's file name. */
 LONG WINAPI NtQueryVirtualMemory(HANDLE, PVOID, int, PVOID, SIZE_T, PSIZE_T);
 
+/* the last region looked up (watch_veh runs one at a time): Java, .NET and
+ * WebAssembly raise access violations on purpose, many in the same module
+ * or the same generated-code region - those then cost no system call */
+static ULONG_PTR g_last_lo, g_last_hi, g_last_base;
+static WCHAR g_last_name[104];
+static BOOL g_last_image;
+
 static void where_of(void *a)
 {
     static union { struct { USHORT len, max; WCHAR *buf; } us; BYTE raw[sizeof(void *) * 2 + 1040]; } nb;
     MEMORY_BASIC_INFORMATION mbi;
     WCHAR *w = g_watch->where, *b, *e;
     SIZE_T n;
-    if (VirtualQuery(a, &mbi, sizeof(mbi)) && mbi.Type == MEM_IMAGE && mbi.AllocationBase &&
+    if ((ULONG_PTR)a >= g_last_lo && (ULONG_PTR)a < g_last_hi) {
+        if (!g_last_image) { hex32(w, (ULONG_PTR)a); return; }
+        vx_wcscpyn(w, g_last_name, 104);
+        n = vx_wcslen(w);
+        hex32(w + n, (ULONG_PTR)a - g_last_base);
+        return;
+    }
+    g_last_lo = g_last_hi = 0;
+    if (!VirtualQuery(a, &mbi, sizeof(mbi))) { hex32(w, (ULONG_PTR)a); return; }
+    if (mbi.Type != MEM_IMAGE) {
+        g_last_lo = (ULONG_PTR)mbi.BaseAddress;
+        g_last_hi = g_last_lo + mbi.RegionSize;
+        g_last_image = FALSE;
+        hex32(w, (ULONG_PTR)a);
+        return;
+    }
+    if (mbi.Type == MEM_IMAGE && mbi.AllocationBase &&
         NtQueryVirtualMemory(GetCurrentProcess(), mbi.AllocationBase, 2 /* MemoryMappedFilenameInformation */,
                              &nb, sizeof(nb) - sizeof(WCHAR), NULL) >= 0 && nb.us.buf && nb.us.len) {
         e = nb.us.buf + nb.us.len / sizeof(WCHAR);
         for (b = e; b > nb.us.buf && b[-1] != '\\'; b--) ;
         for (n = 0; b < e && n < 100; ) w[n++] = *b++;
         w[n++] = '+';
+        w[n] = 0;
+        /* the whole image counts for the next time: its size from its own header */
+        {
+            const IMAGE_DOS_HEADER *dh = mbi.AllocationBase;
+            const IMAGE_NT_HEADERS *nh = (const IMAGE_NT_HEADERS *)((const BYTE *)dh + dh->e_lfanew);
+            if (dh->e_magic == IMAGE_DOS_SIGNATURE && dh->e_lfanew > 0 && dh->e_lfanew < 0x1000 &&
+                nh->Signature == IMAGE_NT_SIGNATURE) {
+                g_last_base = g_last_lo = (ULONG_PTR)mbi.AllocationBase;
+                g_last_hi = g_last_lo + nh->OptionalHeader.SizeOfImage;
+                g_last_image = TRUE;
+                vx_wcscpyn(g_last_name, w, 104);
+            }
+        }
         hex32(w + n, (ULONG_PTR)a - (ULONG_PTR)mbi.AllocationBase);
     } else hex32(w, (ULONG_PTR)a);
 }
@@ -803,6 +949,29 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
     if (c == 0x80000003 || c == 0xC000001D || c == 0xC0000409) stack_message(sp);
     InterlockedExchange(&busy, 0);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* A process starts with its parent's error mode, so a program this one starts
+ * would have no crash box either, also one VistaExt does not run. The mode
+ * VistaExt set is taken off while a process is being started. */
+static SRWLOCK g_mode_lock = SRWLOCK_INIT;
+static BOOL g_no_box;           /* VistaExt set SEM_NOGPFAULTERRORBOX (the program had not) */
+static LONG g_starting;         /* processes being started now */
+
+void vx_child_begin(void)
+{
+    AcquireSRWLockExclusive(&g_mode_lock);
+    if (!g_starting++ && g_no_box) SetErrorMode(GetErrorMode() & ~SEM_NOGPFAULTERRORBOX);
+    ReleaseSRWLockExclusive(&g_mode_lock);
+}
+
+void vx_child_end(void)
+{
+    DWORD e = GetLastError();
+    AcquireSRWLockExclusive(&g_mode_lock);
+    if (!--g_starting && g_no_box) SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+    ReleaseSRWLockExclusive(&g_mode_lock);
+    SetLastError(e);
 }
 
 static DWORD WINAPI watch_launch(LPVOID unused)
@@ -837,7 +1006,18 @@ static DWORD WINAPI watch_launch(LPVOID unused)
     ok = CreateProcessW(path, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB,
                         NULL, NULL, &si.StartupInfo, &pi) ||
          CreateProcessW(path, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi);
-    if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        /* VistaExt's window replaces Windows Error Reporting's "has stopped
+         * working" box, which would otherwise come first and keep the program
+         * alive until it is closed. Only now: without vxwatch, Windows' box
+         * is the only one there is. */
+        AcquireSRWLockExclusive(&g_mode_lock);
+        g_no_box = !(GetErrorMode() & SEM_NOGPFAULTERRORBOX);
+        if (g_no_box && !g_starting) SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+        ReleaseSRWLockExclusive(&g_mode_lock);
+    }
 done:
     if (attr) { DeleteProcThreadAttributeList(attr); HeapFree(GetProcessHeap(), 0, attr); }
     if (hp) CloseHandle(hp);
@@ -932,10 +1112,6 @@ static void start_watch(const WCHAR *exe)
     vx_wcscpyn(g_watch->cmdline, c, 4096);
     GetCurrentDirectoryW(MAX_PATH, g_watch->cwd);
     AddVectoredExceptionHandler(0, watch_veh);
-    /* VistaExt's window replaces Windows Error Reporting's "has stopped
-     * working" box, which would otherwise come first and keep the program
-     * alive until it is closed */
-    SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
     /* the thread starts once the loader is done (no process start under the loader lock) */
     if ((th = CreateThread(NULL, 0, watch_launch, NULL, 0, NULL))) CloseHandle(th);
 }
@@ -946,7 +1122,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         WCHAR exe[MAX_PATH];
         DisableThreadLibraryCalls(inst);
         vx_pin((void *)DllMainCRTStartup);
-        vx_tls_errmode = TlsAlloc();
+        vx_init_errmode();
         if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
         DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
         /* Settings are saved under the long path; a program started through
@@ -958,7 +1134,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
          * it must behave exactly as without VistaExt. */
         if (!runs_here()) return TRUE;
         if (n && n < MAX_PATH) start_watch(exe);
-        if (n && n < MAX_PATH && vx_effective_layer(exe, &g_layer)) {
+        if (n && n < MAX_PATH && (g_layer_ready = TRUE, vx_effective_layer(exe, &g_layer))) {
             if (g_layer.ver) apply_version(g_layer.ver);
             /* Chromium/Electron helper processes (same program, "--type=...")
              * get their switches from the main process, and some of them

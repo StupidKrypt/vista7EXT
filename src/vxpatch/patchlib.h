@@ -49,6 +49,16 @@ BOOL vxp_has_backup(const WCHAR *path);
 /* Restore every file VistaExt has patched on this PC (uninstall). If any of
  * them is in use, none is restored and *failed gets their number; files that
  * still cannot be restored stay listed and are counted in *failed. */
+/* One change at a time on this PC: the service (switching, scanning), VistaExt's
+ * window and vxpatch all take this before they change programs, so that none
+ * is changed while VistaExt is being switched off, or twice at once. FALSE:
+ * not free within <ms>. A thread that has it may take it again; every TRUE
+ * needs a vxp_work_end. (Without administrator rights there is nothing to
+ * wait for: TRUE.) */
+BOOL vxp_work_begin(DWORD ms);
+void vxp_work_end(void);
+/* Windows' own folder or a whole drive: not to be changed */
+BOOL vxp_off_limits(const WCHAR *path);
 int  vxp_restore_all(vxp_log_fn log, void *ctx, int *failed);
 
 /* Recommended setting (layer string) for a program file or folder: Chromium
@@ -87,6 +97,8 @@ BOOL vxp_enabled(void);
 int  vxp_memory_switch(BOOL on, vxp_log_fn log, void *ctx);
 /* Windows has a program of this file name (never registered by name) */
 BOOL vxp_windows_name(const WCHAR *name);
+/* empty the cache of DLL exports (the service: after each piece of work) */
+void vxp_cache_flush(void);
 /* a removed program: its registration, backup, list entry and setting */
 int  vxp_forget(const WCHAR *path, vxp_log_fn log, void *ctx);
 /* every list entry whose file or folder no longer exists */

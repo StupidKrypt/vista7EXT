@@ -1,7 +1,6 @@
 /* kernelvx - thread, process, power and memory functions. */
 #include "../common/vx.h"
 
-extern DWORD vx_tls_errmode;
 
 VX_EXPORT void WINAPI vx_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR high)
 { VX_NATIVE_VOID(K32, GetCurrentThreadStackLimits, (PULONG_PTR low, PULONG_PTR high), (low, high));
@@ -127,11 +126,27 @@ VX_EXPORT HANDLE WINAPI vx_CreateRemoteThreadEx(HANDLE proc, LPSECURITY_ATTRIBUT
 }
 #endif
 
-/* Per-thread error mode (Windows 7), stored per thread. */
+/* Per-thread error mode (Windows 7), stored per thread: in fiber-local
+ * storage, which tells when a thread ends with a mode still set. */
+#if VX_OS < 601
+static DWORD g_fls = FLS_OUT_OF_INDEXES;
+static void count_mode(BOOL on);
+BOOLEAN NTAPI RtlDllShutdownInProgress(void);
+static void WINAPI errmode_thread_end(PVOID mode)
+{
+    /* the process ends: a thread Windows stopped may hold the lock, and the
+     * mode no longer matters */
+    if (RtlDllShutdownInProgress()) return;
+    if ((ULONG_PTR)mode & SEM_FAILCRITICALERRORS) count_mode(FALSE);
+}
+void vx_init_errmode(void) { g_fls = FlsAlloc(errmode_thread_end); }
+#else
+void vx_init_errmode(void) {}
+#endif
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT DWORD WINAPI vx_GetThreadErrorMode(void)
 { VX_NATIVE(K32, GetThreadErrorMode, DWORD, (void), ());
-    return vx_tls_errmode == TLS_OUT_OF_INDEXES ? 0 : (DWORD)(ULONG_PTR)TlsGetValue(vx_tls_errmode);
+    return g_fls == FLS_OUT_OF_INDEXES ? 0 : (DWORD)(ULONG_PTR)FlsGetValue(g_fls);
 }
 #endif
 
@@ -139,10 +154,25 @@ VX_EXPORT DWORD WINAPI vx_GetThreadErrorMode(void)
  * to SEM_FAILCRITICALERRORS around LoadLibrary calls that may fail, so that
  * no error box appears; while any thread has it set, it is set for the
  * process too, and the process's own setting comes back afterwards. */
-static volatile LONG g_fce_threads;
-static volatile LONG g_fce_added;
-
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
+static SRWLOCK g_fce_lock = SRWLOCK_INIT;   /* the count and the process's mode change together */
+static LONG g_fce_threads;
+static BOOL g_fce_added;
+
+static void count_mode(BOOL on)
+{
+    AcquireSRWLockExclusive(&g_fce_lock);
+    if (on && ++g_fce_threads == 1) {
+        UINT pm = GetErrorMode();
+        g_fce_added = !(pm & SEM_FAILCRITICALERRORS);
+        if (g_fce_added) SetErrorMode(pm | SEM_FAILCRITICALERRORS);
+    } else if (!on && --g_fce_threads == 0 && g_fce_added) {
+        g_fce_added = FALSE;
+        SetErrorMode(GetErrorMode() & ~SEM_FAILCRITICALERRORS);
+    }
+    ReleaseSRWLockExclusive(&g_fce_lock);
+}
+
 VX_EXPORT BOOL WINAPI vx_SetThreadErrorMode(DWORD mode, LPDWORD old)
 { VX_NATIVE(K32, SetThreadErrorMode, BOOL, (DWORD mode, LPDWORD old), (mode, old));
     DWORD prev;
@@ -152,18 +182,9 @@ VX_EXPORT BOOL WINAPI vx_SetThreadErrorMode(DWORD mode, LPDWORD old)
     }
     prev = vx_GetThreadErrorMode();
     if (old) *old = prev;
-    if (vx_tls_errmode != TLS_OUT_OF_INDEXES) TlsSetValue(vx_tls_errmode, (LPVOID)(ULONG_PTR)mode);
-    if ((mode & SEM_FAILCRITICALERRORS) && !(prev & SEM_FAILCRITICALERRORS)) {
-        if (InterlockedIncrement(&g_fce_threads) == 1) {
-            UINT pm = GetErrorMode();
-            SetErrorMode(pm | SEM_FAILCRITICALERRORS);
-            InterlockedExchange(&g_fce_added, !(pm & SEM_FAILCRITICALERRORS));
-        }
-    } else if (!(mode & SEM_FAILCRITICALERRORS) && (prev & SEM_FAILCRITICALERRORS)) {
-        if (InterlockedDecrement(&g_fce_threads) == 0 && InterlockedExchange(&g_fce_added, 0)) {
-            SetErrorMode(GetErrorMode() & ~SEM_FAILCRITICALERRORS);
-        }
-    }
+    /* (not remembered for this thread: then nothing could take it back) */
+    if (g_fls == FLS_OUT_OF_INDEXES || !FlsSetValue(g_fls, (LPVOID)(ULONG_PTR)mode)) return TRUE;
+    if ((mode ^ prev) & SEM_FAILCRITICALERRORS) count_mode((mode & SEM_FAILCRITICALERRORS) != 0);
     return TRUE;
 }
 #endif

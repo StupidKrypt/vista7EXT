@@ -24,7 +24,7 @@
 /* Windows versions a program can be told it is running on. */
 typedef struct {
     const WCHAR *token;    /* layer token stored in the registry, e.g. L"WIN10" */
-    const WCHAR *label;    /* text shown in VistaExt Center */
+    const WCHAR *label;    /* text shown in the VistaExt window */
     DWORD major, minor, build;
     WORD  spmajor;         /* service pack */
     const WCHAR *csd;      /* e.g. L"Service Pack 1" */
@@ -38,7 +38,7 @@ extern const vx_osver vx_osver_real;
 
 /* Settings for the current process, read once at load. */
 typedef struct {
-    BOOL  off;             /* "OFF": the user undid VistaExt here; automatic mode leaves it alone */
+    BOOL  off;             /* "OFF": the user undid VistaExt here; the service leaves it alone */
     BOOL  real;            /* "REAL": this program is told the real version, whatever the global setting */
     const vx_osver *ver;   /* NULL = report the real version */
     BOOL  webview2;        /* point WebView2 at the VistaExt runtime */
@@ -52,6 +52,14 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out);
 /* Look up the layer for an exe path: exact path first, then each parent
  * folder registered with a trailing backslash. Returns FALSE if none. */
 BOOL vx_lookup_layer(const WCHAR *exepath, WCHAR *buf, DWORD cch);
+/* Removes what the crash window saved for <path> ("told Windows 10 from now
+ * on"), for every signed-in user. Their own setting comes before the one for
+ * everybody, so without this a choice made in VistaExt's window or with
+ * vxpatch would do nothing. Needs administrator rights for other users. */
+void vx_forget_user_layers(const WCHAR *path);
+/* what the user chose in VistaExt's window or with vxpatch: saved for
+ * everybody (vx_set_layer), and what the crash window saved is removed */
+LONG vx_choose_layer(const WCHAR *path, const WCHAR *layer);
 /* The Windows version every program VistaExt runs is told, unless it has
  * its own setting: HKLM\SOFTWARE\VistaExt "Version" (a token such as
  * L"WIN10", L"VER:10.0.26100", or L"REAL"). FALSE if none is set. */
@@ -171,6 +179,12 @@ HWND vx_notify_window(vx_notifywnd *w);
 FARPROC vx_user32(const char *name);
 LRESULT vx_defproc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 LRESULT vx_send(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+
+/* Ask VistaExt's service (\\.\pipe\VistaExt, src/common/pipeclient.c): only a
+ * pipe owned by SYSTEM is written to; the whole exchange takes at most
+ * timeout_ms; impersonate: the service may act as the caller (else it can
+ * only identify it). FALSE: no answer (rep is then empty). */
+BOOL vx_pipe_call(const WCHAR *req, WCHAR *rep, DWORD cch, DWORD timeout_ms, BOOL impersonate);
 
 /* Real Windows version, unaffected by the version a program is told. */
 void vx_real_version(DWORD *major, DWORD *minor);

@@ -13,6 +13,14 @@
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT NTSTATUS NTAPI vx_NtOpenKeyEx(PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options)
 { VX_NATIVE(NTDLL, NtOpenKeyEx, NTSTATUS, (PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options), (key, access, attr, options));
+    /* REG_OPTION_OPEN_LINK: the link itself, not the key it leads to. Vista
+     * takes that as an attribute of the name. (REG_OPTION_BACKUP_RESTORE only
+     * widens the access of those who hold the privilege.) */
+    if (options & REG_OPTION_OPEN_LINK && attr) {
+        OBJECT_ATTRIBUTES a = *attr;
+        a.Attributes |= OBJ_OPENLINK;
+        return NtOpenKey(key, access, &a);
+    }
     return NtOpenKey(key, access, attr);
 }
 VX_EXPORT NTSTATUS NTAPI vx_ZwOpenKeyEx(PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options)

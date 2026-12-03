@@ -21,9 +21,24 @@ rem place, so no install ever mixes old and new files. The running program
 rem keeps the old copy until it is closed; the old copies are deleted when
 rem Windows restarts (VistaExtSetup.exe schedules that from the log) or by
 rem the next install.
-setlocal enableextensions enabledelayedexpansion
+rem
+rem Result: 0 installed; 1 nothing was changed (not administrator, another
+rem Windows, a service pack or the build is missing); 2 some files could not
+rem be replaced.
+setlocal enableextensions disabledelayedexpansion
+
+rem A 32-bit command prompt on 64-bit Windows sees SysWOW64 as System32:
+rem restart in the 64-bit one.
+if not defined PROCESSOR_ARCHITEW6432 goto :native
+"%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
+exit /b %errorlevel%
+:native
+rem Everything below uses paths relative to this folder: with delayed
+rem expansion on, a "!" in its path (a user name in Temp) would get lost.
+pushd "%~dp0" || exit /b 1
+setlocal enabledelayedexpansion
 rem Options: /quiet (no questions or pauses: VistaExtSetup.exe uses it),
-rem /force (also on Windows other than Vista to 8.1), /noauto (no automatic mode).
+rem /force (also on Windows other than Vista to 8.1), /noauto (without the VistaExt service).
 set "QUIET="
 set "FORCE="
 set "NOAUTO="
@@ -33,12 +48,6 @@ for %%a in (%*) do (
     if /i "%%~a"=="/noauto" set "NOAUTO=1"
 )
 
-rem A 32-bit command prompt on 64-bit Windows sees SysWOW64 as System32:
-rem restart in the 64-bit one.
-if defined PROCESSOR_ARCHITEW6432 (
-    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
-    exit /b !errorlevel!
-)
 rem Administrator check: "net session" needs the Server service, so fltmc
 rem (which also needs administrator rights) is tried as well.
 set "ADMIN="
@@ -63,17 +72,36 @@ if not defined KNOWN if not defined FORCE (
     exit /b 1
 )
 
+rem Vista needs Service Pack 2, 7 needs Service Pack 1 (the same number in
+rem every language: 0x200 is Service Pack 2)
+set "SP="
+for /f "tokens=3" %%a in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Windows" /v CSDVersion 2^>nul ^| find "CSDVersion"') do set "SP=%%a"
+set "NEEDSP="
+if "!WINVER!"=="6.0" for %%s in (0x0 0x100) do if "!SP!"=="%%s" set "NEEDSP=Windows Vista needs Service Pack 2 (KB948465, after Service Pack 1)"
+if "!WINVER!"=="6.1" if "!SP!"=="0x0" set "NEEDSP=Windows 7 needs Service Pack 1 (KB976932)"
+if defined NEEDSP (
+    echo !NEEDSP! before VistaExt can be installed. Nothing was changed.
+    if not defined QUIET pause
+    exit /b 1
+)
+
 rem the build for this Windows (another Windows, only with /force: the newest)
 set "OSB=win8"
 if "!WINVER!"=="6.0" set "OSB=vista"
 if "!WINVER!"=="6.1" set "OSB=win7"
-if "!OSB!"=="win8" if not exist "%~dp0win8" if not defined KNOWN set "OSB=win7"
-set "HERE=%~dp0"
-set "SRC=%~dp0!OSB!"
+if "!OSB!"=="win8" if not exist "win8" if not defined KNOWN set "OSB=win7"
+set "HERE=.\"
+set "SRC=.\!OSB!"
 set "VX=%ProgramFiles%\VistaExt"
 set "LIST=%VX%\installed.txt"
 set "NATIVE=x86"
 if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" set "NATIVE=x64"
+if not exist "!SRC!\%NATIVE%\kernelvx.dll" (
+    echo The !OSB! %NATIVE% build is missing from this folder. Nothing was changed.
+    echo Unpack the whole VistaExt folder again, then run install.cmd in it.
+    if not defined QUIET pause
+    exit /b 1
+)
 if not exist "%VX%" mkdir "%VX%"
 if not exist "%LIST%" type nul > "%LIST%"
 set ADDED=0
@@ -94,11 +122,17 @@ for %%d in ("%windir%\System32" "%windir%\SysWOW64" "%windir%\System32\VistaExt.
 )
 
 echo Installing VistaExt for Windows !WINVER! (build: !OSB! %NATIVE%)...
-if not exist "!SRC!\%NATIVE%\kernelvx.dll" (
-    echo The !OSB! %NATIVE% build is missing from this folder.
-    if not defined QUIET pause
-    exit /b 1
+rem The service and the tray icon are stopped first: they must not work while
+rem the files are being replaced, and a running program's file cannot be
+rem overwritten. The service is only stopped, not removed, so it is still
+rem there if this install is interrupted. An update keeps the earlier choice:
+rem installed without the service, it stays without.
+if exist "%VX%\vxauto.exe" (
+    sc query VistaExtAuto >nul 2>&1 || set "NOAUTO=1"
+    net stop VistaExtAuto >nul 2>&1
+    if defined NOAUTO "%VX%\vxauto.exe" /uninstall >nul 2>&1
 )
+taskkill /f /im vxtray.exe >nul 2>&1
 rem crash windows waiting for a program (vxwatch.exe) would keep their file in use
 taskkill /f /im vxwatch.exe >nul 2>&1
 call :install_dir "%SRC%\%NATIVE%" "%windir%\System32"
@@ -122,12 +156,6 @@ if exist "%LIST%" for /f "usebackq delims=" %%f in ("%LIST%") do (
 copy /y "%NEWLIST%" "%LIST%" >nul && del /f /q "%NEWLIST%" >nul 2>&1
 
 echo Installing the tools to %VX% ...
-rem an update keeps the earlier choice: installed without the automatic mode
-rem (no service), it stays without
-if exist "%VX%\vxauto.exe" sc query VistaExtAuto >nul 2>&1 || set "NOAUTO=1"
-rem a running service holds vxauto.exe, a tray icon vxtray.exe: stop them before updating
-if exist "%VX%\vxauto.exe" "%VX%\vxauto.exe" /uninstall >nul 2>&1
-taskkill /f /im vxtray.exe >nul 2>&1
 for %%f in (vxcenter.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
 rem which build is installed (this cmd is the 64-bit one on 64-bit Windows,
 rem so this is the registry's 64-bit view, where VistaExt keeps its settings)
@@ -159,30 +187,41 @@ reg add "%ARP%" /v Publisher /d "VistaExt project" /f >nul
 reg add "%ARP%" /v DisplayIcon /d "%VX%\vxcenter.exe" /f >nul
 reg add "%ARP%" /v InstallLocation /d "%VX%" /f >nul
 reg add "%ARP%" /v UninstallString /d "!UNINST!" /f >nul
+if exist "%VX%\VistaExtSetup.exe" reg add "%ARP%" /v QuietUninstallString /d "!UNINST! /quiet" /f >nul
 reg add "%ARP%" /v NoModify /t REG_DWORD /d 1 /f >nul
 reg add "%ARP%" /v NoRepair /t REG_DWORD /d 1 /f >nul
 
-rem automatic mode: newly installed and updated programs are made compatible
-rem by a background service (vxauto); /noauto leaves it out
-if not defined NOAUTO "%VX%\vxauto.exe" /install
+rem the service makes newly installed and updated programs compatible;
+rem /noauto leaves it out
+set "NOSERVICE="
+if not defined NOAUTO (
+    "%VX%\vxauto.exe" /install
+    if not "!errorlevel!"=="0" set "NOSERVICE=1"
+)
 
 rem old copies a running program still has (renamed above, <name>.vxoldN):
 rem deleted now, or when Windows restarts
 "%VX%\vxauto.exe" /tidy
 
-rem the tray icon starts with Windows for every user ("Start with Windows"
-rem in its menu turns that off for one user)
+rem the tray icon starts with Windows for every user ("Show this icon
+rem when Windows starts" in its menu turns that off for one user)
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /d "\"%VX%\vxtray.exe\" /autostart" /f >nul
 
 echo.
 echo   !ADDED! file(s) added or updated, !KEPT! already present on this Windows (left alone), !FAILED! failed.
 if not "!REMOVED!"=="0" echo   !REMOVED! file(s) of an earlier version removed ^(no longer part of VistaExt^).
-if not "!FAILED!"=="0" echo   Some files could not be written. Close all programs (or restart) and run install.cmd again.
+if defined NOSERVICE echo   The VistaExt service is not running. Restart Windows; if it still does not run, install again.
 if not "!INUSE!"=="0" echo   !INUSE! file(s) were in use by running programs: they use the new version once restarted. Restart Windows to finish.
 if defined ISOFF echo   VistaExt is switched off, as it was before: turn it on in VistaExt ^(Start menu^).
 echo.
+if not "!FAILED!"=="0" (
+    echo VistaExt is only partly installed: some files could not be replaced.
+    echo Restart Windows, check that the disk has free space, and run install.cmd again.
+    if not defined QUIET pause
+    exit /b 2
+)
 echo Done. Open "VistaExt" from the Start menu, or right-click a program
-echo and choose "VistaExt compatibility...".
+echo and choose "VistaExt settings...".
 if not defined QUIET pause
 exit /b 0
 
@@ -190,7 +229,7 @@ rem ---------------------------------------------------------------------------
 rem install_dir <source folder> <system folder>
 :install_dir
 if not exist "%~1" goto :eof
-for %%f in ("%~1\*.dll") do call :install_file "%%~f" "%~2\%%~nxf"
+for %%f in ("%~1\*.dll" "%~1\*.idx") do call :install_file "%%~f" "%~2\%%~nxf"
 goto :eof
 
 rem install_file <source> <target>

@@ -17,6 +17,7 @@ from peexp import PE
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPECS = os.path.join(ROOT, 'third_party', 'oca-apisets')
 WINEXPORTS = os.path.join(ROOT, 'third_party', 'winexports')
+WINENAMES = os.path.join(ROOT, 'third_party', 'winenames')
 WINEDIR = {'i686': '/usr/lib/wine/i386-windows', 'x86_64': '/usr/lib/wine/x86_64-windows'}
 SPEC_ARCH = {'i686': 'i386', 'x86_64': 'x86_64'}
 
@@ -62,7 +63,10 @@ def private(dll):
 
 
 def private_fwd(target):
-    """'combase.RoInitialize' -> 'combvx.RoInitialize' where combase is VistaExt's."""
+    """'combase.RoInitialize' -> 'combvx.RoInitialize' where combase is VistaExt's.
+    '!dll.func': Windows' own DLL (tools/apicheck.py --fixes), kept as it is."""
+    if target.startswith('!'):
+        return target[1:]
     dll, _, func = target.partition('.')
     return '%s.%s' % (private(dll), func) if func else target
 
@@ -159,10 +163,41 @@ def real_exports(dll, where=None):
 
 
 def wine_exports(dll, arch):
-    p = os.path.join(WINEDIR[arch], dll + '.dll')
-    if not os.path.exists(p):
-        return set()
-    return {n for n in PE(p).exports() if not n.startswith(('wine_', '__wine', 'Wine'))}
+    """The names Wine's build of a DLL exports, from the project's own copy of
+    the list: the same source gives the same DLLs whatever Wine is installed."""
+    out = set()
+    p = os.path.join(WINENAMES, dll + '.txt')
+    if os.path.exists(p):
+        for line in open(p):
+            if line.strip() and not line.startswith('#'):
+                name, where = line.split()
+                if arch in where.split(','):
+                    out.add(name)
+    return out
+
+
+# DLLs whose names from Wine are used (python3 -I tools/gen.py winenames)
+WINE_DLLS = ('kernel32', 'user32', 'advapi32', 'shell32', 'ntdll', 'ws2_32', 'cfgmgr32', 'ole32', 'version',
+             'bcryptprimitives', 'combase', 'shcore', 'shlwapi')
+# names newer Wine versions have and none of Vista, 7 and 8
+WINE_SKIP = {'kernel32': {'IsEnclaveTypeSupported'}}
+
+
+def cmd_winenames():
+    """Write third_party/winenames from the Wine installed here. Only after a
+    look at the difference: a new name becomes an export of a companion."""
+    os.makedirs(WINENAMES, exist_ok=True)
+    for dll in WINE_DLLS:
+        names = {}
+        for arch in sorted(WINEDIR):
+            for n in PE(os.path.join(WINEDIR[arch], dll + '.dll')).exports():
+                if not n.startswith(('wine_', '__wine', 'Wine')) and n not in WINE_SKIP.get(dll, ()):
+                    names.setdefault(n, []).append(arch)
+        with open(os.path.join(WINENAMES, dll + '.txt'), 'w') as o:
+            o.write('# Names exported by Wine\'s %s.dll, and by which build (tools/gen.py winenames).\n' % dll)
+            for n in sorted(names):
+                o.write('%s %s\n' % (n, ','.join(names[n])))
+        print('%s: %d names' % (dll, len(names)))
 
 
 def impl_symbols(objs, arch):
@@ -294,6 +329,10 @@ def forwards_all(comp, arch, outdir):
         shl = wine_exports('shlwapi', arch)
         for n in (wine_exports('shcore', arch) | oca_refs({'shcore'}, arch)) & shl:
             f[n] = 'shlwapi.' + n
+        # Windows 8 has a shcore.dll: what that has comes from there ("!":
+        # not from VistaExt's own file, which stands in for it by name)
+        for n in real_exports('shcore', _OS) if _OS == 'win8' else ():
+            f[n] = '!shcore.' + n
     return f
 
 
@@ -335,9 +374,44 @@ def system_ordinals(dll, arch, os_=None):
     return out
 
 
+FIXDIR = os.path.join(ROOT, 'third_party', 'forward-fixes')
+_ARCH = None    # this run's architecture (set from --arch)
+_FIXES = None
+
+
+def forward_fixes(fname):
+    """{export: new target or None}: forwarders that do not resolve on this
+    Windows, measured on its real files (tools/apicheck.py --fixes)"""
+    global _FIXES
+    if _FIXES is None:
+        _FIXES = {}
+        arch = {'i686': 'x86', 'x86_64': 'x64'}.get(_ARCH)
+        p = os.path.join(FIXDIR, '%s-%s.txt' % (_OS, arch))
+        if _OS and arch and os.path.exists(p):
+            for line in open(p):
+                parts = line.split()
+                if len(parts) == 3 and not line.startswith('#'):
+                    _FIXES.setdefault(parts[0], {})[parts[1]] = None if parts[2] == '-' else parts[2]
+    fname = fname.lower()
+    if fname.startswith(('api-', 'ext-')):          # API-set copies are installed as vxs-/vxe- (build.sh)
+        fname = ('vxs-' if fname.startswith('api-') else 'vxe-') + fname[4:]
+    return _FIXES.get(fname, {})
+
+
 def write_def(path, libname, impl, fwd, ords=None, by_number=None):
     """by_number: {ordinal: 'dll.#ordinal'} exported without a name."""
     ords = ords or {}
+    base, ext = os.path.splitext(libname)
+    fix = forward_fixes(private(base) + ext)
+    if fix:
+        fwd = dict(fwd)
+        for n, t in fix.items():
+            if n in impl or n not in fwd:
+                continue
+            if t is None:
+                del fwd[n]
+            else:
+                fwd[n] = '!' + t             # Windows' own DLL: never VistaExt's private name
     with open(path, 'w') as o:
         base, ext = os.path.splitext(libname)
         o.write('LIBRARY %s\nEXPORTS\n' % (private(base) + ext))
@@ -482,8 +556,13 @@ if __name__ == '__main__':
     pv = sub.add_parser('private', help='print the file name VistaExt gives a DLL on this Windows (build.sh)')
     pv.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     pv.add_argument('dll')
+    sub.add_parser('winenames', help='write third_party/winenames from the Wine installed here')
     a = ap.parse_args()
+    if a.cmd == 'winenames':
+        cmd_winenames()
+        sys.exit()
     _OS = a.os
+    _ARCH = getattr(a, 'arch', None)
     if a.cmd == 'private':
         print(private(a.dll))
     else:

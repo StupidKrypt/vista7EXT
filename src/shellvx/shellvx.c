@@ -18,7 +18,13 @@ static void prepare(LPCWSTR file, LPCWSTR dir)
     static void (WINAPI *p)(LPCWSTR, LPCWSTR);
     SIZE_T n;
     DWORD e = GetLastError();
+    WCHAR bare[MAX_PATH];
     if (!file || !(n = vx_wcslen(file)) || n >= MAX_PATH) return;
+    if (n > 2 && file[0] == '"' && file[n - 1] == '"') {                             /* already quoted */
+        vx_wcscpyn(bare, file + 1, n - 1);
+        file = bare;
+        n -= 2;
+    }
     if (n > 4 && file[n - 4] == '.' && vx_wcsicmp(file + n - 4, L".exe")) return;      /* a document, .msi, ... */
     if (!p) {
         HMODULE k = GetModuleHandleW(L"kernelvx.dll");

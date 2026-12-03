@@ -9,10 +9,11 @@
  * <file>.vxorig so it can be restored. */
 #include "patchlib.h"
 #include "../common/companions.h"
+#include <sddl.h>
 
 /* ordinals: the companion exports the original's ordinal numbers too, so
  * imports by number can be switched (see ../common/companions.h) */
-static const struct { const char *orig, *comp; BOOL ordinals; } g_map[] = {
+static const struct { const char *orig, *comp; int ordinals; } g_map[] = {
 #define VX_COMPANION(dll, comp, numbers) { #dll ".dll", #comp ".dll", numbers },
     VX_COMPANIONS
 #undef VX_COMPANION
@@ -191,13 +192,72 @@ typedef struct {
     DWORD ordbase, nords;
     BYTE *ords;     /* ords[i]: ordinal ordbase+i is exported */
     BOOL vistaext;  /* one of VistaExt's own DLLs (has the ownership marker) */
+    ULONGLONG stamp;/* the file's size and last-write time when read: a changed file is read again */
+    DWORD gen;      /* the look (g_gen) that last checked stamp: once per look */
 } expset;
+
+static DWORD g_gen = 1;  /* one per look at a program: entries are checked against the file once per look */
 
 static expset **g_cache;
 static DWORD g_ncache, g_capcache;
 
+/* One look at a program at a time in this process: the caches here (the
+ * export sets, the name lists) are shared, and VistaExt's service asks from
+ * several threads (each request on its own, and its worker). A critical
+ * section: the entry points call each other. */
+static CRITICAL_SECTION g_plcs;
+static volatile LONG g_plinit;          /* 0 not yet, 1 being made, 2 ready */
+
+static void pl_lock(void)
+{
+    if (g_plinit != 2) {
+        if (InterlockedCompareExchange(&g_plinit, 1, 0) == 0) {
+            InitializeCriticalSection(&g_plcs);
+            InterlockedExchange(&g_plinit, 2);
+        } else while (g_plinit != 2) SwitchToThread();
+    }
+    EnterCriticalSection(&g_plcs);
+}
+
+static void pl_unlock(void) { LeaveCriticalSection(&g_plcs); }
+
+/* ---- one change at a time on this PC (patchlib.h) -------------------------- */
+static HANDLE work_mutex(void)
+{
+    static HANDLE volatile m;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    HANDLE h;
+    if (m) return m;
+    /* SYSTEM and administrators only: nobody else could hold everything up */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
+                                                              &sa.lpSecurityDescriptor, NULL)) return NULL;
+    h = CreateMutexW(&sa, FALSE, L"Global\\VistaExtSwitch");
+    LocalFree(sa.lpSecurityDescriptor);
+    if (h && InterlockedCompareExchangePointer((void *volatile *)&m, h, NULL)) CloseHandle(h);
+    return m;
+}
+
+BOOL vxp_work_begin(DWORD ms)
+{
+    HANDLE m = work_mutex();
+    DWORD w = m ? WaitForSingleObject(m, ms) : WAIT_OBJECT_0;
+    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
+}
+
+void vxp_work_end(void)
+{
+    HANDLE m = work_mutex();
+    if (m) ReleaseMutex(m);
+}
+
 static void sort_names(char **a, char **f, DWORD n)
 {
+    /* the PE format keeps export names sorted (the loader searches them by
+     * halves): nothing to do for a well-formed file */
+    DWORD k;
+    for (k = 1; k < n && scmp(a[k - 1], a[k]) <= 0; k++) ;
+    if (k >= n) return;
+    {
     /* shell sort keeps this dependency-free */
     DWORD gap, i, j;
     for (gap = n / 2; gap; gap /= 2)
@@ -206,6 +266,171 @@ static void sort_names(char **a, char **f, DWORD n)
             for (j = i; j >= gap && scmp(a[j - gap], t) > 0; j -= gap) { a[j] = a[j - gap]; f[j] = f[j - gap]; }
             a[j] = t; f[j] = tf;
         }
+    }
+}
+
+/* size and last-write time in one number (0: no such file) */
+static ULONGLONG file_stamp(const WCHAR *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
+    return (((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime) ^
+           ((ULONGLONG)a.nFileSizeLow * 0x9E3779B97F4A7C15ULL) ^ a.nFileSizeHigh;
+}
+
+static expset *g_retired;      /* replaced entries: callers of this look may still hold them */
+
+static void free_expset(expset *e)
+{
+    xfree(e->names);                    /* (fwd and the strings live in the same block) */
+    xfree(e->ords);
+    xfree(e);
+}
+
+/* Every DLL looked at is cached, so a folder of programs costs each DLL
+ * once. The service lives for days: a file that changed since (a program
+ * updated) is read again, and the cache is emptied when it grows large and
+ * after each piece of work (vxp_cache_flush). */
+/* Windows' own folder: its DLLs change only with an update (and are checked
+ * against size and time once per look anyway), so they stay cached */
+static BOOL in_windows_dir(const WCHAR *p)
+{
+    static WCHAR win[MAX_PATH];
+    static SIZE_T n;
+    if (!n && !(n = GetWindowsDirectoryW(win, MAX_PATH))) return FALSE;
+    return !vx_wcsnicmp(p, win, n) && p[n] == '\\';
+}
+
+static void flush(BOOL all)
+{
+    DWORD i, k = 0;
+    for (i = 0; i < g_ncache; i++)
+        if (all || !in_windows_dir(g_cache[i]->path)) free_expset(g_cache[i]);
+        else g_cache[k++] = g_cache[i];
+    g_ncache = k;
+    while (g_retired) { expset *e = g_retired; g_retired = *(expset **)e->path; free_expset(e); }
+}
+
+void vxp_cache_flush(void)
+{
+    pl_lock();
+    flush(FALSE);                       /* the programs' DLLs; Windows' stay */
+    pl_unlock();
+}
+
+/* at the start of each look: a new generation (each entry is checked against
+ * its file once in it), and a cache grown large is emptied (never during a
+ * look: its callers hold entries) */
+static void cache_trim(void)
+{
+    if (++g_gen == 0) g_gen = 1;
+    if (g_ncache >= 4096) flush(TRUE);
+}
+
+/* the resource section's bytes: where VistaExt's marker is (src/common/dll.rc) */
+static BOOL has_marker(BYTE *d, DWORD size)
+{
+    static const char mk[] = "\nVistaExt-owned-file\n";
+    pe p;
+    DWORD o, end, k;
+    WORD i;
+    if (!pe_open(&p, d, size) || p.ndir < 3 || !p.dir[2].VirtualAddress) return FALSE;
+    for (i = 0; i < p.nsec; i++) {
+        IMAGE_SECTION_HEADER *sc = &p.sec[i];
+        if (p.dir[2].VirtualAddress < sc->VirtualAddress ||
+            p.dir[2].VirtualAddress >= sc->VirtualAddress + (sc->Misc.VirtualSize ? sc->Misc.VirtualSize : sc->SizeOfRawData))
+            continue;
+        o = sc->PointerToRawData;
+        end = o + sc->SizeOfRawData;
+        if (o >= size) return FALSE;
+        if (end > size) end = size;
+        for (k = o; k + sizeof(mk) - 1 <= end; k++)
+            if (d[k] == '\n' && !memcmp(d + k, mk, sizeof(mk) - 1)) return TRUE;
+        return FALSE;
+    }
+    return FALSE;
+}
+
+/* all the names of one DLL together (the largest real ones have a few MB) */
+#define EXPORT_NAMES_MAX 0x4000000
+
+/* a block that grows: strings in it are kept by their place until it is done */
+typedef struct { char *b; SIZE_T used, cap; BOOL full; } pool;
+
+/* Appends the string at <rva> of the file: its place in the block, 0: none
+ * (outside the file, without an end) or no memory. The file can be any file a
+ * user has and can change while it is read, so each byte is read once. */
+static SIZE_T pool_str(pool *q, pe *p, DWORD rva)
+{
+    DWORD o = rva2off(p, rva);
+    SIZE_T start = q->used, at = start;
+    if (!o) return 0;
+    while (o < p->size) {
+        if (at == q->cap) {
+            char *nb = q->cap < EXPORT_NAMES_MAX ? HeapReAlloc(GetProcessHeap(), 0, q->b, q->cap * 2) : NULL;
+            if (!nb) { q->full = TRUE; return 0; }
+            q->b = nb;
+            q->cap *= 2;
+        }
+        if (!(q->b[at++] = (char)p->d[o++])) { q->used = at; return start; }
+    }
+    return 0;
+}
+
+/* The DLL's exported names, with the target of those it only forwards, and
+ * its ordinals. A damaged table counts as no exports. */
+static void read_exports(expset *e, pe *p)
+{
+    IMAGE_EXPORT_DIRECTORY ed;
+    DWORD erva, esz, eo, no, oo, fo, i;
+    const DWORD *names, *funcs;
+    const WORD *ords;
+    SIZE_T *place;                                          /* the block's start: names, then forwarders */
+    pool q;
+    if (!p->ndir || !(erva = p->dir[0].VirtualAddress)) return;
+    esz = p->dir[0].Size;
+    eo = rva2off(p, erva);
+    if (!eo || p->size - eo < sizeof(ed)) return;
+    vx_memcpy(&ed, p->d + eo, sizeof(ed));                  /* (a copy: the checks below stay true) */
+    no = rva2off(p, ed.AddressOfNames);
+    oo = rva2off(p, ed.AddressOfNameOrdinals);
+    fo = rva2off(p, ed.AddressOfFunctions);
+    if (!no || !oo || !fo) return;
+    if (ed.NumberOfNames > (p->size - no) / 4 || ed.NumberOfNames > (p->size - oo) / 2 ||
+        ed.NumberOfFunctions > (p->size - fo) / 4 || ed.NumberOfNames >= 0x100000) return;
+    names = (const DWORD *)(p->d + no);
+    ords = (const WORD *)(p->d + oo);
+    funcs = (const DWORD *)(p->d + fo);
+
+    q.used = (SIZE_T)ed.NumberOfNames * 2 * sizeof(char *);
+    q.cap = q.used + (SIZE_T)ed.NumberOfNames * 32 + 256;   /* (Windows' names have 20 to 25 characters) */
+    q.full = FALSE;
+    if ((q.b = xalloc(q.cap))) {
+        for (i = 0; i < ed.NumberOfNames && !q.full; i++) {
+            WORD o = ords[i];
+            DWORD f = o < ed.NumberOfFunctions ? funcs[o] : 0;
+            SIZE_T name = pool_str(&q, p, names[i]), fwd;
+            if (!name) continue;
+            fwd = f >= erva && f - erva < esz ? pool_str(&q, p, f) : 0;
+            place = (SIZE_T *)q.b;
+            place[e->n] = name;
+            place[ed.NumberOfNames + e->n++] = fwd;
+        }
+        if (q.full) { e->n = 0; xfree(q.b); return; }        /* far larger than any real one, or no memory */
+        e->names = (char **)q.b;
+        e->fwd = e->names + ed.NumberOfNames;
+        for (i = 0, place = (SIZE_T *)q.b; i < e->n; i++) {
+            SIZE_T fwd = place[ed.NumberOfNames + i];
+            e->names[i] = q.b + place[i];
+            e->fwd[i] = fwd ? q.b + fwd : NULL;
+        }
+        sort_names(e->names, e->fwd, e->n);
+    }
+    if (ed.NumberOfFunctions < 0x10000 && (e->ords = xalloc(ed.NumberOfFunctions + 1))) {
+        e->ordbase = ed.Base;
+        e->nords = ed.NumberOfFunctions;
+        for (i = 0; i < e->nords; i++) e->ords[i] = funcs[i] != 0;
+    }
 }
 
 static expset *get_exports(const WCHAR *path)
@@ -214,7 +439,20 @@ static expset *get_exports(const WCHAR *path)
     BYTE *d;
     pe p;
     expset *e;
-    for (i = 0; i < g_ncache; i++) if (!vx_wcsicmp(g_cache[i]->path, path)) return g_cache[i];
+    ULONGLONG stamp = 0;                            /* read only when needed */
+    for (i = 0; i < g_ncache; i++)
+        if (!vx_wcsicmp(g_cache[i]->path, path)) {
+            expset *old = g_cache[i];
+            if (old->gen == g_gen) return old;          /* checked during this look already */
+            if (!stamp) stamp = file_stamp(path);
+            if (old->stamp == stamp) { old->gen = g_gen; return old; }
+            /* changed since: read it again; the old entry is retired, not
+             * freed (an earlier step of this look may still use it) */
+            g_cache[i] = g_cache[--g_ncache];
+            *(expset **)old->path = g_retired;
+            g_retired = old;
+            break;
+        }
     if (g_ncache == g_capcache) {
         DWORD cap = g_capcache ? g_capcache * 2 : 64;
         expset **nc = g_cache ? HeapReAlloc(GetProcessHeap(), 0, g_cache, cap * sizeof(*nc)) : xalloc(cap * sizeof(*nc));
@@ -225,67 +463,13 @@ static expset *get_exports(const WCHAR *path)
     if (!(e = xalloc(sizeof(*e)))) return NULL;
     vx_memset(e, 0, sizeof(*e));
     vx_wcscpyn(e->path, path, MAX_PATH);
+    e->stamp = stamp ? stamp : file_stamp(path);
+    e->gen = g_gen;
     g_cache[g_ncache++] = e;
     if (!(d = read_file(path, &size))) return e;
     e->found = TRUE;
-    {   /* the marker from src/common/dll.rc */
-        static const char mk[] = "\nVistaExt-owned-file\n";
-        DWORD k;
-        for (k = 0; k + sizeof(mk) - 1 <= size && !e->vistaext; k++)
-            if (d[k] == '\n' && !memcmp(d + k, mk, sizeof(mk) - 1)) e->vistaext = TRUE;
-    }
-    if (pe_open(&p, d, size) && p.ndir > 0 && p.dir[0].VirtualAddress) {
-        DWORD erva = p.dir[0].VirtualAddress, esz = p.dir[0].Size, eo = rva2off(&p, erva);
-        IMAGE_EXPORT_DIRECTORY *ed = eo && eo + sizeof(IMAGE_EXPORT_DIRECTORY) <= size ? (void *)(d + eo) : NULL;
-        if (ed) {
-            DWORD no = rva2off(&p, ed->AddressOfNames), oo = rva2off(&p, ed->AddressOfNameOrdinals),
-                  fo = rva2off(&p, ed->AddressOfFunctions);
-            DWORD n = ed->NumberOfNames, total = 0;
-            if (no && oo && fo && n < 0x100000 && no + n * 4 <= size && oo + n * 2 <= size &&
-                fo + ed->NumberOfFunctions * 4 <= size) {
-                for (i = 0; i < n; i++) {
-                    const char *s = pe_str(&p, ((DWORD *)(d + no))[i]);
-                    WORD ord = ((WORD *)(d + oo))[i];
-                    DWORD frva = ord < ed->NumberOfFunctions ? ((DWORD *)(d + fo))[ord] : 0;
-                    if (!s) continue;
-                    total += (DWORD)vx_strlen(s) + 1;
-                    if (frva >= erva && frva < erva + esz && (s = pe_str(&p, frva))) total += (DWORD)vx_strlen(s) + 1;
-                }
-                e->names = xalloc(n * 2 * sizeof(char *) + total);
-                if (e->names) {
-                    char *blob;
-                    e->fwd = e->names + n;
-                    blob = (char *)(e->fwd + n);
-                    for (i = 0; i < n; i++) {
-                        const char *s = pe_str(&p, ((DWORD *)(d + no))[i]), *f = NULL;
-                        WORD ord = ((WORD *)(d + oo))[i];
-                        DWORD frva = ord < ed->NumberOfFunctions ? ((DWORD *)(d + fo))[ord] : 0;
-                        SIZE_T l;
-                        if (!s) continue;
-                        if (frva >= erva && frva < erva + esz) f = pe_str(&p, frva);
-                        l = vx_strlen(s) + 1;
-                        vx_memcpy(blob, s, l);
-                        e->names[e->n] = blob;
-                        blob += l;
-                        e->fwd[e->n] = NULL;
-                        if (f) {
-                            l = vx_strlen(f) + 1;
-                            vx_memcpy(blob, f, l);
-                            e->fwd[e->n] = blob;
-                            blob += l;
-                        }
-                        e->n++;
-                    }
-                    sort_names(e->names, e->fwd, e->n);
-                }
-                if (ed->NumberOfFunctions < 0x10000 && (e->ords = xalloc(ed->NumberOfFunctions + 1))) {
-                    e->ordbase = ed->Base;
-                    e->nords = ed->NumberOfFunctions;
-                    for (i = 0; i < e->nords; i++) e->ords[i] = ((DWORD *)(d + fo))[i] != 0;
-                }
-            }
-        }
-    }
+    e->vistaext = has_marker(d, size);              /* only the resources are read, not the whole file */
+    if (pe_open(&p, d, size)) read_exports(e, &p);
     release_file(d);
     return e;
 }
@@ -345,16 +529,47 @@ static BOOL starts_i(const char *s, const char *pre)
 
 static BOOL is_apiset(const char *n) { return starts_i(n, "api-") || starts_i(n, "ext-"); }
 
-/* Known DLLs: always loaded from System32, whatever a program ships */
+/* Known DLLs: always loaded from System32, whatever a program ships. The
+ * list differs per Windows version: this Windows' own (HKLM\SYSTEM\
+ * CurrentControlSet\Control\Session Manager\KnownDLLs, read once) and
+ * the ones every target has. */
+static char g_known[64][32];
+static int g_nknown = -1;
+
+static void read_known(void)
+{
+    HKEY k;
+    DWORD i;
+    g_nknown = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\KnownDLLs", 0,
+                      KEY_QUERY_VALUE, &k)) return;
+    for (i = 0; g_nknown < 64; i++) {
+        WCHAR name[64], data[64];
+        DWORD nn = 64, cb = sizeof(data) - sizeof(WCHAR), type, j;
+        if (RegEnumValueW(k, i, name, &nn, NULL, &type, (BYTE *)data, &cb)) break;
+        if (type != REG_SZ) continue;
+        data[cb / sizeof(WCHAR)] = 0;
+        for (j = 0; data[j] && j < 31 && data[j] < 128; j++) g_known[g_nknown][j] = (char)data[j];
+        g_known[g_nknown][j] = 0;
+        if (j > 4 && !data[j] && !vx_stricmp(g_known[g_nknown] + j - 4, ".dll")) g_nknown++;   /* (not "DllDirectory") */
+    }
+    RegCloseKey(k);
+}
+
 static BOOL is_known(const char *n)
 {
+    int i;
+    if (g_nknown < 0) read_known();
+    for (i = 0; i < g_nknown; i++) if (!vx_stricmp(n, g_known[i])) return TRUE;
+    {
     static const char *k[] = { "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "advapi32.dll",
         "sechost.dll", "rpcrt4.dll", "ole32.dll", "oleaut32.dll", "shell32.dll", "shlwapi.dll", "comdlg32.dll",
         "msvcrt.dll", "ws2_32.dll", "nsi.dll", "psapi.dll", "setupapi.dll", "imagehlp.dll", "normaliz.dll", "lpk.dll",
         "usp10.dll", "wldap32.dll", "difxapi.dll", "clbcatq.dll", "imm32.dll", "msctf.dll" };
-    unsigned i;
-    for (i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (!vx_stricmp(n, k[i])) return TRUE;
+    unsigned u;
+    for (u = 0; u < sizeof(k) / sizeof(k[0]); u++) if (!vx_stricmp(n, k[u])) return TRUE;
     return FALSE;
+    }
 }
 
 /* ---- one import descriptor ----------------------------------------------- */
@@ -550,7 +765,8 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
     int m = -1;
     unsigned k;
     if (!dll || !thunk_rva) return;
-    for (k = 0; k < NMAP; k++) if (!vx_stricmp(dll, g_map[k].orig)) m = (int)k;
+    for (k = 0; k < NMAP; k++)
+        if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) m = (int)k;
     for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
     wdll[i] = 0;
 
@@ -631,12 +847,16 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         cdll[i] = 0;
         join(path, j->sysdir, c);
         comp = get_exports(path);
-        header(j);
         if (!comp || !comp->found) {
-            vxlog(j->log, L"  %s: %d functions missing, but %s is not installed", wdll, (int)missing, cdll);
+            /* (a file can name the DLL twice: the part that lacks nothing says nothing) */
+            if (!missing && (j->need & (1u << m))) return;
+            header(j);
+            if (missing) vxlog(j->log, L"  %s: %d function(s) missing, but VistaExt's %s is not installed", wdll, (int)missing, cdll);
+            else vxlog(j->log, L"  %s: VistaExt's %s is not installed", wdll, cdll);
             j->unsupported += (int)missing;
             return;
         }
+        header(j);
         for (i = 0; i < n; i++) {
             int inreal = lookup(real, g_names[i]) >= 0, c2 = lookup(comp, g_names[i]);
             if (c2 < 0) { notexp++; if (inreal) continue; }
@@ -650,7 +870,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             list_names(j, L"  still missing: ", bad, w);
             j->unsupported += (int)uncovered;
         }
-        if (ord && !(g_map[m].ordinals && ordinals_ok(j, thunk_rva, real, comp))) {
+        if (ord && !(g_map[m].ordinals == 1 && ordinals_ok(j, thunk_rva, real, comp))) {
             vxlog(j->log, L"  %s: imports %d functions by number; left unchanged", wdll, (int)ord);
             return;
         }
@@ -664,7 +884,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         else if (j->need & (1u << m))
             vxlog(j->log, L"  %s -> %s (more functions from %s, switched along)", wdll, cdll, wdll);
         else
-            vxlog(j->log, L"  %s -> %s (for the compatibility settings)", wdll, cdll);
+            vxlog(j->log, L"  %s -> %s (for the settings of this program)", wdll, cdll);
         {
             DWORD o = rva2off(p, name_rva);
             SIZE_T l = vx_strlen(c) + 1;
@@ -675,18 +895,40 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
 }
 
 /* PE checksum (as computed by imagehlp!CheckSumMappedFile) */
+/* the 16-bit ones'-complement sum folded from a plain sum (the end-around
+ * carries added back: the same as folding after every word) */
+static DWORD fold16(ULONGLONG sum)
+{
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    return (DWORD)sum;
+}
+
+/* PE checksum (as computed by imagehlp!CheckSumMappedFile): every 16-bit
+ * word but the checksum's own two, summed with end-around carry, plus the
+ * size. Summed 32 bits at a time (two words per step) and folded once. */
 static DWORD pe_checksum(BYTE *d, DWORD size, DWORD csoff)
 {
     ULONGLONG sum = 0;
     DWORD i;
-    for (i = 0; i + 1 < size; i += 2) {
-        if (i == csoff || i == csoff + 2) continue;
-        sum += *(WORD *)(d + i);
-        sum = (sum & 0xFFFF) + (sum >> 16);
+    for (i = 0; i + 3 < size; i += 4) {
+        DWORD x = *(DWORD *)(d + i);
+        sum += (x & 0xFFFF) + (x >> 16);
     }
-    if (size & 1) { sum += d[size - 1]; sum = (sum & 0xFFFF) + (sum >> 16); }
-    sum = (sum & 0xFFFF) + (sum >> 16);
-    return (DWORD)sum + size;
+    if (i + 1 < size) { sum += *(WORD *)(d + i); i += 2; }
+    if (i < size) sum += d[i];
+    if (csoff + 3 < size) sum -= *(WORD *)(d + csoff) + (ULONGLONG)*(WORD *)(d + csoff + 2);
+    return fold16(sum) + size;
+}
+
+/* The checksum after two words of the file changed (old -> new), from the
+ * checksum before: exact (ones'-complement addition), without reading the
+ * file. FALSE: the old checksum was not a valid one; sum the file instead. */
+static BOOL checksum_update(DWORD *cs, DWORD size, WORD old0, WORD old1, WORD new0, WORD new1)
+{
+    DWORD s;
+    if (*cs < size || (s = *cs - size) > 0xFFFF) return FALSE;
+    *cs = fold16((ULONGLONG)s + (WORD)~old0 + (WORD)~old1 + new0 + new1) + size;
+    return TRUE;
 }
 
 /* Read-only files (programs copied from a CD, some installers) are made
@@ -711,7 +953,33 @@ static DWORD unprotect(const WCHAR *path)
 #ifndef ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
 #define ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 1177L
 #endif
-static BOOL write_file(const WCHAR *path, BYTE *d, DWORD size)
+/* hdr_off >= 0: only the 4 bytes at hdr_off and at cs_off of d differ from
+ * the file - the new file is a copy made by Windows with those written in
+ * (no copy of the whole file in memory, no write of all of it) */
+static BOOL replace_file(const WCHAR *path, BYTE *d, DWORD size, LONG hdr_off, DWORD cs_off);
+
+static BOOL write_file(const WCHAR *path, BYTE *d, DWORD size) { return replace_file(path, d, size, -1, 0); }
+
+/* the two changed fields (header version, checksum), 4 bytes each, from
+ * d (the mapped file, as changed in memory), which is released first: the
+ * file must not stay mapped while it is replaced */
+static BOOL write_header(const WCHAR *path, BYTE **d, DWORD hdr_off, DWORD cs_off)
+{
+    BYTE b[8];
+    DWORD i;
+    for (i = 0; i < 4; i++) { b[i] = (*d)[hdr_off + i]; b[4 + i] = (*d)[cs_off + i]; }
+    release_file(*d);
+    *d = NULL;
+    return replace_file(path, b, 0, (LONG)hdr_off, cs_off);
+}
+
+static BOOL put_at(HANDLE h, DWORD off, const BYTE *b, DWORD n)
+{
+    DWORD put;
+    return SetFilePointer(h, (LONG)off, NULL, FILE_BEGIN) == off && WriteFile(h, b, n, &put, NULL) && put == n;
+}
+
+static BOOL replace_file(const WCHAR *path, BYTE *d, DWORD size, LONG hdr_off, DWORD cs_off)
 {
     WCHAR tmp[MAX_PATH + 16], old[MAX_PATH + 16];
     DWORD attr, put, err;
@@ -730,9 +998,18 @@ static BOOL write_file(const WCHAR *path, BYTE *d, DWORD size)
     CloseHandle(h);
     DeleteFileW(tmp);                          /* left over from an interrupted earlier try */
     DeleteFileW(old);
-    h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) goto out;
-    ok = WriteFile(h, d, size, &put, NULL) && put == size && FlushFileBuffers(h);
+    if (hdr_off >= 0) {
+        /* Windows copies the file; then only the changed bytes are written */
+        if (!CopyFileW(path, tmp, FALSE)) goto out;
+        SetFileAttributesW(tmp, FILE_ATTRIBUTE_NORMAL);
+        h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) { err = GetLastError(); DeleteFileW(tmp); SetLastError(err); goto out; }
+        ok = put_at(h, (DWORD)hdr_off, d, 4) && put_at(h, cs_off, d + 4, 4) && FlushFileBuffers(h);
+    } else {
+        h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) goto out;
+        ok = WriteFile(h, d, size, &put, NULL) && put == size && FlushFileBuffers(h);
+    }
     err = GetLastError();
     CloseHandle(h);
     if (!ok) { DeleteFileW(tmp); SetLastError(err); goto out; }
@@ -755,17 +1032,33 @@ out:
     return ok;
 }
 
+/* the PE file header (time stamp, number of sections...): VistaExt never
+ * changes it, a new build of a program practically always does */
+static BOOL same_file_header(const BYTE *a, const BYTE *b, DWORD size)
+{
+    pe pa, pb;
+    return pe_open(&pa, (BYTE *)a, size) && pe_open(&pb, (BYTE *)b, size) && pa.nt == pb.nt &&
+           !memcmp(a + pa.nt, b + pb.nt, 4 + sizeof(IMAGE_FILE_HEADER));
+}
+
 /* Is the file (d, size) the backup b itself, or b with VistaExt's changes?
  * Patching changes a few bytes only (DLL names, bound imports, checksum). A
- * program update changes the size or far more bytes: then b is outdated. */
+ * program update changes the size, the file header or far more bytes: then b
+ * is outdated. */
 static BOOL same_but_patched(const BYTE *d, DWORD size, const WCHAR *b)
 {
     DWORD bsize, i, diff = 0;
     BYTE *o = read_file(b, &bsize);
     BOOL ok;
     if (!o) return FALSE;
-    ok = bsize == size;
-    for (i = 0; ok && i < size; i++) if (d[i] != o[i] && ++diff > 4096) ok = FALSE;
+    ok = bsize == size && same_file_header(d, o, size);
+    /* 8 bytes at a time; only a differing block is counted byte by byte */
+    for (i = 0; ok && i + 8 <= size; i += 8)
+        if (*(const ULONGLONG *)(d + i) != *(const ULONGLONG *)(o + i)) {
+            DWORD k;
+            for (k = i; k < i + 8; k++) if (d[k] != o[k] && ++diff > 4096) ok = FALSE;
+        }
+    for (; ok && i < size; i++) if (d[i] != o[i] && ++diff > 4096) ok = FALSE;
     release_file(o);
     return ok;
 }
@@ -798,7 +1091,7 @@ static void record_patched_as(const WCHAR *path, BOOL add, const WCHAR *data)
 {
     HKEY k;
     HANDLE imp = vxp_unimpersonate();
-    if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_PATCHED, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+    if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_PATCHED, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
         if (add) {
             WCHAR old[16];
             DWORD cb = sizeof(old) - sizeof(WCHAR), type;
@@ -959,6 +1252,31 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on)
     }
 }
 
+/* the kind of registration asked for (its data in the registry) */
+static const WCHAR *mem_kind(DWORD flags)
+{
+    return (flags & VXP_WATCH) ? L"watch" : (flags & VXP_SETUP) ? L"setup" : (flags & VXP_USER) ? L"user" : L"";
+}
+
+/* Is this registration new, or more than the program has now? A setup that is
+ * only watched can be made to run with VistaExt, and the user's own choice is
+ * recorded over the service's; never the other way round. */
+static BOOL mem_outranks(const WCHAR *path, const WCHAR *kind)
+{
+    WCHAR now[16];
+    HKEY k;
+    DWORD type = 0, cb = sizeof(now) - sizeof(WCHAR);
+    LONG e;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return TRUE;
+    vx_memset(now, 0, sizeof(now));
+    e = RegQueryValueExW(k, path, NULL, &type, (BYTE *)now, &cb);
+    RegCloseKey(k);
+    if (e == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (e || type != REG_SZ || !vx_wcsicmp(kind, L"watch")) return FALSE;
+    if (!vx_wcsicmp(now, L"watch")) return TRUE;
+    return !now[0] && kind[0];
+}
+
 BOOL vxp_memory_registered(const WCHAR *path)
 {
     HKEY k;
@@ -993,11 +1311,18 @@ BOOL vxp_enabled(void) { return vx_setting(L"Enabled", 1) != 0; }
  * by file name, so VistaExt never registers such a name: Windows' program
  * would get the verifier too, and would not start at all if vxload.dll were
  * missing. Checked: the Windows folder, System32, SysWOW64, wbem, and the
- * Windows programs in Program Files. */
+ * Windows programs in Program Files.
+ * Not System32\oobe and System32\sysprep: their programs run only while
+ * Windows itself is being set up (first start, sysprep), and Vista, 7 and 8
+ * all have an oobe\Setup.exe - counting it made every installer called
+ * setup.exe (Chromium's, Brave's, Edge's, countless others) impossible to
+ * set up. If such a name is registered, that Windows program gets vxload
+ * too, which acts only for the exact paths registered (and leaves every
+ * other program of the name as it is). */
 BOOL vxp_windows_name(const WCHAR *name)
 {
     static const WCHAR *sub[] = { L"", L"\\System32", L"\\SysWOW64", L"\\System32\\wbem", L"\\SysWOW64\\wbem",
-                                  L"\\System32\\oobe", L"\\System32\\sysprep", L"\\ehome" };
+                                  L"\\ehome" };
     static const WCHAR *pf[] = { L"Windows Defender", L"Internet Explorer", L"Windows Sidebar", L"Windows Media Player",
                                  L"Windows Mail", L"Windows Photo Viewer", L"Windows Journal", L"Windows Calendar",
                                  L"Windows Collaboration", L"Windows NT\\Accessories", L"Movie Maker", L"DVD Maker" };
@@ -1176,20 +1501,36 @@ static int windows_apiset_has(const char *dll, const char *name)
     int i;
     vx_real_version(&maj, &min);
     if (maj == 6 && min == 0) return 0;
-    for (i = 0; dll[i] && i < 127; i++) w[i] = (unsigned char)dll[i];
+    /* a plain file name only: the name comes from the program's file, and
+     * "api-x\..\..\..\Users\..." would lead out of System32 */
+    for (i = 0; dll[i]; i++) {
+        char c = dll[i];
+        if (i >= 127 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || c == '.')) return 0;
+        w[i] = (WCHAR)c;
+    }
     w[i] = 0;
     if (!(h = GetModuleHandleW(w)) && !(h = LoadLibraryExW(w, NULL, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
         return GetLastError() == ERROR_INVALID_PARAMETER ? -1 : 0;
     return GetProcAddress(h, name) != NULL;
 }
 
+/* The reason in words, cut to the caller's buffer. Names in it come from any
+ * file and can be of any length: wvsprintf stops at 1024 characters. */
+static void say_why(WCHAR *why, SIZE_T cch, const WCHAR *fmt, ...)
+{
+    WCHAR m[1100];
+    va_list ap;
+    if (!why || !cch) return;
+    va_start(ap, fmt);
+    wvsprintfW(m, fmt, ap);
+    va_end(ap);
+    vx_wcscpyn(why, m, cch);
+}
+
 static void why_missing(WCHAR *why, SIZE_T cch, const WCHAR *file, const char *dll, const char *name, DWORD more)
 {
-    WCHAR m[600];
-    if (!why || !cch) return;
-    if (name) wsprintfW(m, L"%s: %hs!%hs%s", file_part(file), dll, name, more ? L" and more" : L"");
-    else wsprintfW(m, L"%s: %hs", file_part(file), dll);
-    vx_wcscpyn(why, m, cch);
+    say_why(why, cch, L"%s: %.80hs!%.200hs%s", file_part(file), dll, name, more ? L" and more" : L"");
 }
 
 static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SIZE_T cch)
@@ -1216,7 +1557,7 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         vx_real_version(&rmaj, &rmin);
         if (!rmaj) { rmaj = maj; rmin = min; }
         if (ss[0] > rmaj || (ss[0] == rmaj && ss[1] > rmin)) {
-            if (why && cch) wsprintfW(why, L"%s: its header asks for Windows %u.%u", file_part(path), ss[0], ss[1]);
+            say_why(why, cch, L"%s: its header asks for Windows %u.%u", file_part(path), ss[0], ss[1]);
             release_file(d);
             return FALSE;
         }
@@ -1349,6 +1690,43 @@ static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T c
     BOOL ok = TRUE;
     backup_name(exe, src);
     if (!file_exists(src)) vx_wcscpyn(src, exe, MAX_PATH + 8);
+    {   /* only a DLL larger than the program can count: is there one at all?
+         * (then the program file is read; most folders have none) */
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        ULONGLONG esz, big = 0;
+        int k2;
+        if (!GetFileAttributesExW(src, GetFileExInfoStandard, &fa)) return TRUE;
+        esz = ((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        for (k2 = 0; k2 < 2 && big <= esz; k2++) {
+            /* k2 0: *.dll in the folder; 1: in the folders right below it */
+            vx_wcscpyn(pat, nc->appdir, MAX_PATH);
+            vx_wcscatn(pat, k2 ? L"\\*" : L"\\*.dll", MAX_PATH);
+            if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+                if (!k2) {
+                    ULONGLONG z = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                    if (z > big) big = z;
+                } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
+                    WIN32_FIND_DATAW f2;
+                    HANDLE h2;
+                    WCHAR p2[MAX_PATH];
+                    vx_wcscpyn(p2, nc->appdir, MAX_PATH);
+                    vx_wcscatn(p2, L"\\", MAX_PATH);
+                    vx_wcscatn(p2, fd.cFileName, MAX_PATH);
+                    vx_wcscatn(p2, L"\\*.dll", MAX_PATH);
+                    if ((h2 = FindFirstFileW(p2, &f2)) == INVALID_HANDLE_VALUE) continue;
+                    do {
+                        ULONGLONG z = ((ULONGLONG)f2.nFileSizeHigh << 32) | f2.nFileSizeLow;
+                        if (z > big) big = z;
+                    } while (big <= esz && FindNextFileW(h2, &f2));
+                    FindClose(h2);
+                }
+            } while (big <= esz && FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (big <= esz) return TRUE;
+    }
     if (!(d = read_file(src, &size))) return TRUE;
     n = named_in(d, size, names);
     n = drop_imported(d, size, names, n);
@@ -1388,14 +1766,26 @@ static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T c
             }
         if (bi < 0 || best <= exesize) return TRUE;
         if (!native_image(main, FALSE, nc, w, 400)) {
-            if (why && cch) wsprintfW(why, L"%s loads %s, which cannot load on this Windows (%.200s)", file_part(exe), names[bi], w);
+            say_why(why, cch, L"%s loads %s, which cannot load on this Windows (%.200s)", file_part(exe), names[bi], w);
             ok = FALSE;
         }
     }
     return ok;
 }
 
+static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
+
 BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
+{
+    BOOL r;
+    pl_lock();
+    cache_trim();
+    r = runs_natively(exe, why, cch);
+    pl_unlock();
+    return r;
+}
+
+static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
 {
     natctx nc;
     SIZE_T n;
@@ -1421,27 +1811,41 @@ DWORD vxp_mode_for(const WCHAR *path)
     return vxp_default_mode();
 }
 
-/* undo: every registration under a folder (or of one file) */
-static int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *ctx)
+/* is <name> the file <prefix> (folder: in or below it)? NULL: everything is */
+static BOOL under(const WCHAR *name, const WCHAR *prefix, BOOL folder)
+{
+    SIZE_T n;
+    if (!prefix) return TRUE;
+    if (!folder) return !vx_wcsicmp(name, prefix);
+    n = vx_wcslen(prefix);
+    return !vx_wcsnicmp(name, prefix, n) && (name[n] == '\\' || (n && prefix[n - 1] == '\\'));
+}
+
+/* undo: every registration under a folder, of one file, or (prefix NULL) all.
+ * Returns how many are gone; *left (may be NULL): how many are still there,
+ * because the caller may not change them (no administrator rights). */
+static int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *ctx, int *left)
 {
     logger lg = { fn, ctx };
     HKEY k;
     WCHAR name[MAX_PATH + 8];
     DWORD n, i = 0;
     int count = 0;
-    SIZE_T pl = vx_wcslen(prefix);
+    if (left) *left = 0;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return 0;
     for (;;) {
         n = MAX_PATH + 8;
         if (RegEnumValueW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
-        if (!prefix || (folder ? (!vx_wcsnicmp(name, prefix, pl) && (name[pl] == '\\' || (pl && prefix[pl - 1] == '\\')))
-                               : !vx_wcsicmp(name, prefix))) {
-            mem_register(name, FALSE);
-            vxlog(&lg, L"%s: no longer redirected in memory", name);
-            count++;
-            continue;                               /* the list shrank: same index again */
+        if (!under(name, prefix, folder)) { i++; continue; }
+        mem_register(name, FALSE);
+        if (!RegQueryValueExW(k, name, NULL, NULL, NULL, NULL)) {
+            vxlog(&lg, L"%s: could not be undone, administrator rights are needed", name);
+            if (left) (*left)++;
+            i++;                                    /* still there: go on with the next one */
+            continue;
         }
-        i++;
+        vxlog(&lg, L"%s: no longer redirected in memory", name);
+        count++;                                    /* the list shrank: same index again */
     }
     RegCloseKey(k);
     return count;
@@ -1460,18 +1864,26 @@ static BOOL in_use(const WCHAR *path)
     return err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED || err == ERROR_LOCK_VIOLATION;
 }
 
-int vxp_restore_all(vxp_log_fn fn, void *ctx, int *failed)
+/* the listed files that were changed on the disk. All or nothing: if any of
+ * them is running, none is put back, so that VistaExt stays complete and
+ * every patched program keeps working until the user has closed them all.
+ * Returns how many are back; *failed: how many are not. */
+static int restore_listed(vxp_log_fn fn, void *ctx, int *failed)
 {
     logger lg = { fn, ctx };
     HKEY k;
     WCHAR name[MAX_PATH + 8], b[MAX_PATH + 8];
-    DWORD n, idx = 0, count = 0;
-    int r, busy = 0;
-    if (failed) *failed = 0;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_PATCHED, 0, KEY_READ | KEY_SET_VALUE | VX_REG_VIEW, &k)) return 0;
-    /* All or nothing: if any patched program is running, restore none, so
-     * that VistaExt stays complete and every patched program keeps working
-     * until the user has closed them all. */
+    DWORD n, idx;
+    int r, count = 0, busy = 0;
+    LONG err;
+    *failed = 0;
+    err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_PATCHED, 0, KEY_READ | KEY_SET_VALUE | VX_REG_VIEW, &k);
+    if (err == ERROR_FILE_NOT_FOUND) return 0;              /* nothing was ever changed on the disk */
+    if (err) {
+        vxlog(&lg, L"The list of changed programs could not be opened (error %d). Run as administrator.", (int)err);
+        *failed = 1;
+        return 0;
+    }
     for (idx = 0; ; idx++) {
         n = MAX_PATH + 8;
         if (RegEnumValueW(k, idx, name, &n, NULL, NULL, NULL, NULL)) break;
@@ -1483,25 +1895,36 @@ int vxp_restore_all(vxp_log_fn fn, void *ctx, int *failed)
     }
     if (busy) {
         RegCloseKey(k);
-        if (failed) *failed = busy;
+        *failed = busy;
         return 0;
     }
-    idx = 0;
-    for (;;) {
+    for (idx = 0;;) {
         n = MAX_PATH + 8;
         if (RegEnumValueW(k, idx, name, &n, NULL, NULL, NULL, NULL)) break;
         if ((r = vxp_restore_file(name, fn, ctx)) < 0) {
             /* still patched (in use?): keep it listed for the next try */
-            if (failed) (*failed)++;
+            (*failed)++;
             idx++;
             continue;
         }
         if (r > 0) count++;
-        RegDeleteValueW(k, name);          /* restored or nothing left to restore */
+        /* restored, or nothing left to restore (restoring may have taken it
+         * off the list already) */
+        err = RegDeleteValueW(k, name);
+        if (err && err != ERROR_FILE_NOT_FOUND) { (*failed)++; idx++; }
     }
     RegCloseKey(k);
-    count += (DWORD)mem_unregister_under(NULL, FALSE, fn, ctx);
-    return (int)count;
+    return count;
+}
+
+int vxp_restore_all(vxp_log_fn fn, void *ctx, int *failed)
+{
+    int bad, left = 0, count = restore_listed(fn, ctx, &bad);
+    /* programs redirected in memory: their Image File Execution Options name
+     * vxload.dll, which the uninstaller deletes next */
+    if (!bad) count += mem_unregister_under(NULL, FALSE, fn, ctx, &left);
+    if (failed) *failed = bad + left;
+    return count;
 }
 
 static void backup_name(const WCHAR *path, WCHAR *out)
@@ -1547,7 +1970,19 @@ static void walk_imports(job *j)
     }
 }
 
+static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st);
+
 int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st)
+{
+    int r;
+    pl_lock();
+    cache_trim();
+    r = process_file(path, flags, fn, ctx, st);
+    pl_unlock();
+    return r;
+}
+
+static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st)
 {
     logger lg = { fn, ctx };
     WCHAR sysdir[MAX_PATH], appdir[MAX_PATH];
@@ -1556,7 +1991,8 @@ int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, v
     pe p;
     job j;
     int ret = 0;
-    BOOL mem_done = FALSE;
+    BOOL mem_done = FALSE, header_only = FALSE;
+    WORD hdr_old[2] = { 0, 0 };
 
     if (st) st->files++;
     if (!(d = read_file(path, &size))) {
@@ -1602,12 +2038,11 @@ int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, v
             header(&j);
             vxlog(&lg, L"  not registered: Windows has a program called %s too, and VistaExt never changes how Windows' own programs start",
                   file_part(path));
-        } else if (want && !is_dll && !vxp_memory_registered(path)) {
+        } else if (want && !is_dll && mem_outranks(path, mem_kind(flags))) {
             header(&j);
             vxlog(&lg, L"  registered: VistaExt redirects its imports in memory when it starts");
             if (!(flags & VXP_DRYRUN))
-                mem_register_as(path, TRUE, (flags & VXP_WATCH) ? L"watch" : (flags & VXP_SETUP) ? L"setup" :
-                                            (flags & VXP_USER) ? L"user" : L"");
+                mem_register_as(path, TRUE, mem_kind(flags));
             mem_done = TRUE;
         }
     }
@@ -1618,6 +2053,7 @@ int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, v
     {
         WORD *ss = (WORD *)(d + p.opt + 48);      /* Major/MinorSubsystemVersion, PE32 and PE32+ */
         const DWORD maj = VX_OS / 100, min = VX_OS % 100;     /* this build's Windows: 6.0, 6.1 or 6.2 */
+        hdr_old[0] = ss[0]; hdr_old[1] = ss[1];
         if (ss[0] > maj || (ss[0] == maj && ss[1] > min)) {
             header(&j);
             vxlog(&lg, L"  header says it needs Windows %u.%u; set to %u.%u so this Windows starts it",
@@ -1646,7 +2082,16 @@ int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, v
                 o += sizeof(*id);
             }
         }
-        if (*(DWORD *)(d + p.checksum_off)) *(DWORD *)(d + p.checksum_off) = pe_checksum(d, size, p.checksum_off);
+        /* in memory mode only the header changed: its checksum follows from
+         * the old one; otherwise it is summed over the file */
+        header_only = (flags & VXP_MEMORY) != 0;
+        if (*(DWORD *)(d + p.checksum_off)) {
+            DWORD cs = *(DWORD *)(d + p.checksum_off);
+            WORD *ss = (WORD *)(d + p.opt + 48);
+            if (!header_only || !checksum_update(&cs, size, hdr_old[0], hdr_old[1], ss[0], ss[1]))
+                cs = pe_checksum(d, size, p.checksum_off);
+            *(DWORD *)(d + p.checksum_off) = cs;
+        }
         if (st) st->patched++;
         ret = 1;
         if (!(flags & VXP_DRYRUN)) {
@@ -1666,7 +2111,8 @@ int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, v
                        (unprotect(b), DeleteFileW(b), !CopyFileW(path, b, TRUE))) {   /* a new file, never through a link */
                 vxlog(&lg, L"  could not save a backup copy (error %d); nothing changed", (int)GetLastError());
                 ret = -1;
-            } else if (!(d = own_copy(d, size)) || !write_file(path, d, size)) {
+            } else if (header_only ? !write_header(path, &d, p.opt + 48, p.checksum_off)
+                                   : (!(d = own_copy(d, size)) || !write_file(path, d, size))) {
                 vxlog(&lg, L"  could not write the file (error %d). Is the program running, or do you need administrator rights?",
                      (int)GetLastError());
                 ret = -1;
@@ -1726,6 +2172,21 @@ static int patch_one(const WCHAR *path, void *arg)
     return vxp_process_file(path, f | VXP_QUIET, dj->fn, dj->ctx, dj->st) == 1;
 }
 
+/* Windows' own folder and whole drives: never changed, whatever is asked for
+ * (Windows' TEMP folder is where setups unpack programs: not Windows' own) */
+BOOL vxp_off_limits(const WCHAR *path)
+{
+    WCHAR win[MAX_PATH], full[MAX_PATH];
+    SIZE_T n;
+    if (!GetFullPathNameW(path, MAX_PATH, full, NULL)) return TRUE;
+    n = vx_wcslen(full);
+    while (n && full[n - 1] == '\\') full[--n] = 0;
+    if (n <= 2) return TRUE;                                /* "C:" */
+    if (!(n = GetWindowsDirectoryW(win, MAX_PATH))) return FALSE;
+    if (vx_wcsnicmp(full, win, n) || (full[n] && full[n] != '\\')) return FALSE;
+    return vx_wcsnicmp(full + n, L"\\Temp\\", 6) != 0;
+}
+
 int vxp_process_dir(const WCHAR *dir, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st)
 {
     dirjob dj = { flags, fn, ctx, st };
@@ -1740,15 +2201,40 @@ int vxp_process_dir(const WCHAR *dir, DWORD flags, vxp_log_fn fn, void *ctx, vxp
     return walk(dir, patch_one, &dj, 0);
 }
 
+/* The backup takes the file's place. ReplaceFile keeps the file's permissions
+ * (the backup has only what its folder gives); where it cannot be used, the
+ * backup is moved over the file. A running program's file is left alone. */
+static BOOL put_back(const WCHAR *path, const WCHAR *b)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD attr;
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    CloseHandle(h);
+    attr = unprotect(b);
+    if (ReplaceFileW(path, b, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL) ||
+        MoveFileExW(b, path, MOVEFILE_REPLACE_EXISTING)) {
+        if (attr) SetFileAttributesW(path, attr);       /* (read-only, as the original was) */
+        return TRUE;
+    }
+    if (attr) {
+        DWORD err = GetLastError();
+        SetFileAttributesW(b, attr);
+        SetLastError(err);
+    }
+    return FALSE;
+}
+
 int vxp_restore_file(const WCHAR *path, vxp_log_fn fn, void *ctx)
 {
     logger lg = { fn, ctx };
     WCHAR b[MAX_PATH + 8];
     DWORD size, attr;
     BYTE *d;
+    int undone, left;
     backup_name(path, b);
-    if (mem_unregister_under(path, FALSE, fn, ctx) && !file_exists(b)) return 1;
-    if (!file_exists(b)) return 0;
+    undone = mem_unregister_under(path, FALSE, fn, ctx, &left);
+    if (left) return -1;
+    if (!file_exists(b)) return undone ? 1 : 0;
     if (!file_exists(path)) {
         /* the program was removed: do not bring a file of it back */
         DeleteFileW(b);
@@ -1769,7 +2255,7 @@ int vxp_restore_file(const WCHAR *path, vxp_log_fn fn, void *ctx)
         }
     }
     attr = unprotect(path);
-    if (!MoveFileExW(b, path, MOVEFILE_REPLACE_EXISTING)) {
+    if (!put_back(path, b)) {
         DWORD err = GetLastError();
         if (attr) SetFileAttributesW(path, attr);
         vxlog(&lg, L"%s: could not restore (error %d). Is the program running?", path, (int)err);
@@ -1802,9 +2288,9 @@ static int restore_one(const WCHAR *path, void *arg)
 int vxp_restore_dir(const WCHAR *dir, vxp_log_fn fn, void *ctx, int *failed)
 {
     restjob r = { fn, ctx, 0 };
-    int n = walk(dir, restore_one, &r, 0);
-    n += mem_unregister_under(dir, TRUE, fn, ctx);
-    if (failed) *failed = r.failed;
+    int left, n = walk(dir, restore_one, &r, 0);
+    n += mem_unregister_under(dir, TRUE, fn, ctx, &left);
+    if (failed) *failed = r.failed + left;
     return n;
 }
 
@@ -1924,11 +2410,11 @@ DWORD vxp_flags_for_layer(const WCHAR *layer)
 }
 
 /* ---- Explorer entries and .msi double-click --------------------------------
- * "VistaExt compatibility..." on programs and folders, "Open with VistaExt
- * compatibility mode" on programs and shortcuts, "Install with VistaExt fixes" on .msi packages, and .msi
+ * "VistaExt settings..." on programs and folders, "Open with VistaExt" on
+ * programs and shortcuts, "Install with VistaExt" on .msi packages, and .msi
  * double-click through msifix (a package that needs no change is installed as
  * it is). The .msi command found before is kept (MsiOpenCommand) and put back
- * when they are removed. Used by VistaExt Center (/register, /unregister) and
+ * when they are removed. Used by vxcenter (/register, /unregister) and
  * by the on/off switch (vxauto). */
 #define MSI_OPEN L"SOFTWARE\\Classes\\Msi.Package\\shell\\Open\\command"
 
@@ -1939,11 +2425,14 @@ static BOOL contains_i(const WCHAR *h, const WCHAR *n)
     return FALSE;
 }
 
+/* (Windows' own .msi command is "%SystemRoot%\System32\msiexec.exe" ..., which
+ * only a REG_EXPAND_SZ value expands) */
 static void set_sz(const WCHAR *sub, const WCHAR *name, const WCHAR *val)
 {
     HKEY k;
+    DWORD type = contains_i(val, L"%SystemRoot%") || contains_i(val, L"%windir%") ? REG_EXPAND_SZ : REG_SZ;
     if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
-        RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)val, (DWORD)((vx_wcslen(val) + 1) * sizeof(WCHAR)));
+        RegSetValueExW(k, name, 0, type, (const BYTE *)val, (DWORD)((vx_wcslen(val) + 1) * sizeof(WCHAR)));
         RegCloseKey(k);
     }
 }
@@ -1986,16 +2475,16 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
         return;
     }
     wsprintfW(sub, L"%s\\command", keys[0]);
-    set_sz(keys[0], NULL, L"VistaExt compatibility...");
+    set_sz(keys[0], NULL, L"VistaExt settings...");
     wsprintfW(cmd, L"\"%svxcenter.exe\" \"%%1\"", dir);
     set_sz(sub, NULL, cmd);
 
     wsprintfW(sub, L"%s\\command", keys[1]);
-    set_sz(keys[1], NULL, L"VistaExt: make programs in this folder compatible...");
+    set_sz(keys[1], NULL, L"VistaExt settings...");
     set_sz(sub, NULL, cmd);
 
     wsprintfW(sub, L"%s\\command", keys[2]);
-    set_sz(keys[2], NULL, L"Install with VistaExt fixes");
+    set_sz(keys[2], NULL, L"Install with VistaExt");
     wsprintfW(cmd, L"\"%smsifix.exe\" /install \"%%1\"", dir);
     set_sz(sub, NULL, cmd);
 
@@ -2003,7 +2492,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
         set_sz(VX_REG_ROOT, L"MsiOpenCommand", prev);
     set_sz(MSI_OPEN, NULL, cmd);
 
-    /* "Open with VistaExt compatibility mode": on a program and on a shortcut
+    /* "Open with VistaExt": on a program and on a shortcut
      * to one (vxcenter /run follows the shortcut). VistaExt's icon, and
      * Windows' shield: it asks for administrator rights (the program itself
      * then starts as the user) */
@@ -2011,7 +2500,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
     wsprintfW(prev, L"\"%svxcenter.exe\",0", dir);
     for (i = 3; i < 5; i++) {
         wsprintfW(sub, L"%s\\command", keys[i]);
-        set_sz(keys[i], NULL, L"Open with VistaExt compatibility mode");
+        set_sz(keys[i], NULL, L"Open with VistaExt");
         set_sz(keys[i], L"Icon", prev);
         set_sz(keys[i], L"HasLUAShield", L"");
         set_sz(sub, NULL, cmd);
@@ -2030,7 +2519,7 @@ int vxp_forget(const WCHAR *path, vxp_log_fn fn, void *ctx)
     int n = 0;
     HANDLE imp;
     if (file_exists(path)) return 0;
-    n += mem_unregister_under(path, FALSE, fn, ctx);
+    n += mem_unregister_under(path, FALSE, fn, ctx, NULL);
     backup_name(path, b);
     if (file_exists(b)) { unprotect(b); if (DeleteFileW(b)) n++; }
     imp = vxp_unimpersonate();

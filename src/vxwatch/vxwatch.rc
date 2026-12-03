@@ -1,0 +1,12 @@
+#include <winver.h>
+#define VX_DESC "VistaExt crash window"
+#define VX_NAME "vxwatch"
+1 24 "../common/asInvoker.manifest"
+#include "../common/version.rci"
+
+/* installed into System32: the marker install.cmd and uninstall.cmd look for
+ * (see src/common/dll.rc) */
+100 RCDATA
+BEGIN
+  "\nVistaExt-owned-file\n\0"
+END

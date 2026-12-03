@@ -1,0 +1,2 @@
+# Names exported by Wine's bcryptprimitives.dll, and by which build (tools/gen.py winenames).
+ProcessPrng i686,x86_64

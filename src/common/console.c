@@ -18,9 +18,13 @@ void con_write(const WCHAR *s)
     if (GetConsoleMode(h, &mode)) {
         WriteConsoleW(h, s, len, &n, NULL);
     } else {
-        char buf[4096];
-        int b = WideCharToMultiByte(CP_UTF8, 0, s, (int)len, buf, sizeof(buf), NULL, NULL);
+        /* redirected: UTF-8, as long as the text is */
+        char small[4096], *buf = small;
+        int need = WideCharToMultiByte(CP_UTF8, 0, s, (int)len, NULL, 0, NULL, NULL), b;
+        if (need > (int)sizeof(small) && !(buf = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)need))) return;
+        b = WideCharToMultiByte(CP_UTF8, 0, s, (int)len, buf, need > 0 ? need : (int)sizeof(small), NULL, NULL);
         if (b > 0) WriteFile(h, buf, (DWORD)b, &n, NULL);
+        if (buf != small) HeapFree(GetProcessHeap(), 0, buf);
     }
 }
 

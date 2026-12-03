@@ -48,34 +48,55 @@ static BOOL plain_file(HANDLE f)
            !(fi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
 }
 
-/* Make <d> VistaExt's: created with the protected list; one that is already
- * there (perhaps made by a user before VistaExt was installed) is taken over
- * and given that list; a link (junction) is removed first. */
+/* Is the folder (opened without following a link) VistaExt's already:
+ * owned by Administrators, with a protected access list? */
+static BOOL already_ours(HANDLE h)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID owner = NULL;
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    DWORD rev;
+    BOOL ok = FALSE;
+    if (GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, NULL,
+                        NULL, &sd) != ERROR_SUCCESS) return FALSE;
+    ok = owner && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) && GetSecurityDescriptorControl(sd, &ctl, &rev) &&
+         (ctl & SE_DACL_PROTECTED);
+    LocalFree(sd);
+    return ok;
+}
+
+/* Make <d> VistaExt's. Created with the protected list. One that is there
+ * already and is not VistaExt's (made by a user before VistaExt was
+ * installed, or a link planted there) is moved aside - never changed by
+ * name, which a link swapped in between would redirect - and a new one is
+ * made: nothing a user put there comes along. */
 static BOOL secure_dir(const WCHAR *d)
 {
     PSECURITY_DESCRIPTOR sd = NULL;
     SECURITY_ATTRIBUTES sa;
-    PSID owner = NULL;
-    PACL dacl = NULL;
-    BOOL present = FALSE, defaulted = FALSE, ok = FALSE;
-    DWORD a = GetFileAttributesW(d);
+    BOOL ok = FALSE;
+    HANDLE h;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(DIAG_SDDL, SDDL_REVISION_1, &sd, NULL)) return FALSE;
-    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        RemoveDirectoryW(d);                      /* removes the link, never what it points to */
-        a = GetFileAttributesW(d);
+    h = CreateFileW(d, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION fi;
+        BOOL mine = GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                    !(fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && already_ours(h);
+        CloseHandle(h);
+        if (mine) { LocalFree(sd); return TRUE; }
+        {   /* not VistaExt's: out of the way (a link is moved as the link) */
+            WCHAR aside[MAX_PATH + 40];
+            vx_wcscpyn(aside, d, MAX_PATH + 40);
+            vx_wcscatn(aside, L".old-", MAX_PATH + 40);
+            vx_cat_num(aside, MAX_PATH + 40, GetTickCount());
+            if (!MoveFileExW(d, aside, 0) && !RemoveDirectoryW(d)) { LocalFree(sd); return FALSE; }
+        }
     }
-    if (a == INVALID_FILE_ATTRIBUTES) {
-        sa.nLength = sizeof(sa);
-        sa.lpSecurityDescriptor = sd;
-        sa.bInheritHandle = FALSE;
-        ok = CreateDirectoryW(d, &sa);
-    } else if ((a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT) &&
-               GetSecurityDescriptorOwner(sd, &owner, &defaulted) &&
-               GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted)) {
-        ok = SetNamedSecurityInfoW((LPWSTR)d, SE_FILE_OBJECT,
-                                   OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                   owner, NULL, dacl, NULL) == ERROR_SUCCESS;
-    }
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    ok = CreateDirectoryW(d, &sa);           /* fails if one was put there meanwhile: then not used */
     LocalFree(sd);
     return ok;
 }
@@ -90,11 +111,34 @@ static void write_new(const WCHAR *path, const char *text, DWORD len)
     CloseHandle(f);
 }
 
+/* A shared folder's path (Microsoft Learn: SHGetKnownFolderPath, Vista and
+ * later; SHGetFolderPath is its deprecated wrapper). The string Windows
+ * allocates is freed with CoTaskMemFree, looked up in ole32 (which the call
+ * itself loads), so the programs using this need not import ole32. */
+static const GUID g_fid_programdata = { 0x62AB5D82, 0xFDC1, 0x4DC3, { 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97 } };
+static const GUID g_fid_commonprograms = { 0x0139D44E, 0x6AFE, 0x49F2, { 0x86, 0x90, 0x3D, 0xAF, 0xCA, 0xE6, 0xFF, 0xB8 } };
+
+BOOL vx_shared_folder(int which, WCHAR *out)
+{
+    PWSTR p = NULL;
+    HMODULE ole;
+    void (WINAPI *free_fn)(LPVOID);
+    BOOL ok;
+    out[0] = 0;
+    ok = SUCCEEDED(SHGetKnownFolderPath(which == VX_FOLDER_COMMON_PROGRAMS ? &g_fid_commonprograms : &g_fid_programdata,
+                                        0, NULL, &p)) && p && vx_wcslen(p) < MAX_PATH;
+    if (ok) vx_wcscpyn(out, p, MAX_PATH);
+    if (p && (ole = GetModuleHandleW(L"ole32.dll")) &&
+        (free_fn = (void (WINAPI *)(LPVOID))(void *)GetProcAddress(ole, "CoTaskMemFree")))
+        free_fn(p);
+    return ok;
+}
+
 BOOL vx_diag_dir(WCHAR *out)
 {
     static volatile LONG secured;        /* once per process: then it stays VistaExt's */
     WCHAR readme[MAX_PATH + 20];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, out))) return FALSE;
+    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, out)) return FALSE;
     vx_wcscatn(out, L"\\VistaExt Diagnostics", MAX_PATH);
     if (!secured) {
         if (!secure_dir(out)) return FALSE;

@@ -52,6 +52,7 @@
 #include "../common/companions.h"
 #include "../common/ntinternals.h"
 #include "../common/releases.h"
+#include "vxload_int.h"
 
 #define DLL_PROCESS_VERIFIER 4
 #ifndef NtCurrentProcess
@@ -79,12 +80,12 @@ typedef struct {
 static vrf_dll g_none[1];
 static void NTAPI verifier_load(PWSTR name, PVOID base, SIZE_T size, PVOID reserved);
 static vrf_provider g_prov = { sizeof(vrf_provider), g_none, (PVOID)verifier_load };
-static BOOL g_on, g_trace;
+BOOL g_on, g_trace;
 static void *g_cookie;
 
 /* ---- small helpers (no C runtime, no kernel32) ------------------------------ */
 static char lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
-static WCHAR lcw(WCHAR c) { return c >= 'A' && c <= 'Z' ? (WCHAR)(c + 32) : c; }
+WCHAR lcw(WCHAR c) { return c >= 'A' && c <= 'Z' ? (WCHAR)(c + 32) : c; }
 
 static BOOL ieq(const char *a, const char *b)
 {
@@ -96,7 +97,7 @@ static SIZE_T slen(const char *s) { SIZE_T n = 0; while (s[n]) n++; return n; }
 
 /* debug output the way OutputDebugString sends it (DbgPrint is filtered out
  * by default); only with a debugger attached, which handles the exception */
-static void trace(const char *what, const char *a, const char *b)
+void trace(const char *what, const char *a, const char *b)
 {
     char m[300];
     SIZE_T n = 0;
@@ -115,7 +116,7 @@ static void trace(const char *what, const char *a, const char *b)
     RtlRaiseException(&er);
 }
 
-static void trace_hex(const char *what, ULONG v)
+void trace_hex(const char *what, ULONG v)
 {
     char b[12];
     int i;
@@ -125,7 +126,7 @@ static void trace_hex(const char *what, ULONG v)
     trace(what, b, NULL);
 }
 
-static void trace_w(const char *what, const WCHAR *w, SIZE_T n)
+void trace_w(const char *what, const WCHAR *w, SIZE_T n)
 {
     char b[260];
     SIZE_T i;
@@ -134,7 +135,7 @@ static void trace_w(const char *what, const WCHAR *w, SIZE_T n)
     trace(what, b, NULL);
 }
 
-static BOOL env_set(const WCHAR *name)
+BOOL env_set(const WCHAR *name)
 {
     const WCHAR *e = (const WCHAR *)NtCurrentTeb()->Peb->ProcessParameters->Environment;
     SIZE_T n = 0;
@@ -149,210 +150,11 @@ static BOOL env_set(const WCHAR *name)
     return FALSE;
 }
 
-#if VX_OS == 601 || VX_OS == 602
-/* ---- Windows 7 and 8: VistaExt's API sets in this process's API-set map ----
- * Windows resolves "api-ms-win-*" names through the API-set map its loader
- * reads from the PEB (PEB->ApiSetMap, Windows 7 and later; Vista has none
- * and its DLLs use no API sets). In a program told a newer Windows, Windows'
- * own DLLs take the newer Windows' paths and load API sets Windows 7 lacks
- * (its shell, told Windows 10, loads api-ms-win-core-url-l1-1-0 and refuses
- * to start programs without it). Up to VistaExt 1.2 its api-ms-win-* files
- * in System32 answered that - for every program, also those VistaExt does
- * not run. Here, for this process only: a copy of Windows' map with an
- * entry for each API set Windows lacks and VistaExt has, pointing at its
- * vxs-ms-* copy in System32. Windows' own entries stay as they are (never
- * overridden), no file of Windows' is shadowed, and programs this one starts
- * get Windows' map: the map is per process, not inherited. (The same is done
- * by VxKex for Windows 7; written here from the format, see tools/apiset.py.)
- * Windows 7 and Windows 8 (RTM, build 9200) both use version 2 - checked in
- * their apisetschema.dll (7: 35 sets, 8: 356, both api- and ext- sets with
- * the prefix left out). Another version (8.1's) is left alone.
- * Version 2 layout: ULONG Version, Count; Count entries {NameOffset,
- * NameLength, DataOffset}, names without "api-" and ".dll", sorted ignoring
- * case (the loader searches them by halves); data {Count; {NameOffset,
- * NameLength, ValueOffset, ValueLength}...}; offsets from the map's start. */
-#ifdef _WIN64
-#define VX_PEB_APISETMAP 0x68
-#else
-#define VX_PEB_APISETMAP 0x38
-#endif
-typedef struct { ULONG NameOffset, NameLength, DataOffset; } apiset_entry2;
-typedef struct { ULONG NameOffset, NameLength, ValueOffset, ValueLength; } apiset_value2;
-
-static WCHAR upw(WCHAR c) { return c >= 'a' && c <= 'z' ? (WCHAR)(c - 32) : c; }
-
-static int name_cmp(const WCHAR *a, ULONG al, const WCHAR *b, ULONG bl)    /* lengths in characters */
-{
-    ULONG i;
-    for (i = 0; i < al && i < bl; i++) {
-        WCHAR x = upw(a[i]), y = upw(b[i]);
-        if (x != y) return x < y ? -1 : 1;
-    }
-    return al == bl ? 0 : al < bl ? -1 : 1;
-}
-
-#define MAX_NEW_SETS 400
-static void extend_apiset_map(void)
-{
-    static BYTE listing[65536];
-    static struct { WCHAR name[80]; ULONG len; } add[MAX_NEW_SETS];
-    static ULONG order[1024 + MAX_NEW_SETS];
-    BYTE *peb = (BYTE *)NtCurrentTeb()->Peb, *old = *(BYTE **)(peb + VX_PEB_APISETMAP), *map, *p;
-    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
-    static WCHAR dir[300];
-    UNICODE_STRING us, mask;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK io;
-    HANDLE h;
-    NTSTATUS st;
-    ULONG oc, nadd = 0, i, j, total, oldsize = 0, k;
-    SIZE_T n = 0, size;
-    BOOL first = TRUE;
-    apiset_entry2 *oe, *ne;
-    if (!old || ((ULONG *)old)[0] != 2 || (oc = ((ULONG *)old)[1]) == 0 || oc > 1024) return;   /* not a version 2 map */
-    oe = (apiset_entry2 *)(old + 8);
-    /* the old map's size: up to its furthest string or value */
-    for (i = 0; i < oc; i++) {
-        apiset_value2 *v = (apiset_value2 *)(old + oe[i].DataOffset + 4);
-        ULONG vc = *(ULONG *)(old + oe[i].DataOffset);
-        if (oe[i].NameOffset + oe[i].NameLength > oldsize) oldsize = oe[i].NameOffset + oe[i].NameLength;
-        if (oe[i].DataOffset + 4 + vc * sizeof(apiset_value2) > oldsize) oldsize = oe[i].DataOffset + 4 + vc * sizeof(apiset_value2);
-        for (j = 0; j < vc && vc < 16; j++) {
-            if (v[j].NameOffset + v[j].NameLength > oldsize) oldsize = v[j].NameOffset + v[j].NameLength;
-            if (v[j].ValueOffset + v[j].ValueLength > oldsize) oldsize = v[j].ValueOffset + v[j].ValueLength;
-        }
-    }
-    /* VistaExt's copies: System32\vxs-ms-*.dll for api-ms-* and vxe-ms-*.dll
-     * for ext-ms-* (SysWOW64 in a 32-bit process: the file system
-     * redirection applies here too); the map holds both without the prefix */
-    for (; root[n] && n < 250; n++) dir[n] = root[n];
-    for (i = 0; "\\System32"[i]; i++) dir[n++] = "\\System32"[i];
-    {
-        static WCHAR full[320];
-        SIZE_T f = 0;
-        for (i = 0; "\\??\\"[i]; i++) full[f++] = "\\??\\"[i];
-        for (i = 0; i < n; i++) full[f++] = dir[i];
-        us.Buffer = full; us.Length = (USHORT)(f * sizeof(WCHAR)); us.MaximumLength = us.Length;
-    }
-    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    if (NtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE) < 0) return;
-    mask.Buffer = (PWSTR)L"vx?-ms-*.dll";
-    mask.Length = 12 * sizeof(WCHAR);
-    mask.MaximumLength = mask.Length;
-    for (;;) {
-        FILE_NAMES_INFORMATION *fi;
-        st = NtQueryDirectoryFile(h, NULL, NULL, NULL, &io, listing, sizeof(listing), FileNamesInformation, FALSE,
-                                  first ? &mask : NULL, first);
-        first = FALSE;
-        if (st < 0) break;
-        for (fi = (FILE_NAMES_INFORMATION *)listing; ; fi = (FILE_NAMES_INFORMATION *)((BYTE *)fi + fi->NextEntryOffset)) {
-            ULONG len = fi->FileNameLength / sizeof(WCHAR);
-            /* "vxs-ms-win-core-url-l1-1-0.dll": the set is "ms-win-core-url-l1-1-0" */
-            if (len > 8 && len <= 80 && nadd < MAX_NEW_SETS) {
-                BOOL have = FALSE;
-                const WCHAR *nm = fi->FileName + 4;
-                ULONG nl = len - 8;
-                for (i = 0; i < oc && !have; i++)
-                    have = !name_cmp(nm, nl, (const WCHAR *)(old + oe[i].NameOffset), oe[i].NameLength / sizeof(WCHAR));
-                for (i = 0; i < nadd && !have; i++)           /* the api- and ext- copy of one name: once */
-                    have = !name_cmp(nm, nl, add[i].name + 4, add[i].len - 8);
-                if (!have) {                              /* Windows' own entry stays */
-                    for (i = 0; i < len && i < 80; i++) add[nadd].name[i] = fi->FileName[i];
-                    add[nadd].len = len;                  /* the whole file name; the set name is [4, len - 4) */
-                    nadd++;
-                }
-            }
-            if (!fi->NextEntryOffset) break;
-        }
-    }
-    NtClose(h);
-    if (!nadd) return;
-    /* the new map: header and entries, then the old map's bytes (its strings
-     * and values, their offsets moved along), then the new names, values
-     * and host names */
-    total = oc + nadd;
-    {
-        ULONG head = 8 + total * sizeof(apiset_entry2), base = (head + 7) & ~7u, tail = base + ((oldsize + 7) & ~7u);
-        SIZE_T need = tail + nadd * (80 * 2 + 4 + sizeof(apiset_value2) + 80 * 2 + 16);
-        BYTE *q;
-        void *mem = NULL;
-        size = need;
-        if (NtAllocateVirtualMemory(NtCurrentProcess(), &mem, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0) return;
-        map = mem;
-        ((ULONG *)map)[0] = 2;
-        ((ULONG *)map)[1] = total;
-        for (i = 0; i < oldsize; i++) map[base + i] = old[i];
-        /* entries, sorted: merge the old (sorted) and the new names; each
-         * as {index < oc: old entry, else new} in order[] */
-        for (i = 0; i < total; i++) order[i] = i;
-        for (i = 1; i < total; i++) {                       /* insertion sort, a few hundred names */
-            ULONG x = order[i];
-            const WCHAR *xn = x < oc ? (const WCHAR *)(old + oe[x].NameOffset) : add[x - oc].name + 4;
-            ULONG xl = x < oc ? oe[x].NameLength / sizeof(WCHAR) : add[x - oc].len - 8;
-            for (j = i; j > 0; j--) {
-                ULONG y = order[j - 1];
-                const WCHAR *yn = y < oc ? (const WCHAR *)(old + oe[y].NameOffset) : add[y - oc].name + 4;
-                ULONG yl = y < oc ? oe[y].NameLength / sizeof(WCHAR) : add[y - oc].len - 8;
-                if (name_cmp(yn, yl, xn, xl) <= 0) break;
-                order[j] = y;
-            }
-            order[j] = x;
-        }
-        ne = (apiset_entry2 *)(map + 8);
-        q = map + tail;
-        /* the old values: their offsets move by "base" (each value array once) */
-        for (i = 0; i < oc; i++) {
-            ULONG vc = *(ULONG *)(map + base + oe[i].DataOffset);
-            apiset_value2 *v = (apiset_value2 *)(map + base + oe[i].DataOffset + 4);
-            BOOL done = FALSE;
-            for (k = 0; k < i && !done; k++) done = oe[k].DataOffset == oe[i].DataOffset;
-            if (done || vc >= 16) continue;
-            for (j = 0; j < vc; j++) { v[j].NameOffset += base; v[j].ValueOffset += base; }
-        }
-        for (i = 0; i < total; i++) {
-            ULONG x = order[i];
-            if (x < oc) {
-                ne[i].NameOffset = oe[x].NameOffset + base;
-                ne[i].NameLength = oe[x].NameLength;
-                ne[i].DataOffset = oe[x].DataOffset + base;
-            } else {
-                const WCHAR *fn = add[x - oc].name;
-                ULONG fl = add[x - oc].len, nl = fl - 8, o;
-                apiset_value2 *v;
-                /* the set's name */
-                ne[i].NameOffset = (ULONG)(q - map);
-                ne[i].NameLength = nl * sizeof(WCHAR);
-                for (o = 0; o < nl; o++) ((WCHAR *)q)[o] = fn[4 + o];
-                q += (nl * sizeof(WCHAR) + 7) & ~7u;
-                /* its value: the host is VistaExt's copy, by its file name */
-                ne[i].DataOffset = (ULONG)(q - map);
-                *(ULONG *)q = 1;
-                v = (apiset_value2 *)(q + 4);
-                q += (4 + sizeof(apiset_value2) + 7) & ~7u;
-                v->NameOffset = 0;
-                v->NameLength = 0;
-                v->ValueOffset = (ULONG)(q - map);
-                v->ValueLength = fl * sizeof(WCHAR);
-                for (o = 0; o < fl; o++) ((WCHAR *)q)[o] = fn[o];
-                q += (fl * sizeof(WCHAR) + 7) & ~7u;
-            }
-        }
-        {   /* read-only, like Windows' own map */
-            ULONG oldprot;
-            void *pp = mem;
-            SIZE_T ps = size;
-            NtProtectVirtualMemory(NtCurrentProcess(), &pp, &ps, PAGE_READONLY, &oldprot);
-        }
-        *(BYTE **)(peb + VX_PEB_APISETMAP) = map;
-        trace_hex("API sets added to this process's map:", nadd);
-    }
-}
-#endif
+/* Windows 7 and 8: the API-set map extension is in os_win7_win8_apisetmap.c */
 
 /* write into a (read-only, copy-on-write) page of a loaded image; its own
  * protection is put back afterwards */
-static void poke(void *dst, const void *src, SIZE_T n)
+void poke(void *dst, const void *src, SIZE_T n)
 {
     void *p = dst;
     SIZE_T sz = n;
@@ -368,7 +170,24 @@ static void poke(void *dst, const void *src, SIZE_T n)
 }
 
 /* ---- is this program registered? ---------------------------------------- */
+/* "\??\C:\..." and "\\?\C:\..." are C:\...: how many characters to leave out */
+static SIZE_T nt_prefix(const WCHAR *b, SIZE_T n)
+{
+    return n > 4 && b[0] == '\\' && (b[1] == '?' || b[1] == '\\') && b[2] == '?' && b[3] == '\\' ? 4 : 0;
+}
+
 static BOOL g_watch;          /* registered to watch only ("watch"): see watch_hook */
+static BOOL g_setup;          /* registered as a setup ("setup" or "watch"): its new helpers are a setup's */
+
+/* is the registration's data <w> (5 letters, any case)? */
+static BOOL data_is(const KEY_VALUE_PARTIAL_INFORMATION *v, const char *w)
+{
+    const WCHAR *d = (const WCHAR *)v->Data;
+    int i;
+    if (v->Type != REG_SZ || v->DataLength < 10) return FALSE;
+    for (i = 0; i < 5; i++) if (lcw(d[i]) != w[i]) return FALSE;
+    return v->DataLength < 12 || !d[5];
+}
 
 static BOOL listed(HANDLE k, UNICODE_STRING *vn)
 {
@@ -377,9 +196,8 @@ static BOOL listed(HANDLE k, UNICODE_STRING *vn)
     NTSTATUS s = NtQueryValueKey(k, vn, KeyValuePartialInformation, buf, sizeof(buf), &got);
     if (s >= 0) {
         const KEY_VALUE_PARTIAL_INFORMATION *v = (const void *)buf;
-        const WCHAR *d = (const WCHAR *)v->Data;
-        g_watch = v->Type == REG_SZ && v->DataLength >= 10 && lcw(d[0]) == 'w' && lcw(d[1]) == 'a' && lcw(d[2]) == 't' &&
-                  lcw(d[3]) == 'c' && lcw(d[4]) == 'h' && (v->DataLength < 12 || !d[5]);
+        g_watch = data_is(v, "watch");
+        g_setup = g_watch || data_is(v, "setup");
     }
     return s >= 0 || s == STATUS_BUFFER_OVERFLOW;
 }
@@ -449,8 +267,8 @@ static BOOL registered(void)
     HANDLE k;
     BOOL r;
     vn = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
-    if (vn.Length > 8 && vn.Buffer[0] == '\\' && vn.Buffer[1] == '?' && vn.Buffer[2] == '?' && vn.Buffer[3] == '\\') {
-        vn.Buffer += 4;                              /* "\??\C:\..." */
+    if (nt_prefix(vn.Buffer, vn.Length / sizeof(WCHAR))) {
+        vn.Buffer += 4;
         vn.Length -= 8;
         vn.MaximumLength = vn.Length;
     }
@@ -490,9 +308,107 @@ typedef struct {
     DWORD nnames;
 } apiset_copy;
 
-#define NCOPIES 160
+/* every copy VistaExt has (265 now) fits; found through a hash table */
+#define NCOPIES 512
+#define NHASH 1024
 static apiset_copy g_copies[NCOPIES];
 static unsigned g_ncopies;
+static USHORT g_chash[NHASH];           /* index + 1 into g_copies, 0: free */
+
+static unsigned name_hash(const char *s)
+{
+    unsigned h = 2166136261u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
+}
+
+/* ---- the index of the copies (tools/apisetindex.py) ------------------------- */
+static const BYTE *g_idx;
+static SIZE_T g_idxsize;
+static ULONG g_idxn;
+static int g_idxstate;                  /* 0 not tried, 1 there, 2 none */
+
+typedef struct { ULONG name_off, name_len, nexp, exp_off; } idx_entry;
+
+BOOL idx_open(void)
+{
+    static WCHAR path[320];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE f = NULL, sec = NULL;
+    void *view = NULL;
+    SIZE_T vsize = 0, n = 0, i;
+    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    static const WCHAR tail[] = L"\\System32\\vxapisets.idx";
+    if (g_idxstate) return g_idxstate == 1;
+    g_idxstate = 2;
+    for (i = 0; "\\??\\"[i]; i++) path[n++] = "\\??\\"[i];
+    for (i = 0; root[i] && n < 270; i++) path[n++] = root[i];
+    for (i = 0; tail[i]; i++) path[n++] = tail[i];          /* SysWOW64's in a 32-bit process (redirected) */
+    path[n] = 0;
+    us.Buffer = path; us.Length = (USHORT)(n * sizeof(WCHAR)); us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE) < 0) return FALSE;
+    if (NtCreateSection(&sec, SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_COMMIT, f) >= 0)
+        NtMapViewOfSection(sec, NtCurrentProcess(), &view, 0, 0, NULL, &vsize, ViewUnmap, 0, PAGE_READONLY);
+    if (sec) NtClose(sec);
+    NtClose(f);
+    if (!view) return FALSE;
+    {   /* checked once: magic, version, and every entry inside the file */
+        const BYTE *d = view;
+        ULONG cnt, k;
+        BOOL ok = vsize >= 40 && d[0] == 'V' && d[1] == 'X' && d[2] == 'A' && d[3] == 'P' && d[4] == 'I' && d[5] == 'I' &&
+                  d[6] == 'D' && d[7] == 'X' && *(const ULONG *)(d + 8) == 1;
+        cnt = ok ? *(const ULONG *)(d + 12) : 0;
+        if (ok && (cnt > NCOPIES || 40 + (SIZE_T)cnt * sizeof(idx_entry) > vsize)) ok = FALSE;
+        for (k = 0; ok && k < cnt; k++) {
+            const idx_entry *e = (const idx_entry *)(d + 40) + k;
+            if (e->name_off >= vsize || e->name_len > 90 || e->name_off + e->name_len >= vsize ||
+                (SIZE_T)e->exp_off + (SIZE_T)e->nexp * 4 > vsize) ok = FALSE;
+        }
+        if (!ok) { NtUnmapViewOfSection(NtCurrentProcess(), view); return FALSE; }
+        g_idx = d; g_idxsize = vsize; g_idxn = cnt;
+    }
+    g_idxstate = 1;
+    trace_hex("API-set copies from their index:", g_idxn);
+    return TRUE;
+}
+
+ULONG idx_count(void) { return g_idxn; }
+const char *idx_name(ULONG i) { return (const char *)g_idx + ((const idx_entry *)(g_idx + 40))[i].name_off; }
+
+static const char *idx_str(ULONG off) { return off < g_idxsize ? (const char *)g_idx + off : ""; }
+
+/* the copy's entry (binary search), or NULL */
+static const idx_entry *idx_find(const char *name)
+{
+    const idx_entry *t = (const idx_entry *)(g_idx + 40);
+    ULONG lo = 0, hi = g_idxn;
+    while (lo < hi) {
+        ULONG mid = lo + (hi - lo) / 2;
+        const char *a = name, *b = idx_str(t[mid].name_off);
+        while (*a && *a == *b) a++, b++;
+        if (*a == *b) return &t[mid];
+        if ((unsigned char)*a < (unsigned char)*b) hi = mid; else lo = mid + 1;
+    }
+    return NULL;
+}
+
+static BOOL idx_exports(const idx_entry *e, const char *name)
+{
+    const ULONG *offs = (const ULONG *)(g_idx + e->exp_off);
+    ULONG lo = 0, hi = e->nexp;
+    while (lo < hi) {
+        ULONG mid = lo + (hi - lo) / 2;
+        const char *a = name, *b = idx_str(offs[mid]);
+        while (*a && *a == *b) a++, b++;
+        if (*a == *b) return TRUE;
+        if ((unsigned char)*a < (unsigned char)*b) hi = mid; else lo = mid + 1;
+    }
+    return FALSE;
+}
 
 static int scmp(const char *a, const char *b)
 {
@@ -580,12 +496,16 @@ static BOOL copy_exports(const apiset_copy *c, const char *name)
 
 static apiset_copy *find_copy(const char *name)
 {
-    unsigned i;
+    unsigned h = name_hash(name) % NHASH, k;
     apiset_copy *c;
     SIZE_T n;
-    for (i = 0; i < g_ncopies; i++) if (seq(g_copies[i].name, name)) return &g_copies[i];
-    if (g_ncopies >= NCOPIES) return NULL;
+    for (k = 0; k < NHASH; k++, h = (h + 1) % NHASH) {
+        if (!g_chash[h]) break;
+        if (seq(g_copies[g_chash[h] - 1].name, name)) return &g_copies[g_chash[h] - 1];
+    }
+    if (g_ncopies >= NCOPIES || k == NHASH) return NULL;
     c = &g_copies[g_ncopies++];
+    g_chash[h] = (USHORT)g_ncopies;
     for (n = 0; name[n] && n < sizeof(c->name) - 1; n++) c->name[n] = name[n];
     c->name[n] = 0;
     open_copy(c);
@@ -606,6 +526,26 @@ static BOOL thunk_at(const thunks *t, DWORD i, const char **name)
     return TRUE;
 }
 
+static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name);
+
+/* Is the copy the index names really in System32? Asked once for each. (A file
+ * deleted by hand or an interrupted update: an import pointed at it would keep
+ * the program from starting.) */
+static BOOL copy_there(const idx_entry *e)
+{
+    static BYTE known[NCOPIES];                          /* 0 not looked yet, 1 there, 2 not */
+    static WCHAR sys[300];
+    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    SIZE_T i = (SIZE_T)(e - (const idx_entry *)(g_idx + 40)), n, k;
+    if (!known[i]) {
+        for (n = 0; root[n] && n < 250; n++) sys[n] = root[n];
+        for (k = 0; L"\\System32"[k]; k++) sys[n++] = L"\\System32"[k];
+        known[i] = file_in(sys, n, idx_str(e->name_off)) ? 1 : 2;
+        if (known[i] == 2) trace("missing in System32:", idx_str(e->name_off), NULL);
+    }
+    return known[i] == 1;
+}
+
 /* "api-ms-win-X.dll" -> "vxs-ms-win-X.dll" ("ext-" -> "vxe-") if VistaExt's
  * copy exists and exports every function imported from it */
 static BOOL apiset_target(const char *dll, char *out, const thunks *t)
@@ -618,6 +558,13 @@ static BOOL apiset_target(const char *dll, char *out, const thunks *t)
     for (i = 0; dll[i]; i++) out[i] = lc(dll[i]);
     out[i] = 0;
     out[0] = 'v'; out[1] = 'x'; out[2] = out[2] == 'i' ? 's' : 'e';     /* api- / ext- */
+    if (idx_open()) {                                   /* the index: no file of the copy is opened */
+        const idx_entry *e = idx_find(out);
+        if (!e) return FALSE;
+        for (k = 0; thunk_at(t, k, &nm); k++)
+            if (!nm || !idx_exports(e, nm)) return FALSE;
+        return copy_there(e);
+    }
     if (!(c = find_copy(out)) || !c->ok) return FALSE;
     for (k = 0; thunk_at(t, k, &nm); k++)
         if (!nm || !copy_exports(c, nm)) return FALSE;      /* by number, or missing: leave it */
@@ -625,7 +572,7 @@ static BOOL apiset_target(const char *dll, char *out, const thunks *t)
 }
 
 /* ---- rewriting one image's import names ---------------------------------- */
-static const struct { const char *from, *to; BOOL ordinals; } g_map[] = {
+static const struct { const char *from, *to; int ordinals; } g_map[] = {
 #define VX_COMPANION(dll, comp, numbers) { #dll ".dll", #comp ".dll", numbers },
     VX_COMPANIONS
 #undef VX_COMPANION
@@ -666,7 +613,8 @@ static BOOL in_program_dir(const char *name)
     UNICODE_STRING img = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     SIZE_T n = img.Length / sizeof(WCHAR);
     const WCHAR *b = img.Buffer;
-    if (n > 4 && b[0] == '\\' && b[1] == '?' && b[2] == '?' && b[3] == '\\') { b += 4; n -= 4; }
+    SIZE_T pre = nt_prefix(b, n);
+    b += pre; n -= pre;
     while (n && b[n - 1] != '\\') n--;
     return n > 1 && file_in(b, n - 1, name);
 }
@@ -701,7 +649,8 @@ static const char *target(const char *dll, const thunks *t, char *buf)
     DWORD k;
     for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (!ieq(dll, g_map[m].from)) continue;
-        if (!g_map[m].ordinals)
+        if (!vx_companion_here(g_map[m].ordinals)) return NULL;
+        if (g_map[m].ordinals != 1)
             for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
         return g_map[m].to;
     }
@@ -715,14 +664,50 @@ static const char *target(const char *dll, const thunks *t, char *buf)
     return NULL;
 }
 
+/* rewrite() changes many small things on the same few pages: each page is
+ * made writable once for all of them, and its protection put back when the
+ * next page (or the end) comes - two system calls per page instead of two
+ * per write. A write that crosses a page boundary goes the plain way (each
+ * page keeps exactly its own protection). Under g_rw_lock (or before any
+ * thread exists, for the program itself). */
+static BYTE *g_pk_page;
+static ULONG g_pk_old;
+
+static void poke_end(void)
+{
+    if (g_pk_page) {
+        void *p = g_pk_page;
+        SIZE_T sz = 4096;
+        ULONG x;
+        NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, g_pk_old, &x);
+        g_pk_page = NULL;
+    }
+}
+
+static void poke_batch(void *dst, const void *src, SIZE_T n)
+{
+    BYTE *pg = (BYTE *)((ULONG_PTR)dst & ~(ULONG_PTR)0xFFF);
+    SIZE_T i;
+    if (!n) return;
+    if ((((ULONG_PTR)dst + n - 1) & ~(ULONG_PTR)0xFFF) != (ULONG_PTR)pg) { poke_end(); poke(dst, src, n); return; }
+    if (pg != g_pk_page) {
+        void *p = pg;
+        SIZE_T sz = 4096;
+        poke_end();
+        if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &g_pk_old) < 0) return;
+        g_pk_page = pg;
+    }
+    for (i = 0; i < n; i++) ((BYTE *)dst)[i] = ((const BYTE *)src)[i];
+}
+
 static void rename_import(BYTE *base, DWORD name_rva, const char *to)
 {
     char *dll = (char *)(base + name_rva);
     trace("import", dll, to);
-    poke(dll, to, slen(to) + 1);
+    poke_batch(dll, to, slen(to) + 1);
 }
 
-static void rewrite(BYTE *base)
+void rewrite(BYTE *base)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
     IMAGE_DATA_DIRECTORY *dir;
@@ -737,11 +722,14 @@ static void rewrite(BYTE *base)
         for (; id->Name; id++) {
             thunks t = { base, id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk, is64 };
             const char *to;
+            /* bound and without a name table: its table holds addresses, not
+             * names (the same rule as patchlib.c) */
+            if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
             if (!t.rva || !(to = target((const char *)base + id->Name, &t, buf))) continue;
             rename_import(base, id->Name, to);
             if (id->TimeDateStamp && id->OriginalFirstThunk) {      /* bound: resolve afresh */
                 DWORD zero = 0;
-                poke(&id->TimeDateStamp, &zero, sizeof(zero));
+                poke_batch(&id->TimeDateStamp, &zero, sizeof(zero));
             }
             changed = TRUE;
         }
@@ -757,22 +745,36 @@ static void rewrite(BYTE *base)
     }
     if (changed && dir[11].VirtualAddress) {          /* bound import table: drop it */
         IMAGE_DATA_DIRECTORY none = { 0, 0 };
-        poke(&dir[11], &none, sizeof(none));
+        poke_batch(&dir[11], &none, sizeof(none));
     }
+    poke_end();
 }
 
-/* a DLL from the Windows folder is never touched */
+/* "\Temp\..." right after the Windows folder's name: Windows\Temp, the
+ * Temp folder of programs that run as SYSTEM (installers for every user
+ * unpack their helpers there): not Windows' own */
+BOOL windows_temp_rest(const WCHAR *b, SIZE_T i, SIZE_T n)
+{
+    return i + 6 <= n && b[i] == '\\' && lcw(b[i + 1]) == 't' && lcw(b[i + 2]) == 'e' && lcw(b[i + 3]) == 'm' &&
+           lcw(b[i + 4]) == 'p' && b[i + 5] == '\\';
+}
+
+/* a DLL from the Windows folder is never touched (Windows\Temp is not Windows') */
 static BOOL in_windows(const UNICODE_STRING *full)
 {
     const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
-    SIZE_T i, n = full ? full->Length / sizeof(WCHAR) : 0;
+    SIZE_T i, n = full ? full->Length / sizeof(WCHAR) : 0, pre;
+    const WCHAR *b;
     if (!n) return TRUE;
-    for (i = 0; root[i]; i++) if (i >= n || lcw(full->Buffer[i]) != lcw(root[i])) return FALSE;
-    return i < n && full->Buffer[i] == '\\';
+    pre = nt_prefix(full->Buffer, n);
+    b = full->Buffer + pre;
+    n -= pre;
+    for (i = 0; root[i]; i++) if (i >= n || lcw(b[i]) != lcw(root[i])) return FALSE;
+    return i < n && b[i] == '\\' && !windows_temp_rest(b, i, n);
 }
 
 /* one rewrite at a time (the loader's lock covers most, not every mapping) */
-static RTL_SRWLOCK g_rw_lock = RTL_SRWLOCK_INIT;
+RTL_SRWLOCK g_rw_lock = RTL_SRWLOCK_INIT;
 
 static void loaded(PVOID base, const UNICODE_STRING *full)
 {
@@ -792,11 +794,15 @@ static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *d
     }
 }
 
-/* the verifier's own load callback, in case it comes first on some Windows */
+/* the verifier's own load callback: only when the DLL notification could
+ * not be registered (otherwise each DLL would be looked at twice; on Vista
+ * and 7 the notification comes before the loader resolves the imports, on
+ * Windows 8 the map hook does it) */
+static BOOL g_notified;
 static void NTAPI verifier_load(PWSTR name, PVOID base, SIZE_T size, PVOID reserved)
 {
     LDR_DATA_TABLE_ENTRY *e = NULL;
-    if (g_on && LdrFindEntryForAddress(base, &e) >= 0 && e) loaded(base, &e->FullDllName);
+    if (g_on && !g_notified && LdrFindEntryForAddress(base, &e) >= 0 && e) loaded(base, &e->FullDllName);
 }
 
 /* ---- keeping the verifier out of the way ------------------------------------
@@ -824,7 +830,7 @@ static BOOL inside(const void *p, const BYTE *base, SIZE_T size)
     return (const BYTE *)p >= base && (const BYTE *)p < base + size;
 }
 
-static LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name)
+LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name)
 {
     LIST_ENTRY *head = &NtCurrentTeb()->Peb->LdrData->InMemoryOrderModuleList, *e;
     for (e = head->Flink; e && e != head; e = e->Flink) {
@@ -988,6 +994,8 @@ static BOOL is_cv_key(HANDLE key)
     if (NtQueryKey(key, KeyNameInformation, &u, sizeof(u) - 2, &got) < 0) return FALSE;
     n = u.k.NameLength / sizeof(WCHAR);
     if (n != np - 1 + ns && n != np + 11 + ns) return FALSE;     /* "SOFTWARE" or "SOFTWARE\Wow6432Node" */
+    if (n == np + 11 + ns)
+        for (i = 0; i < 11; i++) if (lcw(u.k.Name[np + i]) != L"wow6432node"[i]) return FALSE;
     for (i = 0; i < np - 1; i++) if (lcw(u.k.Name[i]) != lcw(pre[i])) return FALSE;
     for (i = 0; i < ns; i++) if (lcw(u.k.Name[n - ns + i]) != lcw(suf[i])) return FALSE;
     return TRUE;
@@ -1115,7 +1123,12 @@ static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFOR
     ULONG maj, min, bld, type, size = 0, hdr, need, nl;
     BYTE data[160];
     int which = -1, i;
-    if (name && name->Length && name->Buffer && name->Length < 64 && version_told(&maj, &min, &bld))
+    /* only names of the lengths the 14 version values have go further
+     * (3 UBR, 8 BuildLab, 9 EditionID/ReleaseId, 10, 11, 12, 14, 18, 25) */
+    static const ULONG lengths = (1u << 3) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 14) |
+                                 (1u << 18) | (1u << 25);
+    if (name && name->Buffer && name->Length && name->Length < 64 && ((lengths >> (name->Length / sizeof(WCHAR))) & 1) &&
+        version_told(&maj, &min, &bld))
         for (i = 0; i < V_COUNT; i++) if (ueq(name, g_vnames[i])) { which = i; break; }
     if (g_trace) {
         static LONG calls;
@@ -1188,13 +1201,14 @@ static BOOL wmi_hooks(void)
     HMODULE h = NULL;
     if (g_wrap) return TRUE;
     if (tried) return FALSE;
-    tried = 1;
+    /* Two threads may come here at once: both load it (the loader counts) and
+     * find the same two functions. "tried" is set only when it failed. */
     dll.Buffer = (PWSTR)L"olevx.dll"; dll.Length = 9 * sizeof(WCHAR); dll.MaximumLength = dll.Length + 2;
-    if (LdrLoadDll(NULL, NULL, &dll, &h) < 0 || !h) return FALSE;
+    if (LdrLoadDll(NULL, NULL, &dll, &h) < 0 || !h) { tried = 1; return FALSE; }
     fn.Buffer = (PCHAR)"VxWmiUnwrap"; fn.Length = 11; fn.MaximumLength = 12;
-    if (LdrGetProcedureAddress(h, &fn, 0, (void **)&g_unwrap) < 0) return FALSE;
+    if (LdrGetProcedureAddress(h, &fn, 0, (void **)&g_unwrap) < 0) { tried = 1; return FALSE; }
     fn.Buffer = (PCHAR)"VxWmiWrap"; fn.Length = 9; fn.MaximumLength = 10;
-    if (LdrGetProcedureAddress(h, &fn, 0, (void **)&g_wrap) < 0) { g_unwrap = NULL; return FALSE; }
+    if (LdrGetProcedureAddress(h, &fn, 0, (void **)&g_wrap) < 0) { tried = 1; return FALSE; }
     return TRUE;
 }
 
@@ -1382,11 +1396,18 @@ static SIZE_T stub_length(const BYTE *p)
     if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&
         p[12] == 0xFF && p[13] == 0x15 && p[18] == 0x83 && p[19] == 0xC4 && p[20] == 0x04 && p[21] == 0xC2) return 24;
     if (p[5] == 0x64 && p[6] == 0xFF && p[7] == 0x15 && p[8] == 0xC0 && p[9] == 0 && p[10] == 0 && p[11] == 0 && p[12] == 0xC2) return 15;
+    /* 32-bit programs on 64-bit Vista (WOW64): as Windows 7's, without the
+     * "add esp, 4" after the call (read from Vista SP2 x64's SysWOW64\ntdll.dll:
+     * b8 <n> 33 c9 | b9 <x> 8d 54 24 04 64 ff 15 c0 00 00 00 c2 <args>) */
+    if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&
+        p[12] == 0xFF && p[13] == 0x15 && p[14] == 0xC0 && !p[15] && !p[16] && !p[17] && p[18] == 0xC2) return 21;
+    if (p[5] == 0xB9 && p[10] == 0x8D && p[11] == 0x54 && p[12] == 0x24 && p[13] == 0x04 && p[14] == 0x64 && p[15] == 0xFF &&
+        p[16] == 0x15 && p[17] == 0xC0 && !p[18] && !p[19] && !p[20] && p[21] == 0xC2) return 24;
 #endif
     return 0;
 }
 
-static BOOL stub_hook(BYTE *nt, const char *name, void *hook, void **real)
+BOOL stub_hook(BYTE *nt, const char *name, void *hook, void **real)
 {
     ANSI_STRING fn;
     BYTE *p = NULL, *copy = NULL, *target, jmp[5];
@@ -1412,74 +1433,7 @@ static BOOL stub_hook(BYTE *nt, const char *name, void *hook, void **real)
     return TRUE;
 }
 
-#if VX_OS >= 602 || VX_OS == 0
-/* ---- rewriting a DLL's imports as soon as it is mapped (Windows 8) --------
- * After every successful mapping into this process of an image from
- * outside the Windows folder, its import names are rewritten, before the
- * loader resolves them. The Windows folder is recognised by the same kind
- * of name the mapping reports (\Device\HarddiskVolumeN\Windows\...): the
- * folder ntdll itself was mapped from, one level up. */
-typedef NTSTATUS (NTAPI *mvs_fn)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, const LARGE_INTEGER *, SIZE_T *,
-                                 SECTION_INHERIT, ULONG, ULONG);
-static void *g_real_mvs;
-static WCHAR g_winnt[300];
-static SIZE_T g_winnt_len;
-typedef union { UNICODE_STRING us; BYTE raw[sizeof(UNICODE_STRING) + 1040]; } mapped_name;
-
-static BOOL name_of_mapping(void *base, mapped_name *nb)
-{
-    return NtQueryVirtualMemory(NtCurrentProcess(), base, (MEMORY_INFORMATION_CLASS)2 /* MemoryMappedFilenameInformation */,
-                                nb, sizeof(*nb) - sizeof(WCHAR), NULL) >= 0 && nb->us.Buffer && nb->us.Length;
-}
-
-static BOOL windows_folder_nt(void)
-{
-    LDR_DATA_TABLE_ENTRY *nt = find_module(L"ntdll.dll");
-    mapped_name nb;
-    SIZE_T n, i, cut = 0, seen = 0;
-    if (!nt || !name_of_mapping(nt->DllBase, &nb)) return FALSE;
-    n = nb.us.Length / sizeof(WCHAR);
-    for (i = n; i > 0; i--) if (nb.us.Buffer[i - 1] == '\\' && ++seen == 2) { cut = i - 1; break; }   /* drop \System32\ntdll.dll */
-    if (!cut || cut >= sizeof(g_winnt) / sizeof(WCHAR)) return FALSE;
-    for (i = 0; i < cut; i++) g_winnt[i] = nb.us.Buffer[i];
-    g_winnt[cut] = 0;
-    g_winnt_len = cut;
-    return TRUE;
-}
-
-static BOOL in_windows_nt(const UNICODE_STRING *u)
-{
-    SIZE_T i, n = u->Length / sizeof(WCHAR);
-    if (!g_winnt_len || n <= g_winnt_len) return !g_winnt_len;          /* unknown: never touched */
-    for (i = 0; i < g_winnt_len; i++) if (lcw(u->Buffer[i]) != lcw(g_winnt[i])) return FALSE;
-    return u->Buffer[g_winnt_len] == '\\';
-}
-
-static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR zb, SIZE_T commit, const LARGE_INTEGER *off,
-                               SIZE_T *view, SECTION_INHERIT inh, ULONG at, ULONG prot)
-{
-    NTSTATUS st = ((mvs_fn)g_real_mvs)(sec, proc, base, zb, commit, off, view, inh, at, prot);
-    MEMORY_BASIC_INFORMATION mbi;
-    mapped_name nb;
-    if (st >= 0 && g_on && proc == NtCurrentProcess() && base && *base &&
-        NtQueryVirtualMemory(proc, *base, MemoryBasicInformation, &mbi, sizeof(mbi), NULL) >= 0 &&
-        mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
-        trace_w("mapped:", nb.us.Buffer, nb.us.Length / sizeof(WCHAR));
-        RtlAcquireSRWLockExclusive(&g_rw_lock);
-        rewrite(*base);
-        RtlReleaseSRWLockExclusive(&g_rw_lock);
-    }
-    return st;
-}
-
-static void map_hook(void)
-{
-    LDR_DATA_TABLE_ENTRY *nt = find_module(L"ntdll.dll");
-    if (env_set(L"VX_NO_MAPHOOK")) return;
-    if (!nt || !windows_folder_nt()) { trace("Windows folder not found: DLLs are rewritten when loaded only", NULL, NULL); return; }
-    stub_hook(nt->DllBase, "NtMapViewOfSection", (void *)hook_mvs, &g_real_mvs);
-}
-#endif
+/* Windows 8: the map hook is in os_win8_maphook.c */
 
 /* ---- watching a setup (registration "watch") --------------------------------
  * A setup that runs on this Windows by itself is not changed at all: no
@@ -1495,16 +1449,64 @@ static void map_hook(void)
 typedef NTSTATUS (NTAPI *cup_fn)(PHANDLE, PHANDLE, ACCESS_MASK, ACCESS_MASK, PVOID, PVOID, ULONG, ULONG, PVOID, PVOID, PVOID);
 static void *g_real_cup;
 
+/* the pipe's owner is SYSTEM (or Administrators): VistaExt's service sets
+ * it so ("O:SY"), and no program without administrator rights can create
+ * an object owned by them. A pipe of that name someone else made first is
+ * never written to, so it can never impersonate this program (that needs
+ * data read from it first). Same rule as src/common/pipeclient.c. */
+static BOOL pipe_is_vistaext(HANDLE h)
+{
+    static const BYTE sys[] = { 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };                      /* S-1-5-18 */
+    static const BYTE adm[] = { 1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0 };       /* S-1-5-32-544 */
+    ULONG_PTR sdbuf[64];
+    PSID owner = NULL;
+    BOOLEAN def;
+    ULONG need = 0, i, n;
+    const BYTE *o;
+    if (NtQuerySecurityObject(h, OWNER_SECURITY_INFORMATION, sdbuf, sizeof(sdbuf), &need) < 0 ||
+        RtlGetOwnerSecurityDescriptor(sdbuf, &owner, &def) < 0 || !owner) return FALSE;
+    o = owner;
+    n = o[1] == 1 ? sizeof(sys) : o[1] == 2 ? sizeof(adm) : 0;
+    if (!n) return FALSE;
+    for (i = 0; i < n; i++) if (o[i] != (n == sizeof(sys) ? sys : adm)[i]) return FALSE;
+    return TRUE;
+}
+
+/* one transfer on the (asynchronous) pipe handle, waited for until the
+ * deadline; on time-out it is cancelled and its end waited for (the buffer
+ * is on the caller's stack) */
+static BOOL pipe_io(HANDLE h, HANDLE ev, BOOL write, void *buf, ULONG len, LARGE_INTEGER *timeout)
+{
+    IO_STATUS_BLOCK io;
+    NTSTATUS st;
+    io.Status = 0x103;                               /* STATUS_PENDING */
+    st = write ? NtWriteFile(h, ev, NULL, NULL, &io, buf, len, NULL, NULL)
+               : NtReadFile(h, ev, NULL, NULL, &io, buf, len, NULL, NULL);
+    if (st == 0x103) {
+        if (NtWaitForSingleObject(ev, FALSE, timeout) != 0) {          /* not signalled: timed out */
+            IO_STATUS_BLOCK c;
+            NtCancelIoFile(h, &c);
+            NtWaitForSingleObject(ev, FALSE, NULL);
+            return FALSE;
+        }
+        st = io.Status;
+    }
+    return st >= 0;
+}
+
+/* "PREPARE [setup ]<path>" to VistaExt's service; the answer means it is done */
 static void ask_service(const WCHAR *path, SIZE_T n)
 {
-    static const WCHAR pipe[] = L"\\??\\pipe\\VistaExt", pre[] = L"PREPARE setup ";
+    static const WCHAR pipe[] = L"\\??\\pipe\\VistaExt";
+    const WCHAR *pre = g_setup ? L"PREPARE setup " : L"PREPARE ";
     WCHAR req[MAX_PATH + 32];
     BYTE rep[128];
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
+    SECURITY_QUALITY_OF_SERVICE qos;
     IO_STATUS_BLOCK io;
-    LARGE_INTEGER wait;
-    HANDLE h = NULL;
+    LARGE_INTEGER wait, limit;
+    HANDLE h = NULL, ev = NULL;
     SIZE_T k = 0, i;
     int tries;
     if (n > MAX_PATH) return;
@@ -1515,33 +1517,82 @@ static void ask_service(const WCHAR *path, SIZE_T n)
     us.Length = sizeof(pipe) - sizeof(WCHAR);
     us.MaximumLength = sizeof(pipe);
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    /* the service acts as this program (the file work is this user's) */
+    qos.Length = sizeof(qos);
+    qos.ImpersonationLevel = SecurityImpersonation;
+    qos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+    qos.EffectiveOnly = FALSE;
+    oa.SecurityQualityOfService = &qos;
     wait.QuadPart = -100 * 10000;                   /* 100 ms */
     /* every instance busy: the service makes the next one right away; 3 s at most */
     for (tries = 0; tries < 30; tries++) {
-        NTSTATUS st = NtCreateFile(&h, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL, 0, 0, FILE_OPEN,
-                                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+        NTSTATUS st = NtCreateFile(&h, GENERIC_READ | GENERIC_WRITE, &oa, &io, NULL, 0, 0, FILE_OPEN,
+                                   FILE_NON_DIRECTORY_FILE, NULL, 0);
         if (st >= 0) break;
         h = NULL;
         if (st != (NTSTATUS)0xC00000AE /* STATUS_PIPE_BUSY */ && st != (NTSTATUS)0xC00000AD /* PIPE_NOT_AVAILABLE */) return;
         NtDelayExecution(FALSE, &wait);
     }
     if (!h) return;
-    if (NtWriteFile(h, NULL, NULL, NULL, &io, req, (ULONG)(k * sizeof(WCHAR)), NULL, NULL) >= 0)
-        NtReadFile(h, NULL, NULL, NULL, &io, rep, sizeof(rep), NULL, NULL);   /* its answer: it is done */
+    if (!pipe_is_vistaext(h)) {
+        trace("pipe: not VistaExt's service (owner not SYSTEM); nothing sent", NULL, NULL);
+        NtClose(h);
+        return;
+    }
+    /* the service bounds its own work (5 s for its lock, then the
+     * registration): 30 s at most for the whole answer */
+    limit.QuadPart = -30LL * 10000000;
+    if (NtCreateEvent(&ev, 0x1F0003 /* EVENT_ALL_ACCESS */, NULL, NotificationEvent, FALSE) >= 0) {
+        if (pipe_io(h, ev, TRUE, req, (ULONG)(k * sizeof(WCHAR)), &limit))
+            pipe_io(h, ev, FALSE, rep, sizeof(rep), &limit);
+        NtClose(ev);
+    }
     NtClose(h);
 }
 
+/* already registered for VistaExt (its exact path)? then there is nothing to ask */
+static BOOL child_registered(const WCHAR *path, SIZE_T n)
+{
+    static const WCHAR keyname[] = L"\\Registry\\Machine\\SOFTWARE\\VistaExt\\Memory";
+    UNICODE_STRING kn, vn;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE k;
+    BYTE buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16];
+    ULONG got;
+    NTSTATUS st;
+    kn.Buffer = (PWSTR)keyname;
+    kn.Length = sizeof(keyname) - sizeof(WCHAR);
+    kn.MaximumLength = sizeof(keyname);
+    InitializeObjectAttributes(&oa, &kn, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NtOpenKey(&k, KEY_QUERY_VALUE, &oa) < 0) return FALSE;
+    vn.Buffer = (PWSTR)path;
+    vn.Length = vn.MaximumLength = (USHORT)(n * sizeof(WCHAR));
+    st = NtQueryValueKey(k, &vn, KeyValuePartialInformation, buf, sizeof(buf), &got);
+    NtClose(k);
+    return st >= 0 || st == STATUS_BUFFER_OVERFLOW;
+}
+
+/* Every process start in Windows ends here, also one made by Windows' own
+ * DLLs (ShellExecute, COM): right before it, VistaExt's service is asked
+ * about the program, with the path Windows resolved. Windows' own programs
+ * and programs already registered are not asked about. (An elevated start
+ * through ShellExecute "runas" is made by Windows' AppInfo service, not
+ * here: shellvx asks for it.) */
 static NTSTATUS NTAPI watch_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MASK ta, PVOID poa, PVOID toa, ULONG pf,
                                 ULONG tf, PVOID params, PVOID info, PVOID attrs)
 {
     RTL_USER_PROCESS_PARAMETERS *pp = params;
     if (pp && pp->ImagePathName.Length) {
+        UNICODE_STRING img;
         const WCHAR *b = pp->ImagePathName.Buffer;
-        SIZE_T n = pp->ImagePathName.Length / sizeof(WCHAR);
+        SIZE_T n = pp->ImagePathName.Length / sizeof(WCHAR), pre;
         /* not normalized: the buffer is an offset from the block */
         if (!(pp->Flags & 1)) b = (const WCHAR *)((BYTE *)pp + (ULONG_PTR)b);
-        if (n > 4 && b[0] == '\\' && b[1] == '?' && b[2] == '?' && b[3] == '\\') { b += 4; n -= 4; }
-        if (n > 3 && b[1] == ':') {
+        pre = nt_prefix(b, n);
+        b += pre; n -= pre;
+        img.Buffer = (PWSTR)b;
+        img.Length = img.MaximumLength = (USHORT)(n * sizeof(WCHAR));
+        if (n > 7 && b[1] == ':' && !in_windows(&img) && !child_registered(b, n)) {
             trace_w("a program about to start:", b, n);
             ask_service(b, n);
         }
@@ -1575,6 +1626,10 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             g_on = FALSE;
             trace("watched only: programs it starts are looked at first", NULL, NULL);
             watch_hook();
+        } else if (g_on && !env_set(L"VX_NO_CHILDHOOK")) {
+            /* a program VistaExt runs: every program it starts is looked at
+             * first too (not only what it starts through CreateProcess) */
+            watch_hook();
         }
         /* the verifier was switched on for VistaExt (by file name): keep it
          * out of the way also in programs of the same name that VistaExt
@@ -1585,14 +1640,14 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             RtlGetNtVersionNumbers(&a, &b, &g_real_build);
             g_real_build &= 0xFFFF;
             if (!env_set(L"VX_NO_REGHOOK")) { g_hooks_on = TRUE; version_hooks(); }
-#if VX_OS >= 602 || VX_OS == 0
+#if VX_OS >= 602                        /* os_win8_maphook.c */
             map_hook();
 #endif
-#if VX_OS == 601 || VX_OS == 602
+#if VX_OS == 601 || VX_OS == 602         /* os_win7_win8_apisetmap.c */
             extend_apiset_map();
 #endif
             rewrite((BYTE *)NtCurrentTeb()->Peb->ImageBaseAddress);
-            LdrRegisterDllNotification(0, dll_notification, NULL, &g_cookie);
+            g_notified = LdrRegisterDllNotification(0, dll_notification, NULL, &g_cookie) >= 0;
         }
     }
     return TRUE;

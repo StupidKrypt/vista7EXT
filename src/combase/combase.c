@@ -17,9 +17,12 @@ typedef struct {
 typedef vx_hstr *HSTR;
 static const WCHAR g_empty[1] = { 0 };
 
+/* the longest string whose size in bytes fits (a 32-bit SIZE_T is the limit) */
+#define HS_MAX 0x7FFFFFE0u
+
 static HSTR alloc_str(UINT32 len, WCHAR **data)
 {
-    vx_hstr *s = HeapAlloc(GetProcessHeap(), 0, sizeof(vx_hstr) + (len + 1) * sizeof(WCHAR));
+    vx_hstr *s = len > HS_MAX ? NULL : HeapAlloc(GetProcessHeap(), 0, sizeof(vx_hstr) + ((SIZE_T)len + 1) * sizeof(WCHAR));
     if (!s) return NULL;
     *data = (WCHAR *)(s + 1);
     (*data)[len] = 0;
@@ -37,7 +40,7 @@ VX_EXPORT HRESULT WINAPI vx_WindowsCreateString(const WCHAR *src, UINT32 len, HS
     if (!len) return S_OK;
     if (!src) return E_POINTER;
     if (!(*out = alloc_str(len, &d))) return E_OUTOFMEMORY;
-    vx_memcpy(d, src, len * sizeof(WCHAR));
+    vx_memcpy(d, src, (SIZE_T)len * sizeof(WCHAR));
     return S_OK;
 }
 
@@ -47,7 +50,8 @@ VX_EXPORT HRESULT WINAPI vx_WindowsCreateStringReference(const WCHAR *src, UINT3
     if (!out || !header) return E_INVALIDARG;
     *out = NULL;
     if (!len) return S_OK;
-    if (!src || src[len]) return E_INVALIDARG;   /* must be NUL-terminated */
+    if (!src) return E_POINTER;
+    if (src[len]) return E_INVALIDARG;   /* must be NUL-terminated */
     s->flags = HS_REF;
     s->len = len;
     s->buf = src;
@@ -105,9 +109,10 @@ VX_EXPORT HRESULT WINAPI vx_WindowsConcatString(HSTR a, HSTR b, HSTR *out)
     if (!out) return E_INVALIDARG;
     *out = NULL;
     if (!la && !lb) return S_OK;
+    if (lb > 0xFFFFFFFFu - la) return E_INVALIDARG;
     if (!(*out = alloc_str(la + lb, &d))) return E_OUTOFMEMORY;
-    if (la) vx_memcpy(d, a->buf, la * sizeof(WCHAR));
-    if (lb) vx_memcpy(d + la, b->buf, lb * sizeof(WCHAR));
+    if (la) vx_memcpy(d, a->buf, (SIZE_T)la * sizeof(WCHAR));
+    if (lb) vx_memcpy(d + la, b->buf, (SIZE_T)lb * sizeof(WCHAR));
     return S_OK;
 }
 
@@ -132,6 +137,7 @@ VX_EXPORT HRESULT WINAPI vx_WindowsPreallocateStringBuffer(UINT32 len, WCHAR **b
     HSTR s;
     if (!buf || !handle) return E_POINTER;
     if (!len) { *buf = (WCHAR *)g_empty; *handle = NULL; return S_OK; }
+    if (len > HS_MAX) return (HRESULT)0x80080011;      /* MEM_E_INVALID_SIZE */
     if (!(s = alloc_str(len, &d))) return E_OUTOFMEMORY;
     *buf = d;
     *handle = s;
@@ -189,11 +195,11 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateErrorW(HRESULT hr, UINT n, PCWSTR msg) { ret
 VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, HSTR msg, void *e) { return FALSE; }
 VX_EXPORT BOOL WINAPI vx_RoTransformError(HRESULT a, HRESULT b, HSTR msg) { return FALSE; }
 VX_EXPORT BOOL WINAPI vx_RoTransformErrorW(HRESULT a, HRESULT b, UINT n, PCWSTR msg) { return FALSE; }
-VX_EXPORT HRESULT WINAPI vx_GetRestrictedErrorInfo(void **info) { *info = NULL; return S_FALSE; }
+VX_EXPORT HRESULT WINAPI vx_GetRestrictedErrorInfo(void **info) { if (!info) return E_POINTER; *info = NULL; return S_FALSE; }
 VX_EXPORT HRESULT WINAPI vx_SetRestrictedErrorInfo(void *info) { return S_OK; }
-VX_EXPORT BOOL WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **info) { *info = NULL; return FALSE; }
+VX_EXPORT BOOL WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **info) { if (info) *info = NULL; return FALSE; }
 VX_EXPORT HRESULT WINAPI vx_RoReportUnhandledError(void *info) { return S_OK; }
-VX_EXPORT HRESULT WINAPI vx_RoGetErrorReportingFlags(UINT32 *f) { *f = 1; return S_OK; }
+VX_EXPORT HRESULT WINAPI vx_RoGetErrorReportingFlags(UINT32 *f) { if (!f) return E_POINTER; *f = 1; return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_RoSetErrorReportingFlags(UINT32 f) { return S_OK; }
 VX_EXPORT void WINAPI vx_RoFailFastWithErrorContext(HRESULT hr) { TerminateProcess(GetCurrentProcess(), (UINT)hr); }
 VX_EXPORT HRESULT WINAPI vx_RoClearError(void) { return S_OK; }
@@ -299,7 +305,12 @@ VX_EXPORT HRESULT WINAPI vx_RoRegisterForApartmentShutdown(IUnknown *cb, UINT64 
 VX_EXPORT HRESULT WINAPI vx_RoUnregisterForApartmentShutdown(HANDLE cookie) { return cookie ? S_OK : E_INVALIDARG; }
 
 /* ---- CoIncrementMTAUsage (Windows 8): keep the MTA alive with a thread
- * that sits in it until the cookie is released. ---------------------------- */
+ * that sits in it until the cookie is released. The cookie is a record of
+ * VistaExt's (never a bare handle, which a stale cookie could find reused):
+ * CoDecrementMTAUsage takes only records it handed out. -------------------- */
+typedef struct mta_ref { struct mta_ref *next; HANDLE quit; } mta_ref;
+static mta_ref *g_mta;
+static SRWLOCK g_mta_lock = SRWLOCK_INIT;
 typedef struct { HANDLE ready, quit; } mta_ctx;
 
 static DWORD WINAPI mta_thread(LPVOID p)
@@ -317,23 +328,47 @@ static DWORD WINAPI mta_thread(LPVOID p)
 VX_EXPORT HRESULT WINAPI vx_CoIncrementMTAUsage(HANDLE *cookie)
 {
     mta_ctx c;
-    HANDLE t;
+    mta_ref *r;
+    HANDLE t, mine;
     if (!cookie) return E_INVALIDARG;
+    *cookie = NULL;
+    if (!(r = HeapAlloc(GetProcessHeap(), 0, sizeof(*r)))) return E_OUTOFMEMORY;
     c.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     c.quit = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!c.ready || !c.quit) return E_OUTOFMEMORY;
+    /* the thread closes its handle of "quit": this record keeps its own */
+    if (!c.ready || !c.quit || !DuplicateHandle(GetCurrentProcess(), c.quit, GetCurrentProcess(), &mine, 0, FALSE,
+                                                DUPLICATE_SAME_ACCESS)) {
+        if (c.ready) CloseHandle(c.ready);
+        if (c.quit) CloseHandle(c.quit);
+        HeapFree(GetProcessHeap(), 0, r);
+        return E_OUTOFMEMORY;
+    }
     t = CreateThread(NULL, 0, mta_thread, &c, 0, NULL);
-    if (!t) { CloseHandle(c.ready); CloseHandle(c.quit); return E_OUTOFMEMORY; }
+    if (!t) { CloseHandle(c.ready); CloseHandle(c.quit); CloseHandle(mine); HeapFree(GetProcessHeap(), 0, r); return E_OUTOFMEMORY; }
     WaitForSingleObject(c.ready, INFINITE);
     CloseHandle(c.ready);
     CloseHandle(t);
-    *cookie = c.quit;
+    r->quit = mine;
+    AcquireSRWLockExclusive(&g_mta_lock);
+    r->next = g_mta;
+    g_mta = r;
+    ReleaseSRWLockExclusive(&g_mta_lock);
+    *cookie = (HANDLE)r;
     return S_OK;
 }
 
 VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
 {
-    return SetEvent(cookie) ? S_OK : E_INVALIDARG;
+    mta_ref **pp, *r = NULL;
+    AcquireSRWLockExclusive(&g_mta_lock);
+    for (pp = &g_mta; *pp; pp = &(*pp)->next)
+        if (*pp == (mta_ref *)cookie) { r = *pp; *pp = r->next; break; }
+    ReleaseSRWLockExclusive(&g_mta_lock);
+    if (!r) return E_INVALIDARG;
+    SetEvent(r->quit);
+    CloseHandle(r->quit);
+    HeapFree(GetProcessHeap(), 0, r);
+    return S_OK;
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)

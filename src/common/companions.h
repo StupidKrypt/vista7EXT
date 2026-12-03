@@ -5,7 +5,8 @@
  * and expands VX_COMPANIONS. "numbers": the companion exports the original's
  * export numbers too (tools/gen.py, third_party/winexports/<dll>.ords), so
  * imports by number can be switched. kernelvx can't: it stands in for both
- * kernel32 and kernelbase, whose numbers differ.
+ * kernel32 and kernelbase, whose numbers differ. VX_ON_80: no numbers, and
+ * a companion only on Windows 8.0 (vx_companion_here).
  *
  * Per Windows (build.sh: -DVX_OS): Vista has no bcryptprimitives.dll at all;
  * VistaExt installs its own, which programs then use directly. Windows 7 has
@@ -24,7 +25,21 @@
 #define VX_COMPANION_BCRYPT
 #endif
 
+/* Windows 8.0 has a shcore.dll without the DPI functions of 8.1: shcrvx adds
+ * them and forwards the rest. Windows 8.1, which runs the same build, has a
+ * complete one, and Vista and 7 have none (VX_NEWDLLS). */
+#define VX_ON_80 2
+#define vx_companion_here(numbers) ((numbers) != VX_ON_80 || VX_KUSER_NT_MINOR == 2)
+#if VX_OS == 602
+#define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80)
+#define VX_NEWDLL_SHCORE
+#else
+#define VX_COMPANION_SHCORE
+#define VX_NEWDLL_SHCORE VX_NEWDLL(shcore, shcrvx)
+#endif
+
 #define VX_COMPANIONS \
+    VX_COMPANION_SHCORE \
     VX_COMPANION(kernel32,   kernelvx, 0) \
     VX_COMPANION(kernelbase, kernelvx, 0) \
     VX_COMPANION(user32,     uservx,   1) \
@@ -65,7 +80,7 @@
 #define VX_NEWDLLS \
     VX_NEWDLL_VISTA \
     VX_NEWDLL_COMBASE \
-    VX_NEWDLL(shcore, shcrvx) \
+    VX_NEWDLL_SHCORE \
     VX_NEWDLL(d3d12,  d3dvx)
 
 #endif
