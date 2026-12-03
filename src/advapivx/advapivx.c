@@ -23,6 +23,35 @@ VX_EXPORT ULONG WINAPI vx_EventWriteEx(REGHANDLE h, PCEVENT_DESCRIPTOR d, ULONG6
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT ULONG WINAPI vx_TraceSetInformation(ULONG64 h, int cls, PVOID info, ULONG len) { VX_NATIVE(L"advapi32.dll", TraceSetInformation, ULONG, (ULONG64 h, int cls, PVOID info, ULONG len), (h, cls, info, len)); return ERROR_NOT_SUPPORTED; }
+
+/* EnableTraceEx2 (Windows 7) through Vista's EnableTraceEx, which it replaced.
+ * Microsoft Learn, EnableTraceEx, shows how the arguments of one become the
+ * other's. Without a counterpart on Vista: asking a provider for its state
+ * and more than one filter (refused), waiting for the provider (it is
+ * always started without waiting, as with Timeout 0), and the properties
+ * added later (left out: less extra data per event). Discord's
+ * discord_utils imports it and does not load without it. */
+typedef struct {
+    ULONG Version, EnableProperty, ControlFlags;
+    GUID SourceId;
+    void *EnableFilterDesc;
+    ULONG FilterDescCount;              /* version 2 */
+} vx_trace_params;
+ULONG WINAPI EnableTraceEx(const GUID *, const GUID *, ULONG64, ULONG, UCHAR, ULONGLONG, ULONGLONG, ULONG, void *);
+
+VX_EXPORT ULONG WINAPI vx_EnableTraceEx2(ULONG64 h, const GUID *provider, ULONG code, UCHAR level, ULONGLONG any, ULONGLONG all,
+                                         ULONG timeout, const vx_trace_params *p)
+{
+    void *filter = NULL;
+    (void)timeout;
+    VX_TRACE("EnableTraceEx2");
+    if (!h || !provider) return ERROR_INVALID_PARAMETER;
+    if (p && p->Version != 1 && p->Version != 2) return ERROR_INVALID_PARAMETER;
+    if (code > 1) return code == 2 ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;      /* 2: capture state */
+    if (p && p->Version == 2 && p->FilterDescCount > 1) return ERROR_NOT_SUPPORTED;
+    if (p && (p->Version == 1 || p->FilterDescCount)) filter = p->EnableFilterDesc;
+    return EnableTraceEx(provider, p ? &p->SourceId : NULL, h, code, level, any, all, p ? p->EnableProperty & 3 : 0, filter);
+}
 #endif
 VX_EXPORT ULONG WINAPI vx_TraceQueryInformation(ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret) { VX_NATIVE(L"advapi32.dll", TraceQueryInformation, ULONG, (ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret), (h, cls, info, len, ret)); return ERROR_NOT_SUPPORTED; }
 

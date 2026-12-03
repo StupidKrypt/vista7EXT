@@ -16,7 +16,6 @@ advapivx.dll WdmWmiServiceMain -
 vxe-ms-win-rtcore-ntuser-dpi-l1-2-0.dll GetDpiForMonitorInternal -
 vxs-ms-win-core-com-l1-1-0.dll RoGetAgileReference -
 vxs-ms-win-core-com-l1-1-1.dll CoRegisterActivationFilter -
-vxs-ms-win-core-com-l1-1-1.dll RoGetAgileReference -
 vxs-ms-win-core-featurestaging-l1-1-0.dll GetFeatureEnabledState -
 vxs-ms-win-core-featurestaging-l1-1-0.dll SubscribeFeatureStateChangeNotification -
 vxs-ms-win-core-featurestaging-l1-1-0.dll UnsubscribeFeatureStateChangeNotification -
@@ -42,8 +41,6 @@ vxs-ms-win-core-shlwapi-obsolete-l1-1-0.dll StrCpyNXW kernelbase.StrCpyNXW
 vxs-ms-win-core-sysinfo-l1-2-0.dll GetOsSafeBootMode kernelbase.GetOsSafeBootMode
 vxs-ms-win-core-sysinfo-l1-2-1.dll DnsHostnameToComputerNameExW -
 vxs-ms-win-core-sysinfo-l1-2-1.dll GetOsSafeBootMode -
-vxs-ms-win-core-winrt-error-l1-1-1.dll RoGetAgileReference -
-vxs-ms-win-core-winrt-error-l1-1-1.dll RoOriginateLanguageException -
 vxs-ms-win-devices-config-l1-1-0.dll CM_Get_DevNode_PropertyW cfgmgr32.CM_Get_DevNode_PropertyW
 vxs-ms-win-devices-config-l1-1-0.dll CM_Get_Device_Interface_PropertyW cfgmgr32.CM_Get_Device_Interface_PropertyW
 vxs-ms-win-devices-config-l1-1-0.dll CM_Unregister_Notification cfgmgr32.CM_Unregister_Notification

@@ -80,7 +80,6 @@ vxs-ms-win-rtcore-ntuser-private-l1-1-0.dll CreateWindowInBand -
 vxs-ms-win-rtcore-ntuser-private-l1-1-0.dll GetWindowBand -
 vxs-ms-win-security-lsalookup-l2-1-1.dll LsaManageSidNameMappins -
 vxs-ms-win-security-lsapolicy-l1-1-0.dll LsaLookupSids2 -
-vxs-ms-win-shcore-obsolete-l1-1-0.dll CommandLineToArgvW -
 vxs-ms-win-shcore-stream-l1-1-0.dll IStream_Copy -
 vxs-ms-win-shcore-stream-l1-1-0.dll IStream_ReadStr -
 vxs-ms-win-shcore-stream-l1-1-0.dll IStream_WriteStr -
