@@ -1674,7 +1674,10 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
     if (n < 8 || path[1] != ':' || path[2] != '\\' || !vxp_is_program(path)) return 0;
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
     if (system_place(path) || is_off(path, FALSE)) return 0;
-    if (vxp_memory_registered(path)) return 1;
+    if (vxp_memory_registered(path)) {
+        vxp_renew_start(path, FALSE);                  /* (an update may have brought a file made for a newer Windows) */
+        return 1;
+    }
     /* looked at before, unchanged: runs by itself (a setup's fresh helper is
      * watched all the same, whoever asked about it before) */
     if (known_native(path) && !(from_setup && recent_file(path))) return 0;
@@ -3206,7 +3209,7 @@ static void remove_logs(void)
 
 static int remove_all(void)
 {
-    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vx-webview2-setup.cmd",
+    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vx-webview2-setup.cmd",
                                           L"vx-diagnostics.cmd", L"README.txt", L"installed.new" };
     static const WCHAR *const sys[] = { L"System32", L"SysWOW64", L"System32\\VistaExt.off", L"SysWOW64\\VistaExt.off" };
     WCHAR vx[MAX_PATH], win[MAX_PATH], f[MAX_PATH + 40], cmd[MAX_PATH + 60], *list, *p;

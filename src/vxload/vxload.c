@@ -50,6 +50,7 @@
 #include <objbase.h>
 #include "../common/companions.h"
 #include "../common/ntinternals.h"
+#include "../common/startproc.h"
 #include "../common/releases.h"
 #include "../common/ntpipe.h"
 #include "vxload_int.h"
@@ -1421,7 +1422,6 @@ BOOL stub_hook(BYTE *nt, const char *name, void *hook, void **real)
  * kernelvx asks for the programs VistaExt runs) and registers the helper if
  * it needs VistaExt - or to watch it, if it is a setup's helper that runs
  * by itself. Only ntdll is used (this runs before kernel32 is loaded). */
-typedef NTSTATUS (NTAPI *cup_fn)(PHANDLE, PHANDLE, ACCESS_MASK, ACCESS_MASK, PVOID, PVOID, ULONG, ULONG, PVOID, PVOID, PVOID);
 static void *g_real_cup;
 
 /* "PREPARE [setup ]<path>" to VistaExt's service; the answer means it is done.
@@ -1545,7 +1545,7 @@ static NTSTATUS NTAPI watch_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_M
                                 ULONG tf, PVOID params, PVOID info, PVOID attrs)
 {
     RTL_USER_PROCESS_PARAMETERS *pp = params;
-    BOOL tell = FALSE;
+    BOOL tell = FALSE, ours = FALSE;
     NTSTATUS st;
     if (pp && pp->ImagePathName.Length) {
         UNICODE_STRING img;
@@ -1559,11 +1559,13 @@ static NTSTATUS NTAPI watch_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_M
             else if (!child_registered(b, n, TRUE)) {
                 trace_w("a program about to start:", b, n);
                 ask_service(b, n);
-                tell = !child_registered(b, n, FALSE);                     /* (a registered one says so itself) */
-            }
+                ours = child_registered(b, n, FALSE);
+                tell = !ours;                                              /* (a registered one says so itself) */
+            } else ours = TRUE;
         }
     }
-    st = ((cup_fn)g_real_cup)(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
+    /* (one made for a newer Windows starts from here as it is, without vxrun) */
+    st = vx_start((vx_cup_fn)g_real_cup, ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs, ours, NULL);
     /* its first thread does not run yet (Windows starts it afterwards) */
     if (st >= 0 && tell && g_reports)
         tell_child(*ph, params_text(pp, &pp->CommandLine), pp->CommandLine.Length / sizeof(WCHAR));

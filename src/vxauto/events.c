@@ -53,7 +53,7 @@ static vx_evt_variant *render_values(HANDLE ctx, HANDLE ev, DWORD *count)
 static BOOL vistaext_file_name(const WCHAR *n)
 {
     static const WCHAR *ours[] = { L"vxload.dll", L"vxwatch.exe", L"vxauto.exe", L"vxtray.exe", L"vxcenter.exe",
-                                   L"vxpatch.exe", L"msifix.exe", L"vxapi.dll", L"tbx.dll" };
+                                   L"vxpatch.exe", L"msifix.exe", L"vxapi.dll", L"tbx.dll", L"vxrun.exe", L"vxrunc.exe" };
     SIZE_T l = vx_wcslen(n);
     unsigned i;
     for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++) if (!vx_wcsicmp(n, ours[i])) return TRUE;

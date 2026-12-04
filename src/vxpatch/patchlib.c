@@ -1218,7 +1218,68 @@ static void sdword(HKEY k, const WCHAR *name, DWORD v)
     RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
 }
 
-static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on)
+/* does the program's header ask for a newer Windows than this one? */
+static BOOL too_new(const pe *p)
+{
+    const WORD *ss = (const WORD *)(p->d + p->opt + 48);       /* Major/MinorSubsystemVersion, PE32 and PE32+ */
+    return ss[0] > VX_OS / 100 || (ss[0] == VX_OS / 100 && ss[1] > VX_OS % 100);
+}
+
+/* Windows does not start a program whose header asks for a newer one. Such a
+ * program gets an entry "Debugger", so that Windows starts vxrun (src/vxrun)
+ * in its place, and that starts the program; its file stays as it is.
+ * out: the entry's text for this program; FALSE: it needs none. */
+static BOOL runner_for(const WCHAR *path, WCHAR *out, SIZE_T cch)
+{
+    WCHAR dir[MAX_PATH], exe[MAX_PATH + 40];
+    DWORD size, n;
+    BYTE *d;
+    pe p;
+    BOOL r = FALSE, console = FALSE;
+    if (!(d = read_file(path, &size))) return FALSE;
+    if (pe_open(&p, d, size) && too_new(&p)) {
+        r = TRUE;
+        console = *(WORD *)(d + p.opt + 68) == IMAGE_SUBSYSTEM_WINDOWS_CUI;
+    }
+    release_file(d);
+    if (!r) return FALSE;
+    /* the installed one: a vxpatch run from some other folder may be gone tomorrow */
+    if (!(n = GetEnvironmentVariableW(L"ProgramFiles", dir, MAX_PATH)) || n >= MAX_PATH) return FALSE;
+    vx_wcscpyn(exe, dir, MAX_PATH + 40);
+    vx_wcscatn(exe, console ? L"\\VistaExt\\vxrunc.exe" : L"\\VistaExt\\vxrun.exe", MAX_PATH + 40);
+    if (!file_exists(exe)) return FALSE;
+    vx_wcscpyn(out, L"\"", cch);
+    vx_wcscatn(out, exe, cch);
+    vx_wcscatn(out, L"\" \"", cch);
+    vx_wcscatn(out, file_part(path), cch);
+    vx_wcscatn(out, L"\"", cch);
+    return TRUE;
+}
+#define RUNNER_MAX (MAX_PATH * 2 + 60)
+
+static BOOL names_vxrun(const WCHAR *debugger)
+{
+    for (; *debugger; debugger++) if (!vx_wcsnicmp(debugger, L"\\vxrun", 6)) return TRUE;
+    return FALSE;
+}
+
+/* The entry "Debugger" of an open Image File Execution Options key. Another
+ * tool's is left alone. TRUE: it is changed, or would be (dry). */
+static BOOL runner_set(HKEY k, const WCHAR *runner, BOOL dry)
+{
+    WCHAR now[RUNNER_MAX];
+    DWORD v, type = 0, cb = sizeof(now) - sizeof(WCHAR);
+    LONG e;
+    vx_memset(now, 0, sizeof(now));
+    e = RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb);
+    if (e != ERROR_FILE_NOT_FOUND && (!qdword(k, L"VistaExtSetDebugger", &v) || (!e && !vx_wcsicmp(now, runner)))) return FALSE;
+    if (dry) return TRUE;
+    sdword(k, L"VistaExtSetDebugger", 1);          /* first: an entry of ours always has the mark */
+    return !RegSetValueExW(k, L"Debugger", 0, REG_SZ, (const BYTE *)runner, (DWORD)((vx_wcslen(runner) + 1) * sizeof(WCHAR)));
+}
+
+/* runner: the program's entry "Debugger", NULL: none needed */
+static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner)
 {
     WCHAR key[MAX_PATH + 100], dl[600];
     HKEY k;
@@ -1227,7 +1288,11 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on)
     vx_wcscatn(key, exe, MAX_PATH + 100);
     if (on) {
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, NULL)) return;
-        if (qdword(k, L"VistaExt", &v)) { RegCloseKey(k); return; }      /* already set up */
+        if (qdword(k, L"VistaExt", &v)) {                                 /* already set up */
+            if (runner) runner_set(k, runner, FALSE);
+            RegCloseKey(k);
+            return;
+        }
         if (qdword(k, L"GlobalFlag", &v)) { sdword(k, L"VistaExtPrevGlobalFlag", v); v |= FLG_APPLICATION_VERIFIER; }
         else v = FLG_APPLICATION_VERIFIER;
         sdword(k, L"GlobalFlag", v);
@@ -1243,6 +1308,7 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on)
         /* any value turns off the verifier's own default checks (heap, handles, locks) */
         if (!qdword(k, L"VerifierFlags", &v)) { sdword(k, L"VerifierFlags", 0x80000000); sdword(k, L"VistaExtSetVerifierFlags", 1); }
         sdword(k, L"VistaExt", 1);
+        if (runner) runner_set(k, runner, FALSE);
         RegCloseKey(k);
         return;
     }
@@ -1258,6 +1324,13 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on)
         else RegDeleteValueW(k, L"VerifierDlls");
     }
     if (qdword(k, L"VistaExtSetVerifierFlags", &v)) RegDeleteValueW(k, L"VerifierFlags");
+    if (qdword(k, L"VistaExtSetDebugger", &v)) {
+        WCHAR now[RUNNER_MAX];
+        cb = sizeof(now) - sizeof(WCHAR);
+        vx_memset(now, 0, sizeof(now));
+        if (!RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now)) RegDeleteValueW(k, L"Debugger");
+        RegDeleteValueW(k, L"VistaExtSetDebugger");
+    }
     RegDeleteValueW(k, L"VistaExtPrevGlobalFlag");
     RegDeleteValueW(k, L"VistaExtSetVerifierFlags");
     RegDeleteValueW(k, L"VistaExt");
@@ -1437,7 +1510,10 @@ static void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     int nv = reg_views(v), i;
     HKEY k;
     HANDLE imp;
+    WCHAR runner[RUNNER_MAX];
+    BOOL run;
     if (on && vxp_windows_name(file_part(path))) return;      /* never (see above) */
+    run = on && runner_for(path, runner, RUNNER_MAX);          /* (read as whoever asked for it) */
     imp = vxp_unimpersonate();
     for (i = 0; i < nv; i++) {
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, NULL, 0, KEY_SET_VALUE | v[i], NULL, &k, NULL)) continue;
@@ -1448,8 +1524,31 @@ static void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     /* while VistaExt is switched off, only the list is kept: the switch
      * writes the Image File Execution Options when it is turned on again */
     if ((on && vxp_enabled()) || (!on && !name_still_used(file_part(path))))
-        for (i = 0; i < nv; i++) ifeo_set(file_part(path), v[i], on);
+        for (i = 0; i < nv; i++) ifeo_set(file_part(path), v[i], on, run ? runner : NULL);
     vxp_reimpersonate(imp);
+}
+
+/* A registered program whose file was replaced by one that asks for a newer
+ * Windows: its entry "Debugger". TRUE: it is set now, or would be (dry). */
+BOOL vxp_renew_start(const WCHAR *path, BOOL dry)
+{
+    WCHAR runner[RUNNER_MAX], key[MAX_PATH + 100];
+    REGSAM v[2];
+    int nv = reg_views(v), i;
+    HKEY k;
+    HANDLE imp;
+    BOOL r = FALSE;
+    if (!vxp_enabled() || vxp_windows_name(file_part(path)) || !runner_for(path, runner, RUNNER_MAX)) return FALSE;
+    vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
+    vx_wcscatn(key, file_part(path), MAX_PATH + 100);
+    imp = vxp_unimpersonate();
+    for (i = 0; i < nv; i++) {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | (dry ? 0 : KEY_SET_VALUE) | v[i], &k)) continue;
+        if (runner_set(k, runner, dry)) r = TRUE;
+        RegCloseKey(k);
+    }
+    vxp_reimpersonate(imp);
+    return r;
 }
 
 /* Squirrel's installers (Discord, Slack, GitHub Desktop and many more) unpack
@@ -1492,7 +1591,11 @@ int vxp_memory_switch(BOOL on, vxp_log_fn fn, void *ctx)
             n = MAX_PATH + 8;
             if (RegEnumValueW(k, idx, name, &n, NULL, NULL, NULL, NULL)) break;
             if (on && vxp_windows_name(file_part(name))) continue;
-            for (i = 0; i < nv; i++) ifeo_set(file_part(name), v[i], on);
+            {
+                WCHAR runner[RUNNER_MAX];
+                BOOL run = on && runner_for(name, runner, RUNNER_MAX);
+                for (i = 0; i < nv; i++) ifeo_set(file_part(name), v[i], on, run ? runner : NULL);
+            }
             count++;
         }
         RegCloseKey(k);
@@ -2105,7 +2208,7 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
     pe p;
     job j;
     int ret = 0;
-    BOOL mem_done = FALSE, header_only = FALSE;
+    BOOL mem_done = FALSE, header_only = FALSE, is_dll, newer;
     WORD hdr_old[2] = { 0, 0 };
 
     if (st) st->files++;
@@ -2115,6 +2218,8 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
         return -1;
     }
     if (!pe_open(&p, d, size)) { release_file(d); if (st) st->files--; return 0; }    /* not a program */
+    is_dll = (*(WORD *)(d + p.nt + 4 + 18) & IMAGE_FILE_DLL) != 0;
+    newer = !is_dll && too_new(&p);       /* (Windows does not look at a DLL's: measured on Vista and 8) */
 
     vx_memset(&j, 0, sizeof(j));
     sys_dir(p.is64, sysdir);
@@ -2133,8 +2238,9 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
         /* in-memory mode: the switch is done by vxload while the program
          * loads; the file keeps its imports. A program (.exe) is registered
          * if it or its folder needs VistaExt. */
-        BOOL is_dll = (*(WORD *)(d + p.nt + 4 + 18) & IMAGE_FILE_DLL) != 0;
-        BOOL want = j.changed || (flags & (VXP_FORCE | VXP_REGALL));
+        WCHAR runner[RUNNER_MAX];
+        BOOL run = newer && !vxp_windows_name(file_part(path)) && runner_for(path, runner, RUNNER_MAX);
+        BOOL want = j.changed || run || (flags & (VXP_FORCE | VXP_REGALL));
         if (j.changed) {
             header(&j);
             vxlog(&lg, L"  (in memory while it runs: the file itself keeps these imports)");
@@ -2158,17 +2264,21 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
             if (!(flags & VXP_DRYRUN))
                 mem_register_as(path, TRUE, mem_kind(flags));
             mem_done = TRUE;
+        } else if (run && vxp_renew_start(path, (flags & VXP_DRYRUN) != 0)) mem_done = TRUE;
+        if (run) {
+            header(&j);
+            vxlog(&lg, L"  header says it needs a newer Windows; vxrun starts it (its file is not changed)");
+            newer = FALSE;
         }
     }
 
-    /* Windows will not start a program whose header asks for a newer
-     * Windows ("is not a valid Win32 application"): programs built for
-     * Windows 10 say subsystem 10.0. Lower it to this Windows' version. */
+    /* Where vxrun cannot stand in (file mode, or a program called like one of
+     * Windows'), the header itself is lowered to this Windows' version. */
     {
-        WORD *ss = (WORD *)(d + p.opt + 48);      /* Major/MinorSubsystemVersion, PE32 and PE32+ */
+        WORD *ss = (WORD *)(d + p.opt + 48);
         const DWORD maj = VX_OS / 100, min = VX_OS % 100;     /* this build's Windows: 6.0, 6.1 or 6.2 */
         hdr_old[0] = ss[0]; hdr_old[1] = ss[1];
-        if (ss[0] > maj || (ss[0] == maj && ss[1] > min)) {
+        if (newer) {
             header(&j);
             vxlog(&lg, L"  header says it needs Windows %u.%u; set to %u.%u so this Windows starts it",
                   ss[0], ss[1], maj, min);

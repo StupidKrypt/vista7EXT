@@ -10,8 +10,9 @@
 #define VXP_NOBACKUP  0x4   /* do not keep a .vxorig copy (used for temp files) */
 #define VXP_QUIET     0x8   /* only log files that need or got changes */
 #define VXP_MEMORY    0x20  /* in-memory mode: the program's imports are redirected while it
-                               loads (vxload.dll), its files are not rewritten; only a header
-                               that asks for a newer Windows is still lowered on disk */
+                               loads (vxload.dll), its files are not rewritten. One whose header
+                               asks for a newer Windows is started by vxrun (only a program called
+                               like one of Windows' still has its header lowered on disk) */
 #define VXP_REGALL    0x40  /* in-memory mode: register every program file, also one that needs
                                nothing itself (a DLL next to it does) */
 #define VXP_SETUP     0x80  /* in-memory mode: registered as a setup program (its new helper
@@ -83,6 +84,8 @@ HANDLE vxp_unimpersonate(void);
 BOOL  vxp_memory_available(void);
 DWORD vxp_default_mode(void);
 BOOL  vxp_memory_registered(const WCHAR *path);
+BOOL  vxp_renew_start(const WCHAR *path, BOOL dry);   /* a registered program's file may be a new one: is
+                                                         it started by vxrun now? TRUE: changed, or would be */
 BOOL  vxp_is_program(const WCHAR *path);         /* .exe, or the .tmp an Inno Setup setup starts */
 BOOL  vxp_same_setup(const WCHAR *a, const WCHAR *b);   /* a setup and the copy or second half it unpacked */
 BOOL  vxp_memory_setup(const WCHAR *path);       /* a setup that runs with VistaExt (not one only watched) */
