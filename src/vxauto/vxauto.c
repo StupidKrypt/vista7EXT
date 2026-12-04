@@ -2524,6 +2524,17 @@ BOOL set_up_after_all(const WCHAR *path, HANDLE user)
     return code == VXP_OPEN_READY;
 }
 
+/* A program VistaExt did not know, and Windows could not start (events.c).
+ * TRUE: it is set up now. */
+BOOL set_up_failed(const WCHAR *path, HANDLE user)
+{
+    int r;
+    if (!user || !vxp_enabled() || !auto_on() || !ImpersonateLoggedOnUser(user)) return FALSE;
+    r = handle_single(path, L"Windows could not start it", FALSE, FALSE);
+    RevertToSelf();
+    return r == 1;
+}
+
 static void status_text(WCHAR *out, SIZE_T cch)
 {
     WCHAR v[64] = L"", norm[40] = L"";
