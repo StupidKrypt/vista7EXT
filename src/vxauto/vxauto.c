@@ -549,7 +549,23 @@ static BOOL make_compatible(const WCHAR *dir, BOOL early, DWORD *saved)
 /* The programs (.exe) under a folder that cannot start on this Windows by
  * themselves (vxp_runs_natively). Game and anti-cheat folders and links are
  * left out, as in process_files. */
-typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy, early; } exelist;
+static BOOL version_told(void);
+typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy, early; WCHAR uninst[MAX_PATH]; } exelist;
+
+/* An uninstaller made with NSIS, on Vista. The ones electron-builder makes
+ * refuse Vista ("Windows 7 and above is required": its check64BitAndSetRegView
+ * runs in the uninstaller too), so a program VistaExt runs could neither be
+ * removed nor update itself: its new setup starts the old uninstaller first.
+ * That sentence is packed and cannot be looked for. Names: "Uninstall X.exe",
+ * "old-uninstaller.exe", and the copy NSIS starts from the temporary folder
+ * (Un_A.exe; Au_.exe before NSIS 3). */
+static BOOL nsis_uninstaller(const WCHAR *path)
+{
+    static const char *const mark[] = { "Nullsoft" };
+    const WCHAR *b = base_name(path);
+    return VX_KUSER_NT_MINOR < 1 && (contains_ci(b, L"uninst") || !vx_wcsnicmp(b, L"Un_", 3) || !vx_wcsnicmp(b, L"Au_", 3)) &&
+           manifest_has(path, mark, 1);
+}
 
 /* Will this reason (vxp_runs_natively) still hold when the installer has put
  * all its files there? Yes, if the header asks for a newer Windows or if the
@@ -570,6 +586,7 @@ static BOOL final_reason(const WCHAR *why)
 
 static void collect_exes(const WCHAR *dir, exelist *l, int depth)
 {
+    BOOL native;
     WCHAR pat[MAX_PATH], full[MAX_PATH], why[400];
     WIN32_FIND_DATAW fd;
     HANDLE h;
@@ -590,8 +607,15 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
         }
         if (n < 5 || vx_wcsicmp(fd.cFileName + n - 4, L".exe") || is_off(full, FALSE)) continue;
         if (still_written(full)) { l->busy = TRUE; continue; }
-        if (l->early && vxp_memory_registered(full)) continue;
-        if (vxp_runs_natively(full, why, 400)) { l->native++; continue; }
+        /* (set up already; but an update puts a new file in its place, whose
+         * header asks for the newer Windows again) */
+        native = vxp_runs_natively(full, why, 400);
+        if (l->early && vxp_memory_registered(full) && (native || !contains_ci(why, L"its header asks for"))) continue;
+        if (native) {
+            l->native++;
+            if (!l->early && !l->uninst[0] && !vxp_memory_registered(full) && nsis_uninstaller(full)) vx_wcscpyn(l->uninst, full, MAX_PATH);
+            continue;
+        }
         if (l->early && !final_reason(why)) continue;
         if (!grow((void **)&l->p, l->n, &l->cap, sizeof(*l->p), 4096, L"programs")) continue;
         vx_wcscpyn(l->p[l->n++], full, MAX_PATH);
@@ -638,7 +662,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD 
     WCHAR layer[600], key[MAX_PATH + 2], probe[MAX_PATH + 4], m[MAX_PATH + 700];
     vx_layer l;
     walkctx w = { 0, 0 };
-    exelist ex = { NULL, 0, 0, 0, FALSE, early };
+    exelist ex = { NULL, 0, 0, 0, FALSE, early, L"" };
     int n = 0, i;
     BOOL ok = TRUE, own;
     if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return TRUE;
@@ -689,6 +713,11 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD 
                 n++;
                 if (!was) decided(L"%s: set up for VistaExt (in memory)", ex.p[i]);
             }
+        }
+        if (ex.uninst[0] && !w.failed && version_told()) {
+            vxp_stats st = { 0 };
+            if (change_program(ex.uninst, VXP_MEMORY | VXP_QUIET | VXP_FORCE | VXP_REGALL | VXP_SETUP, &st) < 0) w.failed++;
+            else decided(L"%s: removes a program VistaExt runs; it is told the chosen Windows version", ex.uninst);
         }
     } else n = process_files(dir, &w, 0);          /* file mode: every file that needs a change */
     if (n) { wsprintfW(m, L"%s: %d file(s) made compatible", dir, n); logw(m); }
@@ -1202,8 +1231,11 @@ static void do_due_files(void)
  * last page offers to start the program - often through Explorer (NSIS'
  * StdUtils, as Steam's setup does), where VistaExt cannot look at it first. So
  * the new programs that certainly need VistaExt are set up now. The folder
- * stays in the queue for the full look. */
-static void early_look(void)
+ * stays in the queue for the full look.
+ * now: a setup is about to start something through Explorer and waits ("LOOK",
+ * see ask_before_explorer in vxload.c); electron-builder's "one-click" setups
+ * do that as soon as the files are there (Signal's). */
+static void early_look(BOOL now)
 {
     for (;;) {
         WCHAR dir[MAX_PATH];
@@ -1211,7 +1243,7 @@ static void early_look(void)
         int i;
         EnterCriticalSection(&g_cs);
         for (i = 0; i < g_npend; i++)
-            if (look_waits(&g_pend[i]) && (LONG)(GetTickCount() - g_pend[i].last) >= EARLY_MS) break;
+            if (look_waits(&g_pend[i]) && (now || (LONG)(GetTickCount() - g_pend[i].last) >= EARLY_MS)) break;
         if (i < g_npend) {
             vx_wcscpyn(dir, g_pend[i].dir, MAX_PATH);
             saved = g_pend[i].saved;
@@ -1329,7 +1361,7 @@ static DWORD WINAPI worker(LPVOID p)
                 lock(); restore_later(); unlock();
             }
             do_due_folders();
-            early_look();
+            early_look(FALSE);
             log_close();
         }
         if (rk) RegCloseKey(rk);
@@ -2622,7 +2654,7 @@ static BOOL client_is_admin(HANDLE pipe)
  * ask before a program they start (kernelvx, vxload, shellvx), so only those
  * may make the service set one up: anyone else could otherwise have any
  * program set up for every user of this PC. */
-static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself)
+static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself, BOOL *told)
 {
     ULONG pid = 0;
     HANDLE p;
@@ -2634,7 +2666,8 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself)
     if (QueryFullProcessImageNameW(p, 0, img, &n)) {
         GetLongPathNameW(img, img, MAX_PATH);
         ok = vxp_memory_registered(img);
-        *itself = ok && copy && vxp_same_setup(img, copy) && vxp_memory_setup(img);
+        *told = ok && vxp_memory_setup(img);                   /* a setup that is told the version */
+        *itself = *told && copy && vxp_same_setup(img, copy);
         if (!ok && (list = list_entries(VX_REG_PATCHED_LIST))) {
             SIZE_T dl;
             file_dir(img, dir);
@@ -2650,8 +2683,8 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself)
 
 BOOL client_runs_with_vistaext(HANDLE pipe)
 {
-    BOOL itself = FALSE;
-    return client_is(pipe, NULL, &itself);
+    BOOL itself = FALSE, told = FALSE;
+    return client_is(pipe, NULL, &itself, &told);
 }
 
 static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
@@ -2664,20 +2697,26 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         /* "PREPARE [setup ]<path>": "setup" when the program asking was
          * registered as a setup program */
         int r = 0;
-        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), itself = FALSE, ours;
+        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), itself = FALSE, told = FALSE, ours;
         if (from_setup) arg += 6;
-        ours = client_is(pipe, arg, &itself);
+        ours = client_is(pipe, arg, &itself, &told);
         if (!ours && !client_is_admin(pipe)) {
             logf(L"%s: asked about by a program VistaExt does not run; not looked at", arg);
             wsprintfW(rep, L"0\n");
             return;
         }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
+            itself = itself || (told && nsis_uninstaller(arg));     /* (its file is opened as who asks) */
             r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start",
                               itself ? FROM_ITSELF : from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
             RevertToSelf();
         }
         wsprintfW(rep, L"%d\n", r);
+        return;
+    }
+    if (!vx_wcsicmp(req, L"LOOK")) {
+        if (vxp_enabled() && auto_on() && client_runs_with_vistaext(pipe)) early_look(TRUE);
+        wsprintfW(rep, L"0\n");
         return;
     }
     if (reports_request(pipe, req, arg, rep, cch)) return;

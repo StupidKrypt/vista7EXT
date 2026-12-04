@@ -994,6 +994,8 @@ rem (probe exits with the number of VistaExt's DLLs it finds: it runs with Vista
 set "OK=0"
 if !RC! GEQ 1 if !RC! LEQ 50 set "OK=1"
 call :expect "... and a helper whose header asks for Windows 10 (Discord.exe), started with ShellExecuteEx, runs too, with VistaExt" 1 !OK!
+call :run 90 "%DL%\vxnative-setup.exe" "%B%\probe10.exe" /explorer
+call :expect "... and what it installs and has Explorer start at once is set up before that (Signal)" 0 !RC!
 del /f /q "%DL%\vxnative-setup.exe" >nul 2>&1
 rd /s /q "%LOCALAPPDATA%\VxSquirrelTemp" >nul 2>&1
 if "%OSA%"=="x64" (
@@ -1003,6 +1005,8 @@ if "%OSA%"=="x64" (
     ping -n 3 127.0.0.1 >nul
     call :run 90 "%DL%\vxnative32-setup.exe" "%T%\bin\x86\vxtest.exe" /squirrel
     call :expect "32-bit: the helper it unpacks and starts at once runs" 0 !RC!
+    call :run 90 "%DL%\vxnative32-setup.exe" "%T%\bin\x64\probe10.exe" /explorer
+    call :expect "32-bit: what it installs and has Explorer start at once is set up before that" 0 !RC!
     call :run 90 "%DL%\vxnative32-setup.exe" "%T%\bin\x64\probe10.exe" /squirrel /shell
     set "OK=0"
     if !RC! GEQ 1 if !RC! LEQ 50 set "OK=1"

@@ -1285,10 +1285,35 @@ typedef HRESULT (WINAPI *cci_fn)(REFCLSID, IUnknown *, DWORD, REFIID, void **);
 typedef HRESULT (WINAPI *ccie_fn)(REFCLSID, IUnknown *, DWORD, COSERVERINFO *, DWORD, MULTI_QI *);
 typedef HRESULT (WINAPI *cspb_fn)(IUnknown *, DWORD, DWORD, OLECHAR *, DWORD, DWORD, RPC_AUTH_IDENTITY_HANDLE, DWORD);
 
+/* A setup that starts the program it has installed as the user, not as
+ * administrator, has Explorer do it, and begins with the list of Explorer's
+ * windows (NSIS' StdUtils, WiX' Burn; Raymond Chen, "How can I launch an
+ * unelevated process from my elevated process"). VistaExt does not see that
+ * start. So its service looks at the new program folders before: this waits
+ * until it has ("LOOK", 30 s at most). */
+static void ask_before_explorer(const GUID *clsid)
+{
+    static const GUID shell_windows = { 0x9BA05972, 0xF6A8, 0x11CF, { 0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39 } };
+    WCHAR look[] = L"LOOK";
+    if (!g_setup || !clsid || !guid_eq(clsid, &shell_windows)) return;
+    trace("a setup asks for Explorer: the service looks at the new programs first", NULL, NULL);
+    if (!ntpipe_tell(look, 5, 3000, 30000, TRUE)) trace("the service did not answer", NULL, NULL);
+}
+
+/* a watched setup, and any setup on Windows 8 (whose ole32 sends its programs to
+ * combase.dll): nothing else of its COM calls is touched */
+static HRESULT WINAPI hook_cci_watch(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out)
+{
+    ask_before_explorer(clsid);
+    return ((cci_fn)g_real_cci)(clsid, outer, ctx, iid, out);
+}
+
 static HRESULT WINAPI hook_cci(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out)
 {
     ULONG a, b, c;
-    HRESULT hr = ((cci_fn)g_real_cci)(clsid, outer, ctx, iid, out);
+    HRESULT hr;
+    ask_before_explorer(clsid);
+    hr = ((cci_fn)g_real_cci)(clsid, outer, ctx, iid, out);
     if (hr >= 0 && out && *out && clsid && guid_eq(clsid, &g_clsid_locator) && version_told(&a, &b, &c) && wmi_hooks())
         *out = g_wrap(*out, iid);
     return hr;
@@ -1438,6 +1463,13 @@ static void redirect(BYTE *dll, const char *name, void *hook, void **real)
     trace("redirected", name, NULL);
 }
 
+/* a setup that is only watched (see ask_before_explorer) */
+static void ole32_loaded(PVOID base, const UNICODE_STRING *full);
+static void CALLBACK watch_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *data, void *ctx)
+{
+    if (reason == 1 && data) ole32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
+}
+
 static BOOL is_file(const UNICODE_STRING *full, const WCHAR *name)        /* (name: lower case) */
 {
     SIZE_T n = full ? full->Length / sizeof(WCHAR) : 0, i, b = n;
@@ -1526,7 +1558,12 @@ static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
 /* ole32 arrives later: when it is loaded, before anything is linked to it */
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full)
 {
+#if VX_OS >= 602
+    if (g_setup && !g_real_cci && base && is_file(full, L"combase.dll"))
+        redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci);
+#endif
     if (g_real_cci || !base || !is_file(full, L"ole32.dll")) return;
+    if (g_watch) { redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci); return; }
     redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
     redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
     redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
@@ -1914,6 +1951,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             g_on = FALSE;
             trace("watched only: programs it starts are looked at first", NULL, NULL);
             watch_hook();
+            if (!env_set(L"VX_NO_REGHOOK")) LdrRegisterDllNotification(0, watch_notification, NULL, &g_cookie);
         } else if (g_on && !env_set(L"VX_NO_CHILDHOOK")) {
             /* a program VistaExt runs: every program it starts is looked at
              * first too (not only what it starts through CreateProcess) */

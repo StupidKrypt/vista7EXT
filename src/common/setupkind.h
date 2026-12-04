@@ -43,18 +43,18 @@ static BOOL version_strings_have(const WCHAR *path, const WCHAR **words, int nw)
     return r;
 }
 
-/* the program's manifest names an installer engine */
-static BOOL engine_manifest(const WCHAR *path)
+/* the program's manifest has one of these words (installer engines name themselves there) */
+static BOOL manifest_has(const WCHAR *path, const char *const *marks, int nm)
 {
-    static const char *marks[] = { "Nullsoft", "JR.Inno.Setup", "InstallShield", "Squirrel", "WixBundle", "setup" };
     HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
     HRSRC r;
     BOOL found = FALSE;
     if (!m) return FALSE;
     if ((r = FindResourceW(m, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24)))) {
-        DWORD n = SizeofResource(m, r), i, j;
+        DWORD n = SizeofResource(m, r), i;
+        int j;
         const char *t = LockResource(LoadResource(m, r));
-        for (j = 0; t && j < sizeof(marks) / sizeof(marks[0]) && !found; j++) {
+        for (j = 0; t && j < nm && !found; j++) {
             SIZE_T ml = vx_strlen(marks[j]);
             for (i = 0; i + ml <= n && !found; i++) {
                 SIZE_T k = 0;
@@ -65,6 +65,12 @@ static BOOL engine_manifest(const WCHAR *path)
     }
     FreeLibrary(m);
     return found;
+}
+
+static BOOL engine_manifest(const WCHAR *path)
+{
+    static const char *const marks[] = { "Nullsoft", "JR.Inno.Setup", "InstallShield", "Squirrel", "WixBundle", "setup" };
+    return manifest_has(path, marks, sizeof(marks) / sizeof(marks[0]));
 }
 
 static BOOL is_setup(const WCHAR *path)
