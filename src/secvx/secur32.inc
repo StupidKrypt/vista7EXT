@@ -1,0 +1,21 @@
+/* secur32.inc - the functions of secur32.dll that vxload points at secvx.dll
+ * (Vista): name, result, parameters, arguments. Used by vxload.c (the way
+ * there) and secvx.c (what they do). */
+SEC_FN(AcquireCredentialsHandleA, SECURITY_STATUS, (LPSTR a, LPSTR b, ULONG c, PVOID d, PVOID e, SEC_GET_KEY_FN f, PVOID g, PCredHandle h, PTimeStamp i), (a, b, c, d, e, f, g, h, i))
+SEC_FN(AcquireCredentialsHandleW, SECURITY_STATUS, (LPWSTR a, LPWSTR b, ULONG c, PVOID d, PVOID e, SEC_GET_KEY_FN f, PVOID g, PCredHandle h, PTimeStamp i), (a, b, c, d, e, f, g, h, i))
+SEC_FN(FreeCredentialsHandle, SECURITY_STATUS, (PCredHandle a), (a))
+SEC_FN(QueryCredentialsAttributesA, SECURITY_STATUS, (PCredHandle a, ULONG b, PVOID c), (a, b, c))
+SEC_FN(QueryCredentialsAttributesW, SECURITY_STATUS, (PCredHandle a, ULONG b, PVOID c), (a, b, c))
+SEC_FN(InitializeSecurityContextA, SECURITY_STATUS, (PCredHandle a, PCtxtHandle b, LPSTR c, ULONG d, ULONG e, ULONG f, PSecBufferDesc g, ULONG h, PCtxtHandle i, PSecBufferDesc j, ULONG *k, PTimeStamp l), (a, b, c, d, e, f, g, h, i, j, k, l))
+SEC_FN(InitializeSecurityContextW, SECURITY_STATUS, (PCredHandle a, PCtxtHandle b, LPWSTR c, ULONG d, ULONG e, ULONG f, PSecBufferDesc g, ULONG h, PCtxtHandle i, PSecBufferDesc j, ULONG *k, PTimeStamp l), (a, b, c, d, e, f, g, h, i, j, k, l))
+SEC_FN(DeleteSecurityContext, SECURITY_STATUS, (PCtxtHandle a), (a))
+SEC_FN(ApplyControlToken, SECURITY_STATUS, (PCtxtHandle a, PSecBufferDesc b), (a, b))
+SEC_FN(FreeContextBuffer, SECURITY_STATUS, (PVOID a), (a))
+SEC_FN(EncryptMessage, SECURITY_STATUS, (PCtxtHandle a, ULONG b, PSecBufferDesc c, ULONG d), (a, b, c, d))
+SEC_FN(DecryptMessage, SECURITY_STATUS, (PCtxtHandle a, PSecBufferDesc b, ULONG c, PULONG d), (a, b, c, d))
+SEC_FN(SealMessage, SECURITY_STATUS, (PCtxtHandle a, ULONG b, PSecBufferDesc c, ULONG d), (a, b, c, d))
+SEC_FN(UnsealMessage, SECURITY_STATUS, (PCtxtHandle a, PSecBufferDesc b, ULONG c, PULONG d), (a, b, c, d))
+SEC_FN(QueryContextAttributesA, SECURITY_STATUS, (PCtxtHandle a, ULONG b, PVOID c), (a, b, c))
+SEC_FN(QueryContextAttributesW, SECURITY_STATUS, (PCtxtHandle a, ULONG b, PVOID c), (a, b, c))
+SEC_FN(InitSecurityInterfaceA, PSecurityFunctionTableA, (void), ())
+SEC_FN(InitSecurityInterfaceW, PSecurityFunctionTableW, (void), ())
