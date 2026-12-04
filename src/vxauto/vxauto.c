@@ -1403,14 +1403,15 @@ static BOOL system_place(const WCHAR *path)
  * made for another Windows cannot keep this one from starting.
  * Off by default ("Setups" = 1 turns it on, tray icon menu): a setup that
  * runs on this Windows is left exactly as it is, unless the user asks. */
-static BOOL setups_on(void)
+static BOOL version_told(void)
 {
     WCHAR g[64];
     vx_layer l;
-    if (!vx_setting(L"Setups", 0) || !vx_global_version(g, 64)) return FALSE;
+    if (!vx_global_version(g, 64)) return FALSE;
     vx_parse_layer(g, &l);
     return l.ver != NULL;                     /* "this Windows' own version": nothing to tell */
 }
+static BOOL setups_on(void) { return vx_setting(L"Setups", 0) && version_told(); }
 
 /* a program's own signature: the PKCS#7 block the header's security
  * directory points at (a file offset). Only the headers and that block are
@@ -1542,8 +1543,10 @@ static BOOL recent_file(const WCHAR *path)
 }
 
 /* 1: VistaExt runs it (now, or already), 0: it runs as it is, -1: refused.
- * from_setup: a setup VistaExt runs is about to start it; waited_for: a
- * program waits for the answer (PREPARE) */
+ * from: who is about to start it: FROM_SETUP, a setup VistaExt runs or watches;
+ * FROM_PROGRAM, any other program it runs; waited_for: that one waits for the
+ * answer (PREPARE) */
+enum { FROM_NONE, FROM_SETUP, FROM_PROGRAM };
 /* a step of looking at a program that took long (a slow disk, a huge file):
  * logged, so that the log says where the time went */
 static void slow_step(const WCHAR *path, const WCHAR *step, DWORD since)
@@ -1552,7 +1555,7 @@ static void slow_step(const WCHAR *path, const WCHAR *step, DWORD since)
     if (ms >= 2000) logf(L"%s: %s took %u ms", path, step, ms);
 }
 
-static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for);
+static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL waited_for);
 
 /* Programs found to run by themselves (and no setup), by path, size and
  * time: programs VistaExt runs ask before every program they start (a
@@ -1618,16 +1621,17 @@ static void remember_native(const WCHAR *path)
     LeaveCriticalSection(&g_nativecs);
 }
 
-static int handle_single(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for)
+static int handle_single(const WCHAR *path, const WCHAR *why, int from, BOOL waited_for)
 {
     WCHAR full[MAX_PATH];
-    int r = vxp_full_path(path, full) ? handle_single_(full, why, from_setup, waited_for) : 0;
+    int r = vxp_full_path(path, full) ? handle_single_(full, why, from, waited_for) : 0;
     vxp_cache_flush();                  /* nothing kept from one program to the next */
     return r;
 }
 
-static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, BOOL waited_for)
+static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL waited_for)
 {
+    BOOL from_setup = from == FROM_SETUP;
     WCHAR dir[MAX_PATH], layer[600];
     vxp_stats st = { 0 };
     SIZE_T n = vx_wcslen(path);
@@ -1696,7 +1700,9 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, BOOL from_setup, 
             return 0;
         }
         setup = TRUE;
-        watch_only = !setups_on();
+        /* (a program's own update: the program is told the version, so what it
+         * downloads for itself is made for that one. Signal's refused.) */
+        watch_only = !setups_on() && !(from == FROM_PROGRAM && version_told());
         /* it would start, only to say that it needs Windows 10 (Spotify's) */
         t = GetTickCount();
         if (watch_only && vxp_asks_for_ten(path, says, 200)) {
@@ -1761,7 +1767,7 @@ static void new_file(const WCHAR *path, const root *r)
         if (!(tok = user_token(r))) return;          /* not logged on: looked at when the scan runs */
         if (!ImpersonateLoggedOnUser(tok)) { CloseHandle(tok); return; }
     }
-    handle_single(path, L"new file", FALSE, FALSE);
+    handle_single(path, L"new file", FROM_NONE, FALSE);
     if (tok) { RevertToSelf(); CloseHandle(tok); }
 }
 
@@ -2544,9 +2550,24 @@ BOOL set_up_failed(const WCHAR *path, HANDLE user)
 {
     int r;
     if (!user || !vxp_enabled() || !auto_on() || !ImpersonateLoggedOnUser(user)) return FALSE;
-    r = handle_single(path, L"Windows could not start it", FALSE, FALSE);
+    r = handle_single(path, L"Windows could not start it", FROM_NONE, FALSE);
     RevertToSelf();
     return r == 1;
+}
+
+/* One that starts by itself, but whose own DLL Windows' loader could not load
+ * later. Never Microsoft's own, a game's or an anti-cheat's. */
+BOOL set_up_by_loader(const WCHAR *path, HANDLE user)
+{
+    WCHAR dir[MAX_PATH];
+    int code = VXP_OPEN_FAILED;
+    if (!user || !vxp_enabled() || !auto_on() || is_off(path, FALSE) || system_place(path) || !ImpersonateLoggedOnUser(user)) return FALSE;
+    file_dir(path, dir);
+    if (!is_game_dir(dir, NULL) && !by_microsoft(path)) code = vxp_open_with(path, FALSE);
+    RevertToSelf();
+    vxp_cache_flush();
+    if (code == VXP_OPEN_READY) decided(L"%s: a DLL it loads later needs what this Windows lacks; runs with VistaExt from now on", path);
+    return code == VXP_OPEN_READY;
 }
 
 static void status_text(WCHAR *out, SIZE_T cch)
@@ -2632,15 +2653,16 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         /* "PREPARE [setup ]<path>": "setup" when the program asking was
          * registered as a setup program */
         int r = 0;
-        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6);
+        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), ours = client_runs_with_vistaext(pipe);
         if (from_setup) arg += 6;
-        if (!client_runs_with_vistaext(pipe) && !client_is_admin(pipe)) {
+        if (!ours && !client_is_admin(pipe)) {
             logf(L"%s: asked about by a program VistaExt does not run; not looked at", arg);
             wsprintfW(rep, L"0\n");
             return;
         }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
-            r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start", from_setup, TRUE);
+            r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start",
+                              from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
             RevertToSelf();
         }
         wsprintfW(rep, L"%d\n", r);
@@ -3288,7 +3310,7 @@ int wmain(int argc, WCHAR **argv)
             set_reports(argc > 2 && argv[2][0] == '1');
             r = print_status();
         } else if (!vx_wcsicmp(argv[1], L"/prepare")) {
-            r = argc > 2 ? handle_single(argv[2], L"asked from the command line", FALSE, FALSE) : -1;
+            r = argc > 2 ? handle_single(argv[2], L"asked from the command line", FROM_NONE, FALSE) : -1;
             con_print(L"%d\r\n", r);
             r = r < 0 ? 1 : 0;
         } else {

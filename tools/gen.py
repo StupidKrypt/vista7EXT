@@ -30,6 +30,10 @@ TARGET_MAP = {'kernel32': 'kernelvx', 'kernelex': 'kernelvx', 'kernelbase': 'ker
 APISET_EXTRA = {
     'api-ms-win-core-winrt-l1-1-0': {'RoRevokeActivationFactories': 'combase', 'RoUnregisterForApartmentShutdown': 'combase',
                                      'RoRegisterForApartmentShutdown': 'combase'},
+    # a program's own C runtime (ucrtbase of the Windows 11 SDK: Zoom, Java 21) imports it
+    'api-ms-win-core-fibers-l1-1-1': {'IsThreadAFiber': 'kernelvx'},
+    'api-ms-win-core-wow64-l1-1-1': {'IsWow64Process2': 'kernelvx'},
+    'api-ms-win-core-com-l1-1-0': {'CoGetApartmentType': 'olevx'},
 }
 # Newer contracts One-Core-API has no spec for: (the contract it extends, added functions)
 APISET_NEW = {
@@ -61,9 +65,9 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
 # them, and its own library name, uses the private name. (Vista has no
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
-    'vista': {'combase': 'combvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'kernelbase': 'kernelvx',
+    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'kernelbase': 'kernelvx',
               'bcryptprimitives': 'bcryptprimvx'},
-    'win7': {'combase': 'combvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx'},
+    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx'},
     'win8': {'shcore': 'shcrvx', 'd3d12': 'd3dvx'},
 }
 _OS = None      # this run's Windows (set from --os)

@@ -10,6 +10,7 @@
  * ones about programs VistaExt runs. */
 #include "vxauto_int.h"
 #include "../common/crashcodes.h"
+#include "../common/companions.h"
 #include <tlhelp32.h>
 #include <wtsapi32.h>
 
@@ -126,13 +127,73 @@ static DWORD event_hex(const vx_evt_variant *v)
  * cannot start by itself and VistaExt has what it lacks, it is set up, and the
  * tip at the tray icon says "start it again" (value "Hint", shown once by each
  * signed-in user's tray icon).
- * Otherwise it lacks something the check cannot see (a DLL it loads later, an
- * optional import it calls without checking). VistaExt does not change it
- * then - a guess must not change a program - but says what the user can do. */
+ * The same if it starts, but Windows' loader then says what one of its DLLs
+ * lacks (box: that message; Zoom on Windows 8).
+ * Otherwise it lacks something the check cannot see (an optional import it
+ * calls without checking). VistaExt does not change it then - a guess must not
+ * change a program - but says what the user can do. */
 static BOOL names_dll(const WCHAR *t)
 {
     for (; *t; t++)
         if (t[0] == '.' && (t[1] | 32) == 'd' && (t[2] | 32) == 'l' && (t[3] | 32) == 'l') return TRUE;
+    return FALSE;
+}
+
+/* Windows' loader told the user that a DLL or a function is missing: is it
+ * something VistaExt adds? The text is in the user's language, the names in it
+ * are not. A DLL that is there (in Windows, or named with its path: Windows 8
+ * names the one that asked) lacks a function; one that is not there counts if
+ * VistaExt has it (dcomp.dll). A program's own missing DLL is its setup's
+ * business. */
+static BOOL loader_needs_us(const WCHAR *t)
+{
+    static const WCHAR *const ours[] = {
+#define VX_NEWDLL(dll, priv) L"" #dll L".dll",
+        VX_NEWDLLS
+#undef VX_NEWDLL
+    };
+    const WCHAR *s;
+    for (s = t; *s; s++) {
+        WCHAR name[MAX_PATH], full[MAX_PATH];
+        const WCHAR *b = s;
+        SIZE_T n, i;
+        if (s[0] != '.' || (s[1] | 32) != 'd' || (s[2] | 32) != 'l' || (s[3] | 32) != 'l') continue;
+        while (b > t && s - b < 200 && b[-1] > ' ' && b[-1] != '\\' && b[-1] != '"' && b[-1] != '\'' && b[-1] != 0x201C &&
+               b[-1] != 0x201E && b[-1] != 0xAB) b--;
+        n = s + 4 - b;
+        if (n < 5 || n > 100) continue;
+        if (b > t && b[-1] == '\\') return TRUE;             /* with its path */
+        vx_memcpy(name, b, n * sizeof(WCHAR));
+        name[n] = 0;
+        for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++) if (!vx_wcsicmp(name, ours[i])) return TRUE;
+        if (GetSystemDirectoryW(full, MAX_PATH) < MAX_PATH - 110) {
+            vx_wcscatn(full, L"\\", MAX_PATH);
+            vx_wcscatn(full, name, MAX_PATH);
+            if (GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Windows 8 names the DLL that asked with its path. A program that turned such
+ * boxes off (SetErrorMode: Zoom) has ended by now, so that it is not found
+ * among the running ones: it is the program of that name next to the DLL. */
+static BOOL next_to_dll(const WCHAR *t, const WCHAR *app, WCHAR *path)
+{
+    const WCHAR *s, *e;
+    for (s = t; *s; s++) {
+        const WCHAR *cut = NULL;
+        if (s[0] != ':' || s[1] != '\\' || s == t) continue;
+        for (e = s + 1; *e && *e >= ' ' && *e != '"' && e - s < MAX_PATH - 1; e++) {
+            if (*e == '\\') cut = e;
+            if (e[0] == '.' && (e[1] | 32) == 'd' && (e[2] | 32) == 'l' && (e[3] | 32) == 'l') break;
+        }
+        if (*e != '.' || !cut || cut + 1 - (s - 1) + vx_wcslen(app) >= MAX_PATH) continue;
+        vx_memcpy(path, s - 1, (cut + 1 - (s - 1)) * sizeof(WCHAR));
+        path[cut + 1 - (s - 1)] = 0;
+        vx_wcscatn(path, app, MAX_PATH);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return TRUE;
+    }
     return FALSE;
 }
 
@@ -173,7 +234,7 @@ static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR
     return WTSQueryUserToken(session, &user) ? user : NULL;
 }
 
-static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const WCHAR *what)
+static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const WCHAR *what, const WCHAR *box)
 {
     WCHAR t[600], path[MAX_PATH];
     HKEY k;
@@ -184,7 +245,8 @@ static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const 
         /* just installed, and started before VistaExt had looked at it */
         decided(L"%s: started before VistaExt had looked at it (%s); looked at now", app, what);
         wsprintfW(t, L"%.120s was started before VistaExt had looked at it. It is being set up now: start it again in a moment.", app);
-    } else if ((user = who_started(app, pid, named, path)) && set_up_failed(path, user)) {
+    } else if ((user = who_started(app, pid, named, path)) &&
+               (set_up_failed(path, user) || (box && loader_needs_us(box) && set_up_by_loader(path, user)))) {
         vx_wcscpyn(g_setup_name, app, MAX_PATH);
         g_setup_tick = id;
         wsprintfW(t, L"%.120s needs a newer Windows. VistaExt has set it up now: start it again.", app);
@@ -283,7 +345,7 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
                             code == 0xC0000139 ? L"a function it needs is missing" :
                             code == 0xC06D007E ? L"a DLL it loads on demand is missing" :
                             code == 0xC06D007F ? L"a function it loads on demand is missing" : NULL;
-        if (what) hint_missing(app, pid, named, what);
+        if (what) hint_missing(app, pid, named, what, NULL);
     }
     if (caption[0] && !old) {
         /* only for Windows' "entry point" and "DLL not found" boxes: the
@@ -292,12 +354,14 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
         WCHAR *sep = NULL, *c;
         for (c = caption; *c; c++) if (c[0] == ' ' && c[1] == '-' && c[2] == ' ') { sep = c; break; }
         if (sep) {
+            const WCHAR *prog = caption;
             *sep = 0;
-            runs_by_name(caption, runs, 2048, one);
-            if (runs[0]) reports_event(caption, one, e, names_dll(msg));
-            else if (vx_wcslen(caption) > 4 && !vx_wcsicmp(caption + vx_wcslen(caption) - 4, L".exe") &&
-                names_dll(msg))
-                hint_missing(caption, 0, NULL, sep + 3);
+            /* a program with a window: "<its title>: <program> - <what>" */
+            for (c = caption; *c; c++) if (c[0] == ':' && c[1] == ' ') prog = c + 2;
+            runs_by_name(prog, runs, 2048, one);
+            if (runs[0]) reports_event(prog, one, e, names_dll(msg));
+            else if (vx_wcslen(prog) > 4 && !vx_wcsicmp(prog + vx_wcslen(prog) - 4, L".exe") && names_dll(msg))
+                hint_missing(prog, 0, next_to_dll(msg, prog, named) ? named : NULL, sep + 3, msg);
         }
     }
     LeaveCriticalSection(&g_evcs);

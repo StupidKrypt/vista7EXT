@@ -84,7 +84,7 @@
 #define VX_NEWDLL_VISTA
 #endif
 #if VX_OS < 602
-#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx)
+#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcmpvx)
 #else
 #define VX_NEWDLL_COMBASE
 #endif
