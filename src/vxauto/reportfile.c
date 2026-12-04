@@ -536,7 +536,10 @@ static BOOL needs_ucrt(const WCHAR *miss) { return has_i(miss, L"api-ms-win-crt-
 /* what to do next, for somebody who is not a programmer */
 static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, text *t)
 {
-    if (p->again)
+    if (p->again && p->refused)
+        lines(t, L"Start it again: it refused this Windows. VistaExt only watched it, because it starts here by itself; from now on "
+                 L"it tells it the newer Windows you chose.");
+    else if (p->again)
         lines(t, L"Start it again: VistaExt only watched it, because it starts on this Windows by itself. It has set it up now, so it "
                  L"finds what it looked for.");
     if (miss[0] && runtime_dll(miss))

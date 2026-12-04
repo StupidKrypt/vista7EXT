@@ -29,6 +29,7 @@ typedef struct proc {
     WCHAR log[MAX_PATH];            /* its own log file, where it is known (a package) */
     WCHAR cmd[900];
     WCHAR said[2000];               /* message boxes it showed */
+    BOOL refused;                   /* one of them says that it does not want this Windows */
 } proc;
 
 #define IS_SETUP(p) ((p)->kind == 's' || (p)->kind == 'w' || (p)->kind == 'i')

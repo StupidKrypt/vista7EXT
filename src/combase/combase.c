@@ -195,11 +195,14 @@ static void trace_class(const char *what, HSTR cls)
     vx_trace(b);
 }
 
+HRESULT vx_apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);        /* apiinfo.c */
+
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
     trace_class("RoGetActivationFactory ", cls);
     if (!f) return E_POINTER;
     *f = NULL;
+    if (cls && vx_apiinfo_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     return vx_json_factory(cls, riid, f);
 }
 
