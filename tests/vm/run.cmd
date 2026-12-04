@@ -1190,8 +1190,26 @@ call :expect "it installs again before the restart" 0 !errorlevel!
 sc query VistaExtAuto 2>nul | find "RUNNING" >nul
 call :expect "... with its service" 0 !errorlevel!
 reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations > "%R%\uninst-again.txt" 2>&1
-findstr /i /r /c:"System32\\kernelvx\.dll" /c:"VistaExt\.off\\kernelvx\.dll" /c:"Program Files\\VistaExt\\vx" "%R%\uninst-again.txt" >nul
+rem (the old copies in VistaExt.off, which the open program uses, may go)
+findstr /i /r /c:"System32\\kernelvx\.dll" /c:"Program Files\\VistaExt\\vx" "%R%\uninst-again.txt" >nul
 call :expect "... and the restart would not delete the new files" 1 !errorlevel!
+set "OSB=win7"
+if "%CV%"=="6.0" set "OSB=vista"
+if "%CV%"=="6.2" set "OSB=win8"
+if "%CV%"=="6.3" set "OSB=win8"
+rem (each order follows a "\0"; a move's new name a "\0" and an exclamation mark)
+rem switched off now, the new files go to VistaExt.off: then nothing there may be deleted
+call :run 120 "%VX%\vxauto.exe" /disable
+call :expect "... switched off before the restart (3: a restart finishes it, files are in use)" 3 !RC!
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations > "%R%\uninst-off.txt" 2>&1
+findstr /i /r /c:"0\\??\\%SystemDrive%\\Windows\\System32\\VistaExt\.off\\kernelvx\.dll" "%R%\uninst-off.txt" >nul
+call :expect "... the restart would not delete them in VistaExt.off either" 1 !errorlevel!
+dir "%SYS%\*vx.dll" "%SYS%\VistaExt.off" > "%R%\uninst-off-files.txt" 2>&1
+call :run 120 "%VX%\vxauto.exe" /enable
+call :expect "... and switched on again (3: a restart finishes it, files are in use)" 3 !RC!
+call :exists "... its files are in place" "%SYS%\kernelvx.dll"
+fc /b "%SYS%\kernelvx.dll" "%T%\VistaExt\!OSB!\%OSA%\kernelvx.dll" >nul 2>&1
+call :say "    (kernelvx.dll is this version's: !errorlevel!, 0 is yes)"
 copy /y "%T%\VistaExtSetup.exe" "%VX%\VistaExtSetup.exe" >nul
 start "" /wait "%VX%\VistaExtSetup.exe" /uninstall /quiet
 call :wait_uninstaller

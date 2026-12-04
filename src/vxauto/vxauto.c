@@ -3071,9 +3071,16 @@ static void end_windows(const WCHAR *vx)
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), p;
     PROCESSENTRY32W pe;
     WCHAR win[MAX_PATH], path[MAX_PATH];
+    HWND tray;
     unsigned i;
     if (snap == INVALID_HANDLE_VALUE) return;
     GetWindowsDirectoryW(win, MAX_PATH);
+    /* the tray program is asked first (this session's; others cannot be):
+     * killed, it leaves its icon in the notification area */
+    if ((tray = FindWindowW(L"VistaExtTray", NULL))) {
+        PostMessageW(tray, WM_CLOSE, 0, 0);
+        for (i = 0; i < 30 && IsWindow(tray); i++) Sleep(100);
+    }
     pe.dwSize = sizeof(pe);
     if (Process32FirstW(snap, &pe)) do {
         DWORD n = MAX_PATH;

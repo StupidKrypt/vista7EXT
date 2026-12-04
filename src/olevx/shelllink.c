@@ -21,6 +21,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <propsys.h>
+#include "olevx_int.h"
 
 /* System.AppUserModel.*: ID (5), RelaunchCommand (2), ... (propkey.h) */
 static const GUID g_appusermodel = { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } };
@@ -48,8 +49,7 @@ static HRESULT STDMETHODCALLTYPE commit(IPropertyStore *ps)
     return hr;
 }
 
-/* one entry of the table, which is in read-only memory */
-static BOOL point(void *const *slot, void *to, void *volatile *was)
+BOOL vx_point(void *const *slot, void *to, void *volatile *was)
 {
     DWORD old;
     if (!VirtualProtect((void *)slot, sizeof(*slot), PAGE_READWRITE, &old)) return FALSE;
@@ -66,8 +66,8 @@ void vx_link_made(REFCLSID clsid, IUnknown *link)
     IPropertyStore *ps;
     if (g_set || !IsEqualCLSID(clsid, &cls) || InterlockedExchange(&once, 1)) return;
     if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPropertyStore, (void **)&ps))) {
-        if (point((void *const *)&ps->lpVtbl->Commit, (void *)commit, (void *volatile *)&g_commit))
-            point((void *const *)&ps->lpVtbl->SetValue, (void *)set_value, (void *volatile *)&g_set);
+        if (vx_point((void *const *)&ps->lpVtbl->Commit, (void *)commit, (void *volatile *)&g_commit))
+            vx_point((void *const *)&ps->lpVtbl->SetValue, (void *)set_value, (void *volatile *)&g_set);
         ps->lpVtbl->Release(ps);
     }
 }

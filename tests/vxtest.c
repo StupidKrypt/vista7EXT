@@ -1357,6 +1357,23 @@ static void behaviour_checks(void)
         CHECK(hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && !sid, L"DeriveAppContainerSidFromAppContainerName: no AppContainers here");
     }
 
+    /* Google's updater: COM told not to handle exceptions (Vista refuses that) */
+    if ((f = impl(L"olevx.dll", "CoCreateInstance"))) {
+        static const GUID cls = { 0x34B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, itf = { 0x15B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+        typedef struct { void *qi, *add; ULONG (WINAPI *rel)(void *); HRESULT (WINAPI *set)(void *, int, ULONG_PTR), (WINAPI *query)(void *, int, ULONG_PTR *); } gvt;
+        HRESULT ci = CoInitializeEx(NULL, COINIT_MULTITHREADED), hr;
+        void *o = NULL;
+        ULONG_PTR v = 99;
+        hr = ((HRESULT (WINAPI *)(REFCLSID, IUnknown *, DWORD, REFIID, void **))f)(&cls, NULL, CLSCTX_INPROC_SERVER, &itf, &o);
+        CHECK(hr == S_OK && o, L"CoCreateInstance: COM's global options");
+        if (hr == S_OK && o) {
+            CHECK((*(gvt **)o)->set(o, 1, 1) == S_OK, L"IGlobalOptions::Set(COMGLB_EXCEPTION_HANDLING)");
+            CHECK((*(gvt **)o)->query(o, 1, &v) == S_OK && v == 1, L"... and Query gives it back");
+            CHECK(FAILED((*(gvt **)o)->set(o, 77, 1)), L"... an unknown property is refused");
+            (*(gvt **)o)->rel(o);
+        }
+        if (SUCCEEDED(ci)) CoUninitialize();
+    }
     /* Chrome's setup: key attestation (Windows 10), the TPM's version (8) */
     if ((f = impl(L"ncryvx.dll", "NCryptCreateClaim"))) {
         DWORD need = 1;
