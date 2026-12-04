@@ -1101,6 +1101,11 @@ static void behaviour_checks(void)
                 DWORD hf = 99;
                 if (s != (UINT_PTR)-1) GetHandleInformation((HANDLE)s, &hf);
                 CHECK(s != (UINT_PTR)-1 && !(hf & HANDLE_FLAG_INHERIT), L"WSASocketW: a socket that is not inherited");
+                {   /* protocol 0: Vista refuses the flag with another error then (Signal) */
+                    UINT_PTR s0 = mk(2, 1, 0, NULL, 0, 0x81);
+                    CHECK(s0 != (UINT_PTR)-1, L"... also with protocol 0");
+                    if (s0 != (UINT_PTR)-1) cl(s0);
+                }
                 if (s != (UINT_PTR)-1) cl(s);
             }
             {   /* what Rust's network library does with the socket driver: opened with SYNCHRONIZE only */
