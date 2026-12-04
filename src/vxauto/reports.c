@@ -310,16 +310,15 @@ static void events_of(const proc *p, text *t)
 }
 
 /* the tray icon shows it (these values wake it) and opens the folder on a click */
-static void tell_user(const proc *p, const WCHAR *sentence)
+static void tell_user(const WCHAR *dir, DWORD session, const WCHAR *again, const WCHAR *sentence)
 {
     HKEY k;
     DWORD id = GetTickCount() | 1;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
     RegSetValueExW(k, L"Report", 0, REG_SZ, (const BYTE *)sentence, (DWORD)((vx_wcslen(sentence) + 1) * sizeof(WCHAR)));
-    RegSetValueExW(k, L"ReportDir", 0, REG_SZ, (const BYTE *)p->dir, (DWORD)((vx_wcslen(p->dir) + 1) * sizeof(WCHAR)));
-    RegSetValueExW(k, L"ReportRun", 0, REG_SZ, (const BYTE *)(p->again ? p->exe : L""),
-                   (DWORD)(p->again ? (vx_wcslen(p->exe) + 1) * sizeof(WCHAR) : sizeof(WCHAR)));
-    RegSetValueExW(k, L"ReportSession", 0, REG_DWORD, (const BYTE *)&p->session, sizeof(p->session));
+    RegSetValueExW(k, L"ReportDir", 0, REG_SZ, (const BYTE *)dir, (DWORD)((vx_wcslen(dir) + 1) * sizeof(WCHAR)));
+    RegSetValueExW(k, L"ReportRun", 0, REG_SZ, (const BYTE *)again, (DWORD)((vx_wcslen(again) + 1) * sizeof(WCHAR)));
+    RegSetValueExW(k, L"ReportSession", 0, REG_DWORD, (const BYTE *)&session, sizeof(session));
     RegSetValueExW(k, L"ReportId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
     RegCloseKey(k);
 }
@@ -344,7 +343,7 @@ static void without_process(const WCHAR *path, int why, DWORD code, const WCHAR 
         report_write(p, why, NULL, events, sentence, 400);
         p->ended = 1;
         note(p, L"FAILED   ");
-        tell_user(p, sentence);
+        tell_user(p->dir, p->session, L"", sentence);
     }
     free_proc(p);
 }
@@ -479,17 +478,28 @@ static const proc *failed_child(const proc *p)
 }
 
 /* a DLL or function was missing: at start, or one that is loaded on demand
- * (the Visual C++ delay-load helper's own exceptions) */
+ * (the Visual C++ delay-load helper's own exceptions), or LoadLibrary's error
+ * passed on by a setup whose window is a DLL of its own (WiX: the EA app's) */
 static BOOL lacks_something(DWORD code)
 {
-    return code == 0xC0000135 || code == 0xC0000139 || code == 0xC06D007E || code == 0xC06D007F;
+    return code == 0xC0000135 || code == 0xC0000139 || code == 0xC06D007E || code == 0xC06D007F ||
+           code == 0x8007007E || code == 0x8007007F;
+}
+
+/* The one the user started: WiX's setups run a copy of themselves, of the same
+ * name, from a temporary folder, and Inno Setup's a second half (.tmp). It is
+ * that one that fails or refuses. (under g_rcs) */
+static const proc *first_copy(const proc *p)
+{
+    while (p->parent && p->parent->kind == 'w' && vxp_same_setup(p->parent->exe, p->exe)) p = p->parent;
+    return p;
 }
 
 /* p is judged already (nobody changes it any more) */
 static void judge(proc *p)
 {
     text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
-    WCHAR sentence[400] = L"", line[400];
+    WCHAR sentence[400] = L"", line[400], first[MAX_PATH];
     const proc *child = NULL, *q;
     BOOL helper, probe, setup_done = IS_SETUP(p), main_one;
     int why;
@@ -507,6 +517,7 @@ static void judge(proc *p)
             p->started - p->parent->started < 15 * 10000000ULL;
     if (why == WHY_SETUP && (child = failed_child(p))) vx_wcscpyn(p->dir, child->dir, MAX_PATH);
     if (why != WHY_NONE && !child) tree_text(root_of_tree(p), p, 1, &tree);
+    vx_wcscpyn(first, first_copy(p)->exe, MAX_PATH);
     if (setup_done)
         for (q = g_procs; q; q = q->next)
             if (IS_SETUP(q) && !q->ended && root_of_tree((proc *)q) == root_of_tree(p)) setup_done = FALSE;
@@ -532,16 +543,16 @@ static void judge(proc *p)
     /* (its dump is there already, or there were too many of these) */
     if (p->dir[0] || (!p->over && allowed(p->exe, p->code) && report_folder(p))) {
         events_of(p, &ev);
-        if (p->kind == 'w' && (p->refused || lacks_something(p->code))) p->again = set_up_after_all(p->exe, p->token, p->refused);
+        if (p->kind == 'w' && (p->refused || lacks_something(p->code))) p->again = set_up_after_all(first, p->token, p->refused);
         report_write(p, why, tree.p, ev.p, sentence, 400);
         if (p->again) wsprintfW(sentence, p->refused ? L"%.60s refused this Windows. VistaExt tells it a newer one now."
-                                                     : L"%.60s needs VistaExt after all. It is set up now.", base_name(p->exe));
+                                                     : L"%.60s needs VistaExt after all. It is set up now.", base_name(first));
         logf(L"%s: ended with code %d (0x%08X); report: %s", p->exe, p->code, p->code, p->dir);
         /* said to the user, unless they know (the crash window; a setup they
          * probably cancelled) or it is only a helper of a running program */
         if (!p->window && !helper && !probe && why != WHY_EARLY &&
             !(why == WHY_SETUP && !p->said[0] && (p->code == 1 || p->code == 2 || p->code == 5)))
-            tell_user(p, sentence);
+            tell_user(p->dir, p->session, p->again ? first : L"", sentence);
         report_tidy();
     }
     note(p, L"FAILED   ");
@@ -714,10 +725,23 @@ static void package_failed(DWORD client, const WCHAR *arg)
     free_proc(p);
 }
 
+/* the tray icon saw Windows refuse a program (messages.c) */
+static void refused_by_windows(const WCHAR *path, DWORD session)
+{
+    WCHAR sentence[200];
+    HANDLE user = NULL;
+    if (!WTSQueryUserToken(session, &user)) return;
+    if (set_up_failed(path, user)) {
+        wsprintfW(sentence, L"%.60s needs a newer Windows. VistaExt has set it up now.", base_name(path));
+        tell_user(L"", session, path, sentence);
+    }
+    CloseHandle(user);
+}
+
 BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep, SIZE_T cch)
 {
-    static const WCHAR *const names[] = { L"RUNS", L"CHILD", L"BLOCK", L"CRASH", L"WINDOW", L"TRACKED", L"DIALOG", L"MSIFAIL" };
-    enum { RUNS, CHILD, BLOCK, CRASH, WINDOW, TRACKED, DIALOG, MSIFAIL };
+    static const WCHAR *const names[] = { L"RUNS", L"CHILD", L"BLOCK", L"CRASH", L"WINDOW", L"TRACKED", L"DIALOG", L"REFUSED", L"MSIFAIL" };
+    enum { RUNS, CHILD, BLOCK, CRASH, WINDOW, TRACKED, DIALOG, REFUSED, MSIFAIL };
     WCHAR exe[MAX_PATH];
     DWORD client, pid;
     proc *p;
@@ -761,6 +785,9 @@ BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep
             }
         }
         LeaveCriticalSection(&g_rcs);
+        break;
+    case REFUSED:
+        if (ProcessIdToSessionId(client, &pid) && own_tool(exe, L"vxtray.exe", client, pid)) refused_by_windows(arg, pid);
         break;
     case MSIFAIL:
         if (own_tool(exe, L"msifix.exe", client, (ProcessIdToSessionId(client, &pid), pid))) package_failed(client, arg);

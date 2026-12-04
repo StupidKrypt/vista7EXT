@@ -5,7 +5,8 @@
  * (it runs in a session of its own), so the tray icon, which runs on the
  * user's desktop, reads them: the caption, the text and the buttons - never
  * anything typed into a field. It asks first whether the program is one that
- * is followed; the windows of every other program are left alone.
+ * is followed; of every other program's box only the caption is looked at
+ * (refused_program).
  *
  * Windows tells about a new dialog (EVENT_SYSTEM_DIALOGSTART). That event is
  * "not sent consistently by the system" (Microsoft Learn, Event Constants),
@@ -119,12 +120,35 @@ static BOOL CALLBACK each_child(HWND c, LPARAM lp)
     return TRUE;
 }
 
+/* Windows 7's and Vista's "... is not a valid Win32 application": a header that
+ * asks for a newer Windows, refused before VistaExt can do anything, and not
+ * in the event log. The box has nothing but the program's path as its caption
+ * in every language. The service looks at that program like at one that could
+ * not start, and says "start it again" if that helped. (In the folders it
+ * watches, it has done so before; this is for the others.) */
+static BOOL refused_program(HWND w)
+{
+    WCHAR req[MAX_PATH + 16], rep[64], cap[MAX_PATH];
+    SIZE_T n;
+    DWORD a;
+    text_of(w, cap, MAX_PATH);
+    n = vx_wcslen(cap);
+    if (n < 8 || n > MAX_PATH - 2 || cap[1] != ':' || cap[2] != '\\' || vx_wcsicmp(cap + n - 4, L".exe")) return FALSE;
+    a = GetFileAttributesW(cap);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+    vx_wcscpyn(req, L"REFUSED ", MAX_PATH + 16);
+    vx_wcscatn(req, cap, MAX_PATH + 16);
+    vx_pipe_call(req, rep, 64, 30000, FALSE);
+    return TRUE;
+}
+
 static void look_at(HWND w)
 {
     static box b;                    /* (one thread) */
     static WCHAR req[1023];
     WCHAR cls[40], cap[200], rep[64], num[24] = L"";
     DWORD pid = 0;
+    BOOL tracked;
     int i;
     /* a dialog: a message box, or a setup's own small one */
     if (!IsWindowVisible(w) || !GetClassNameW(w, cls, 40) || vx_wcsicmp(cls, L"#32770")) return;
@@ -134,10 +158,12 @@ static void look_at(HWND w)
     vx_cat_num(num, 24, pid);
     vx_wcscpyn(req, L"TRACKED ", 1023);
     vx_wcscatn(req, num, 1023);
-    if (!vx_pipe_call(req, rep, 64, 2000, FALSE) || rep[0] != '1') return;
+    tracked = vx_pipe_call(req, rep, 64, 2000, FALSE) && rep[0] == '1';
+    if (!tracked && !refused_program(w)) return;
     g_seen[g_nseen].w = w;
     g_seen[g_nseen].pid = pid;
     g_nseen = (g_nseen + 1) % 16;
+    if (!tracked) return;
     vx_memset(&b, 0, sizeof(b));
     EnumChildWindows(w, each_child, (LPARAM)&b);
     if (b.controls > 12) return;     /* a wizard's page, not a message */

@@ -93,6 +93,25 @@ static BYTE cond_of(ULONGLONG mask, DWORD type)
     return (BYTE)((mask >> (bit * 3)) & 7);
 }
 
+/* Delphi's runtime (12 and later; every Inno Setup setup since 6.4) copies
+ * memory with AVX if the processor has it and Windows is 7 SP1 or newer: the
+ * first that saves those registers when it changes threads. Here the second is
+ * what VistaExt says, and on Vista, which does not save them, the first copy
+ * ends the program ("Runtime error 255"). The processor knows whether Windows
+ * saves them (CPUID 1, ECX bit 27, OSXSAVE). Only this question, asked by a
+ * Delphi program (they all have the resource DVCLAL), gets the true answer. */
+static BOOL delphi_wants_avx(const OSVERSIONINFOEXW *vi, DWORD type, void *caller)
+{
+    DWORD a = 1, b, c = 0, d;
+    HMODULE m;
+    if (type != (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR) ||
+        vi->dwMajorVersion != 6 || vi->dwMinorVersion != 1 || vi->wServicePackMajor != 1) return FALSE;
+    __asm__ __volatile__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    if (c & (1u << 27)) return FALSE;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, caller, &m) &&
+           FindResourceW(m, L"DVCLAL", (LPCWSTR)RT_RCDATA);
+}
+
 /* Same rules as RtlVerifyVersionInfo: major, minor and service pack are
  * compared together as one version using the first condition given. */
 VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask)
@@ -101,6 +120,7 @@ VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, D
     DWORD vtypes = VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR | VER_BUILDNUMBER;
     DWORD rest = type & ~vtypes;
     if (!v || !(type & vtypes)) return VerifyVersionInfoW(vi, type, mask);
+    if (delphi_wants_avx(vi, type, __builtin_return_address(0))) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
     if (type & (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR)) {
         DWORD first = (type & VER_MAJORVERSION) ? VER_MAJORVERSION : (type & VER_MINORVERSION) ? VER_MINORVERSION :
                       (type & VER_SERVICEPACKMAJOR) ? VER_SERVICEPACKMAJOR : VER_SERVICEPACKMINOR;
