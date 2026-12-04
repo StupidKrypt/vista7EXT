@@ -12,7 +12,6 @@ that are only loaded on demand (delay-load) are listed separately: they only
 fail when that code runs.
 """
 import os
-import struct
 import sys
 from collections import defaultdict
 
@@ -32,35 +31,6 @@ KNOWN = {'kernel32.dll', 'user32.dll', 'advapi32.dll', 'gdi32.dll', 'ole32.dll',
          'shlwapi.dll', 'comdlg32.dll', 'msvcrt.dll', 'ws2_32.dll', 'rpcrt4.dll', 'sechost.dll', 'normaliz.dll',
          'nsi.dll', 'psapi.dll', 'setupapi.dll', 'wldap32.dll', 'imagehlp.dll', 'difxapi.dll', 'clbcatq.dll',
          'lpk.dll', 'usp10.dll', 'imm32.dll', 'msctf.dll', 'ntdll.dll', 'kernelbase.dll'}
-
-
-def delay_imports(pe):
-    rva, _ = pe.dirs[13]
-    out = []
-    if not rva:
-        return out
-    try:
-        o = pe.off(rva)
-    except ValueError:
-        return out
-    tsz, fmt, flag = (8, '<Q', 1 << 63) if pe.is64 else (4, '<I', 1 << 31)
-    while True:
-        attrs, name, hmod, iat, intab = struct.unpack_from('<IIIII', pe.d, o)
-        if not name:
-            break
-        if not attrs & 1:          # old VA format
-            return out
-        names = []
-        to = pe.off(intab)
-        while True:
-            v = struct.unpack_from(fmt, pe.d, to)[0]
-            if not v:
-                break
-            names.append('#%d' % (v & 0xFFFF) if v & flag else pe.cstr((v & 0x7FFFFFFF) + 2))
-            to += tsz
-        out.append((pe.cstr(name), names))
-        o += 32
-    return out
 
 
 class System:
@@ -120,7 +90,7 @@ def check(sysdir, folder):
             path = os.path.join(root, f)
             try:
                 pe = PE(path)
-                imps = [(d, n, False) for d, n in pe.imports()] + [(d, n, True) for d, n in delay_imports(pe)]
+                imps = [(d, n, False) for d, n in pe.imports()] + [(d, n, True) for d, n in pe.delay_imports()]
             except Exception:
                 continue
             files += 1

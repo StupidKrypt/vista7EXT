@@ -75,6 +75,34 @@ class PE:
             o += 20
         return res
 
+    def delay_imports(self):
+        """The same for the DLLs loaded at their first use."""
+        rva, _ = self.dirs[13]
+        res = []
+        if not rva:
+            return res
+        try:
+            o = self.off(rva)
+            tsz, fmt, flag = (8, '<Q', 1 << 63) if self.is64 else (4, '<I', 1 << 31)
+            while True:
+                attrs, name, _, _, names_rva = struct.unpack_from('<5I', self.d, o)
+                o += 32
+                if not name:
+                    break
+                if not attrs & 1:          # addresses instead of RVAs (Visual C++ 6)
+                    continue
+                names, to = [], self.off(names_rva)
+                while True:
+                    v = struct.unpack_from(fmt, self.d, to)[0]
+                    if not v:
+                        break
+                    names.append('#%d' % (v & 0xFFFF) if v & flag else self.cstr((v & 0x7FFFFFFF) + 2))
+                    to += tsz
+                res.append((self.cstr(name), names))
+        except (ValueError, struct.error):     # a damaged or packed file: what was found
+            pass
+        return res
+
 
 if __name__ == '__main__':
     import sys

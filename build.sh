@@ -14,6 +14,22 @@ ROOT=$PWD
 WINEINC=${WINEINC:-/usr/include/wine}
 ONLY=${1:-all}     # "dlls" builds just the DLLs
 
+# Programs that mostly wait: DLLs loaded at their first use (src/common/delayload.c).
+# lld does that only with "short" import libraries. Wine's are "long" ones, so
+# such a library is made from the names in Wine's.
+#   delay_libs <folder> <Wine's libraries> <machine> <dll>...
+delay_libs() {
+    local to=$1 from=$2 machine=$3 d under=; shift 3
+    [ "$machine" = i386 ] && under=_
+    mkdir -p "$to"
+    for d; do
+        { echo "LIBRARY $d.dll"; echo EXPORTS
+          llvm-nm "$from/lib$d.a" 2>/dev/null | sed -n "s/.* __imp_$under//p" | sort -u; } > "$to/$d.def"
+        llvm-dlltool -m "$machine" -k -d "$to/$d.def" -l "$to/lib$d.a"
+    done
+}
+delay() { local d; echo "-L$OBJ/delay"; for d; do echo "-Wl,--delayload=$d.dll"; done; }
+
 build_arch() {
     local os=$1 arch=$2 winarch=$3 archname=$4
     local OUT=$ROOT/out/$os-$archname OBJ=$ROOT/out/obj/$os-$archname
@@ -46,11 +62,13 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/common/notifywnd.c -o "$OBJ/notifywnd.o"
     clang "${CFLAGS[@]}" -c src/common/diag.c -o "$OBJ/diag.o"
     clang "${CFLAGS[@]}" -c src/common/pipeclient.c -o "$OBJ/pipeclient.o"
+    clang "${CFLAGS[@]}" -c src/common/change.c -o "$OBJ/change.o"
+    clang "${CFLAGS[@]}" -c src/common/delayload.c -o "$OBJ/delayload.o"
     # the shared code as a library: each program or DLL takes only the parts it uses
     rm -f "$OBJ/libvxcommon.a"
-    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o"
+    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o" "$OBJ/change.o" "$OBJ/delayload.o"
     # version info + ownership marker for every DLL (see src/common/dll.rc)
-    llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/common/dll.rc -o "$OBJ/dll.res.o"
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/common/dll.rc -o "$OBJ/dll.res.o"
 
     # name : sources : extra cflags : libs
     local comps=(
@@ -145,12 +163,16 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/vxpatch/patchlib.c -o "$OBJ/patchlib.o"
     clang "${CFLAGS[@]}" -c src/common/console.c -o "$OBJ/console.o"
     for t in vxpatch msifix vxauto; do
-        llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/$t/$t.rc -o "$OBJ/$t.res.o"
+        llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/$t/$t.rc -o "$OBJ/$t.res.o"
         clang "${CFLAGS[@]}" -c src/$t/$t.c -o "$OBJ/$t.o"
     done
     clang "${CFLAGS[@]}" -c src/common/userrun.c -o "$OBJ/userrun.o"
-    llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxcenter/vxcenter.rc -o "$OBJ/vxcenter.res.o"
-    clang "${CFLAGS[@]}" -c src/vxcenter/vxcenter.c -o "$OBJ/vxcenter.o"
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxcenter/vxcenter.rc -o "$OBJ/vxcenter.res.o"
+    local ctr=()
+    for f in vxcenter window jobs; do
+        clang "${CFLAGS[@]}" -c src/vxcenter/$f.c -o "$OBJ/vxcenter_$f.o"
+        ctr+=("$OBJ/vxcenter_$f.o")
+    done
 
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxpatch.exe" "$OBJ/vxpatch.o" "$OBJ/vxpatch.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv
@@ -171,27 +193,30 @@ build_arch() {
         v=$(sed -n 's/^#define VX_THIS_VERSION L"\(.*\)"/\1/p' src/setup/vxsetup.c)
         grep -q "\"FileVersion\", \"$v\"" src/common/version.rci && grep -q "DisplayVersion /d \"$v " installer/install.cmd || {
             echo "version mismatch: vxsetup.c says '$v'; check version.rci and install.cmd" >&2; exit 1; }
-        llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
+        llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
         clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
             -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 \
             -ladvapi32 -lkernel32
     fi
+    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32
     # the crash window (installed next to the DLLs; kernelvx starts it)
-    llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxwatch/vxwatch.rc -o "$OBJ/vxwatch.res.o"
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxwatch/vxwatch.rc -o "$OBJ/vxwatch.res.o"
     clang "${CFLAGS[@]}" -c src/vxwatch/vxwatch.c -o "$OBJ/vxwatch.o"
     clang "${CFLAGS[@]}" -c src/vxwatch/dump.c -o "$OBJ/vxwatch_dump.o"
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/vxwatch_dump.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
+    clang $(delay advapi32 user32 gdi32 shell32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/vxwatch_dump.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -ladvapi32 -luser32 -lgdi32 -lshell32 -lkernel32
     # the tray icon (the only visible part while VistaExt works)
-    llvm-windres --target=$arch-w64-mingw32 -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
-    clang "${CFLAGS[@]}" -c src/vxtray/vxtray.c -o "$OBJ/vxtray.o"
-    clang "${CFLAGS[@]}" -c src/vxtray/run.c -o "$OBJ/vxtray_run.o"
-    clang "${CFLAGS[@]}" -c src/vxtray/messages.c -o "$OBJ/vxtray_messages.o"
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "$OBJ/vxtray.o" "$OBJ/vxtray_run.o" "$OBJ/vxtray_messages.o" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
-        -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lshell32 -luser32 -lgdi32 -ladvapi32 -lkernel32
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "$OBJ/vxcenter.o" "$OBJ/vxcenter.res.o" "$OBJ/patchlib.o" \
-        "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -lcomdlg32 -lshell32 -lole32 \
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
+    local tray=()
+    for f in vxtray flyout version run messages; do
+        clang "${CFLAGS[@]}" -c src/vxtray/$f.c -o "$OBJ/vxtray_$f.o"
+        tray+=("$OBJ/vxtray_$f.o")
+    done
+    clang $(delay comctl32 uxtheme ole32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "${tray[@]}" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
+        -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -luser32 -lgdi32 -ladvapi32 -lkernel32
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "${ctr[@]}" "$OBJ/vxcenter.res.o" "$OBJ/patchlib.o" \
+        "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 \
         -luser32 -lgdi32 -ladvapi32 -lkernel32 -loleaut32 -luuid -lversion
 }
 

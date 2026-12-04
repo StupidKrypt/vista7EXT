@@ -1,7 +1,55 @@
 #include <winver.h>
+#include "resource.h"
+#ifndef DS_SHELLFONT
+#define DS_MODALFRAME 0x80
+#define DS_SHELLFONT  0x48
+#define DS_CENTER     0x800
+#endif
+#ifndef ES_NUMBER
+#define ES_AUTOHSCROLL 0x80
+#define ES_NUMBER      0x2000
+#endif
+#ifndef WS_POPUP
+#define WS_POPUP   0x80000000
+#define WS_CAPTION 0x00C00000
+#define WS_SYSMENU 0x00080000
+#endif
+#ifndef IDOK
+#define IDOK     1
+#define IDCANCEL 2
+#endif
 #define VX_DESC "VistaExt tray icon"
 #define VX_NAME "vxtray"
 1 24 "../common/asInvoker.manifest"
 #include "../common/version.rci"
-1 ICON "../vxcenter/vxcenter.ico"
-2 ICON "off.ico"
+/* (VX_OS: the Windows this build is for) */
+#if VX_OS >= 602
+1 ICON "../icons/app-flat.ico"
+2 ICON "../icons/off-flat.ico"
+#else
+1 ICON "../icons/app-aero.ico"
+2 ICON "../icons/off-aero.ico"
+#endif
+/* in the notification area: white on 7 and 8, as Windows' own */
+#if VX_OS >= 601
+3 ICON "../icons/tray-on.ico"
+4 ICON "../icons/tray-off.ico"
+#endif
+
+IDD_VERSION DIALOGEX 0, 0, 252, 96
+STYLE DS_MODALFRAME | DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Custom Windows version"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "The version programs are told, as numbers. A version a program does not expect can make it use parts this Windows does not have.", -1, 7, 7, 238, 20
+    LTEXT "&Major:", -1, 7, 35, 48, 8
+    EDITTEXT IDC_MAJOR, 7, 46, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "M&inor:", -1, 62, 35, 48, 8
+    EDITTEXT IDC_MINOR, 62, 46, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "&Build:", -1, 117, 35, 48, 8
+    EDITTEXT IDC_BUILD, 117, 46, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT "&Service pack:", -1, 172, 35, 60, 8
+    EDITTEXT IDC_SP, 172, 46, 48, 14, ES_NUMBER | ES_AUTOHSCROLL
+    DEFPUSHBUTTON "OK", IDOK, 141, 75, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 195, 75, 50, 14
+END

@@ -3,4 +3,4 @@
 #define VX_NAME "VistaExtSetup"
 1 24 "../common/requireAdministrator.manifest"
 #include "../common/version.rci"
-1 ICON "../vxcenter/vxcenter.ico"
+1 ICON "../icons/app-aero.ico"

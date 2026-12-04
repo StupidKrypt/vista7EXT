@@ -1,0 +1,28 @@
+/* center_int.h - shared by the files of VistaExt's window:
+ *   vxcenter.c  the command line: /register, /unregister, /run, or the window
+ *   window.c    the window
+ *   jobs.c      checking a program, setting it up, undoing that */
+#ifndef CENTER_INT_H
+#define CENTER_INT_H
+#include "../vxpatch/patchlib.h"
+
+enum { OP_CHECK, OP_APPLY, OP_UNDO };
+
+typedef struct {
+    int op;
+    BOOL isdir;
+    WCHAR path[MAX_PATH], key[MAX_PATH], layer[600];
+    vxp_stats st;
+    int restored, failed;
+    BOOL cancelled;         /* the user said no to the administrator question */
+} job;
+
+void job_do(job *j, vxp_log_fn log, void *ctx);         /* here and now */
+void job_as_admin(job *j, HWND wnd);                    /* by this program, run as administrator (waits) */
+BOOL job_message(const COPYDATASTRUCT *cd, vxp_log_fn log, void *ctx);     /* what that one sends */
+int  job_child(void);                                   /* "vxcenter /job ..." */
+
+int  center_window(const WCHAR *path, int show);
+BOOL read_shortcut(const WCHAR *lnk, WCHAR *target, WCHAR *args, int cargs, WCHAR *dir);
+BOOL ends_with_i(const WCHAR *s, const WCHAR *end);
+#endif
