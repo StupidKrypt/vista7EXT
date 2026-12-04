@@ -378,7 +378,7 @@ static const WCHAR *kind_words(const proc *p)
     case 'w': return L"setup, watched only";
     case 's': return L"setup, run with VistaExt";
     case 'm': return L"run with VistaExt";
-    case 'p': return L"changed for VistaExt";
+    case 'p': return L"changed by an earlier VistaExt";
     case 'i': return L"Windows Installer package";
     }
     return L"not changed by VistaExt";
@@ -444,13 +444,12 @@ static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
 static int why_report(const proc *p)
 {
     const proc *q;
-    WCHAR win[MAX_PATH];
     /* its own last filter dealt with the exception (some copy protections
      * work that way): it went on, and ended well much later */
     if (p->crashed && !p->code && p->tend - p->tcrash > 10000) return WHY_NONE;
     if (p->crashed || crash_code(p->code)) {
         /* Windows' own tools only appear in the tree of what started them */
-        if (p->kind == 'c' && GetWindowsDirectoryW(win, MAX_PATH) && under(p->exe, win)) return WHY_NONE;
+        if (p->kind == 'c' && vx_in_windows(p->exe, vx_wcslen(p->exe))) return WHY_NONE;
         return crash_at_start(p->code) && !p->crashed ? WHY_NO_START : WHY_CRASH;
     }
     if (p->refused) return WHY_SETUP;
@@ -674,7 +673,7 @@ static BOOL own_tool(const WCHAR *exe, const WCHAR *name, DWORD client, DWORD se
     if (vx_wcsicmp(base_name(exe), name) || !ProcessIdToSessionId(client, &s) || s != session) return FALSE;
     tool_dir(d);
     if (under(exe, d)) return TRUE;
-    return GetWindowsDirectoryW(d, MAX_PATH) && under(exe, d);            /* vxwatch: System32, SysWOW64 */
+    return vx_in_windows(exe, vx_wcslen(exe));            /* vxwatch: System32, SysWOW64 */
 }
 
 static void crash_request(DWORD client, const WCHAR *arg)

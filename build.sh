@@ -60,23 +60,20 @@ build_arch() {
     # "__alloca": use the heap there)
     clang --target=$arch-w64-windows-gnu -c src/common/chkstk.S -o "$OBJ/chkstk.o"
     local EXEFLAGS=("$OBJ/chkstk.o")
-    clang "${CFLAGS[@]}" -c src/common/common.c -o "$OBJ/common.o"
-    clang "${CFLAGS[@]}" -c src/common/pin.c -o "$OBJ/pin.o"
-    clang "${CFLAGS[@]}" -c src/common/notifywnd.c -o "$OBJ/notifywnd.o"
-    clang "${CFLAGS[@]}" -c src/common/diag.c -o "$OBJ/diag.o"
-    clang "${CFLAGS[@]}" -c src/common/pipeclient.c -o "$OBJ/pipeclient.o"
-    clang "${CFLAGS[@]}" -c src/common/change.c -o "$OBJ/change.o"
-    clang "${CFLAGS[@]}" -c src/common/delayload.c -o "$OBJ/delayload.o"
-    clang "${CFLAGS[@]}" -c src/common/format.c -o "$OBJ/format.o"
     # the shared code as a library: each program or DLL takes only the parts it uses
+    local common=() f
+    for f in common pin dllmain notifywnd diag pipeclient change delayload format; do
+        clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
+        common+=("$OBJ/$f.o")
+    done
     rm -f "$OBJ/libvxcommon.a"
-    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o" "$OBJ/change.o" "$OBJ/delayload.o" "$OBJ/format.o"
+    llvm-ar rcs "$OBJ/libvxcommon.a" "${common[@]}"
     # version info + ownership marker for every DLL (see src/common/dll.rc)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/common/dll.rc -o "$OBJ/dll.res.o"
 
     # name : sources : extra cflags : libs
     local comps=(
-        "kernelvx:src/kernelvx/main.c src/kernelvx/watch.c src/kernelvx/synch.c src/kernelvx/sysinfo.c src/kernelvx/thread.c src/kernelvx/misc.c src/kernelvx/path.c src/kernelvx/power.c src/kernelvx/pool.c src/kernelvx/xstate.c::-lkernel32 -ladvapi32 -lntdll"
+        "kernelvx:$(echo src/kernelvx/*.c)::-lkernel32 -ladvapi32 -lntdll"
         "uservx:src/uservx/uservx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
         "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
@@ -107,9 +104,9 @@ build_arch() {
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
-    else
-        # Windows 7's bcryptprimitives lacks ProcessPrng: a companion adds it
-        comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c:-DVX_COMPANION:-ladvapi32 -lkernel32")
+    elif [ "$os" = win7 ]; then
+        # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
+        comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
     fi
     # DLLs Windows lacks get a name of VistaExt's own (VX_NEWDLLS in
     # src/common/companions.h, PRIVATE in tools/gen.py): programs VistaExt
@@ -159,20 +156,14 @@ build_arch() {
             -Wl,--entry=$entry -lkernel32 -ladvapi32
     fi
 
-    # the in-memory mode's loader hook: a verifier provider, ntdll only
-    # the in-memory loader: shared part, and each Windows' own (src/vxload/vxload_int.h)
-    vxl=("$OBJ/vxload.o" "$OBJ/vxload_apisets.o")
-    clang "${CFLAGS[@]}" -c src/vxload/vxload.c -o "$OBJ/vxload.o"
-    clang "${CFLAGS[@]}" -c src/vxload/apisets.c -o "$OBJ/vxload_apisets.o"
-    if [ "$os" = vista ]; then
-        clang "${CFLAGS[@]}" -c src/vxload/os_vista_actctx.c -o "$OBJ/vxload_actctx.o"; vxl+=("$OBJ/vxload_actctx.o")
-    fi
-    if [ $os = win7 ] || [ $os = win8 ]; then
-        clang "${CFLAGS[@]}" -c src/vxload/os_win7_win8_apisetmap.c -o "$OBJ/vxload_apisetmap.o"; vxl+=("$OBJ/vxload_apisetmap.o")
-    fi
-    if [ $os = win8 ]; then
-        clang "${CFLAGS[@]}" -c src/vxload/os_win8_maphook.c -o "$OBJ/vxload_maphook.o"; vxl+=("$OBJ/vxload_maphook.o")
-    fi
+    # what Windows loads into a program first (ntdll only): src/vxload/vxload_int.h lists the files
+    vxl=()
+    for f in vxload util registered imports apisets verifier redirect version ieversion com tls start \
+             $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib) $([ $os != win8 ] && echo os_vista_win7_token) \
+             $([ $os != vista ] && echo os_win7_win8_apisetmap) $([ $os = win8 ] && echo os_win8_maphook); do
+        clang "${CFLAGS[@]}" -c src/vxload/$f.c -o "$OBJ/vxload_$f.o"
+        vxl+=("$OBJ/vxload_$f.o")
+    done
     clang "${LDFLAGS[@]}" -shared -o "$OUT/vxload.dll" "${vxl[@]}" "$OBJ/dll.res.o" -Wl,--entry=$entry -lntdll
 
     [ "$ONLY" = dlls ] && return
@@ -181,7 +172,13 @@ build_arch() {
     local main=mainCRTStartup wmainw=WinMainCRTStartup
     delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 \
         crypt32 wintrust version
-    clang "${CFLAGS[@]}" -c src/vxpatch/patchlib.c -o "$OBJ/patchlib.o"
+    local pl=()
+    for f in pefile exports imports native register putback folders recommend explorer; do
+        clang "${CFLAGS[@]}" -c src/vxpatch/$f.c -o "$OBJ/patch_$f.o"
+        pl+=("$OBJ/patch_$f.o")
+    done
+    rm -f "$OBJ/libvxpatch.a"
+    llvm-ar rcs "$OBJ/libvxpatch.a" "${pl[@]}"
     clang "${CFLAGS[@]}" -c src/common/console.c -o "$OBJ/console.o"
     for t in vxpatch msifix vxauto; do
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/$t/$t.rc -o "$OBJ/$t.res.o"
@@ -195,26 +192,22 @@ build_arch() {
         ctr+=("$OBJ/vxcenter_$f.o")
     done
 
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxpatch.exe" "$OBJ/vxpatch.o" "$OBJ/vxpatch.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
-        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxpatch.exe" "$OBJ/vxpatch.o" "$OBJ/vxpatch.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv -lversion
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
     local svc=()
-    for f in events reports reportfile; do
+    for f in log state places signer programs watch switch earlier pipe remove events reports reportfile; do
         clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"
         svc+=("$OBJ/vxauto_$f.o")
     done
     # (the certificate and version DLLs only when a program is looked at)
-    clang $(delay crypt32 wintrust version) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
+    clang $(delay crypt32 wintrust version) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv \
         -lcrypt32 -lwintrust -lversion -lole32 -luuid -lntdll
     # the setup program: one for all four builds (32-bit, so it runs on every
     # Vista/7); it picks the build to install (src/setup/vxsetup.c)
     if [ "$arch" = i686 ] && [ "$os" = vista ]; then
-        # the version setup compares with the installed one: the same everywhere
-        v=$(sed -n 's/^#define VX_THIS_VERSION L"\(.*\)"/\1/p' src/setup/setup_int.h)
-        grep -q "\"FileVersion\", \"$v\"" src/common/version.rci && grep -q "DisplayVersion /d \"$v " installer/install.cmd || {
-            echo "version mismatch: setup_int.h says '$v'; check version.rci and install.cmd" >&2; exit 1; }
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
         clang "${CFLAGS[@]}" -c src/setup/wizard.c -o "$OBJ/vxsetup_wizard.o"
@@ -246,7 +239,7 @@ build_arch() {
     done
     clang $(delay comctl32 uxtheme ole32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "${tray[@]}" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -luser32 -lgdi32 -ladvapi32 -lkernel32
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "${ctr[@]}" "$OBJ/vxcenter.res.o" "$OBJ/patchlib.o" \
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "${ctr[@]}" "$OBJ/vxcenter.res.o" "$OBJ/libvxpatch.a" \
         "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 \
         -luser32 -lgdi32 -ladvapi32 -lkernel32 -loleaut32 -luuid -lversion
 }

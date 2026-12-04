@@ -1,0 +1,185 @@
+/* redirect.c - a function of Windows goes to VistaExt's, in this process only.
+ *
+ * Two ways. For a DLL's function (redirect): the DLL's export entry is pointed at VistaExt's function, so every DLL
+ * loaded from now on (and GetProcAddress) gets it; DLLs already loaded get
+ * their import entries changed. This does not change Windows' code.
+ * For one of ntdll's system calls (stub_hook): a jump at its start. */
+#include "vxload_int.h"
+
+/* Both reach 2 GB at most on x64: a small jump, placed right after the DLL, goes on
+ * to the function. (A DLL that is unloaded and loaded again gets the same ones.) */
+static void *jump_near(BYTE *base, SIZE_T size, void *target)
+{
+#ifdef _WIN64
+    enum { DLLS = 8 };                                             /* (four at most are known) */
+    static BYTE *pages[DLLS], *owner[DLLS];
+    static SIZE_T used[DLLS];
+    unsigned i;
+    BYTE *p = NULL;
+    BYTE code[16] = { 0xFF, 0x25, 0, 0, 0, 0 };                    /* jmp [rip+0] */
+    for (i = 0; i < DLLS && owner[i] && owner[i] != base; i++) ;
+    if (i == DLLS) return NULL;
+    for (p = pages[i]; p && p < pages[i] + used[i]; p += 16) if (*(void **)(p + 6) == target) return p;
+    if (!owner[i]) {
+        /* read and execute only: each jump is written through poke(), like
+         * changes to Windows' own code (another thread may already run an
+         * earlier jump on this page while one is added) */
+        ULONG_PTR a = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
+        for (; a < (ULONG_PTR)base + 0x7FFF0000; a += 0x10000) {
+            void *q = (void *)a;
+            SIZE_T sz = 4096;
+            if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
+                pages[i] = q;
+                owner[i] = base;
+                break;
+            }
+        }
+        if (!owner[i]) return NULL;
+    }
+    if (used[i] + 16 > 4096) return NULL;
+    p = pages[i] + used[i];
+    used[i] += 16;
+    *(void **)(code + 6) = target;
+    poke(p, code, 14);
+    return p;
+#else
+    (void)base; (void)size;
+    return target;
+#endif
+}
+
+/* the export table's entry for a function of the DLL; NULL: not there, or
+ * forwarded to another DLL. Read from the table itself: while a DLL is being
+ * loaded, the loader must not be asked. LdrGetProcedureAddress runs the start
+ * code of every loaded DLL that still waits for it (ntdll of Vista SP2,
+ * disassembled), here before all they need is there: setupapi.dll was left
+ * without its heap, in programs Vista's own compatibility layer loads it into. */
+DWORD *export_entry(BYTE *base, const char *name, DWORD *size)
+{
+    IMAGE_DATA_DIRECTORY *dd = directories(base);
+    IMAGE_EXPORT_DIRECTORY *ed;
+    DWORD *names, *funcs, i, rva;
+    WORD *ords;
+    if (!dd || !dd->VirtualAddress) return NULL;
+    ed = (void *)(base + dd->VirtualAddress);
+    names = (DWORD *)(base + ed->AddressOfNames);
+    ords = (WORD *)(base + ed->AddressOfNameOrdinals);
+    funcs = (DWORD *)(base + ed->AddressOfFunctions);
+    for (i = 0; i < ed->NumberOfNames; i++) {
+        if (!seq((const char *)base + names[i], name)) continue;
+        rva = funcs[ords[i]];
+        if (rva >= dd->VirtualAddress && rva < dd->VirtualAddress + dd->Size) return NULL;    /* a forwarder */
+        *size = RtlImageNtHeader((HMODULE)base)->OptionalHeader.SizeOfImage;
+        return &funcs[ords[i]];
+    }
+    return NULL;
+}
+
+/* point the export "name" of the DLL at "hook"; returns the real function.
+ * *real is set first: once the export entry points at the hook, another
+ * thread's GetProcAddress can reach it, and the hook calls *real. */
+void *export_hook(BYTE *base, const char *name, void *hook, void **real)
+{
+    DWORD size, rva, nr, *entry = export_entry(base, name, &size);
+    BYTE *j;
+    if (!entry || !(j = jump_near(base, size, hook))) return NULL;
+    rva = *entry;
+    if (!*real) *real = base + rva;
+    nr = (DWORD)((BYTE *)j - base);
+    poke(entry, &nr, sizeof(nr));
+    return base + rva;
+}
+
+/* import entries of loaded DLLs that hold one of "real": now its "hook" */
+void import_hook(void *const *real, void *const *hook, unsigned n)
+{
+    LIST_ENTRY *head = &NtCurrentTeb()->Peb->LdrData->InLoadOrderModuleList, *e;
+    HMODULE self = NULL;
+    unsigned i;
+    RtlPcToFileHeader((void *)import_hook, (void **)&self);
+    for (e = head->Flink; e && e != head; e = e->Flink) {
+        LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        BYTE *base = m->DllBase;
+        IMAGE_DATA_DIRECTORY *dir;
+        IMAGE_IMPORT_DESCRIPTOR *id;
+        if (!base || (HMODULE)base == self || !(dir = directories(base)) || !dir[1].VirtualAddress) continue;
+        for (id = (void *)(base + dir[1].VirtualAddress); id->Name; id++) {
+            void **iat = (void **)(base + id->FirstThunk);
+            for (; id->FirstThunk && *iat; iat++)
+                for (i = 0; i < n; i++)
+                    if (*iat == real[i]) {
+                        poke(iat, &hook[i], sizeof(void *));
+                        trace_w("import entry redirected in", m->BaseDllName.Buffer, m->BaseDllName.Length / 2);
+                        break;
+                    }
+        }
+    }
+}
+
+void redirect(BYTE *dll, const char *name, void *hook, void **real)
+{
+    void *r = export_hook(dll, name, hook, real);
+    if (!r) return;
+    import_hook(&r, &hook, 1);
+    trace("redirected", name, NULL);
+}
+
+/* A system call's code in ntdll is a short stub that does not depend on where
+ * it runs, so it is copied, and the original gets a jump to VistaExt's function
+ * at its start. Every caller then goes through it, also code that kept the
+ * address from before (Windows' own DLLs do). Only known shapes are changed:
+ *   x64:         mov r10,rcx / mov eax,N / syscall / ret
+ *   x86:         mov eax,N / mov edx,7FFE0300h / call [edx] / ret 14h
+ *   x86 (WOW64): mov eax,N / mov ecx,M (or xor ecx,ecx) / lea edx,[esp+4] /
+ *                call fs:[0C0h] / add esp,4 / ret 14h
+ * and Windows 8's 32-bit stub on 64-bit Windows (read from its SysWOW64\ntdll.dll):
+ *   x86 (WOW64): mov eax,N / call fs:[0C0h] / ret n
+ * (Windows 8's x64 stub has the x64 shape above.) */
+static SIZE_T stub_length(const BYTE *p)
+{
+#ifdef _WIN64
+    if (p[0] == 0x4C && p[1] == 0x8B && p[2] == 0xD1 && p[3] == 0xB8 && p[8] == 0x0F && p[9] == 0x05 && p[10] == 0xC3) return 11;
+#else
+    if (p[0] != 0xB8) return 0;
+    if (p[5] == 0xBA && p[10] == 0xFF && p[11] == 0x12 && p[12] == 0xC2) return 15;               /* native */
+    if (p[5] == 0xB9 && p[10] == 0x8D && p[11] == 0x54 && p[12] == 0x24 && p[13] == 0x04 && p[14] == 0x64 &&
+        p[15] == 0xFF && p[16] == 0x15 && p[21] == 0x83 && p[22] == 0xC4 && p[23] == 0x04 && p[24] == 0xC2) return 27;
+    if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&
+        p[12] == 0xFF && p[13] == 0x15 && p[18] == 0x83 && p[19] == 0xC4 && p[20] == 0x04 && p[21] == 0xC2) return 24;
+    if (p[5] == 0x64 && p[6] == 0xFF && p[7] == 0x15 && p[8] == 0xC0 && p[9] == 0 && p[10] == 0 && p[11] == 0 && p[12] == 0xC2) return 15;
+    /* 32-bit programs on 64-bit Vista (WOW64): as Windows 7's, without the
+     * "add esp, 4" after the call (read from Vista SP2 x64's SysWOW64\ntdll.dll:
+     * b8 <n> 33 c9 | b9 <x> 8d 54 24 04 64 ff 15 c0 00 00 00 c2 <args>) */
+    if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&
+        p[12] == 0xFF && p[13] == 0x15 && p[14] == 0xC0 && !p[15] && !p[16] && !p[17] && p[18] == 0xC2) return 21;
+    if (p[5] == 0xB9 && p[10] == 0x8D && p[11] == 0x54 && p[12] == 0x24 && p[13] == 0x04 && p[14] == 0x64 && p[15] == 0xFF &&
+        p[16] == 0x15 && p[17] == 0xC0 && !p[18] && !p[19] && !p[20] && p[21] == 0xC2) return 24;
+#endif
+    return 0;
+}
+
+BOOL stub_hook(const char *name, void *hook, void **real)
+{
+    ANSI_STRING fn;
+    BYTE *p = NULL, *copy = NULL, *target, jmp[5];
+    SIZE_T len, i, sz = 4096;
+    ULONG old;
+    LDR_DATA_TABLE_ENTRY *m = find_module(L"ntdll.dll");
+    fn.Buffer = (PCHAR)name; fn.Length = (USHORT)slen(name); fn.MaximumLength = fn.Length + 1;
+    if (!m || LdrGetProcedureAddress((HMODULE)m->DllBase, &fn, 0, (void **)&p) < 0 || !p) return FALSE;
+    if (!(len = stub_length(p))) { trace("unknown code, left alone:", name, NULL); return FALSE; }
+    /* the original stub, copied (it runs anywhere) */
+    if (NtAllocateVirtualMemory(NtCurrentProcess(), (void **)&copy, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0)
+        return FALSE;
+    for (i = 0; i < len; i++) copy[i] = p[i];
+    NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
+    *real = copy;
+    /* a 5-byte jump at its start: to the hook (x86), or to a jump to it
+     * placed within 2 GB of ntdll (x64) */
+    if (!(target = jump_near(m->DllBase, m->SizeOfImage, hook))) { *real = NULL; return FALSE; }
+    jmp[0] = 0xE9;
+    *(LONG *)(jmp + 1) = (LONG)(target - (p + 5));
+    poke(p, jmp, 5);
+    trace("its code now goes to VistaExt's:", name, NULL);
+    return TRUE;
+}

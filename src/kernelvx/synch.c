@@ -67,7 +67,8 @@ static unsigned spin_count(void)
 }
 
 VX_EXPORT BOOL WINAPI vx_WaitOnAddress(volatile VOID *addr, PVOID cmp, SIZE_T size, DWORD ms)
-{ VX_NATIVE(K32, WaitOnAddress, BOOL, (volatile VOID *addr, PVOID cmp, SIZE_T size, DWORD ms), (addr, cmp, size, ms));
+{
+    VX_TRACE("WaitOnAddress");
     unsigned b;
     vx_waiter w;
     BOOL ok = TRUE;
@@ -130,12 +131,14 @@ static void wake(PVOID addr, BOOL all)
 }
 
 VX_EXPORT void WINAPI vx_WakeByAddressAll(PVOID addr)
-{ VX_NATIVE_VOID(K32, WakeByAddressAll, (PVOID addr), (addr));
+{
+    VX_TRACE("WakeByAddressAll");
     wake(addr, TRUE);
 }
 
 VX_EXPORT void WINAPI vx_WakeByAddressSingle(PVOID addr)
-{ VX_NATIVE_VOID(K32, WakeByAddressSingle, (PVOID addr), (addr));
+{
+    VX_TRACE("WakeByAddressSingle");
     wake(addr, FALSE);
 }
 
@@ -156,7 +159,8 @@ typedef struct { DWORD r1, r2; ULONG_PTR r3[2]; DWORD r4, r5; } VX_SYNCHRONIZATI
 typedef char vx_barrier_fits[sizeof(vx_barrier) <= sizeof(VX_SYNCHRONIZATION_BARRIER) ? 1 : -1];
 
 VX_EXPORT BOOL WINAPI vx_InitializeSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER *b, LONG total, LONG spin)
-{ VX_NATIVE(K32, InitializeSynchronizationBarrier, BOOL, (VX_SYNCHRONIZATION_BARRIER *b, LONG total, LONG spin), (b, total, spin));
+{
+    VX_TRACE("InitializeSynchronizationBarrier");
     vx_barrier *x = (vx_barrier *)b;
     if (!b || total < 1) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     vx_memset(b, 0, sizeof(*b));
@@ -167,7 +171,8 @@ VX_EXPORT BOOL WINAPI vx_InitializeSynchronizationBarrier(VX_SYNCHRONIZATION_BAR
 }
 
 VX_EXPORT BOOL WINAPI vx_EnterSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER *b, DWORD flags)
-{ VX_NATIVE(K32, EnterSynchronizationBarrier, BOOL, (VX_SYNCHRONIZATION_BARRIER *b, DWORD flags), (b, flags));
+{
+    VX_TRACE("EnterSynchronizationBarrier");
     vx_barrier *x = (vx_barrier *)b;
     BOOL last = FALSE;
     LONG gen;
@@ -189,7 +194,8 @@ VX_EXPORT BOOL WINAPI vx_EnterSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER 
 }
 
 VX_EXPORT BOOL WINAPI vx_DeleteSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER *b)
-{ VX_NATIVE(K32, DeleteSynchronizationBarrier, BOOL, (VX_SYNCHRONIZATION_BARRIER *b), (b));
+{
+    VX_TRACE("DeleteSynchronizationBarrier");
     vx_barrier *x = (vx_barrier *)b;
     while (InterlockedCompareExchange(&x->inside, 0, 0)) SwitchToThread();
     return TRUE;
@@ -202,14 +208,14 @@ VX_EXPORT BOOL WINAPI vx_DeleteSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER
  * of a Try function always handle. */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOLEAN WINAPI vx_TryAcquireSRWLockExclusive(PSRWLOCK l)
-{ VX_NATIVE(K32, TryAcquireSRWLockExclusive, BOOLEAN, (PSRWLOCK l), (l));
+{
+    VX_TRACE("TryAcquireSRWLockExclusive");
     return InterlockedCompareExchangePointer(&l->Ptr, (PVOID)1, NULL) == NULL;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOLEAN WINAPI vx_TryAcquireSRWLockShared(PSRWLOCK l)
-{ VX_NATIVE(K32, TryAcquireSRWLockShared, BOOLEAN, (PSRWLOCK l), (l));
+{
+    VX_TRACE("TryAcquireSRWLockShared");
     ULONG_PTR v = (ULONG_PTR)l->Ptr;
     for (;;) {
         ULONG_PTR nv;
@@ -224,3 +230,14 @@ VX_EXPORT BOOLEAN WINAPI vx_TryAcquireSRWLockShared(PSRWLOCK l)
     }
 }
 #endif
+
+/* InitializeCriticalSectionEx: Windows 8 accepts more flags in the high byte
+ * (FORCE_DEBUG_INFO and others) than Vista/7, which refuse the call. Programs
+ * told they run on Windows 8+ pass them (Chromium's crash reporter does). */
+VX_EXPORT BOOL WINAPI vx_InitializeCriticalSectionEx(LPCRITICAL_SECTION cs, DWORD spin, DWORD flags)
+{
+    if (InitializeCriticalSectionEx(cs, spin, flags)) return TRUE;
+    if (GetLastError() != ERROR_INVALID_PARAMETER || !(flags & 0xFF000000)) return FALSE;
+    if (InitializeCriticalSectionEx(cs, spin, flags & (0x00FFFFFF | 0x01000000))) return TRUE;  /* keep NO_DEBUG_INFO */
+    return InitializeCriticalSectionEx(cs, spin, flags & 0x00FFFFFF);
+}

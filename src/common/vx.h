@@ -129,17 +129,13 @@ typedef struct {
 #ifndef VX_OS
 #define VX_OS 0
 #endif
-#define VX_VISTA (VX_OS == 600)
-#define VX_WIN7  (VX_OS == 601)
-#define VX_WIN8  (VX_OS == 602)
 
-/* Every function a companion implements is one its Windows lacks: the
- * Windows 7 and 8 builds leave out what their Windows already has (their .def
- * forwards those names to Windows instead, tools/gen.py), so nothing has to ask at
- * run time whether Windows has the function. VX_NATIVE only reports the call
- * (VX_TRACE). VX_NATIVE_UPDATE is for functions a Windows *update* can add
- * (KB2533623: AddDllDirectory & co. on Vista and 7): those still use
- * Windows' own one when it is there. Built with VX_OS 0 (tools), both look. */
+/* Every function a companion implements is one its Windows lacks: the Windows 7
+ * and 8 builds leave out what their Windows already has (their .def forwards those
+ * names to Windows instead, tools/gen.py), so nothing has to ask at run time whether
+ * Windows has the function. Except for functions that a Windows *update* can add
+ * (KB2533623: AddDllDirectory & co. on Vista and 7): VX_NATIVE_UPDATE uses Windows'
+ * own when it is there. */
 FARPROC vx_native(const WCHAR *module, const char *name);
 /* The pointer is stored before the "looked up" flag (both volatile, so the
  * compiler keeps that order; x86/x64 keep it in hardware), so no thread can
@@ -152,13 +148,6 @@ FARPROC vx_native(const WCHAR *module, const char *name);
     do { static void (WINAPI * volatile p_) params; static volatile LONG st_; \
          if (!st_) { p_ = (void (WINAPI *) params)(void *)vx_native(mod, #name); st_ = 1; } \
          if (p_) { p_ args; return; } VX_TRACE(#name); } while (0)
-#if VX_OS
-#define VX_NATIVE(mod, name, rettype, params, args) VX_TRACE(#name)
-#define VX_NATIVE_VOID(mod, name, params, args) VX_TRACE(#name)
-#else
-#define VX_NATIVE VX_NATIVE_UPDATE
-#define VX_NATIVE_VOID VX_NATIVE_UPDATE_VOID
-#endif
 
 /* Diagnosing programs: with the environment variable VX_TRACE=1, the first
  * calls of each VistaExt replacement are reported with OutputDebugString

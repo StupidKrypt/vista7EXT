@@ -131,14 +131,35 @@ Each step ends with all suites passing on Vista, 7 and 8.
 
 2. **`vxrun` and the corrected answer** (2026-12-04), beside the old way. A program
    whose header asks for a newer Windows gets the entry `Debugger` when it is
-   registered (`runner_for` in `patchlib.c`), in memory mode its file is not changed
+   registered (`runner_for` in `vxpatch/register.c`), in memory mode its file is not changed
    any more; `vxload` starts such a program without `vxrun`. Tried on Vista SP2 x64
    and 8 x64 with the packaged setup and nothing set by hand: programs put into
    Downloads, 64- and 32-bit, started by `cmd`, by Explorer and by each other, files
    byte for byte as before. The header of a DLL is not lowered any more at all:
    Windows does not look at it (measured on both, 64- and 32-bit, by import and by
-   `LoadLibrary`). Still lowered on disk: programs in file mode, and programs called
-   like one of Windows' own, which are never registered. 7 is still to be tried.
+   `LoadLibrary`; later on 7 x64 as well).
+
+3. **The old way is gone** (2026-12-04). No program file is changed any more: no
+   lowered header, no "file mode", no checksum, no `.vxorig` made, no signature
+   hidden. What stays is the undo, for files that 1.4 and earlier changed: an update
+   puts them back, at once or when the program is closed (`vxauto/earlier.c`,
+   `vxpatch/putback.c`). `msifix` still changes the DLLs inside its own copy of a
+   package, because Windows' `msiexec` loads those.
+
+4. **One job per file** (2026-12-04).
+
+   | | before | now | largest file |
+   |---|---|---|---|
+   | `vxauto.c` | 3,400 lines | 11 files | under 800 |
+   | `patchlib.c` | 2,906 | 9 files | 535 |
+   | `vxload.c` | 1,764 | 12 files | under 280 |
+   | `kernelvx/misc.c` | 956 | by subject | 663 (`modules.c`) |
+
+   What the service, the loader and the tools each had in a version of their own is
+   in one place now: "is this Windows' own folder" (`common/windir.h`), starting a
+   program (`common/startproc.h`), the DLLs' entry point (`common/dllmain.c`, was 23
+   copies), the list of stand-ins (`common/companions.h`, now also for
+   `tools/gapscan.py`).
 
 ## Part 1, results so far
 
@@ -154,7 +175,7 @@ full rights, a normal program and one that needs administrator rights (UAC set t
 agree by itself; the prompt itself was not looked at). One difference stays:
 `CreateProcess` of a program that needs administrator rights shows the UAC prompt
 where Windows gives the caller error 740, because the caller has `vxrun` by then.
-Not yet tried: 7, taskbar grouping, programs that start themselves again.
+Not yet tried: taskbar grouping, programs that start themselves again.
 
 How to leave the `Debugger` entry alone differs: Vista and 7 have a field of two
 bits in the start flags (value 0x200), 8 one bit (4), which Vista ignores. The
@@ -185,3 +206,37 @@ Administrator, who is never filtered, so nothing had shown it. (To try it in a V
   module (`GetModuleHandle`); on Windows 10 a set's DLL is always there. Visual C++'s
   `std::atomic::wait` asks this way.
 - The crash window and the reports did not know `tbx.dll` as VistaExt's own.
+
+Found while every file was read again for step 4:
+
+**Programs that did not get VistaExt, or lost it**
+- A program started by its short name right below a drive (`C:\PROGRA~1\...`) was
+  not recognised: the folder looked into was the disk itself, not its root.
+- `secur32`/`sspicli` and `ole32`, unloaded and loaded again, had lost the redirection
+  (TLS 1.2, the told version).
+- A program called `vxwatch.exe` in Windows\Temp counted as VistaExt's own, and the
+  crashes of setup helpers in Windows\Temp were not reported.
+
+**Functions that answered wrongly**
+- `EventWriteTransfer` threw away the activity ids, on every Windows. Now only Vista
+  has VistaExt's, and it keeps them.
+- `SHCreateItemInKnownFolder` and `SHGetKnownFolderIDList` were replaced by worse
+  versions, although every Windows since Vista has them. Removed. `tools/overlaps.py`
+  lists everything VistaExt has and Windows has too, so that each is on purpose.
+- `CM_Get_DevNode_PropertyW` was a stub on Vista. It answers now, and so does
+  `CM_Get_Device_Interface_PropertyW` (game controllers: SDL, hidapi).
+- `GetAddrInfoExW` with a time limit failed on Vista, which takes none (error 10022).
+- `GetSystemTimePreciseAsFileTime` could mix readings of two clock ticks.
+- `NtOpenKeyEx` ignored "open the link itself".
+- WMI: for a moment after the start, a second thread could get the version unfinished.
+- Windows 8 was thought to have no `ProcessPrng`: a mistake in a list.
+
+**Others**
+- Eleven internal helpers were exported by the 64-bit DLLs; the build now stops at that.
+- `msifix` believed every 6.2 and 6.3 to be 8.0, so a package for exactly 8.1 was
+  lowered on 8.1 too. And, started as administrator, it did not recognise its own
+  folder for the copies (its owner is then the group, not the user).
+- The question before uninstalling named the folders of setups that had run once
+  ("Downloads") among the programs that need VistaExt.
+- `tools/gapscan.py` knew neither VistaExt's `shcore`, `combase`, `d3d12` and
+  `dcomp`, nor any later change of the list.

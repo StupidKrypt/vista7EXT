@@ -340,12 +340,3 @@ VX_EXPORT HRESULT WINAPI vx_DWriteCreateFactory(int type, REFIID iid, IUnknown *
     f->lpVtbl->Release(f);
     return hr;
 }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

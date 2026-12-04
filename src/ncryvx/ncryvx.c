@@ -22,12 +22,3 @@ VX_EXPORT LONG WINAPI vx_NCryptVerifyClaim(ULONG_PTR subject, ULONG_PTR authorit
                    (subject, authority, type, params, blob, cb, out, flags));
     return NO_CLAIMS;
 }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

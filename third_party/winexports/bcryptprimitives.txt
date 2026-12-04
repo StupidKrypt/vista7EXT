@@ -7,4 +7,4 @@ GetKeyDerivationInterface win8-32,win8-64
 GetRngInterface win7-32,win7-64,win8-32,win8-64
 GetSecretAgreementInterface win7-32,win7-64,win8-32,win8-64
 GetSignatureInterface win7-32,win7-64,win8-32,win8-64
-ProcessPrng vista-32,vista-64,win8-32,win8-64
+ProcessPrng win8-32,win8-64

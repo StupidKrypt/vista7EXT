@@ -21,7 +21,7 @@ cfgmgrvx.dll DevGetObjectsEx -
 cfgmgrvx.dll SwDeviceGetLifetime -
 cfgmgrvx.dll SwDeviceSetLifetime -
 combvx.dll CoCreateInstanceFromApp -
-combvx.dll CoGetApartmentType -
+combvx.dll CoGetApartmentType olevx.CoGetApartmentType
 combvx.dll CoRegisterActivationFilter -
 kernelvx.dll BaseAttachCompleteThunk -
 kernelvx.dll BaseCleanupAppcompatCache -

@@ -318,12 +318,3 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDeriveKeyPBKDF2(BCRYPT_ALG_HANDLE a, PUCHAR p
     return st;
 }
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

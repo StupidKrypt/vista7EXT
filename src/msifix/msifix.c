@@ -1,4 +1,4 @@
-/* msifix - make modern .msi installer packages install on Vista and 7.
+/* msifix - make modern .msi installer packages install on Vista, 7 and 8.
  *
  * Looks at the package first, read-only. Nothing to fix: it is installed as
  * it is, exactly as without VistaExt. Otherwise it works on a copy:
@@ -462,6 +462,8 @@ static BOOL has_outside_files(MSIHANDLE db)
 }
 
 /* ---- where the fixed copy is kept -------------------------------------------- */
+/* (what a program with administrator rights makes belongs to the group
+ * Administrators, not to the user; nobody else can give that owner away) */
 static BOOL owned_by_me(const WCHAR *dir)
 {
     BYTE buf[256];
@@ -476,7 +478,7 @@ static BOOL owned_by_me(const WCHAR *dir)
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return FALSE;
     if (GetTokenInformation(t, TokenUser, me, sizeof(buf), &n) &&
         !GetNamedSecurityInfoW((WCHAR *)dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd)) {
-        r = EqualSid(owner, me->User.Sid);
+        r = owner && (EqualSid(owner, me->User.Sid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
         LocalFree(sd);
     }
     CloseHandle(t);
@@ -606,20 +608,20 @@ int wmain(int argc, WCHAR **argv)
         if (!console && install) g_gui = TRUE;
     }
 
-    /* this build's Windows (VersionNT 600 = Vista, 601 = 7, 602 = 8) */
-    g_nt = VX_OS;
-    g_vista = VX_VISTA;
-    {   /* the real build number (6001 on Vista SP1, 6002 on SP2, 7601 on 7 SP1) */
+    g_vista = (VX_OS == 600);
+    {   /* this Windows' VersionNT (600 = Vista, 601 = 7, 602 = 8, 603 = 8.1) and its
+         * real build number (6001 on Vista SP1, 6002 on SP2, 7601 on 7 SP1) */
         void (WINAPI *nums)(DWORD *, DWORD *, DWORD *) =
             (void (WINAPI *)(DWORD *, DWORD *, DWORD *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers");
         DWORD a = 0, b = 0, build = 0;
         if (nums) nums(&a, &b, &build);
-        g_build = (build & 0xFFFF) && a == 6 && b == VX_OS % 100 ? (build & 0xFFFF) : VX_VISTA ? 6002 : VX_WIN7 ? 7601 : 9200;
+        g_nt = a == 6 ? 600 + b : VX_OS;
+        g_build = a == 6 && (build & 0xFFFF) ? (build & 0xFFFF) : (VX_OS == 600) ? 6002 : (VX_OS == 601) ? 7601 : 9200;
     }
 
     if (!GetFullPathNameW(in, MAX_PATH, src, NULL)) { con_print(L"%s: bad path\r\n", in); return 2; }
     con_print(L"Looking at %s\r\n  for %s (VersionNT %u)\r\n", src,
-              VX_VISTA ? L"Windows Vista" : VX_WIN7 ? L"Windows 7" : L"Windows 8", g_nt);
+              g_nt == 600 ? L"Windows Vista" : g_nt == 601 ? L"Windows 7" : g_nt == 602 ? L"Windows 8" : L"Windows 8.1", g_nt);
 
     /* look first, without changing or copying anything */
     if ((r = MsiOpenDatabaseW(src, MSIDBOPEN_READONLY, &db))) {

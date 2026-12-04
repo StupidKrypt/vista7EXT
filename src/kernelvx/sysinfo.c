@@ -55,7 +55,8 @@ static ULONGLONG to_100ns(ULONGLONG d)
 }
 
 VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
-{ VX_NATIVE_VOID(K32, GetSystemTimePreciseAsFileTime, (LPFILETIME ft), (ft));
+{
+    VX_TRACE("GetSystemTimePreciseAsFileTime");
     FILETIME c;
     LARGE_INTEGER q;
     ULONGLONG coarse, tick, est;
@@ -63,9 +64,14 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
     LONG s, mode = g_clk_mode;
     if (!mode) mode = decide_clock();
     if (mode != 1) { GetSystemTimeAsFileTime(ft); return; }
+    /* both readings from the same tick: a thread stopped between them would
+     * count the time it was stopped to the old tick */
     GetSystemTimeAsFileTime(&c);
-    QueryPerformanceCounter(&q);
-    coarse = ft64(&c);
+    do {
+        coarse = ft64(&c);
+        QueryPerformanceCounter(&q);
+        GetSystemTimeAsFileTime(&c);
+    } while (ft64(&c) != coarse);
     s = g_clk.seq;
     MemoryBarrier();
     tick = g_clk.tick;
@@ -96,50 +102,43 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
  * QueryUnbiasedInterruptTime here includes sleep; and the "Precise" forms
  * give the interrupt clock as it is (updated each timer tick), not
  * interpolated between ticks. */
-static ULONGLONG interrupt_time(void)
-{
-    volatile LONG *p = VX_KUSER_INTERRUPT_TIME;
-    LONG hi1, hi2;
-    ULONG lo;
-    do { hi1 = p[1]; lo = (ULONG)p[0]; hi2 = p[2]; } while (hi1 != hi2);
-    return ((ULONGLONG)(ULONG)hi1 << 32) | lo;
-}
-
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_QueryUnbiasedInterruptTime(PULONGLONG t)
-{ VX_NATIVE(K32, QueryUnbiasedInterruptTime, BOOL, (PULONGLONG t), (t));
+{
+    VX_TRACE("QueryUnbiasedInterruptTime");
     if (!t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *t = interrupt_time();
+    *t = vx_interrupt_time();
     return TRUE;
 }
 #endif
-VX_EXPORT void WINAPI vx_QueryInterruptTime(PULONGLONG t) { VX_NATIVE_VOID(K32, QueryInterruptTime, (PULONGLONG t), (t)); *t = interrupt_time(); }
-VX_EXPORT void WINAPI vx_QueryInterruptTimePrecise(PULONGLONG t) { VX_NATIVE_VOID(K32, QueryInterruptTimePrecise, (PULONGLONG t), (t)); *t = interrupt_time(); }
+VX_EXPORT void WINAPI vx_QueryInterruptTime(PULONGLONG t) { VX_TRACE("QueryInterruptTime"); *t = vx_interrupt_time(); }
+VX_EXPORT void WINAPI vx_QueryInterruptTimePrecise(PULONGLONG t) { VX_TRACE("QueryInterruptTimePrecise"); *t = vx_interrupt_time(); }
 VX_EXPORT void WINAPI vx_QueryUnbiasedInterruptTimePrecise(PULONGLONG t)
-{ VX_NATIVE_VOID(K32, QueryUnbiasedInterruptTimePrecise, (PULONGLONG t), (t));
+{
+    VX_TRACE("QueryUnbiasedInterruptTimePrecise");
 #if VX_OS >= 601
     if (QueryUnbiasedInterruptTime(t)) return;           /* Windows 7's own: without the time the PC slept */
 #endif
-    *t = interrupt_time();
+    *t = vx_interrupt_time();
 }
 
 /* ---- processor groups (Windows 7). Vista always has exactly one group. -- */
+#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 static DWORD ncpu(void) { SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors; }
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT DWORD WINAPI vx_GetActiveProcessorCount(WORD group)
-{ VX_NATIVE(K32, GetActiveProcessorCount, DWORD, (WORD group), (group));
+{
+    VX_TRACE("GetActiveProcessorCount");
     if (group && group != ALL_PROCESSOR_GROUPS) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     return ncpu();
 }
-VX_EXPORT DWORD WINAPI vx_GetMaximumProcessorCount(WORD group) { VX_NATIVE(K32, GetMaximumProcessorCount, DWORD, (WORD group), (group)); return vx_GetActiveProcessorCount(group); }
-VX_EXPORT WORD WINAPI vx_GetActiveProcessorGroupCount(void) { VX_NATIVE(K32, GetActiveProcessorGroupCount, WORD, (void), ()); return 1; }
-VX_EXPORT WORD WINAPI vx_GetMaximumProcessorGroupCount(void) { VX_NATIVE(K32, GetMaximumProcessorGroupCount, WORD, (void), ()); return 1; }
-#endif
+VX_EXPORT DWORD WINAPI vx_GetMaximumProcessorCount(WORD group) { VX_TRACE("GetMaximumProcessorCount"); return vx_GetActiveProcessorCount(group); }
+VX_EXPORT WORD WINAPI vx_GetActiveProcessorGroupCount(void) { VX_TRACE("GetActiveProcessorGroupCount"); return 1; }
+VX_EXPORT WORD WINAPI vx_GetMaximumProcessorGroupCount(void) { VX_TRACE("GetMaximumProcessorGroupCount"); return 1; }
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT void WINAPI vx_GetCurrentProcessorNumberEx(PPROCESSOR_NUMBER p)
-{ VX_NATIVE_VOID(K32, GetCurrentProcessorNumberEx, (PPROCESSOR_NUMBER p), (p));
+{
+    VX_TRACE("GetCurrentProcessorNumberEx");
     p->Group = 0;
     p->Number = (BYTE)GetCurrentProcessorNumber();
     p->Reserved = 0;
@@ -154,7 +153,8 @@ LONG WINAPI NtQueryInformationThread(HANDLE, int, PVOID, ULONG, PULONG);
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetThreadGroupAffinity(HANDLE h, PGROUP_AFFINITY ga)
-{ VX_NATIVE(K32, GetThreadGroupAffinity, BOOL, (HANDLE h, PGROUP_AFFINITY ga), (h, ga));
+{
+    VX_TRACE("GetThreadGroupAffinity");
     VX_THREAD_BASIC_INFORMATION tbi;
     if (NtQueryInformationThread(h, 0 /* ThreadBasicInformation */, &tbi, sizeof(tbi), NULL) < 0) {
         SetLastError(ERROR_INVALID_HANDLE);
@@ -164,11 +164,10 @@ VX_EXPORT BOOL WINAPI vx_GetThreadGroupAffinity(HANDLE h, PGROUP_AFFINITY ga)
     ga->Mask = tbi.AffinityMask;
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_SetThreadGroupAffinity(HANDLE h, const GROUP_AFFINITY *ga, PGROUP_AFFINITY prev)
-{ VX_NATIVE(K32, SetThreadGroupAffinity, BOOL, (HANDLE h, const GROUP_AFFINITY *ga, PGROUP_AFFINITY prev), (h, ga, prev));
+{
+    VX_TRACE("SetThreadGroupAffinity");
     DWORD_PTR old;
     if (!ga || ga->Group) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     old = SetThreadAffinityMask(h, ga->Mask);
@@ -176,42 +175,38 @@ VX_EXPORT BOOL WINAPI vx_SetThreadGroupAffinity(HANDLE h, const GROUP_AFFINITY *
     if (prev) { vx_memset(prev, 0, sizeof(*prev)); prev->Mask = old; }
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetProcessGroupAffinity(HANDLE h, PUSHORT count, PUSHORT groups)
-{ VX_NATIVE(K32, GetProcessGroupAffinity, BOOL, (HANDLE h, PUSHORT count, PUSHORT groups), (h, count, groups));
+{
+    VX_TRACE("GetProcessGroupAffinity");
     if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (*count < 1 || !groups) { *count = 1; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     *count = 1;
     groups[0] = 0;
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetNumaNodeProcessorMaskEx(USHORT node, PGROUP_AFFINITY ga)
-{ VX_NATIVE(K32, GetNumaNodeProcessorMaskEx, BOOL, (USHORT node, PGROUP_AFFINITY ga), (node, ga));
+{
+    VX_TRACE("GetNumaNodeProcessorMaskEx");
     ULONGLONG m;
     if (!GetNumaNodeProcessorMask((UCHAR)node, &m)) return FALSE;
     vx_memset(ga, 0, sizeof(*ga));
     ga->Mask = (KAFFINITY)m;
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetNumaProximityNodeEx(ULONG prox, PUSHORT node)
-{ VX_NATIVE(K32, GetNumaProximityNodeEx, BOOL, (ULONG prox, PUSHORT node), (prox, node));
+{
+    VX_TRACE("GetNumaProximityNodeEx");
     if (prox) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     *node = 0;
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetNumaProcessorNodeEx(PPROCESSOR_NUMBER p, PUSHORT node)
-{ VX_NATIVE(K32, GetNumaProcessorNodeEx, BOOL, (PPROCESSOR_NUMBER p, PUSHORT node), (p, node));
+{
+    VX_TRACE("GetNumaProcessorNodeEx");
     UCHAR n = 0;
     if (!p || !node || p->Group) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!GetNumaProcessorNode(p->Number, &n)) { *node = 0xFFFF; return FALSE; }
@@ -223,38 +218,35 @@ VX_EXPORT BOOL WINAPI vx_GetNumaProcessorNodeEx(PPROCESSOR_NUMBER p, PUSHORT nod
 /* SetThreadIdealProcessor(h, MAXIMUM_PROCESSORS) reads the current one */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetThreadIdealProcessorEx(HANDLE h, PPROCESSOR_NUMBER p)
-{ VX_NATIVE(K32, GetThreadIdealProcessorEx, BOOL, (HANDLE h, PPROCESSOR_NUMBER p), (h, p));
+{
+    VX_TRACE("GetThreadIdealProcessorEx");
     DWORD cur = SetThreadIdealProcessor(h, MAXIMUM_PROCESSORS);
     if (cur == (DWORD)-1 || !p) return FALSE;
     p->Group = 0; p->Number = (BYTE)cur; p->Reserved = 0;
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_SetThreadIdealProcessorEx(HANDLE h, PPROCESSOR_NUMBER ideal, PPROCESSOR_NUMBER prev)
-{ VX_NATIVE(K32, SetThreadIdealProcessorEx, BOOL, (HANDLE h, PPROCESSOR_NUMBER ideal, PPROCESSOR_NUMBER prev), (h, ideal, prev));
+{
+    VX_TRACE("SetThreadIdealProcessorEx");
     DWORD old;
     if (!ideal || ideal->Group) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if ((old = SetThreadIdealProcessor(h, ideal->Number)) == (DWORD)-1) return FALSE;
     if (prev) { prev->Group = 0; prev->Number = (BYTE)old; prev->Reserved = 0; }
     return TRUE;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
-VX_EXPORT BOOL WINAPI vx_GetNumaNodeNumberFromHandle(HANDLE h, PUSHORT node) { VX_NATIVE(K32, GetNumaNodeNumberFromHandle, BOOL, (HANDLE h, PUSHORT node), (h, node)); *node = 0; return TRUE; }
-#endif
+VX_EXPORT BOOL WINAPI vx_GetNumaNodeNumberFromHandle(HANDLE h, PUSHORT node) { VX_TRACE("GetNumaNodeNumberFromHandle"); *node = 0; return TRUE; }
 
 static BYTE popcount(ULONG_PTR m) { BYTE n = 0; while (m) { n += (BYTE)(m & 1); m >>= 1; } return n; }
 
 /* GetLogicalProcessorInformationEx (Windows 7), built from the Vista-era
  * GetLogicalProcessorInformation. Callers walk the result by each entry's
  * Size, so a fixed entry size is fine. */
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP rel,
         PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX out, PDWORD len)
-{ VX_NATIVE(K32, GetLogicalProcessorInformationEx, BOOL, (LOGICAL_PROCESSOR_RELATIONSHIP rel,         PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX out, PDWORD len), (rel, out, len));
+{
+    VX_TRACE("GetLogicalProcessorInformationEx");
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION *src = NULL;
     DWORD srclen = 0, need = 0, n, i;
     const DWORD esz = sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
@@ -324,20 +316,22 @@ VX_EXPORT BOOL WINAPI vx_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELA
 #endif
 
 VX_EXPORT BOOL WINAPI vx_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE proc, ULONG flags)
-{ VX_NATIVE(K32, GetSystemCpuSetInformation, BOOL, (PVOID info, ULONG len, PULONG ret, HANDLE proc, ULONG flags), (info, len, ret, proc, flags));
+{
+    VX_TRACE("GetSystemCpuSetInformation");
     if (ret) *ret = 0;
     SetLastError(ERROR_NOT_SUPPORTED);
     return FALSE;
 }
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
-VX_EXPORT DWORD64 WINAPI vx_GetEnabledXStateFeatures(void) { VX_NATIVE(K32, GetEnabledXStateFeatures, DWORD64, (void), ()); return 3; /* x87 + SSE */ }
+VX_EXPORT DWORD64 WINAPI vx_GetEnabledXStateFeatures(void) { VX_TRACE("GetEnabledXStateFeatures"); return 3; /* x87 + SSE */ }
 #endif
 
 /* ---- firmware / architecture -------------------------------------------- */
 DWORD WINAPI GetFirmwareEnvironmentVariableW(LPCWSTR, LPCWSTR, PVOID, DWORD);
 VX_EXPORT BOOL WINAPI vx_GetFirmwareType(PFIRMWARE_TYPE t)
-{ VX_NATIVE(K32, GetFirmwareType, BOOL, (PFIRMWARE_TYPE t), (t));
+{
+    VX_TRACE("GetFirmwareType");
     if (!t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     /* Documented test: on BIOS systems this fails with ERROR_INVALID_FUNCTION. */
     GetFirmwareEnvironmentVariableW(L"", L"{00000000-0000-0000-0000-000000000000}", NULL, 0);
@@ -346,7 +340,8 @@ VX_EXPORT BOOL WINAPI vx_GetFirmwareType(PFIRMWARE_TYPE t)
 }
 
 VX_EXPORT BOOL WINAPI vx_IsWow64Process2(HANDLE h, USHORT *pm, USHORT *nm)
-{ VX_NATIVE(K32, IsWow64Process2, BOOL, (HANDLE h, USHORT *pm, USHORT *nm), (h, pm, nm));
+{
+    VX_TRACE("IsWow64Process2");
     BOOL wow = FALSE;
     SYSTEM_INFO si;
     if (!IsWow64Process(h, &wow)) return FALSE;

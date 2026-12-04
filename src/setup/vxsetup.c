@@ -492,10 +492,10 @@ static int do_install(BOOL noauto, BOOL rp)
     return (int)j.code;
 }
 
-/* The programs that need VistaExt: files it patched, programs registered
- * for the in-memory mode, and those it put back when it was switched off
- * (to patch them again when it is switched on). Shown by their folder
- * ("Mozilla Firefox"), each once; at most <max>. Returns how many there are. */
+/* The programs that need VistaExt: the registered ones (not setup programs,
+ * which are done once they have run), and files an earlier version changed
+ * (Repatch: while it was switched off). Shown by their folder ("Mozilla
+ * Firefox"), each once; at most <max>. Returns how many there are. */
 static int affected_programs(WCHAR *out, SIZE_T cch, int max)
 {
     static const WCHAR *keys[] = { VX_REG_ROOT L"\\Patched", VX_REG_ROOT L"\\Memory", VX_REG_ROOT L"\\Repatch" };
@@ -505,7 +505,8 @@ static int affected_programs(WCHAR *out, SIZE_T cch, int max)
     out[0] = 0;
     for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         HKEY k;
-        DWORD idx, n;
+        DWORD idx, n, type, cb;
+        WCHAR kind[16];
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, keys[i], 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) continue;
         for (idx = 0; ; idx++) {
             WCHAR *e, *f, label[64];
@@ -513,6 +514,10 @@ static int affected_programs(WCHAR *out, SIZE_T cch, int max)
             n = MAX_PATH + 8;
             if (RegEnumValueW(k, idx, name, &n, NULL, NULL, NULL, NULL)) break;
             if (n < 4 || name[1] != ':') continue;
+            cb = sizeof(kind) - sizeof(WCHAR);
+            vx_memset(kind, 0, sizeof(kind));
+            if (!RegQueryValueExW(k, name, NULL, &type, (BYTE *)kind, &cb) && type == REG_SZ &&
+                (!vx_wcsicmp(kind, L"setup") || !vx_wcsicmp(kind, L"watch"))) continue;
             if (name[n - 1] == '\\') name[--n] = 0;            /* a folder */
             else {                                               /* a file: its folder */
                 for (e = name + n; e > name && e[-1] != '\\'; e--) ;

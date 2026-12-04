@@ -226,6 +226,11 @@ def impl_symbols(objs, arch):
             m = re.match(r'^vx_(\w+)$', sym)
             if m:
                 out[m.group(1)] = sym
+    # what a DLL's files share among themselves must not be called vx_...: the
+    # 64-bit builds exported eleven such helpers once
+    helpers = sorted(n for n in out if n[0].islower())
+    if helpers:
+        sys.exit('exported by mistake (a helper called vx_...): ' + ', '.join(helpers))
     return out
 
 
@@ -413,15 +418,16 @@ def forward_fixes(fname):
     return _FIXES.get(fname.lower(), {})
 
 
-def write_def(path, libname, impl, fwd, ords=None, by_number=None):
-    """by_number: {ordinal: 'dll.#ordinal'} exported without a name."""
+def write_def(path, libname, impl, fwd, ords=None, by_number=None, sure=()):
+    """by_number: {ordinal: 'dll.#ordinal'} exported without a name.
+    sure: forwarders that need no correcting (forward_fixes)."""
     ords = ords or {}
     base, ext = os.path.splitext(libname)
     fix = forward_fixes(private(base) + ext)
     if fix:
         fwd = dict(fwd)
         for n, t in fix.items():
-            if n in impl or n not in fwd:
+            if n in impl or n not in fwd or n in sure:
                 continue
             if t is None:
                 del fwd[n]
@@ -501,6 +507,18 @@ def host_exports(bindir, dll):
     return _HOST_EXPORTS[dll]
 
 
+def own_code(bindir):
+    """{function: the companion of this build that has code for it, not just a forwarder}"""
+    out = {}
+    for p in sorted(glob.glob(os.path.join(bindir, '*.dll'))):
+        c = os.path.basename(p)[:-4]
+        if c not in ('vxapi', 'vxload'):
+            for exp, f in PE(p).exports().items():
+                if f is None:
+                    out.setdefault(exp, c)
+    return out
+
+
 def cmd_apisets(a):
     outbin = a.bindir
     kvx = PE(os.path.join(outbin, 'kernelvx.dll')).exports()
@@ -555,7 +573,15 @@ def cmd_apisets(a):
         for exp, target in fwd.items():
             one.setdefault(exp, {}).setdefault(target, set()).add(name)
     fwd = {exp: min(t, key=lambda x: rank(exp, x, t[x])) for exp, t in one.items()}
-    write_def(a.out, 'vxapi.dll', {n: 'vx_apiset' for n in sets}, fwd)
+    # What Windows was measured to lack, VistaExt may have written since: its
+    # own code then, whichever companion has it. (CoGetApartmentType on Vista:
+    # LocalSend's and Microsoft's sign-in DLLs did not load.)
+    own = own_code(outbin)
+    sure = {}
+    for exp, t in forward_fixes('vxapi.dll').items():
+        if t is None and exp in fwd and exp in own:
+            fwd[exp] = sure[exp] = '%s.%s' % (own[exp], exp)
+    write_def(a.out, 'vxapi.dll', {n: 'vx_apiset' for n in sets}, fwd, sure=sure)
     print('%s-%s/vxapi: %d API sets, %d functions' % (a.os, a.arch, len(sets), len(fwd)))
 
 

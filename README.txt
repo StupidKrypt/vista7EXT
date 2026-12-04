@@ -8,8 +8,8 @@ INSTALL
   Run VistaExtSetup.exe and follow it. It picks the right files for this
   Windows itself, and never replaces a file of Windows.
   It ends with a list of Windows updates and runtimes this PC still lacks,
-  if any. The same list is in the VistaExt window (Start menu): "More...",
-  "Missing updates".
+  if any. The same list is in the VistaExt window (Start menu): "More
+  options", "Missing updates".
   Silent install:                VistaExtSetup.exe /quiet
   Without the VistaExt service:  VistaExtSetup.exe /noauto
 
@@ -35,9 +35,9 @@ USING PROGRAMS
 
   It still does not start?
     Hold Shift, right-click it, and choose "VistaExt settings..." (for a
-    folder: without Shift). The window shows what is missing and lets you choose the Windows version
-    the program is told. "Undo changes" puts everything back, and the
-    service then leaves that program alone.
+    folder: without Shift). The window shows what is missing and lets you
+    choose the Windows version the program is told. "Undo" makes it run
+    without VistaExt again, and the service then leaves it alone.
 
   Installer packages (.msi): just double-click them. If a package refuses
   this Windows, VistaExt installs a corrected copy. It is kept in
@@ -51,10 +51,6 @@ USING PROGRAMS
 WHAT CANNOT WORK
   * On 32-bit Windows: 64-bit programs. Current versions of Spotify and
     Steam are 64-bit only.
-  * On Windows Vista: downloads by programs that use Windows' own secure
-    connections. Vista's are too old for many servers. Discord and Steam
-    install and start there, but cannot update themselves, so they stop at
-    that; Spotify's setup cannot download Spotify. Windows 7 and 8 can.
   * Programs that need a processor with newer instructions than yours, a
     newer graphics driver, DirectX 12, touch input or Windows Store (UWP)
     functions.
@@ -74,15 +70,12 @@ WHAT VISTAEXT CHANGES
   that runs by itself is left exactly as it is.
   It redirects what a program needs from Windows while the program starts;
   the program's files stay as they are and keep their digital signatures.
-  One exception: if a program's header says "needs Windows 10", Windows
-  refuses to start it, so VistaExt changes a few bytes of the header, and
-  its digital signature is then no longer valid.
 
 COMMAND LINE (in %ProgramFiles%\VistaExt)
   vxpatch.exe /check <program or folder>     report only
   vxpatch.exe /auto <program or folder>      set up, recommended settings
   vxpatch.exe /winver:WIN10 <program>        set the Windows version it is told
-  vxpatch.exe /undo <program or folder>      put the originals back
+  vxpatch.exe /undo <program or folder>      run it without VistaExt again
   msifix.exe /install <package.msi>          correct and install a package
   vxauto.exe /scan                           set up all installed programs now
   vxauto.exe /enable   or   /disable         turn VistaExt on or off
@@ -99,7 +92,7 @@ WHEN SOMETHING GOES WRONG
   the same menu, "Automatic error reports". Nothing is ever sent.
 
   For a full snapshot of this PC as well:
-  In the VistaExt window choose "More...", "Save diagnostics", or right-click
+  In the VistaExt window choose "More options", "Save diagnostics", or right-click
   the icon next to the clock, "Help", "Save diagnostics...". It collects a
   report and opens the folder %ProgramData%\VistaExt Diagnostics. Copy that
   whole folder to send it. Nothing is sent by itself.
@@ -116,11 +109,10 @@ UNINSTALL
   Start menu, VistaExt, "Uninstall VistaExt", or Programs and Features.
   (Or VistaExtSetup.exe /uninstall; /quiet asks nothing, /restorepoint then
   makes the restore point too.)
-  Setup makes a System Restore point, turns VistaExt off, puts back the
-  programs it changed and removes everything it installed. Your programs
+  Setup makes a System Restore point, turns VistaExt off and removes
+  everything it installed. Your programs
   stay, but those that need VistaExt no longer start.
-  Close the programs VistaExt runs first. If one it changed is still
-  running, VistaExt stays off, is not removed, and setup tells you.
+  Close the programs VistaExt runs first.
   Three things stay: the diagnostics folder (delete it when you no longer
   need it), corrected .msi packages of programs that are still installed,
   and the per-program settings of users who are not signed in.

@@ -40,7 +40,6 @@ static BYTE g_quiet;
 /* user32's functions (Vista+), loaded only by a program that asks */
 typedef HANDLE (WINAPI *reg_fn)(HANDLE, LPCGUID, DWORD);
 typedef BOOL (WINAPI *unreg_fn)(HANDLE);
-#define user32_fn vx_user32
 
 /* ---- the notification window --------------------------------------------- */
 typedef ULONG (CALLBACK *notify_cb)(PVOID ctx, ULONG type, PVOID setting);
@@ -81,7 +80,7 @@ static LRESULT CALLBACK pwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_VX_ADD: {               /* lp: the registration; returns a Win32 error */
         r = (vx_preg *)lp;
         if (!r->suspend) {
-            reg_fn reg = (reg_fn)(void *)user32_fn("RegisterPowerSettingNotification");
+            reg_fn reg = (reg_fn)(void *)vx_user32("RegisterPowerSettingNotification");
             if (!reg || !(r->hpn = reg(h, &r->setting, DEVICE_NOTIFY_WINDOW_HANDLE_))) return reg ? GetLastError() : ERROR_NOT_SUPPORTED;
         }
         r->magic = VX_PREG_MAGIC;
@@ -95,7 +94,7 @@ static LRESULT CALLBACK pwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             r = *pp;
             *pp = r->next;
             if (r->hpn) {
-                unreg_fn unreg = (unreg_fn)(void *)user32_fn("UnregisterPowerSettingNotification");
+                unreg_fn unreg = (unreg_fn)(void *)vx_user32("UnregisterPowerSettingNotification");
                 if (unreg) unreg(r->hpn);
             }
             r->magic = 0;
@@ -186,7 +185,7 @@ VX_EXPORT DWORD WINAPI vx_PowerSettingRegisterNotification(LPCGUID setting, DWOR
         return callback_register(FALSE, setting, (VX_DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS *)recipient, handle);
     if (own) return e;                        /* Windows' answer for the window form */
     if (flags == DEVICE_NOTIFY_WINDOW_HANDLE_) {
-        reg_fn reg = (reg_fn)(void *)user32_fn("RegisterPowerSettingNotification");
+        reg_fn reg = (reg_fn)(void *)vx_user32("RegisterPowerSettingNotification");
         HANDLE h = reg ? reg(recipient, setting, DEVICE_NOTIFY_WINDOW_HANDLE_) : NULL;
         if (!h) return reg ? GetLastError() : ERROR_INVALID_PARAMETER;
         *handle = h;
@@ -204,7 +203,7 @@ VX_EXPORT DWORD WINAPI vx_PowerSettingUnregisterNotification(PVOID handle)
     if (g_pw.hwnd && callback_unregister(handle) == ERROR_SUCCESS) return ERROR_SUCCESS;
     if (own) return own(handle);
     {
-        unreg_fn unreg = (unreg_fn)(void *)user32_fn("UnregisterPowerSettingNotification");
+        unreg_fn unreg = (unreg_fn)(void *)vx_user32("UnregisterPowerSettingNotification");
         if (!unreg || !unreg(handle)) return unreg ? GetLastError() : ERROR_INVALID_HANDLE;
     }
     return ERROR_SUCCESS;
@@ -293,3 +292,110 @@ VX_EXPORT void WINAPI vx_UnregisterAppStateChangeNotification(PVOID registration
 {
     VX_NATIVE_UPDATE_VOID(APPCORE, UnregisterAppStateChangeNotification, (PVOID registration), (registration));
 }
+
+/* ---- power requests (Windows 7) -------------------------------------------
+ * Vista has only SetThreadExecutionState, whose "continuous" state belongs to
+ * the calling thread and ends with it, and is one state, not a count. So the
+ * requests are counted here, per request and type, and one helper thread
+ * (started at the first request) holds the combined state for the process:
+ * a request set on a thread that then ends still holds, and clearing one
+ * request leaves the others in force, as on Windows 7.
+ * Types: 0 display, 1 system, 2 away mode, 3 execution (Windows 8; on Vista
+ * the same as "system": the process keeps running because the PC stays on).
+ * Closing a request's handle without clearing it keeps it in force until
+ * that handle value comes back for a new request, or the process ends
+ * (Windows 7 ends it at once; VistaExt cannot see the CloseHandle). */
+#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
+#define VX_PREQ_MAX 64
+static struct { HANDLE h; LONG n[4]; } g_preq[VX_PREQ_MAX];
+static LONG g_ptotal[4];
+static SRWLOCK g_plock = SRWLOCK_INIT;
+static HANDLE g_pwake;              /* tells the helper thread to apply the counts */
+
+static DWORD WINAPI power_thread(LPVOID unused)
+{
+    for (;;) {
+        EXECUTION_STATE es = ES_CONTINUOUS;
+        WaitForSingleObject(g_pwake, INFINITE);
+        AcquireSRWLockShared(&g_plock);
+        if (g_ptotal[0]) es |= ES_DISPLAY_REQUIRED;
+        if (g_ptotal[1] || g_ptotal[2] || g_ptotal[3]) es |= ES_SYSTEM_REQUIRED;
+        if (g_ptotal[2]) es |= 0x00000040;     /* ES_AWAYMODE_REQUIRED (needs SYSTEM_REQUIRED too) */
+        ReleaseSRWLockShared(&g_plock);
+        SetThreadExecutionState(es);
+    }
+}
+
+/* the helper thread, started once; FALSE if it cannot be */
+static BOOL power_helper(void)
+{
+    static volatile LONG state;     /* 0 not yet, 1 starting, 2 running, 3 failed */
+    if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+        HANDLE t = NULL;
+        g_pwake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (g_pwake) t = CreateThread(NULL, 0, power_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        InterlockedExchange(&state, t ? 2 : 3);
+    }
+    while (state == 1) SwitchToThread();
+    return state == 2;
+}
+
+static int preq_find(HANDLE h)
+{
+    int i;
+    for (i = 0; i < VX_PREQ_MAX; i++) if (g_preq[i].h == h && h) return i;
+    return -1;
+}
+
+VX_EXPORT HANDLE WINAPI vx_PowerCreateRequest(PVOID ctx)
+{
+    VX_TRACE("PowerCreateRequest");
+    HANDLE h;
+    int i;
+    if (!ctx) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    if (!(h = CreateEventW(NULL, TRUE, FALSE, NULL))) return INVALID_HANDLE_VALUE;   /* the request's own handle */
+    AcquireSRWLockExclusive(&g_plock);
+    /* an entry with this handle value belongs to a request whose handle was
+     * closed (open handles are unique): that request has ended */
+    if ((i = preq_find(h)) >= 0) {
+        int t;
+        for (t = 0; t < 4; t++) g_ptotal[t] -= g_preq[i].n[t];
+        g_preq[i].h = NULL;
+        if (g_pwake) SetEvent(g_pwake);
+    }
+    for (i = 0; i < VX_PREQ_MAX && g_preq[i].h; i++) ;
+    if (i < VX_PREQ_MAX) { g_preq[i].h = h; g_preq[i].n[0] = g_preq[i].n[1] = g_preq[i].n[2] = g_preq[i].n[3] = 0; }
+    ReleaseSRWLockExclusive(&g_plock);
+    if (i == VX_PREQ_MAX) { CloseHandle(h); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
+    return h;
+}
+
+static BOOL power_change(HANDLE h, int type, BOOL set)
+{
+    int i;
+    BOOL ok = TRUE;
+    if (type < 0 || type > 3) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (set && !power_helper()) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    AcquireSRWLockExclusive(&g_plock);
+    if ((i = preq_find(h)) < 0) { SetLastError(ERROR_INVALID_HANDLE); ok = FALSE; }
+    else if (set) { g_preq[i].n[type]++; g_ptotal[type]++; }
+    else if (!g_preq[i].n[type]) { SetLastError(ERROR_INVALID_PARAMETER); ok = FALSE; }   /* nothing set to clear */
+    else { g_preq[i].n[type]--; g_ptotal[type]--; }
+    ReleaseSRWLockExclusive(&g_plock);
+    if (ok) SetEvent(g_pwake);
+    return ok;
+}
+
+VX_EXPORT BOOL WINAPI vx_PowerSetRequest(HANDLE h, int type)
+{
+    VX_TRACE("PowerSetRequest");
+    return power_change(h, type, TRUE);
+}
+
+VX_EXPORT BOOL WINAPI vx_PowerClearRequest(HANDLE h, int type)
+{
+    VX_TRACE("PowerClearRequest");
+    return power_change(h, type, FALSE);
+}
+#endif

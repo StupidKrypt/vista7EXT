@@ -49,7 +49,7 @@ static HRESULT STDMETHODCALLTYPE commit(IPropertyStore *ps)
     return hr;
 }
 
-BOOL vx_point(void *const *slot, void *to, void *volatile *was)
+BOOL point_at(void *const *slot, void *to, void *volatile *was)
 {
     DWORD old;
     if (!VirtualProtect((void *)slot, sizeof(*slot), PAGE_READWRITE, &old)) return FALSE;
@@ -59,15 +59,15 @@ BOOL vx_point(void *const *slot, void *to, void *volatile *was)
     return TRUE;
 }
 
-void vx_link_made(REFCLSID clsid, IUnknown *link)
+void link_made(REFCLSID clsid, IUnknown *link)
 {
     static const CLSID cls = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };       /* CLSID_ShellLink */
     static volatile LONG once;
     IPropertyStore *ps;
     if (g_set || !IsEqualCLSID(clsid, &cls) || InterlockedExchange(&once, 1)) return;
     if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPropertyStore, (void **)&ps))) {
-        if (vx_point((void *const *)&ps->lpVtbl->Commit, (void *)commit, (void *volatile *)&g_commit))
-            vx_point((void *const *)&ps->lpVtbl->SetValue, (void *)set_value, (void *volatile *)&g_set);
+        if (point_at((void *const *)&ps->lpVtbl->Commit, (void *)commit, (void *volatile *)&g_commit))
+            point_at((void *const *)&ps->lpVtbl->SetValue, (void *)set_value, (void *volatile *)&g_set);
         ps->lpVtbl->Release(ps);
     }
 }

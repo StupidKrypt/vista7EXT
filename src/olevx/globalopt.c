@@ -45,7 +45,7 @@ static HRESULT STDMETHODCALLTYPE opt_query(void *o, int prop, ULONG_PTR *v)
     return S_OK;
 }
 
-void vx_options_made(REFCLSID clsid, IUnknown *obj)
+void options_made(REFCLSID clsid, IUnknown *obj)
 {
     static const GUID cls = { 0x0000034B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };        /* CLSID_GlobalOptions */
     static const GUID itf = { 0x0000015B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };        /* IID_IGlobalOptions */
@@ -55,8 +55,8 @@ void vx_options_made(REFCLSID clsid, IUnknown *obj)
     if (g_set || !IsEqualCLSID(clsid, &cls) || InterlockedExchange(&once, 1)) return;
     if (FAILED(obj->lpVtbl->QueryInterface(obj, &itf, &o))) return;
     vt = *(void *const **)o;                  /* QueryInterface, AddRef, Release, Set, Query (objidl.h) */
-    if (vx_point(&vt[4], (void *)opt_query, (void *volatile *)&g_query))
-        vx_point(&vt[3], (void *)opt_set, (void *volatile *)&g_set);
+    if (point_at(&vt[4], (void *)opt_query, (void *volatile *)&g_query))
+        point_at(&vt[3], (void *)opt_set, (void *volatile *)&g_set);
     ((IUnknown *)o)->lpVtbl->Release(o);
 }
 #endif

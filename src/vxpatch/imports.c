@@ -1,0 +1,496 @@
+/* imports.c - does a program, or a DLL of its own, need VistaExt? Each import
+ * descriptor names a DLL ("kernel32.dll"). If the program needs a function that
+ * this Windows' kernel32 lacks, the companion takes its place ("kernelvx.dll"),
+ * which exports everything kernel32 has (as forwarders) plus the additions.
+ * vxload does that in memory, when the program starts; here it is found out
+ * beforehand, and the program is registered (register.c). Only for msifix, and
+ * the tests under Wine, the names are written into the file itself: a
+ * companion's name is never longer than the original's, so that the file's
+ * layout stays the same. */
+#include "patch_int.h"
+#include "../common/companions.h"
+
+static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st);
+
+/* ordinals: the companion exports the original's ordinal numbers too, so
+ * imports by number can be switched (see ../common/companions.h) */
+static const struct { const char *orig, *comp; int ordinals; } g_map[] = {
+#define VX_COMPANION(dll, comp, numbers) { #dll ".dll", #comp ".dll", numbers },
+    VX_COMPANIONS
+#undef VX_COMPANION
+};
+#define NMAP (sizeof(g_map) / sizeof(g_map[0]))
+
+/* DLLs Windows lacks, VistaExt's under names of its own (companions.h) */
+static const struct { const char *orig, *priv; } g_new[] = {
+#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll" },
+    VX_NEWDLLS
+#undef VX_NEWDLL
+};
+#define NNEW (sizeof(g_new) / sizeof(g_new[0]))
+
+/* Where the loader would take <dll> from for this program: Known DLLs from
+ * System32; API sets Windows itself has (Windows 7's built-in ones, whose
+ * stub files are in System32) from there; any other DLL, including API sets
+ * that are just files (VistaExt's, or Vista's), from the program's folder
+ * first, as the loader searches. Returns NULL if it is in neither place. */
+expset *locate(job *j, const char *dll)
+{
+    WCHAR sp[MAX_PATH], ap[MAX_PATH];
+    expset *s, *a;
+    join(sp, j->sysdir, dll);
+    s = get_exports(sp);
+    if (j->windows_only && s && s->vistaext) s = NULL;        /* an earlier VistaExt's file */
+    if (is_known(dll) || !j->appdir[0]) return s && s->found ? s : NULL;
+    join(ap, j->appdir, dll);
+    if (is_apiset(dll) && s && s->found && !s->vistaext) return s;
+    a = file_exists(ap) ? get_exports(ap) : NULL;
+    if (a && a->found) return a;
+    return s && s->found ? s : NULL;
+}
+
+/* An API set Windows itself provides (Windows 7 and 8 have them built into
+ * the loader, without a file): asked of Windows directly. Only ever from
+ * System32 (LOAD_LIBRARY_SEARCH_SYSTEM32): the service runs as SYSTEM, and
+ * a name Windows lacks must never make it load a same-named file from the
+ * PATH, where users can put files. Returns 1: has it, 0: lacks it, -1:
+ * cannot tell (Vista has no API-set table at all: there only the file in
+ * System32 counts, which locate() has looked for already; Windows 7 without
+ * update KB2533623 has no LOAD_LIBRARY_SEARCH_SYSTEM32). */
+int windows_apiset_has(const char *dll, const char *name)
+{
+    WCHAR w[128];
+    HMODULE h;
+    DWORD maj = 0, min = 0;
+    int i;
+    vx_real_version(&maj, &min);
+    if (maj == 6 && min == 0) return 0;
+    /* a plain file name only: the name comes from the program's file, and
+     * "api-x\..\..\..\Users\..." would lead out of System32 */
+    for (i = 0; dll[i]; i++) {
+        char c = dll[i];
+        if (i >= 127 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '-' || c == '_' || c == '.')) return 0;
+        w[i] = (WCHAR)c;
+    }
+    w[i] = 0;
+    if (!(h = GetModuleHandleW(w)) && !(h = LoadLibraryExW(w, NULL, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
+        return GetLastError() == ERROR_INVALID_PARAMETER ? -1 : 0;
+    return GetProcAddress(h, name) != NULL;
+}
+
+/* Does <dll>!<name> exist for this program? Follows forwarders, so a name a
+ * DLL only forwards to a function this Windows lacks counts as missing (the
+ * C runtime update's API-set DLLs forward to kernel32 functions that only
+ * newer Windows has). */
+BOOL resolves(job *j, const char *dll, const char *name, int depth)
+{
+    char buf[100];
+    const char *f, *dot, *q;
+    expset *e;
+    SIZE_T dl = vx_strlen(dll);
+    int i;
+    if (depth > 6) return TRUE;                 /* a long chain: assume it is fine */
+    if (dl + 5 >= sizeof(buf)) return FALSE;
+    vx_memcpy(buf, dll, dl + 1);
+    if (dl < 4 || vx_stricmp(buf + dl - 4, ".dll")) vx_memcpy(buf + dl, ".dll", 5);
+    e = locate(j, buf);
+    /* Windows' own DLLs forward to API sets that its loader resolves itself */
+    if (!e || !e->found) return depth > 0 && is_apiset(buf);
+    if (name[0] == '#') return TRUE;            /* forwarded by number */
+    if ((i = find(e, name)) < 0) {
+        /* The loader takes an API set's functions from the DLL behind it, which
+         * has more than the set's own file says. Windows 8's kernel32 relies on
+         * it (InitOnceComplete, SleepConditionVariableSRW...). */
+        int has = is_apiset(buf) && !e->vistaext && in_windows_dir(e->path) ? windows_apiset_has(buf, name) : 0;
+        return has > 0 || (has < 0 && depth > 0);
+    }
+    if (!(f = e->fwd[i])) return TRUE;
+    for (dot = NULL, q = f; *q; q++) if (*q == '.') dot = q;
+    if (!dot || dot == f || (SIZE_T)(dot - f) >= sizeof(buf)) return FALSE;
+    vx_memcpy(buf, f, (SIZE_T)(dot - f));
+    buf[dot - f] = 0;
+    return resolves(j, buf, dot + 1, depth + 1);
+}
+
+static void header(job *j)
+{
+    if (!j->header_done) { vxlog(j->log, L"%s", j->path); j->header_done = TRUE; }
+}
+
+/* Read the names imported through a thunk array. */
+DWORD thunk_names(pe *p, DWORD rva, const char **names, DWORD max, DWORD *ordinals)
+{
+    DWORD o = rva2off(p, rva), n = 0;
+    *ordinals = 0;
+    if (!o) return 0;
+    for (;;) {
+        ULONGLONG v;
+        if (o + (p->is64 ? 8 : 4) > p->size) break;
+        v = p->is64 ? *(ULONGLONG *)(p->d + o) : *(DWORD *)(p->d + o);
+        if (!v) break;
+        if (p->is64 ? (v >> 63) : (v >> 31)) (*ordinals)++;
+        else if (n < max) {
+            const char *s = pe_str(p, (DWORD)(v & 0x7FFFFFFF) + 2);
+            if (s) names[n++] = s;
+        }
+        o += p->is64 ? 8 : 4;
+    }
+    return n;
+}
+
+const char *g_names[MAXNAMES];
+
+static void list_names(job *j, const WCHAR *prefix, const char **names, DWORD n)
+{
+    WCHAR line[1024];
+    DWORD i, k = 0;
+    SIZE_T len;
+    vx_wcscpyn(line, prefix, 1024);
+    len = vx_wcslen(line);
+    for (i = 0; i < n && k < 12; i++) {
+        const char *s;
+        if (!names[i]) continue;
+        if (k) { line[len++] = ','; line[len++] = ' '; }
+        for (s = names[i]; *s && len < 1000; s++) line[len++] = (unsigned char)*s;
+        k++;
+    }
+    if (n > k) { line[len] = 0; vx_wcscatn(line, L", ...", 1024); }
+    else line[len] = 0;
+    vxlog(j->log, L"%s", line);
+}
+
+/* API-set imports ("api-ms-win-core-synch-l1-2-0.dll"). On Vista they are
+ * files (VistaExt's, or the Universal C Runtime update's); Windows 7 has the
+ * older ones built in and finds newer ones as files. When this Windows
+ * cannot provide every function imported through one (for example the C
+ * Runtime update's own copy lacks the Windows 8 functions), the import is
+ * pointed at vxapi.dll, which has every API set's functions. */
+static void do_apiset(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay, const char *dll, const WCHAR *wdll)
+{
+    static const char host[] = "vxapi.dll";
+    DWORD n, ord, i, missing = 0, w = 0;
+    if (vx_strlen(dll) < sizeof(host) - 1) return;           /* (no set has such a short name, and the new one must fit) */
+    /* a copy shipped with the program is checked like Windows' own: older
+     * redistributable copies forward to functions only newer Windows has */
+    n = thunk_names(j->p, thunk_rva, g_names, MAXNAMES, &ord);
+    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0)) missing++;
+    if (!missing) return;
+    header(j);
+    if (starts_i(dll, "api-ms-win-crt-")) {
+        vxlog(j->log, L"  %s: needs the Universal C Runtime (Windows update KB2999226)", wdll);
+        j->unsupported += (int)missing;
+        return;
+    }
+    for (i = 0; !ord && i < n && resolves(j, host, g_names[i], 0); i++) ;
+    if (!ord && i == n) {
+        vxlog(j->log, L"  %s -> %hs (%d function(s) this Windows lacks%s)", wdll, host, (int)missing,
+              delay ? L", loaded on demand" : L"");
+        vx_memcpy(j->p->d + rva2off(j->p, name_rva), host, sizeof(host));
+        j->changed = TRUE;
+        return;
+    }
+    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0)) g_names[w++] = g_names[i];
+    list_names(j, L"  ", g_names, w);
+    vxlog(j->log, L"    ^ %d missing from %s%s", (int)w, wdll,
+          ord ? L" (it also imports by number, so it is left unchanged)" : L", no VistaExt replacement");
+    j->unsupported += (int)w;
+}
+
+static BOOL has_ordinal(expset *e, DWORD o)
+{
+    return e && e->ords && o >= e->ordbase && o - e->ordbase < e->nords && e->ords[o - e->ordbase];
+}
+
+/* every ordinal imported through this table exists in both DLLs */
+static BOOL ordinals_ok(job *j, DWORD thunk_rva, expset *real, expset *comp)
+{
+    pe *p = j->p;
+    DWORD o = rva2off(p, thunk_rva);
+    if (!o) return FALSE;
+    for (;;) {
+        ULONGLONG v;
+        if (o + (p->is64 ? 8 : 4) > p->size) return FALSE;
+        v = p->is64 ? *(ULONGLONG *)(p->d + o) : *(DWORD *)(p->d + o);
+        if (!v) return TRUE;
+        if ((p->is64 ? (v >> 63) : (v >> 31)) &&
+            (!has_ordinal(comp, (DWORD)(v & 0xFFFF)) || (real && real->found && !has_ordinal(real, (DWORD)(v & 0xFFFF)))))
+            return FALSE;
+        o += p->is64 ? 8 : 4;
+    }
+}
+
+/* name_rva: where the DLL name string lives (rewritten when redirecting) */
+static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
+{
+    pe *p = j->p;
+    const char *dll = pe_str(p, name_rva);
+    WCHAR path[MAX_PATH], wdll[64];
+    expset *real, *comp = NULL;
+    DWORD n, ord, i, missing = 0, notexp = 0, uncovered = 0;
+    int m = -1;
+    unsigned k;
+    if (!dll || !thunk_rva) return;
+    for (k = 0; k < NMAP; k++)
+        if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) m = (int)k;
+    for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
+    wdll[i] = 0;
+
+    if (m < 0 && !j->survey) {
+        /* a DLL Windows lacks that VistaExt provides under its own name: the
+         * import goes there, unless Windows has the DLL (Windows 8.1's
+         * shcore) or the program ships its own (a d3d12.dll of a game) */
+        for (k = 0; k < NNEW; k++) {
+            WCHAR sp[MAX_PATH], ap[MAX_PATH];
+            expset *w;
+            if (vx_stricmp(dll, g_new[k].orig)) continue;
+            join(sp, j->sysdir, dll);
+            join(ap, j->appdir, dll);
+            w = get_exports(sp);
+            if ((w && w->found && !w->vistaext) || file_exists(ap)) break;
+            join(sp, j->sysdir, g_new[k].priv);
+            header(j);
+            if (!file_exists(sp)) {
+                vxlog(j->log, L"  %s: this Windows has none, and VistaExt's (%hs) is not installed", wdll, g_new[k].priv);
+                j->unsupported++;
+                return;
+            }
+            vxlog(j->log, L"  %s -> %hs (this Windows has no %s: VistaExt's%s)", wdll, g_new[k].priv, wdll,
+                  delay ? L", loaded on demand" : L"");
+            vx_memcpy(p->d + rva2off(p, name_rva), g_new[k].priv, vx_strlen(g_new[k].priv) + 1);
+            j->changed = TRUE;
+            return;
+        }
+    }
+    real = m >= 0 ? NULL : locate(j, dll);
+    if (m >= 0) { join(path, j->sysdir, dll); real = get_exports(path); }
+    if (j->survey) {
+        /* A program can import one DLL through several tables (common with
+         * mixed import libraries). If any of them needs the companion, all of
+         * them are switched, so the program gets VistaExt's GetProcAddress,
+         * LoadLibraryEx and version functions whichever table they are in. */
+        if (m >= 0 && real && real->found) {
+            n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
+            for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) { j->need |= 1u << m; break; }
+        }
+        return;
+    }
+    if (m < 0 && is_apiset(dll)) { do_apiset(j, name_rva, thunk_rva, delay, dll, wdll); return; }
+    if (!real || !real->found) {
+        join(path, j->appdir, dll);
+        if (m < 0 && file_exists(path)) return;              /* ships with the program */
+        if (m < 0) {
+            header(j);
+            vxlog(j->log, L"  %s: DLL not found on this system%s", wdll, delay ? L" (loaded on demand)" : L"");
+            j->unsupported++;
+            return;
+        }
+    }
+
+    n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
+    for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) missing++;
+
+    if (m < 0) {
+        if (missing) {
+            const char **miss = g_names;      /* compact the missing ones in place */
+            DWORD w = 0;
+            for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) miss[w++] = g_names[i];
+            header(j);
+            list_names(j, L"  ", miss, w);
+            vxlog(j->log, L"    ^ %d missing from %s, no VistaExt replacement", (int)w, wdll);
+            j->unsupported += (int)w;
+        }
+        return;
+    }
+
+    if (!missing && !(j->need & (1u << m)) && !((j->flags & VXP_FORCE) && !vx_stricmp(dll, "kernel32.dll")) &&
+        !((j->flags & VXP_LAYER) && !vx_stricmp(dll, "version.dll"))) return;
+
+    {
+        WCHAR cdll[64];
+        const char *c = g_map[m].comp;
+        for (i = 0; c[i]; i++) cdll[i] = (unsigned char)c[i];
+        cdll[i] = 0;
+        join(path, j->sysdir, c);
+        comp = get_exports(path);
+        if (!comp || !comp->found) {
+            /* (a file can name the DLL twice: the part that lacks nothing says nothing) */
+            if (!missing && (j->need & (1u << m))) return;
+            header(j);
+            if (missing) vxlog(j->log, L"  %s: %d function(s) missing, but VistaExt's %s is not installed", wdll, (int)missing, cdll);
+            else vxlog(j->log, L"  %s: VistaExt's %s is not installed", wdll, cdll);
+            j->unsupported += (int)missing;
+            return;
+        }
+        header(j);
+        for (i = 0; i < n; i++) {
+            int inreal = lookup(real, g_names[i]) >= 0, c2 = lookup(comp, g_names[i]);
+            if (c2 < 0) { notexp++; if (inreal) continue; }
+            if (!inreal && !resolves(j, c, g_names[i], 0)) { uncovered++; continue; }
+            g_names[i] = NULL;    /* fine: keep only problem names for the listing */
+        }
+        if (uncovered || notexp) {
+            const char **bad = g_names;
+            DWORD w = 0;
+            for (i = 0; i < n; i++) if (g_names[i]) bad[w++] = g_names[i];
+            list_names(j, L"  still missing: ", bad, w);
+            j->unsupported += (int)uncovered;
+        }
+        if (ord && !(g_map[m].ordinals == 1 && ordinals_ok(j, thunk_rva, real, comp))) {
+            vxlog(j->log, L"  %s: imports %d functions by number; left unchanged", wdll, (int)ord);
+            return;
+        }
+        if (notexp) {
+            vxlog(j->log, L"  %s: %s lacks %d of its functions; left unchanged", wdll, cdll, (int)notexp);
+            return;
+        }
+        if (missing)
+            vxlog(j->log, L"  %s -> %s (%d of %d functions added by VistaExt%s)", wdll, cdll,
+                 (int)(missing - uncovered), (int)missing, delay ? L", loaded on demand" : L"");
+        else if (j->need & (1u << m))
+            vxlog(j->log, L"  %s -> %s (more functions from %s, switched along)", wdll, cdll, wdll);
+        else
+            vxlog(j->log, L"  %s -> %s (for the settings of this program)", wdll, cdll);
+        {
+            DWORD o = rva2off(p, name_rva);
+            SIZE_T l = vx_strlen(c) + 1;
+            vx_memcpy(p->d + o, c, l);
+        }
+        j->changed = TRUE;
+    }
+}
+
+/* every import table: normal and delay-loaded */
+static void walk_imports(job *j)
+{
+    pe *p = j->p;
+    /* normal imports */
+    if (p->ndir > 1 && p->dir[1].VirtualAddress) {
+        DWORD o = rva2off(p, p->dir[1].VirtualAddress);
+        while (o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= p->size) {
+            IMAGE_IMPORT_DESCRIPTOR *id = (void *)(p->d + o);
+            if (!id->Name) break;
+            /* a bound descriptor without a name table cannot be re-resolved */
+            if (id->OriginalFirstThunk || !id->TimeDateStamp)
+                do_descriptor(j, id->Name, id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk, FALSE);
+            o += sizeof(*id);
+        }
+    }
+    /* delay-loaded imports */
+    if (p->ndir > 13 && p->dir[13].VirtualAddress) {
+        DWORD o = rva2off(p, p->dir[13].VirtualAddress);
+        while (o && o + 32 <= p->size) {
+            DWORD *dd = (DWORD *)(p->d + o);   /* grAttrs, rvaDLLName, rvaHmod, rvaIAT, rvaINT, ... */
+            DWORD name = dd[1], intab = dd[4];
+            if (!name) break;
+            if (!(dd[0] & 1)) { name -= (DWORD)p->base; intab -= (DWORD)p->base; }   /* old VA format */
+            do_descriptor(j, name, intab, TRUE);
+            o += 32;
+        }
+    }
+}
+
+int vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st)
+{
+    int r;
+    pl_lock();
+    cache_trim();
+    r = process_file(path, flags, fn, ctx, st);
+    pl_unlock();
+    return r;
+}
+
+/* The program itself stays as it is: vxload switches the imports while it
+ * loads, and vxrun starts it if its header asks for a newer Windows. */
+static int set_up(job *j, DWORD flags, BOOL newer)
+{
+    if (vxp_windows_name(file_part(j->path))) {
+        /* registrations go by file name: one for this name would also
+         * reach Windows' own program of that name */
+        header(j);
+        vxlog(j->log, L"  not set up: Windows has a program called %s too, and VistaExt never changes how Windows' own programs start",
+              file_part(j->path));
+        return 0;
+    }
+    if (mem_outranks(j->path, mem_kind(flags))) {
+        header(j);
+        vxlog(j->log, L"  set up: it runs with VistaExt when it starts (its file is not changed)");
+        mem_register_as(j->path, TRUE, mem_kind(flags));
+        if (vxp_memory_registered(j->path)) return 1;
+        vxlog(j->log, L"  could not write VistaExt's settings. Run as administrator.");
+        return -1;
+    }
+    return newer && vxp_renew_start(j->path);
+}
+
+/* the switched imports written into the file: for a file that nobody starts
+ * (msifix: a copy of a DLL inside an installer; the tests under Wine) */
+static BOOL rewrite(job *j, BYTE **d, DWORD size)
+{
+    pe *p = j->p;
+    /* bound imports point at the old DLLs' addresses: drop them so the loader
+     * resolves everything fresh */
+    if (p->ndir > 11 && p->dir[11].VirtualAddress) {
+        DWORD o = rva2off(p, p->dir[1].VirtualAddress);
+        p->dir[11].VirtualAddress = p->dir[11].Size = 0;
+        while (o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= size) {
+            IMAGE_IMPORT_DESCRIPTOR *id = (void *)(*d + o);
+            if (!id->Name) break;
+            if (id->OriginalFirstThunk) id->TimeDateStamp = 0;
+            o += sizeof(*id);
+        }
+    }
+    if (*(DWORD *)(*d + p->checksum_off)) *(DWORD *)(*d + p->checksum_off) = pe_checksum(*d, size, p->checksum_off);
+    if ((*d = own_copy(*d, size)) && write_file(j->path, *d, size)) return TRUE;
+    vxlog(j->log, L"  could not write the file (error %d)", (int)GetLastError());
+    return FALSE;
+}
+
+static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st)
+{
+    logger lg = { fn, ctx };
+    WCHAR sysdir[MAX_PATH], appdir[MAX_PATH];
+    DWORD size, i;
+    BYTE *d;
+    pe p;
+    job j;
+    int ret = 0;
+    BOOL is_dll, newer;
+
+    if (st) st->files++;
+    if (!(d = read_file(path, &size))) {
+        vxlog(&lg, L"%s: cannot read the file", path);
+        if (st) st->failed++;
+        return -1;
+    }
+    if (!pe_open(&p, d, size)) { release_file(d); if (st) st->files--; return 0; }    /* not a program */
+    is_dll = (*(WORD *)(d + p.nt + 4 + 18) & IMAGE_FILE_DLL) != 0;
+    newer = !is_dll && too_new(&p);       /* (Windows does not look at a DLL's: measured on Vista and 8) */
+
+    vx_memset(&j, 0, sizeof(j));
+    sys_dir(p.is64, sysdir);
+    vx_wcscpyn(appdir, path, MAX_PATH);
+    for (i = (DWORD)vx_wcslen(appdir); i && appdir[i - 1] != '\\'; i--) ;
+    appdir[i ? i - 1 : 0] = 0;
+    j.p = &p; j.log = &lg; j.sysdir = sysdir; j.appdir = appdir; j.flags = flags; j.path = path;
+    j.survey = TRUE;
+    if (!(flags & VXP_QUIET)) header(&j);
+
+    walk_imports(&j);          /* which DLLs need a companion */
+    j.survey = FALSE;
+    walk_imports(&j);          /* switch them */
+
+    if (newer) {
+        const WORD *ss = (const WORD *)(d + p.opt + 48);
+        header(&j);
+        vxlog(&lg, L"  its header asks for Windows %u.%u", ss[0], ss[1]);
+    }
+    if (st) st->unsupported += j.unsupported;
+    if (flags & VXP_DRYRUN) ret = j.changed || newer;
+    else if (flags & VXP_REWRITE) ret = !j.changed ? 0 : rewrite(&j, &d, size) ? 1 : -1;
+    else if (!is_dll && (j.changed || newer || (flags & (VXP_FORCE | VXP_REGALL)))) ret = set_up(&j, flags, newer);
+    if (!ret && !(flags & VXP_QUIET) && !j.unsupported) vxlog(&lg, L"  nothing to change");
+    if (st && ret) { if (ret < 0) st->failed++; else st->patched++; }
+    release_file(d);
+    return ret;
+}

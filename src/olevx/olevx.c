@@ -9,7 +9,8 @@
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT HRESULT WINAPI vx_CoGetApartmentType(APTTYPE *type, APTTYPEQUALIFIER *qual)
-{ VX_NATIVE(OLE, CoGetApartmentType, HRESULT, (APTTYPE *type, APTTYPEQUALIFIER *qual), (type, qual));
+{
+    VX_TRACE("CoGetApartmentType");
     IComThreadingInfo *ti;
     HRESULT hr;
     if (!type || !qual) return E_INVALIDARG;
@@ -64,12 +65,10 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUn
     }
     return own ? own(hr, msg, exception) : plain ? plain(hr, msg) : FALSE;
 }
-#endif
 
-#if VX_OS == 602
 /* Windows' own, and the one class of Windows 10's that programs ask for while
  * they load (src/combase/apiinfo.c) */
-HRESULT vx_apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
+HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
 {
     static HRESULT (WINAPI * volatile own)(void *, REFIID, void **);
@@ -82,7 +81,7 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void 
     hr = own(cls, riid, f);
     if (hr == REGDB_E_CLASSNOTREG && f && cls) {
         const WCHAR *s = text(cls, &n);
-        return vx_apiinfo_factory(s, n, riid, f);
+        return apiinfo_factory(s, n, riid, f);
     }
     return hr;
 }
@@ -103,13 +102,4 @@ VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
     static HRESULT (WINAPI * volatile p)(HANDLE);
     if (!p) p = (HRESULT (WINAPI *)(HANDLE))(void *)in_combase("CoDecrementMTAUsage");
     return p ? p(cookie) : E_NOTIMPL;
-}
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
 }

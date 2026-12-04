@@ -311,7 +311,7 @@ static void open_center(void)
 
 static void open_log(void)
 {
-    WCHAR log[MAX_PATH], arg[MAX_PATH + 4];
+    WCHAR log[MAX_PATH], arg[MAX_PATH + 4], exe[MAX_PATH];
     if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, log)) return;
     vx_wcscatn(log, L"\\VistaExt\\VistaExt.log", MAX_PATH);
     if (GetFileAttributesW(log) == INVALID_FILE_ATTRIBUTES) {
@@ -319,7 +319,9 @@ static void open_log(void)
         return;
     }
     wsprintfW(arg, L"\"%s\"", log);
-    ShellExecuteW(g_wnd, NULL, L"notepad.exe", arg, NULL, SW_SHOWNORMAL);
+    GetSystemDirectoryW(exe, MAX_PATH);
+    vx_wcscatn(exe, L"\\notepad.exe", MAX_PATH);
+    ShellExecuteW(g_wnd, NULL, exe, arg, NULL, SW_SHOWNORMAL);
 }
 
 /* vx-diagnostics.cmd, as administrator (it reads every user's logs) */

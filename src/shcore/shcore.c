@@ -74,12 +74,3 @@ VX_EXPORT int WINAPI vx_GetScaleFactorForDevice(int dev) { return scale_factor()
 VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeNotifications(int dev, HWND h, UINT msg, DWORD *cookie) { return E_NOTIMPL; }
 VX_EXPORT HRESULT WINAPI vx_RevokeScaleChangeNotifications(int dev, DWORD cookie) { return E_NOTIMPL; }
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

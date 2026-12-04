@@ -41,8 +41,8 @@ static BOOL in_windows_nt(const UNICODE_STRING *u)
 {
     SIZE_T i, n = u->Length / sizeof(WCHAR);
     if (!g_winnt_len || n <= g_winnt_len) return !g_winnt_len;          /* unknown: never touched */
-    for (i = 0; i < g_winnt_len; i++) if (lcw(u->Buffer[i]) != lcw(g_winnt[i])) return FALSE;
-    return u->Buffer[g_winnt_len] == '\\' && !windows_temp_rest(u->Buffer, g_winnt_len, n);
+    for (i = 0; i < g_winnt_len; i++) if (vx_low(u->Buffer[i]) != vx_low(g_winnt[i])) return FALSE;
+    return u->Buffer[g_winnt_len] == '\\' && !vx_windows_temp_rest(u->Buffer + g_winnt_len, n - g_winnt_len);
 }
 
 /* Is the whole image there? A program can also map a part of one, and
@@ -66,19 +66,17 @@ static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR z
     mapped_name nb;
     if (st >= 0 && g_on && proc == NtCurrentProcess() && base && *base &&
         NtQueryVirtualMemory(proc, *base, MemoryBasicInformation, &mbi, sizeof(mbi), NULL) >= 0 &&
-        mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && whole_image(*base, off, view) && name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
+        mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && whole_image(*base, off, view) &&
+        name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
         trace_w("mapped:", nb.us.Buffer, nb.us.Length / sizeof(WCHAR));
-        RtlAcquireSRWLockExclusive(&g_rw_lock);
         rewrite(*base);
-        RtlReleaseSRWLockExclusive(&g_rw_lock);
     }
     return st;
 }
 
 void map_hook(void)
 {
-    LDR_DATA_TABLE_ENTRY *nt = find_module(L"ntdll.dll");
     if (env_set(L"VX_NO_MAPHOOK")) return;
-    if (!nt || !windows_folder_nt()) { trace("Windows folder not found: DLLs are rewritten when loaded only", NULL, NULL); return; }
-    stub_hook(nt->DllBase, "NtMapViewOfSection", (void *)hook_mvs, &g_real_mvs);
+    if (!windows_folder_nt()) { trace("Windows folder not found: DLLs are rewritten when loaded only", NULL, NULL); return; }
+    stub_hook("NtMapViewOfSection", (void *)hook_mvs, &g_real_mvs);
 }

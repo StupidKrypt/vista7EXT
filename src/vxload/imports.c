@@ -1,0 +1,217 @@
+/* imports.c - the import names of the program and its DLLs, changed in memory.
+ * See vxload.c for what goes where. */
+#include "vxload_int.h"
+#include "../common/companions.h"
+
+/* the INT of an import: names imported (NULL entry = by number) */
+typedef struct { const BYTE *base; DWORD rva; BOOL is64; } thunks;
+
+static BOOL thunk_at(const thunks *t, DWORD i, const char **name)
+{
+    ULONGLONG v;
+    if (t->is64) v = ((const ULONGLONG *)(t->base + t->rva))[i];
+    else v = ((const DWORD *)(t->base + t->rva))[i];
+    if (!v) return FALSE;
+    if (t->is64 ? (v >> 63) : (v >> 31)) *name = NULL;
+    else *name = (const char *)(t->base + (DWORD)v + 2);
+    return TRUE;
+}
+
+/* "api-..." and "ext-...": an API set's name */
+static BOOL is_apiset(const char *dll)
+{
+    return (lc(dll[0]) == 'a' && lc(dll[1]) == 'p' && lc(dll[2]) == 'i' && dll[3] == '-') ||
+           (lc(dll[0]) == 'e' && lc(dll[1]) == 'x' && lc(dll[2]) == 't' && dll[3] == '-');
+}
+
+static const char g_api[] = "vxapi.dll";       /* (names are written over: no set has a shorter one) */
+
+/* Does vxapi.dll have all of it? Also asked for sets of newer Windows that
+ * VistaExt has no name for: what counts is that each function is there. The C
+ * runtime's sets (api-ms-win-crt-*) belong to Microsoft's own update. */
+static BOOL apiset_there(const char *dll, const thunks *t)
+{
+    static const char crt[] = "api-ms-win-crt-";
+    const char *nm;
+    DWORD k;
+    for (k = 0; crt[k] && lc(dll[k]) == crt[k]; k++) ;
+    if (!crt[k] || slen(dll) < sizeof(g_api) - 1 || !api_open()) return FALSE;
+    for (k = 0; thunk_at(t, k, &nm); k++)
+        if (!nm || !api_has(nm)) return FALSE;              /* by number, or missing: left as it is */
+    return TRUE;
+}
+
+/* ---- rewriting one image's import names ---------------------------------- */
+static const struct { const char *from, *to; int ordinals; } g_map[] = {
+#define VX_COMPANION(dll, comp, numbers) { #dll ".dll", #comp ".dll", numbers },
+    VX_COMPANIONS
+#undef VX_COMPANION
+};
+
+/* DLLs Windows lacks, VistaExt's under its own names; state: 0 not yet
+ * looked at, 1 VistaExt's copy is used, 2 Windows has the DLL itself */
+static struct { const char *from, *to; int state; } g_new[] = {
+#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll", 0 },
+    VX_NEWDLLS
+#undef VX_NEWDLL
+};
+
+/* does <dir (count characters)><name> exist? dir: a Win32 path with its "\" */
+static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
+{
+    static const WCHAR pre[] = L"\\??\\";
+    static WCHAR path[700];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    FILE_BASIC_INFORMATION fbi;
+    SIZE_T n = 0, i;
+    if (count > 500 || slen(name) > 100) return FALSE;
+    for (i = 0; pre[i]; i++) path[n++] = pre[i];
+    for (i = 0; i < count; i++) path[n++] = dir[i];
+    for (i = 0; name[i]; i++) path[n++] = (unsigned char)name[i];
+    ustr(&us, path, n);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtQueryAttributesFile(&oa, &fbi) >= 0;
+}
+
+/* the program's own folder: the .exe's (where the loader looks first) */
+static BOOL in_program_dir(const char *name)
+{
+    const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
+    while (n > pre && img->Buffer[n - 1] != '\\') n--;
+    return n > pre && file_in(img->Buffer + pre, n - pre, name);
+}
+
+/* System32 (SysWOW64 in a 32-bit process: the redirection applies here too) */
+static BOOL in_system32(const char *name)
+{
+    static const WCHAR sub[] = L"\\System32\\";
+    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    WCHAR sys[300];
+    SIZE_T n = 0, i;
+    for (; root[n] && n < 280; n++) sys[n] = root[n];
+    for (i = 0; sub[i]; i++) sys[n++] = sub[i];
+    return file_in(sys, n, name);
+}
+
+static const char *newdll_target(const char *dll)
+{
+    unsigned m;
+    for (m = 0; m < sizeof(g_new) / sizeof(g_new[0]); m++) {
+        if (!ieq(dll, g_new[m].from)) continue;
+        if (!g_new[m].state) g_new[m].state = in_system32(g_new[m].from) ? 2 : 1;
+        return g_new[m].state == 2 || in_program_dir(g_new[m].from) ? NULL : g_new[m].to;
+    }
+    return NULL;
+}
+
+/* the new name for one import (NULL: leave it) */
+static const char *target(const char *dll, const thunks *t)
+{
+    unsigned m;
+    const char *nm;
+    DWORD k;
+    for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
+        if (!ieq(dll, g_map[m].from)) continue;
+        if (!vx_companion_here(g_map[m].ordinals)) return NULL;
+        if (g_map[m].ordinals != 1)
+            for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
+        return g_map[m].to;
+    }
+    if ((nm = newdll_target(dll))) return nm;
+    return is_apiset(dll) && apiset_there(dll, t) ? g_api : NULL;
+}
+
+/* rewrite() changes many small things on the same few pages: each page is
+ * made writable once for all of them, and its protection put back when the
+ * next page (or the end) comes - two system calls per page instead of two
+ * per write. A write that crosses a page boundary goes the plain way (each
+ * page keeps exactly its own protection). One rewrite at a
+ * time (rewrite). */
+static BYTE *g_pk_page;
+static ULONG g_pk_old;
+
+static void poke_end(void)
+{
+    if (g_pk_page) {
+        void *p = g_pk_page;
+        SIZE_T sz = 4096;
+        ULONG x;
+        NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, g_pk_old, &x);
+        g_pk_page = NULL;
+    }
+}
+
+static void poke_batch(void *dst, const void *src, SIZE_T n)
+{
+    BYTE *pg = (BYTE *)((ULONG_PTR)dst & ~(ULONG_PTR)0xFFF);
+    SIZE_T i;
+    if (!n) return;
+    if ((((ULONG_PTR)dst + n - 1) & ~(ULONG_PTR)0xFFF) != (ULONG_PTR)pg) { poke_end(); poke(dst, src, n); return; }
+    if (pg != g_pk_page) {
+        void *p = pg;
+        SIZE_T sz = 4096;
+        poke_end();
+        if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &g_pk_old) < 0) return;
+        g_pk_page = pg;
+    }
+    for (i = 0; i < n; i++) ((BYTE *)dst)[i] = ((const BYTE *)src)[i];
+}
+
+static void rename_import(BYTE *base, DWORD name_rva, const char *to)
+{
+    char *dll = (char *)(base + name_rva);
+    trace("import", dll, to);
+    poke_batch(dll, to, slen(to) + 1);
+}
+
+static void rewrite_image(BYTE *base)
+{
+    IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
+    IMAGE_DATA_DIRECTORY *dir = directories(base);
+    BOOL is64, changed = FALSE;
+    if (!dir) return;
+    is64 = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    if (dir[1].VirtualAddress) {
+        IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
+        for (; id->Name; id++) {
+            thunks t = { base, id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk, is64 };
+            const char *to;
+            /* bound and without a name table: its table holds addresses, not
+             * names (the same rule as vxpatch/imports.c) */
+            if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
+            if (!t.rva || !(to = target((const char *)base + id->Name, &t))) continue;
+            rename_import(base, id->Name, to);
+            if (id->TimeDateStamp && id->OriginalFirstThunk) {      /* bound: resolve afresh */
+                DWORD zero = 0;
+                poke_batch(&id->TimeDateStamp, &zero, sizeof(zero));
+            }
+            changed = TRUE;
+        }
+    }
+    if (dir[13].VirtualAddress) {                    /* delay-loaded: the program's helper reads the name later */
+        DWORD *dd = (DWORD *)(base + dir[13].VirtualAddress);
+        for (; dd[1]; dd += 8) {                     /* attributes, name, hmodule, IAT, INT, ... */
+            thunks t = { base, dd[4], is64 };
+            const char *to;
+            if (!(dd[0] & 1) || !t.rva) continue;   /* old VA format: leave it */
+            if ((to = target((const char *)base + dd[1], &t))) rename_import(base, dd[1], to);
+        }
+    }
+    if (changed && dir[11].VirtualAddress) {          /* bound import table: drop it */
+        IMAGE_DATA_DIRECTORY none = { 0, 0 };
+        poke_batch(&dir[11], &none, sizeof(none));
+    }
+    poke_end();
+}
+
+/* one at a time: the loader's lock covers most, not every mapping. (Names that
+ * were rewritten when the DLL was mapped are left as they are.) */
+void rewrite(BYTE *base)
+{
+    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
+    RtlAcquireSRWLockExclusive(&lock);
+    rewrite_image(base);
+    RtlReleaseSRWLockExclusive(&lock);
+}

@@ -1,0 +1,355 @@
+/* native.c - does a program run on this Windows by itself?
+ *
+ * What Windows' loader needs before the program's first instruction: its
+ * header must accept this Windows, and every function imported (not
+ * delay-loaded) by it and by the DLLs it loads at start must exist - in
+ * Windows' DLLs, through Windows' API sets, or in the program's own DLLs
+ * (checked the same way). VistaExt's own files do not count: the question is
+ * how the program fares without VistaExt. Where the loader would take a DLL
+ * from somewhere this cannot see (side-by-side assemblies, PATH), the
+ * program is given the benefit of the doubt. A file that an
+ * earlier version changed is judged by its original (.vxorig). */
+#include "patch_int.h"
+
+static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
+
+#define NATIVE_FILES 96
+typedef struct {
+    WCHAR appdir[MAX_PATH];
+    WCHAR (*seen)[MAX_PATH];
+    int nseen;
+} natctx;
+
+/* The reason in words, cut to the caller's buffer. Names in it come from any
+ * file and can be of any length: wvsprintf stops at 1024 characters. */
+static void say_why(WCHAR *why, SIZE_T cch, const WCHAR *fmt, ...)
+{
+    WCHAR m[1100];
+    va_list ap;
+    if (!why || !cch) return;
+    va_start(ap, fmt);
+    wvsprintfW(m, fmt, ap);
+    va_end(ap);
+    vx_wcscpyn(why, m, cch);
+}
+
+static void why_missing(WCHAR *why, SIZE_T cch, const WCHAR *file, const char *dll, const char *name, DWORD more)
+{
+    say_why(why, cch, L"%s: %.80hs!%.200hs%s", file_part(file), dll, name, more ? L" and more" : L"");
+}
+
+static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SIZE_T cch)
+{
+    WCHAR sysdir[MAX_PATH], src[MAX_PATH + 8];
+    logger lg = { NULL, NULL };
+    DWORD size, o, n, ord, i;
+    BYTE *d;
+    pe p;
+    job j;
+    BOOL ok = TRUE;
+    int k;
+    for (k = 0; k < nc->nseen; k++) if (!vx_wcsicmp(nc->seen[k], path)) return TRUE;
+    if (nc->nseen >= NATIVE_FILES) return TRUE;
+    vx_wcscpyn(nc->seen[nc->nseen++], path, MAX_PATH);
+    backup_name(path, src);
+    if (!file_exists(src)) vx_wcscpyn(src, path, MAX_PATH + 8);
+    if (!(d = read_file(src, &size))) return TRUE;               /* cannot tell */
+    if (!pe_open(&p, d, size)) { release_file(d); return TRUE; }
+    if (top) {
+        const WORD *ss = (const WORD *)(d + p.opt + 48);
+        if (too_new(&p)) {
+            say_why(why, cch, L"%s: its header asks for Windows %u.%u", file_part(path), ss[0], ss[1]);
+            release_file(d);
+            return FALSE;
+        }
+    }
+    sys_dir(p.is64, sysdir);
+    vx_memset(&j, 0, sizeof(j));
+    j.p = &p; j.log = &lg; j.sysdir = sysdir; j.appdir = nc->appdir; j.path = path; j.windows_only = TRUE;
+    o = p.ndir > 1 && p.dir[1].VirtualAddress ? rva2off(&p, p.dir[1].VirtualAddress) : 0;
+    while (ok && o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= size) {
+        IMAGE_IMPORT_DESCRIPTOR *id = (void *)(d + o);
+        DWORD thunk = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
+        const char *dll;
+        WCHAR ap[MAX_PATH];
+        expset *e;
+        o += sizeof(*id);
+        if (!id->Name) break;
+        if (!thunk || (!id->OriginalFirstThunk && id->TimeDateStamp)) continue;
+        if (!(dll = pe_str(&p, id->Name))) continue;
+        join(ap, nc->appdir, dll);
+        e = locate(&j, dll);
+        if (e && !vx_wcsicmp(e->path, ap)) {
+            /* one of the program's own DLLs: what it needs counts too */
+            if (!native_image(ap, FALSE, nc, why, cch)) { ok = FALSE; break; }
+            n = thunk_names(&p, thunk, g_names, MAXNAMES, &ord);
+            for (i = 0; i < n; i++)
+                if (lookup(e, g_names[i]) < 0) { why_missing(why, cch, path, dll, g_names[i], 0); ok = FALSE; break; }
+            continue;
+        }
+        n = thunk_names(&p, thunk, g_names, MAXNAMES, &ord);
+        if (!e) {
+            if (!is_apiset(dll)) continue;          /* side-by-side, PATH...: cannot tell */
+            for (i = 0; i < n; i++)
+                if (!windows_apiset_has(dll, g_names[i])) { why_missing(why, cch, path, dll, g_names[i], n - i - 1); ok = FALSE; break; }
+            continue;          /* (-1, cannot tell: given the benefit of the doubt) */
+        }
+        for (i = 0; i < n; i++)
+            if (!resolves(&j, dll, g_names[i], 0)) { why_missing(why, cch, path, dll, g_names[i], n - i - 1); ok = FALSE; break; }
+    }
+    release_file(d);
+    return ok;
+}
+
+/* The DLL names written in a file (ASCII or UTF-16): each ".dll" with the
+ * name characters before it. One pass over the file. */
+#define NAMED_MAX 256
+static int named_in(const BYTE *d, DWORD size, WCHAR (*out)[64])
+{
+    int n = 0, k;
+    DWORD i;
+    for (i = 4; i + 4 <= size && n < NAMED_MAX; i++) {
+        WCHAR nm[64];
+        int len = 0, step;
+        DWORD j;
+        if (d[i] != '.') continue;
+        if ((d[i + 1] | 32) == 'd' && (d[i + 2] | 32) == 'l' && (d[i + 3] | 32) == 'l') step = 1;
+        else if (i + 6 <= size && (d[i + 2] | 32) == 'd' && !d[i + 1] && !d[i + 3] && (d[i + 4] | 32) == 'l' && !d[i + 5] &&
+                 i + 7 <= size && (d[i + 6] | 32) == 'l') step = 2;
+        else continue;
+        if (step == 1 && i + 4 < size && ((d[i + 4] | 32) >= 'a' && (d[i + 4] | 32) <= 'z')) continue;   /* ".dllx" */
+        /* back to the start of the name */
+        j = i;
+        while (j >= (DWORD)step && len < 56) {
+            BYTE c = d[j - step];
+            if (step == 2 && d[j - 1]) break;          /* high byte of a UTF-16 character */
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+                  c == '.')) break;
+            j -= step;
+            len++;
+        }
+        if (len < 1 || len > 56) continue;
+        for (k = 0; k < len; k++) nm[k] = d[j + (DWORD)k * step];
+        vx_wcscpyn(nm + len, L".dll", 8);
+        for (k = 0; k < n && vx_wcsicmp(out[k], nm); k++) ;
+        if (k == n) vx_wcscpyn(out[n++], nm, 64);
+    }
+    return n;
+}
+
+/* drops from names[] the DLLs the file imports (judged already, or - on
+ * demand, delay-loaded - checked for by the program first) */
+static int drop_imported(BYTE *d, DWORD size, WCHAR (*names)[64], int n)
+{
+    pe p;
+    int pass;
+    if (!pe_open(&p, d, size)) return n;
+    for (pass = 0; pass < 2; pass++) {
+        DWORD idx = pass ? 13 : 1, step = pass ? 32 : sizeof(IMAGE_IMPORT_DESCRIPTOR), o;
+        o = p.ndir > idx && p.dir[idx].VirtualAddress ? rva2off(&p, p.dir[idx].VirtualAddress) : 0;
+        while (o && o + step <= size) {
+            DWORD attr = *(DWORD *)(d + o), name = pass ? *(DWORD *)(d + o + 4) : ((IMAGE_IMPORT_DESCRIPTOR *)(d + o))->Name;
+            const char *dll;
+            int k;
+            o += step;
+            if (!name) break;
+            if (pass && !(attr & 1)) {                  /* an old (VC6) table: addresses, not RVAs */
+                if ((ULONGLONG)name < (ULONGLONG)p.base) continue;
+                name = (DWORD)(name - p.base);
+            }
+            if (!(dll = pe_str(&p, name))) continue;
+            for (k = 0; k < n; k++) {
+                int c;
+                for (c = 0; dll[c] && names[k][c] && ((dll[c] | 32) == (names[k][c] | 32)); c++) ;
+                if (!dll[c] && !names[k][c]) { vx_wcscpyn(names[k], names[n - 1], 64); n--; k--; }
+            }
+        }
+    }
+    return n;
+}
+
+/* A program's own DLLs that it loads by name rather than through its import
+ * table (firefox.exe loads xul.dll, chrome.exe its version folder's
+ * chrome.dll): the program is them, so what they need at start counts too.
+ * Evidence that it loads one: its name is written in the program's file
+ * (not in its import tables) and the DLL is in the program's folder or a
+ * folder right below it (a version folder). Only the program's main code
+ * counts: the largest such DLL, and only if it is larger than the program
+ * file itself (a small starter and its big DLL). Optional DLLs a program
+ * names too and loads only if they work (Chromium's dxcompiler.dll,
+ * vulkan-1.dll, d3dcompiler_47.dll) never count: a native program must
+ * not be changed for them. */
+static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
+{
+    static WCHAR names[NAMED_MAX][64], subs[16][MAX_PATH];
+    WCHAR src[MAX_PATH + 8], pat[MAX_PATH], full[MAX_PATH], w[400];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    DWORD size;
+    BYTE *d;
+    int n, i, ns = 0, s2;
+    BOOL ok = TRUE;
+    backup_name(exe, src);
+    if (!file_exists(src)) vx_wcscpyn(src, exe, MAX_PATH + 8);
+    {   /* only a DLL larger than the program can count: is there one at all?
+         * (then the program file is read; most folders have none) */
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        ULONGLONG esz, big = 0;
+        int k2;
+        if (!GetFileAttributesExW(src, GetFileExInfoStandard, &fa)) return TRUE;
+        esz = ((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        for (k2 = 0; k2 < 2 && big <= esz; k2++) {
+            /* k2 0: *.dll in the folder; 1: in the folders right below it */
+            vx_wcscpyn(pat, nc->appdir, MAX_PATH);
+            vx_wcscatn(pat, k2 ? L"\\*" : L"\\*.dll", MAX_PATH);
+            if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+                if (!k2) {
+                    ULONGLONG z = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                    if (z > big) big = z;
+                } else if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
+                    WIN32_FIND_DATAW f2;
+                    HANDLE h2;
+                    WCHAR p2[MAX_PATH];
+                    vx_wcscpyn(p2, nc->appdir, MAX_PATH);
+                    vx_wcscatn(p2, L"\\", MAX_PATH);
+                    vx_wcscatn(p2, fd.cFileName, MAX_PATH);
+                    vx_wcscatn(p2, L"\\*.dll", MAX_PATH);
+                    if ((h2 = FindFirstFileW(p2, &f2)) == INVALID_HANDLE_VALUE) continue;
+                    do {
+                        ULONGLONG z = ((ULONGLONG)f2.nFileSizeHigh << 32) | f2.nFileSizeLow;
+                        if (z > big) big = z;
+                    } while (big <= esz && FindNextFileW(h2, &f2));
+                    FindClose(h2);
+                }
+            } while (big <= esz && FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (big <= esz) return TRUE;
+    }
+    if (!(d = read_file(src, &size))) return TRUE;
+    n = named_in(d, size, names);
+    n = drop_imported(d, size, names, n);
+    release_file(d);
+    if (!n) return TRUE;
+    /* the folders right below the program's (the first 16) */
+    vx_wcscpyn(pat, nc->appdir, MAX_PATH);
+    vx_wcscatn(pat, L"\\*", MAX_PATH);
+    if ((h = FindFirstFileW(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.' ||
+                (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            vx_wcscpyn(subs[ns], nc->appdir, MAX_PATH);
+            vx_wcscatn(subs[ns], L"\\", MAX_PATH);
+            vx_wcscatn(subs[ns], fd.cFileName, MAX_PATH);
+            ns++;
+        } while (ns < 16 && FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        ULONGLONG best = 0, exesize;
+        WCHAR main[MAX_PATH] = L"";
+        int bi = -1;
+        if (!GetFileAttributesExW(src, GetFileExInfoStandard, &fa)) return TRUE;
+        exesize = ((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        for (i = 0; i < n; i++)
+            for (s2 = -1; s2 < ns; s2++) {
+                ULONGLONG sz;
+                vx_wcscpyn(full, s2 < 0 ? nc->appdir : subs[s2], MAX_PATH);
+                vx_wcscatn(full, L"\\", MAX_PATH);
+                vx_wcscatn(full, names[i], MAX_PATH);
+                if (!GetFileAttributesExW(full, GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                    continue;
+                sz = ((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+                if (sz > best) { best = sz; bi = i; vx_wcscpyn(main, full, MAX_PATH); }
+            }
+        if (bi < 0 || best <= exesize) return TRUE;
+        if (!native_image(main, FALSE, nc, w, 400)) {
+            say_why(why, cch, L"%s loads %s, which cannot load on this Windows (%.200s)", file_part(exe), names[bi], w);
+            ok = FALSE;
+        }
+    }
+    return ok;
+}
+
+BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
+{
+    BOOL r;
+    pl_lock();
+    cache_trim();
+    r = runs_natively(exe, why, cch);
+    pl_unlock();
+    return r;
+}
+
+static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
+{
+    natctx nc;
+    SIZE_T n;
+    BOOL r;
+    if (why && cch) why[0] = 0;
+    vx_memset(&nc, 0, sizeof(nc));
+    if (!(nc.seen = xalloc(NATIVE_FILES * sizeof(*nc.seen)))) return TRUE;
+    vx_wcscpyn(nc.appdir, exe, MAX_PATH);
+    n = vx_wcslen(nc.appdir);
+    while (n && nc.appdir[n - 1] != '\\') n--;
+    nc.appdir[n ? n - 1 : 0] = 0;
+    r = native_image(exe, TRUE, &nc, why, cch);
+    if (r) r = named_dlls_native(exe, &nc, why, cch);
+    xfree(nc.seen);
+    return r;
+}
+
+/* "requires Windows 10 or later", "Windows 10 or newer is required", "requires
+ * at least Windows 11"...: the words around each "Windows 10" and "Windows 11"
+ * in the program itself (not in what an installer carries behind it), ASCII or
+ * UTF-16. "Windows 10" alone says nothing: manifests and version lists have it. */
+static BOOL around_has(const char *t, const char *const *words)
+{
+    const char *p;
+    for (; *words; words++)
+        for (p = t; *p; p++) if (starts_i(p, *words)) return TRUE;
+    return FALSE;
+}
+
+BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
+{
+    static const char win[] = "Windows 1";
+    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
+    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "or greater", "at least", NULL };
+    DWORD size, end = 0, i;
+    BYTE *d = read_file(exe, &size);
+    pe p;
+    BOOL yes = FALSE;
+    if (text && cch) text[0] = 0;
+    if (!d) return FALSE;
+    if (pe_open(&p, d, size)) {
+        IMAGE_SECTION_HEADER *s = p.sec;
+        for (i = 0; i < p.nsec; i++)
+            if (s[i].PointerToRawData < size && s[i].SizeOfRawData <= size - s[i].PointerToRawData &&
+                s[i].PointerToRawData + s[i].SizeOfRawData > end) end = s[i].PointerToRawData + s[i].SizeOfRawData;
+    }
+    if (end > 32u << 20) end = 32u << 20;
+    for (i = 0; i + 40 < end && !yes; i++) {
+        char t[128];
+        DWORD step, k, a, n = 0;
+        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
+        step = d[i + 1] ? 1 : 2;
+        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
+        if (k < sizeof(win) - 1 || (d[i + k * step] != '0' && d[i + k * step] != '1')) continue;
+        /* the sentence: from up to 60 characters before it, to 60 after */
+#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
+        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
+        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
+#undef CH
+        t[n] = 0;
+        if (around_has(t, need) && around_has(t, later)) {
+            yes = TRUE;
+            if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        }
+    }
+    release_file(d);
+    return yes;
+}

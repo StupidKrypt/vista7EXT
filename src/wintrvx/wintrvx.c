@@ -143,12 +143,3 @@ VX_EXPORT BOOL WINAPI vx_CryptCATAdminCalcHashFromFileHandle2(HCATADMIN admin, H
     return CryptCATAdminCalcHashFromFileHandle(file, cb, hash, flags);
 }
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

@@ -45,12 +45,14 @@ static BOOL init_context(PVOID buf, DWORD flags, PCONTEXT *ctx, PDWORD len)
 }
 
 VX_EXPORT BOOL WINAPI vx_InitializeContext(PVOID buf, DWORD flags, PCONTEXT *ctx, PDWORD len)
-{ VX_NATIVE(K32, InitializeContext, BOOL, (PVOID buf, DWORD flags, PCONTEXT *ctx, PDWORD len), (buf, flags, ctx, len));
+{
+    VX_TRACE("InitializeContext");
     return init_context(buf, flags, ctx, len);
 }
 
 VX_EXPORT BOOL WINAPI vx_CopyContext(PCONTEXT dst, DWORD flags, PCONTEXT src)
-{ VX_NATIVE(K32, CopyContext, BOOL, (PCONTEXT dst, DWORD flags, PCONTEXT src), (dst, flags, src));
+{
+    VX_TRACE("CopyContext");
     DWORD f;
     if (!dst || !src || (flags & VX_CTX_ARCH) != VX_CTX_ARCH) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     f = flags & src->ContextFlags & dst->ContextFlags & ~VX_CTX_ARCH;
@@ -97,20 +99,23 @@ static BYTE *legacy_area(PCONTEXT c)
 }
 
 VX_EXPORT PVOID WINAPI vx_LocateXStateFeature(PCONTEXT c, DWORD id, PDWORD len)
-{ VX_NATIVE(K32, LocateXStateFeature, PVOID, (PCONTEXT c, DWORD id, PDWORD len), (c, id, len));
+{
+    VX_TRACE("LocateXStateFeature");
     if (!c || !(c->ContextFlags & VX_CTX_XSTATE_BIT) || id > 1) return NULL;
     if (len) *len = id == 0 ? 160 : 256;
     return legacy_area(c) + (id == 0 ? 0 : 160);
 }
 
 VX_EXPORT BOOL WINAPI vx_SetXStateFeaturesMask(PCONTEXT c, DWORD64 mask)
-{ VX_NATIVE(K32, SetXStateFeaturesMask, BOOL, (PCONTEXT c, DWORD64 mask), (c, mask));
+{
+    VX_TRACE("SetXStateFeaturesMask");
     if (!c || !(c->ContextFlags & VX_CTX_XSTATE_BIT)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return TRUE;          /* "silently ignores any feature ... not enabled on the processor" */
 }
 
 VX_EXPORT BOOL WINAPI vx_GetXStateFeaturesMask(PCONTEXT c, PDWORD64 mask)
-{ VX_NATIVE(K32, GetXStateFeaturesMask, BOOL, (PCONTEXT c, PDWORD64 mask), (c, mask));
+{
+    VX_TRACE("GetXStateFeaturesMask");
     if (!c || !mask || !(c->ContextFlags & VX_CTX_XSTATE_BIT)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     *mask = (c->ContextFlags & 0x8) ? 3 : 0;   /* x87 and SSE, when the floating-point group is held */
     return TRUE;
@@ -118,8 +123,8 @@ VX_EXPORT BOOL WINAPI vx_GetXStateFeaturesMask(PCONTEXT c, PDWORD64 mask)
 #endif
 
 VX_EXPORT BOOL WINAPI vx_InitializeContext2(PVOID buf, DWORD flags, PCONTEXT *ctx, PDWORD len, ULONG64 compaction)
-{ VX_NATIVE(K32, InitializeContext2, BOOL, (PVOID buf, DWORD flags, PCONTEXT *ctx, PDWORD len, ULONG64 compaction),
-            (buf, flags, ctx, len, compaction));
+{
+    VX_TRACE("InitializeContext2");
 #if VX_OS < 601
     return init_context(buf, flags, ctx, len);
 #else

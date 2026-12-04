@@ -51,7 +51,7 @@ static const void *const vt_statics[16] = {
 static iface g_statics = { vt_statics };
 
 /* cls: the class's name; REGDB_E_CLASSNOTREG for any other */
-HRESULT vx_apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out)
+HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out)
 {
     static const WCHAR name[] = L"Windows.Foundation.Metadata.ApiInformation";
     if (!cls || n != sizeof(name) / sizeof(WCHAR) - 1 || vx_wcsicmp(cls, name)) return REGDB_E_CLASSNOTREG;

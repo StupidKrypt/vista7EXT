@@ -26,12 +26,3 @@ VX_EXPORT UINT32 WINAPI vx_Tbsi_GetDeviceInfo(UINT32 size, PVOID info)
     out[2] = out[3] = 0;                                  /* (reserved) */
     return 0;
 }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}
