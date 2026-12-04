@@ -1842,11 +1842,81 @@ static WCHAR *installed_list(void)
     return w;
 }
 
+/* ---- what Windows was told to do at the next restart --------------------------
+ * A file in use is moved (switched off) or deleted (removed) when Windows
+ * restarts. If VistaExt is switched or installed again before that restart,
+ * Windows would then take away files that count again: those orders are
+ * withdrawn. MoveFileEx keeps them in PendingFileRenameOperations (documented
+ * there): pairs of "\??\<file>" and "" (delete) or "!\??\<new name>" (move).
+ * Everybody else's stay exactly as they are. */
+static BOOL old_copy(const WCHAR *f)
+{
+    for (f = base_name(f); *f; f++) if (!vx_wcsnicmp(f, L".vxold", 6)) return TRUE;
+    return FALSE;
+}
+
+static BOOL pending_is_ours(const WCHAR *f, BOOL move, BOOL on, const WCHAR *list, const WCHAR *vx, const WCHAR *data)
+{
+    WCHAR off[MAX_PATH + 20];
+    const WCHAR *p;
+    for (p = list; p && *p; p += vx_wcslen(p) + 1) {
+        if (!vx_wcsicmp(f, p)) return TRUE;
+        if (on) continue;                                     /* (then those in VistaExt.off are leftovers) */
+        off_name(p, off);
+        if (!vx_wcsicmp(f, off)) return TRUE;
+    }
+    if (move || old_copy(f)) return FALSE;       /* (old copies may go) */
+    return !vx_wcsicmp(f, vx) || under(f, vx) || (data[0] && (!vx_wcsicmp(f, data) || under(f, data)));
+}
+
+static void withdraw_pending(const WCHAR *list, BOOL on)
+{
+    static const WCHAR key[] = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager";
+    static const WCHAR *const names[] = { L"PendingFileRenameOperations", L"PendingFileRenameOperations2" };
+    WCHAR vx[MAX_PATH], data[MAX_PATH + 40], *b;
+    DWORD cb, type, n, i, o, e, a, t;
+    unsigned k;
+    HKEY h;
+    tool_dir(vx);
+    if (vx_shared_folder(VX_FOLDER_PROGRAMDATA, data)) vx_wcscatn(data, L"\\VistaExt", MAX_PATH + 40);
+    else data[0] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &h)) return;
+    for (k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+        cb = 0;
+        if (RegQueryValueExW(h, names[k], NULL, &type, NULL, &cb) || type != REG_MULTI_SZ || cb < 4) continue;
+        if (!(b = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb + 3 * sizeof(WCHAR)))) continue;
+        if (!RegQueryValueExW(h, names[k], NULL, &type, (BYTE *)b, &cb)) {
+            n = cb / sizeof(WCHAR);
+            for (i = o = 0; i < n && b[i]; i = e) {
+                const WCHAR *f = b + i;
+                BOOL move;
+                t = i + (DWORD)vx_wcslen(f) + 1;              /* the new name, "" to delete */
+                if (t >= n) { e = n; }
+                else e = t + (DWORD)vx_wcslen(b + t) + 1;
+                move = t < n && b[t];
+                if (!vx_wcsnicmp(f, L"\\??\\", 4) && (!move || on) && pending_is_ours(f + 4, move, on, list, vx, data)) {
+                    logf(L"%s: no longer %s when Windows restarts", f + 4, move ? L"moved" : L"deleted");
+                    continue;
+                }
+                for (a = i; a < e; a++) b[o++] = b[a];
+            }
+            if (!o) RegDeleteValueW(h, names[k]);
+            else if (o < i) {
+                b[o++] = 0;
+                RegSetValueExW(h, names[k], 0, REG_MULTI_SZ, (const BYTE *)b, o * sizeof(WCHAR));
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, b);
+    }
+    RegCloseKey(h);
+}
+
 static void move_system_files(BOOL on, switch_stats *ss)
 {
     WCHAR *list = installed_list(), *p, off[MAX_PATH + 20], dir[MAX_PATH + 20];
     DWORD e;
     if (!list) { logw(L"installed.txt not found: VistaExt's system files left where they are"); return; }
+    withdraw_pending(list, on);
     for (p = list; *p; p += vx_wcslen(p) + 1) {
         off_name(p, off);
         if (!on) {
@@ -2254,7 +2324,7 @@ static int tidy_dir(const WCHAR *dir)
 
 static int tidy(void)
 {
-    WCHAR win[MAX_PATH], d[MAX_PATH + 40], vx[MAX_PATH];
+    WCHAR win[MAX_PATH], d[MAX_PATH + 40], vx[MAX_PATH], *list;
     static const WCHAR *sub[] = { L"\\System32", L"\\SysWOW64", L"\\System32\\VistaExt.off", L"\\SysWOW64\\VistaExt.off" };
     unsigned i;
     int later = 0;
@@ -2266,6 +2336,9 @@ static int tidy(void)
     }
     tool_dir(vx);
     later += tidy_dir(vx);
+    list = installed_list();
+    withdraw_pending(list, vx_setting(L"Enabled", 1) != 0);
+    if (list) HeapFree(GetProcessHeap(), 0, list);
     return later;
 }
 

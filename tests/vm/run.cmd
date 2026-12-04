@@ -1173,6 +1173,17 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFile
 rem (switched off first: the file is in VistaExt.off by then)
 findstr /i /r /c:"System32\\kernelvx\.dll" /c:"System32\\VistaExt\.off\\kernelvx\.dll" "%R%\uninst-pending.txt" >nul
 call :expect "a VistaExt file the open program uses is deleted when Windows restarts" 0 !errorlevel!
+rem installed again before the restart: Windows must no longer delete these files
+start "" /wait "%T%\VistaExtSetup.exe" /quiet
+call :expect "it installs again before the restart" 0 !errorlevel!
+sc query VistaExtAuto 2>nul | find "RUNNING" >nul
+call :expect "... with its service" 0 !errorlevel!
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations > "%R%\uninst-again.txt" 2>&1
+findstr /i /r /c:"System32\\kernelvx\.dll" /c:"VistaExt\.off\\kernelvx\.dll" /c:"Program Files\\VistaExt\\vx" "%R%\uninst-again.txt" >nul
+call :expect "... and the restart would not delete the new files" 1 !errorlevel!
+copy /y "%T%\VistaExtSetup.exe" "%VX%\VistaExtSetup.exe" >nul
+start "" /wait "%VX%\VistaExtSetup.exe" /uninstall /quiet
+call :wait_uninstaller
 rem (its file stays for another run of uninstall.cmd until the restart)
 sc query VistaExtAuto >nul 2>&1
 call :expect "the service is gone" 1060 !errorlevel!
@@ -1647,12 +1658,12 @@ call :say "FAIL: %~1 [exit %~3, wanted %~2]"
 goto :eof
 
 :wait_uninstaller
-rem The uninstaller goes on from a copy in Temp (VistaExtUninstall.<n>.exe)
+rem The uninstaller goes on from a copy in Temp (VistaExtUninstall.<n>\VistaExtSetup.exe)
 rem and ends after closing the restore point and scheduling what was in
 rem use for the restart: wait for it to end (at most 10 minutes).
 ping -n 4 127.0.0.1 >nul
-for /l %%w in (1,1,200) do (tasklist /fi "imagename eq VistaExtUninstall*" 2>nul | find /i "VistaExtUninstall" >nul && ping -n 4 127.0.0.1 >nul)
-tasklist /fi "imagename eq VistaExtUninstall*" 2>nul | find /i "VistaExtUninstall" >nul
+for /l %%w in (1,1,200) do (tasklist /fi "imagename eq VistaExtSetup.exe" 2>nul | find /i "VistaExtSetup" >nul && ping -n 4 127.0.0.1 >nul)
+tasklist /fi "imagename eq VistaExtSetup.exe" 2>nul | find /i "VistaExtSetup" >nul
 call :expect "the uninstaller has finished" 1 !errorlevel!
 goto :eof
 
