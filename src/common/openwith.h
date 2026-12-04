@@ -4,8 +4,7 @@
 #ifndef VX_OPENWITH_H
 #define VX_OPENWITH_H
 #include "../vxpatch/patchlib.h"
-
-#define OPENWITH_TEXT (MAX_PATH + 400)
+#include "ui.h"
 
 /* the arguments as they were typed: after this program's name, "/run" and the file */
 static const WCHAR *rest_of_line(int skip)
@@ -19,21 +18,28 @@ static const WCHAR *rest_of_line(int skip)
     return c;
 }
 
-static void openwith_text(int code, const WCHAR *file, WCHAR *out /* OPENWITH_TEXT */)
+static void openwith_tell(int code, const WCHAR *file)
 {
-    const WCHAR *t = L"VistaExt could not set this program up. It is probably running, or on a CD or a write-protected disk.\n\n"
-                     L"Close it, or copy it to this PC, and try again. It now starts without VistaExt.";
+    const WCHAR *point = L"VistaExt could not set this program up", *icon = TD_WARNING_ICON, *why;
+    WCHAR t[MAX_PATH + 400];
     switch (code) {
-    case VXP_OPEN_NOT_PROGRAM: t = L"This is not a program (.exe), so VistaExt cannot open it."; break;
-    case VXP_OPEN_WINDOWS: t = L"This program belongs to Windows. VistaExt does not change those."; break;
+    case VXP_OPEN_NOT_PROGRAM:
+        point = L"This is not a program", why = L"VistaExt opens programs (.exe).", icon = TD_INFORMATION_ICON; break;
+    case VXP_OPEN_WINDOWS:
+        point = L"This program belongs to Windows", why = L"VistaExt does not change those.", icon = TD_INFORMATION_ICON; break;
     case VXP_OPEN_64BIT:
-        t = L"This is a 64-bit program, and this Windows is 32-bit: it cannot run here, also not with VistaExt.\n\n"
-            L"Look for a 32-bit (x86) version of it.";
+        point = L"This program cannot run on this PC";
+        why = L"It is a 64-bit program, and this Windows is 32-bit. VistaExt cannot change that: look for a 32-bit (x86) version of it.";
         break;
-    case VXP_OPEN_OFF: t = L"VistaExt is off. Turn it on first: click its icon next to the clock, \"Turn VistaExt on\"."; break;
+    case VXP_OPEN_OFF:
+        point = L"VistaExt is off", why = L"Turn it on first: click its icon next to the clock.", icon = TD_INFORMATION_ICON; break;
+    default:
+        why = L"It is probably running, or on a CD or a write-protected disk. Close it, or copy it to this PC, and try again.\n\n"
+              L"It now starts without VistaExt.";
     }
-    vx_wcscpyn(out, file, MAX_PATH);
-    vx_wcscatn(out, L"\n\n", OPENWITH_TEXT);
-    vx_wcscatn(out, t, OPENWITH_TEXT);
+    vx_wcscpyn(t, why, MAX_PATH + 400);
+    vx_wcscatn(t, L"\n\n", MAX_PATH + 400);
+    vx_wcscatn(t, file, MAX_PATH + 400);
+    ui_tell(NULL, icon, point, t);
 }
 #endif

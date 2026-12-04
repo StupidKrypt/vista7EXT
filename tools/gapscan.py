@@ -43,37 +43,6 @@ COMPANION = {'kernel32.dll': 'kernelvx.dll', 'kernelbase.dll': 'kernelvx.dll', '
              'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll', 'bcrypt.dll': 'bcryvx.dll', 'dwrite.dll': 'dwrvx.dll'}
 
 
-def delay_imports(pe):
-    rva, _ = pe.dirs[13]
-    out = []
-    if not rva:
-        return out
-    import struct
-    try:
-        o = pe.off(rva)
-        tsz, fmt, flag = (8, '<Q', 1 << 63) if pe.is64 else (4, '<I', 1 << 31)
-        while True:
-            attrs, name, _, _, iat, intr, _, _ = struct.unpack_from('<8I', pe.d, o)
-            if not name:
-                break
-            if not attrs & 1:          # old VA form: skip
-                o += 32
-                continue
-            names = []
-            to = pe.off(intr)
-            while True:
-                v = struct.unpack_from(fmt, pe.d, to)[0]
-                if not v:
-                    break
-                names.append('#%d' % (v & 0xFFFF) if v & flag else pe.cstr((v & 0x7FFFFFFF) + 2))
-                to += tsz
-            out.append((pe.cstr(name), names))
-            o += 32
-    except (ValueError, Exception):
-        pass
-    return out
-
-
 class OSView:
     """one Windows, one architecture"""
 
@@ -179,7 +148,7 @@ def scan(apps, views):
             stat = pe.imports()
             if any(d.lower() == 'vertdll.dll' for d, _ in stat):
                 continue                    # an enclave image: never loaded in a normal process
-            for kind, imps in (('static', stat), ('delay', delay_imports(pe))):
+            for kind, imps in (('static', stat), ('delay', pe.delay_imports())):
                 for dll, names in imps:
                     for os_, v in views[bits].items():
                         h = v.host(dll, local)

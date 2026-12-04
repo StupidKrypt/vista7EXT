@@ -2,7 +2,8 @@
  * VistaExt the user sees while it works. Everything else runs hidden (the
  * service, vxload inside programs).
  *
- * Its menu (left or right click):
+ * A click opens a small window with the state (flyout.c), a right click the
+ * menu:
  *   - VistaExt on / off for the whole system (asks the service; switching
  *     off puts Windows back as it is without VistaExt, no restart needed
  *     unless a changed program is running - then it says so)
@@ -26,35 +27,23 @@
 #include "vxtray_int.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
+#include "../common/change.h"
+#include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #define WM_TRAY      (WM_APP + 1)
 #define WM_CHANGED   (WM_APP + 2)   /* a change finished (worker thread): wp = CHANGE_..., lp = the request */
 #define ID_RETRY     1
-#define IDM_TOGGLE   100
-#define IDM_REAL     101
-#define IDM_CUSTOM   102
-#define IDM_CENTER   103
-#define IDM_LOG      104
-#define IDM_AUTO     105
-#define IDM_EXIT     106
-#define IDM_SETUPS   107
-#define IDM_DIAG     108
-#define IDM_REPORTS  109
-#define IDM_OPENREP  110
-#define IDM_VER0     200            /* + index into vx_osvers */
 #define VX_REG_TRAY  L"SOFTWARE\\VistaExt\\Tray"     /* HKCU: this user's choices */
 
 static HINSTANCE g_inst;
 static HWND g_wnd;
 static UINT g_taskbar_created;
 static NOTIFYICONDATAW g_nid;
-static BOOL g_on = TRUE, g_restart, g_added;
-static DWORD g_waiting;       /* switched off while changed programs ran: put back once closed */
-static BOOL g_busy;           /* a change is being made (by the worker thread) */
+static tray_state g_s = { TRUE };
+static BOOL g_added;
 static int g_retries;
-static WCHAR g_ver[40], g_label[80];
 static WCHAR g_report[MAX_PATH];        /* the folder a click on the tip now shown opens */
 static WCHAR g_again[MAX_PATH];         /* or the program it starts */
 static const WCHAR *TITLE = L"VistaExt";
@@ -65,8 +54,8 @@ static void describe(const WCHAR *tok, WCHAR *out, SIZE_T cch)
     const vx_osver *v = vx_find_osver(tok);
     vx_osver cv;
     WCHAR t[40], csd[24];
-    if (!tok[0] || (v && v == &vx_osver_real)) { vx_wcscpyn(out, L"this Windows' own version", cch); return; }
-    if (v) { wsprintfW(out, L"%s (%u.%u.%u)", v->label, v->major, v->minor, v->build); return; }
+    if (!tok[0] || (v && v == &vx_osver_real)) { vx_wcscpyn(out, L"this PC's own version", cch); return; }
+    if (v) { vx_wcscpyn(out, v->label, cch); return; }
     if (vx_parse_custom(tok, &cv, t, 40, csd, 24)) {
         wsprintfW(out, L"custom version %u.%u.%u", cv.major, cv.minor, cv.build);
         if (cv.spmajor) { WCHAR sp[24]; wsprintfW(sp, L" SP%u", cv.spmajor); vx_wcscatn(out, sp, cch); }
@@ -81,16 +70,16 @@ static BOOL reports(void) { return vx_setting(L"Reports", 1) != 0; }
 static void read_state(void)
 {
     WCHAR v[64];
-    g_on = vx_setting(L"Enabled", 1) != 0;
+    g_s.on = vx_setting(L"Enabled", 1) != 0;
     if (!vx_global_version(v, 64)) v[0] = 0;
-    vx_wcscpyn(g_ver, v[0] ? v : L"REAL", 40);
-    describe(v, g_label, 80);
-    g_restart = vx_restart_state() > 0;
+    vx_wcscpyn(g_s.ver, v[0] ? v : L"REAL", 40);
+    describe(v, g_s.label, 80);
+    g_s.restart = vx_restart_state() > 0;
     {
         HKEY k;
-        g_waiting = 0;
+        g_s.waiting = 0;
         if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\RestoreLater", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
-            RegQueryInfoKeyW(k, NULL, NULL, NULL, NULL, NULL, NULL, &g_waiting, NULL, NULL, NULL, NULL);
+            RegQueryInfoKeyW(k, NULL, NULL, NULL, NULL, NULL, NULL, &g_s.waiting, NULL, NULL, NULL, NULL);
             RegCloseKey(k);
         }
     }
@@ -103,17 +92,21 @@ static void update_icon(BOOL add)
     g_nid.cbSize = sizeof(g_nid);       /* Vista's size: balloons, and its own icon sizes */
     g_nid.hWnd = g_wnd;
     g_nid.uID = 1;
-    g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(g_on ? 1 : 2), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+    /* (3 and 4: white, for the dark taskbar of 7 and 8; Vista's has coloured ones) */
+    g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW((VX_OS >= 601 ? 3 : 1) + !g_s.on), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                     GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
-    if (g_on) wsprintfW(tip, L"VistaExt is on\nPrograms are told: %s", g_label);
-    else wsprintfW(tip, L"VistaExt is off\n(Windows works as it does without it)");
-    if (g_restart) vx_wcscatn(tip, L"\nRestart Windows to finish", 128);
-    else if (!g_on && g_waiting) vx_wcscatn(tip, L"\nWaiting for changed programs to close", 128);
+    if (g_s.on) wsprintfW(tip, L"VistaExt - on\nPrograms are told %s", g_s.label);
+    else vx_wcscpyn(tip, L"VistaExt - off", 128);
+    if (g_s.restart) vx_wcscatn(tip, L"\nRestart Windows to finish", 128);
+    else if (!g_s.on && g_s.waiting) vx_wcscatn(tip, L"\nWaiting for changed programs to close", 128);
     vx_wcscpyn(g_nid.szTip, tip, sizeof(g_nid.szTip) / sizeof(WCHAR));
-    if (add || !g_added) g_added = Shell_NotifyIconW(NIM_ADD, &g_nid);
-    else Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    if (add || !g_added) {
+        g_added = Shell_NotifyIconW(NIM_ADD, &g_nid);
+        g_nid.uVersion = NOTIFYICON_VERSION_4;          /* (the keyboard works, and every message says where the icon is) */
+        Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+    } else Shell_NotifyIconW(NIM_MODIFY, &g_nid);
     if (g_nid.hIcon) DestroyIcon(g_nid.hIcon);
     g_nid.hIcon = NULL;
 }
@@ -129,53 +122,6 @@ static void balloon(const WCHAR *title, const WCHAR *text, DWORD icon)
 }
 
 /* ---- changing things ---------------------------------------------------------- */
-void tool_path(const WCHAR *exe, WCHAR *out)
-{
-    SIZE_T n;
-    GetModuleFileNameW(NULL, out, MAX_PATH);
-    n = vx_wcslen(out);
-    while (n && out[n - 1] != '\\') n--;
-    out[n] = 0;
-    vx_wcscatn(out, exe, MAX_PATH);
-}
-
-/* a switch can take minutes (the service puts back every program it changed) */
-#define CHANGE_TIMEOUT 600000
-
-/* ask the service; FALSE: it is not there, or says no (then: as administrator) */
-static BOOL ask_service(const WCHAR *req, WCHAR *rep, DWORD cch)
-{
-    if (!vx_pipe_call(req, rep, cch, CHANGE_TIMEOUT, FALSE)) return FALSE;
-    return vx_wcsnicmp(rep, L"error=", 6) != 0;
-}
-
-/* how a change ended */
-enum { CHANGE_FAILED, CHANGE_DONE, CHANGE_CANCELLED, CHANGE_RUNNING };
-
-/* vxauto.exe <args> with administrator rights (a UAC prompt) */
-static int run_elevated(const WCHAR *args)
-{
-    SHELLEXECUTEINFOW se;
-    WCHAR exe[MAX_PATH];
-    DWORD code = 1, wait;
-    tool_path(L"vxauto.exe", exe);
-    vx_memset(&se, 0, sizeof(se));
-    se.cbSize = sizeof(se);
-    se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    se.hwnd = g_wnd;
-    se.lpVerb = L"runas";
-    se.lpFile = exe;
-    se.lpParameters = args;
-    se.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&se)) return GetLastError() == ERROR_CANCELLED ? CHANGE_CANCELLED : CHANGE_FAILED;
-    if (!se.hProcess) return CHANGE_FAILED;
-    wait = WaitForSingleObject(se.hProcess, CHANGE_TIMEOUT);
-    GetExitCodeProcess(se.hProcess, &code);
-    CloseHandle(se.hProcess);
-    if (wait == WAIT_TIMEOUT) return CHANGE_RUNNING;
-    return code == 0 || code == 3 ? CHANGE_DONE : CHANGE_FAILED;          /* 3: done, restart needed */
-}
-
 static void say_setups(void)
 {
     balloon(L"Setup programs", setups() ? L"Setup programs you download are told the chosen Windows version too "
@@ -195,20 +141,20 @@ static void say_version(void)
 {
     WCHAR m[256];
     wsprintfW(m, L"Programs you start from now on are told %s. Programs that are running keep what they "
-                 L"were told until you restart them.", g_label);
+                 L"were told until you restart them.", g_s.label);
     balloon(L"Windows version changed", m, NIIF_INFO);
 }
 
 static void say_on_off(void)
 {
     WCHAR m[256];
-    if (g_on) {
+    if (g_s.on) {
         balloon(L"VistaExt is on", L"Programs made for newer Windows start again with VistaExt.", NIIF_INFO);
-    } else if (g_restart) {
+    } else if (g_s.restart) {
         balloon(L"VistaExt is off", L"Some of VistaExt's files were in use. Restart Windows to finish.", NIIF_WARNING);
-    } else if (g_waiting) {
+    } else if (g_s.waiting) {
         wsprintfW(m, L"Windows works as it does without VistaExt. %u program(s) VistaExt changed are running: each "
-                     L"is put back as soon as you close it.", g_waiting);
+                     L"is put back as soon as you close it.", g_s.waiting);
         balloon(L"VistaExt is off", m, NIIF_INFO);
     } else {
         balloon(L"VistaExt is off", L"Windows works as it does without VistaExt. Programs that are running keep it "
@@ -221,6 +167,7 @@ static void changed(int how, const WCHAR *req)
 {
     read_state();
     update_icon(FALSE);
+    flyout_update(&g_s);
     switch (how) {
     case CHANGE_CANCELLED:                      /* the user said no to the UAC prompt: nothing to explain */
         return;
@@ -228,8 +175,8 @@ static void changed(int how, const WCHAR *req)
         balloon(TITLE, L"The change is taking longer than usual and is still being made.", NIIF_INFO);
         return;
     case CHANGE_FAILED:
-        MessageBoxW(g_wnd, L"VistaExt could not make the change.\n\nTry again. If it still fails, restart Windows, or "
-                           L"choose \"View log\" in this icon's menu to see what went wrong.", TITLE, MB_ICONWARNING);
+        ui_tell(NULL, TD_WARNING_ICON, L"VistaExt could not make the change",
+                L"Try again. If it still fails, restart Windows, or choose Help, View log in the icon's menu to see what went wrong.");
         return;
     }
     if (!vx_wcsnicmp(req, L"SETUPS", 6)) say_setups();
@@ -247,8 +194,7 @@ typedef struct { WCHAR req[64], args[64]; } change_req;
 static DWORD WINAPI change_thread(LPVOID p)
 {
     change_req *c = p;
-    WCHAR rep[512];
-    int how = ask_service(c->req, rep, 512) ? CHANGE_DONE : run_elevated(c->args);
+    int how = vx_change(g_wnd, c->req, c->args);
     if (!PostMessageW(g_wnd, WM_CHANGED, (WPARAM)how, (LPARAM)c)) HeapFree(GetProcessHeap(), 0, c);
     return 0;
 }
@@ -260,9 +206,9 @@ static void change(const WCHAR *req, const WCHAR *args)
     if (!c) return;
     vx_wcscpyn(c->req, req, 64);
     vx_wcscpyn(c->args, args, 64);
-    g_busy = TRUE;
+    g_s.busy = TRUE;
     if ((t = CreateThread(NULL, 0, change_thread, c, 0, NULL))) { CloseHandle(t); return; }
-    g_busy = FALSE;
+    g_s.busy = FALSE;
     HeapFree(GetProcessHeap(), 0, c);
     changed(CHANGE_FAILED, req);
 }
@@ -273,100 +219,6 @@ static void set_version(const WCHAR *tok)
     wsprintfW(req, L"SETVER %s", tok);
     wsprintfW(args, L"/setver %s", tok);
     change(req, args);
-}
-
-/* ---- custom version dialog -------------------------------------------------------- */
-static HWND g_dlg, g_ed[4];
-
-/* "OK": TRUE if the numbers were good (the dialog closes then) */
-static BOOL take_custom(HWND dlg)
-{
-    WCHAR f[4][8], typed[48], tok[40], csd[24];
-    vx_osver v;
-    int i;
-    for (i = 0; i < 4; i++) GetWindowTextW(g_ed[i], f[i], 8);
-    wsprintfW(typed, L"VER:%s.%s.%s.%s", f[0], f[1], f[2], f[3][0] ? f[3] : L"0");
-    if (!vx_parse_custom(typed, &v, tok, 40, csd, 24)) {
-        MessageBoxW(dlg, L"Please enter numbers: major 5-99, minor 0-99, build 0-65535, service pack 0-9.\n\n"
-                         L"Examples: Windows 10 22H2 = 10.0.19045, Windows 11 24H2 = 10.0.26100, "
-                         L"Windows 8.1 = 6.3.9600.", TITLE, MB_ICONWARNING);
-        return FALSE;
-    }
-    set_version(tok);
-    return TRUE;
-}
-
-static LRESULT CALLBACK dlg_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
-{
-    switch (m) {
-    case WM_COMMAND:
-        if (LOWORD(wp) == IDCANCEL || (LOWORD(wp) == IDOK && take_custom(h))) DestroyWindow(h);
-        return 0;
-    case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: g_dlg = NULL; return 0;
-    }
-    return DefWindowProcW(h, m, wp, lp);
-}
-
-/* the numbers the dialog starts with: the version in use, else Windows 10 */
-static void custom_start(WCHAR num[4][8])
-{
-    const vx_osver *v = vx_find_osver(g_ver);
-    vx_osver own;
-    WCHAR tok[40], csd[24];
-    if (!v || v == &vx_osver_real) v = vx_parse_custom(g_ver, &own, tok, 40, csd, 24) ? &own : vx_find_osver(L"WIN10");
-    wsprintfW(num[0], L"%u", v->major);
-    wsprintfW(num[1], L"%u", v->minor);
-    wsprintfW(num[2], L"%u", v->build);
-    wsprintfW(num[3], L"%u", v->spmajor);
-}
-
-static void custom_dialog(void)
-{
-    static const WCHAR *names[4] = { L"Major", L"Minor", L"Build", L"Service pack" };
-    static const WCHAR *intro = L"The Windows version programs are told, as numbers. For experts: a version a program "
-                                L"does not expect can make it take paths this Windows does not support.";
-    const int W = 410, PAD = 16, COL = 95, BTN_W = 80;
-    WNDCLASSW wc;
-    WCHAR num[4][8];
-    HFONT font;
-    MSG msg;
-    int i, y = PAD, h;
-    if (g_dlg) { SetForegroundWindow(g_dlg); return; }
-    vx_memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = dlg_proc;
-    wc.hInstance = g_inst;
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    wc.lpszClassName = L"VistaExtCustomVersion";
-    wc.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(1));
-    RegisterClassW(&wc);
-    g_dlg = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, wc.lpszClassName, L"VistaExt - custom Windows version",
-                            WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 0, 0, g_wnd, NULL, g_inst, NULL);
-    if (!g_dlg) return;
-    font = ui_font(100, FALSE);
-
-    h = ui_text_height(intro, font, W - 2 * PAD);
-    ui_add(g_dlg, L"STATIC", intro, WS_VISIBLE, 0, PAD, y, W - 2 * PAD, h, -1, font);
-    y += h + 12;
-    custom_start(num);
-    for (i = 0; i < 4; i++) {
-        ui_add(g_dlg, L"STATIC", names[i], WS_VISIBLE, 0, PAD + i * COL, y, COL - 5, 18, -1, font);
-        g_ed[i] = ui_add(g_dlg, L"EDIT", num[i], WS_VISIBLE | WS_TABSTOP | ES_NUMBER, WS_EX_CLIENTEDGE,
-                         PAD + i * COL, y + 20, COL - 15, 23, -1, font);
-    }
-    y += 60;
-    ui_add(g_dlg, L"BUTTON", L"OK", WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, W - PAD - 2 * BTN_W - 10, y, BTN_W, 26, IDOK, font);
-    ui_add(g_dlg, L"BUTTON", L"Cancel", WS_VISIBLE | WS_TABSTOP, 0, W - PAD - BTN_W, y, BTN_W, 26, IDCANCEL, font);
-    ui_fit_and_center(g_dlg, W, y + 26 + PAD);
-    ShowWindow(g_dlg, SW_SHOW);
-    SetForegroundWindow(g_dlg);
-    SetFocus(g_ed[2]);
-    /* (not ui_run: closing the dialog must not end the tray icon) */
-    while (g_dlg && GetMessageW(&msg, NULL, 0, 0)) {
-        if (!IsDialogMessageW(g_dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    }
-    DeleteObject(font);
 }
 
 /* ---- "Show this icon when Windows starts" (this user's choice; the Run entry is the installer's) - */
@@ -400,70 +252,61 @@ static void mark(HMENU m, UINT id) { CheckMenuRadioItem(m, id, id, id, MF_BYCOMM
 static HMENU version_menu(void)
 {
     HMENU m = CreatePopupMenu();
-    BOOL custom = !vx_wcsnicmp(g_ver, L"VER:", 4);
+    BOOL custom = !vx_wcsnicmp(g_s.ver, L"VER:", 4);
     WCHAR line[160];
     int i;
     for (i = 0; i < vx_osver_count; i++) {
         const vx_osver *v = &vx_osvers[i];
         wsprintfW(line, L"%s\t%u.%u.%u", v->label, v->major, v->minor, v->build);
         add_item(m, 0, IDM_VER0 + i, line);
-        if (!vx_wcsicmp(g_ver, v->token)) mark(m, IDM_VER0 + i);
+        if (!vx_wcsicmp(g_s.ver, v->token)) mark(m, IDM_VER0 + i);
     }
     add_line(m);
-    add_item(m, 0, IDM_REAL, L"This Windows' own version (no change)");
-    if (!vx_wcsicmp(g_ver, L"REAL")) mark(m, IDM_REAL);
-    if (custom) wsprintfW(line, L"Custom: %s...", g_ver + 4);
+    add_item(m, 0, IDM_REAL, L"This PC's own version");
+    if (!vx_wcsicmp(g_s.ver, L"REAL")) mark(m, IDM_REAL);
+    if (custom) wsprintfW(line, L"Custom: %s...", g_s.ver + 4);
     else vx_wcscpyn(line, L"Custom...", 160);
     add_item(m, 0, IDM_CUSTOM, line);
     if (custom) mark(m, IDM_CUSTOM);
     add_line(m);
-    add_item(m, setups() ? MF_CHECKED : 0, IDM_SETUPS, L"Tell &setup programs too (not Microsoft's or drivers)");
+    add_item(m, setups() ? MF_CHECKED : 0, IDM_SETUPS, L"Tell &setup programs too");
     return m;
 }
 
+/* (the state itself is in the tip and in the window a click opens) */
 static HMENU main_menu(void)
 {
     HMENU m = CreatePopupMenu(), help;
-    WCHAR line[160];
-    /* the state, in words */
-    if (g_on) wsprintfW(line, L"VistaExt is on - programs are told %s", g_label);
-    else vx_wcscpyn(line, L"VistaExt is off", 160);
-    add_item(m, MF_GRAYED, 0, line);
-    if (g_restart) add_item(m, MF_GRAYED, 0, L"Restart Windows to finish the last change");
-    else if (!g_on && g_waiting) {
-        wsprintfW(line, L"%u changed program(s) are put back when closed", g_waiting);
-        add_item(m, MF_GRAYED, 0, line);
-    }
+    add_item(m, 0, IDM_CENTER, L"&Open VistaExt");
+    SetMenuDefaultItem(m, IDM_CENTER, FALSE);
     add_line(m);
-    add_item(m, 0, IDM_TOGGLE, g_on ? L"&Turn VistaExt off" : L"&Turn VistaExt on");
-    AppendMenuW(m, MF_POPUP | (g_on ? 0 : MF_GRAYED), (UINT_PTR)version_menu(), L"Windows &version told to programs");
-    add_item(m, 0, IDM_CENTER, L"&Open VistaExt...");
+    add_item(m, 0, IDM_TOGGLE, g_s.on ? L"&Turn off" : L"&Turn on");
+    AppendMenuW(m, MF_POPUP | (g_s.on ? 0 : MF_GRAYED), (UINT_PTR)version_menu(), L"Windows &version told to programs");
     add_line(m);
     add_item(m, reports() ? MF_CHECKED : 0, IDM_REPORTS, L"Automatic error &reports");
+    add_item(m, autostart_on() ? MF_CHECKED : 0, IDM_AUTO, L"Show this icon when &Windows starts");
     help = CreatePopupMenu();
     add_item(help, 0, IDM_OPENREP, L"Open error &reports");
     add_item(help, 0, IDM_LOG, L"View &log");
-    add_item(help, 0, IDM_DIAG, L"Save &diagnostics...");
+    add_item(help, 0, IDM_DIAG, L"Save &diagnostics");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)help, L"H&elp");
-    add_item(m, autostart_on() ? MF_CHECKED : 0, IDM_AUTO, L"Show this icon when &Windows starts");
     add_line(m);
-    add_item(m, 0, IDM_EXIT, L"&Hide this icon (VistaExt keeps working)");
+    add_item(m, 0, IDM_EXIT, L"&Hide this icon");
     return m;
 }
 
 static void toggle(void)
 {
-    if (g_on && MessageBoxW(g_wnd, L"Turn VistaExt off?\n\nWindows then works exactly as it does without VistaExt: "
-                                   L"programs that need it will not start until you turn it on again. Your settings "
-                                   L"are kept.", TITLE, MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES)
-        return;
-    change(g_on ? L"DISABLE" : L"ENABLE", g_on ? L"/disable" : L"/enable");
+    if (g_s.on && !ui_ask(NULL, NULL, L"Turn VistaExt off?",
+                          L"Windows then works exactly as it does without VistaExt: programs that need it do not start until you "
+                          L"turn it on again. Your settings are kept.", L"&Turn off")) return;
+    change(g_s.on ? L"DISABLE" : L"ENABLE", g_s.on ? L"/disable" : L"/enable");
 }
 
 static void open_center(void)
 {
     WCHAR exe[MAX_PATH];
-    tool_path(L"vxcenter.exe", exe);
+    vx_tool_path(L"vxcenter.exe", exe);
     ShellExecuteW(g_wnd, NULL, exe, NULL, NULL, SW_SHOWNORMAL);
 }
 
@@ -473,7 +316,7 @@ static void open_log(void)
     if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, log)) return;
     vx_wcscatn(log, L"\\VistaExt\\VistaExt.log", MAX_PATH);
     if (GetFileAttributesW(log) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(g_wnd, L"Nothing has been logged yet.", TITLE, MB_ICONINFORMATION);
+        ui_tell(NULL, TD_INFORMATION_ICON, L"The log is empty", L"VistaExt has not changed anything yet.");
         return;
     }
     wsprintfW(arg, L"\"%s\"", log);
@@ -484,7 +327,7 @@ static void open_log(void)
 static void save_diagnostics(void)
 {
     WCHAR script[MAX_PATH], cmd[MAX_PATH], args[MAX_PATH + 20];
-    tool_path(L"vx-diagnostics.cmd", script);
+    vx_tool_path(L"vx-diagnostics.cmd", script);
     GetSystemDirectoryW(cmd, MAX_PATH);
     vx_wcscatn(cmd, L"\\cmd.exe", MAX_PATH);
     wsprintfW(args, L"/c \"\"%s\"\"", script);
@@ -494,7 +337,7 @@ static void save_diagnostics(void)
 static void open_folder(const WCHAR *dir)
 {
     if ((INT_PTR)ShellExecuteW(g_wnd, L"open", dir, NULL, NULL, SW_SHOWNORMAL) <= 32)
-        MessageBoxW(g_wnd, L"This report is not there any more.", TITLE, MB_ICONINFORMATION);
+        ui_tell(NULL, TD_INFORMATION_ICON, L"This report is not there any more", L"VistaExt keeps the newest ones only.");
 }
 
 static void open_reports(void)
@@ -503,8 +346,8 @@ static void open_reports(void)
     if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) return;
     vx_wcscatn(d, L"\\VistaExt Diagnostics\\errors", MAX_PATH);
     if (GetFileAttributesW(d) == INVALID_FILE_ATTRIBUTES)
-        MessageBoxW(g_wnd, reports() ? L"There are no error reports: nothing VistaExt runs has gone wrong yet."
-                                     : L"There are no error reports. They are turned off in this icon's menu.", TITLE, MB_ICONINFORMATION);
+        ui_tell(NULL, TD_INFORMATION_ICON, L"There are no error reports",
+                reports() ? L"Nothing VistaExt runs has gone wrong yet." : L"They are turned off in this icon's menu.");
     else open_folder(d);
 }
 
@@ -513,7 +356,15 @@ static void menu_command(int cmd)
     switch (cmd) {
     case IDM_TOGGLE: toggle(); break;
     case IDM_REAL:   set_version(L"REAL"); break;
-    case IDM_CUSTOM: custom_dialog(); break;
+    case IDM_CUSTOM: {
+        static BOOL open;               /* (one dialog: the icon still answers while it is there) */
+        WCHAR tok[40];
+        if (open) break;
+        open = TRUE;
+        if (custom_version(NULL, g_s.ver, tok)) set_version(tok);
+        open = FALSE;
+        break;
+    }
     case IDM_SETUPS: change(setups() ? L"SETUPS 0" : L"SETUPS 1", setups() ? L"/setups 0" : L"/setups 1"); break;
     case IDM_REPORTS: change(reports() ? L"REPORTS 0" : L"REPORTS 1", reports() ? L"/reports 0" : L"/reports 1"); break;
     case IDM_OPENREP: open_reports(); break;
@@ -527,20 +378,53 @@ static void menu_command(int cmd)
     }
 }
 
-static void show_menu(void)
+static void show_menu(int x, int y)
 {
     HMENU m;
-    POINT pt;
     int cmd;
-    if (g_busy) { balloon(TITLE, L"Still making the last change...", NIIF_INFO); return; }
+    if (g_s.busy) { balloon(TITLE, L"Still making the last change...", NIIF_INFO); return; }
+    flyout_close();
     read_state();
     m = main_menu();
-    GetCursorPos(&pt);
     SetForegroundWindow(g_wnd);                 /* so that a click elsewhere closes the menu */
-    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, g_wnd, NULL);
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : 0),
+                         x, y, 0, g_wnd, NULL);
     PostMessageW(g_wnd, WM_NULL, 0, 0);
-    DestroyMenu(m);                             /* (with its submenu) */
+    DestroyMenu(m);                             /* (with its submenus) */
     menu_command(cmd);
+}
+
+static void show_flyout(int x, int y)
+{
+    RECT r;
+    SetRect(&r, x, y, x + 1, y + 1);
+    {                                           /* (7 and later: where exactly the icon is) */
+        HRESULT (WINAPI *where)(const NOTIFYICONIDENTIFIER *, RECT *) =
+            (HRESULT (WINAPI *)(const NOTIFYICONIDENTIFIER *, RECT *))(void *)GetProcAddress(GetModuleHandleW(L"shell32.dll"), "Shell_NotifyIconGetRect");
+        NOTIFYICONIDENTIFIER id;
+        RECT icon;
+        vx_memset(&id, 0, sizeof(id));
+        id.cbSize = sizeof(id);
+        id.hWnd = g_wnd;
+        id.uID = 1;
+        if (where && SUCCEEDED(where(&id, &icon)) && icon.right > icon.left) r = icon;
+    }
+    read_state();
+    flyout_toggle(g_wnd, &g_s, &r);
+}
+
+/* what the icon tells (version 4: the event in the low word, its place in wp) */
+static void on_icon(WPARAM wp, LPARAM lp)
+{
+    int x = GET_X_LPARAM(wp), y = GET_Y_LPARAM(wp);
+    switch (LOWORD(lp)) {
+    case NIN_SELECT: case NIN_KEYSELECT: show_flyout(x, y); break;
+    case WM_CONTEXTMENU: show_menu(x, y); break;
+    case NIN_BALLOONUSERCLICK:
+        if (g_again[0]) { start_program(g_again, NULL, NULL); g_again[0] = 0; }
+        else if (g_report[0]) open_folder(g_report);
+        break;
+    }
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -552,12 +436,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     switch (m) {
     case WM_TRAY:
-        if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) show_menu();
-        else if (lp == NIN_BALLOONUSERCLICK && g_again[0]) { start_program(g_again, NULL, NULL); g_again[0] = 0; }
-        else if (lp == NIN_BALLOONUSERCLICK && g_report[0]) open_folder(g_report);
+        on_icon(wp, lp);
+        return 0;
+    case WM_COMMAND:                               /* (the flyout) */
+        menu_command(LOWORD(wp));
         return 0;
     case WM_CHANGED:
-        g_busy = FALSE;
+        g_s.busy = FALSE;
         changed((int)wp, ((change_req *)lp)->req);
         HeapFree(GetProcessHeap(), 0, (void *)lp);
         return 0;
@@ -649,8 +534,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     service_tips(FALSE);
     watch_messages();
     if (!g_added && FindWindowW(L"Shell_TrayWnd", NULL)) SetTimer(g_wnd, ID_RETRY, 2000, NULL);
-    for (i = 1; argv && i < argc; i++)          /* tests: open the menu at once, for a picture */
-        if (!vx_wcsicmp(argv[i], L"/showmenu")) PostMessageW(g_wnd, WM_TRAY, 1, WM_RBUTTONUP);
+    for (i = 1; argv && i < argc; i++) {        /* tests: open one at once, for a picture */
+        int menu = !vx_wcsicmp(argv[i], L"/showmenu");
+        if (menu || !vx_wcsicmp(argv[i], L"/showflyout")) {
+            RECT a;
+            ui_work_area(&a);
+            PostMessageW(g_wnd, WM_TRAY, MAKEWPARAM(a.right - 60, a.bottom), menu ? WM_CONTEXTMENU : NIN_SELECT);
+        }
+    }
     /* Sleeps until a message comes or VistaExt's settings change (switched
      * on or off, another version, a restart needed: by this icon, VistaExt
      * Center, the command line or the service). No polling. */
@@ -679,21 +570,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
         nev = !armed ? 0 : later_armed ? 2 : 1;
         w = MsgWaitForMultipleObjects(nev, evs, FALSE, INFINITE, QS_ALLINPUT);
         if (nev && w < WAIT_OBJECT_0 + nev) {
-            BOOL on = g_on, rs = g_restart;
-            DWORD wt = g_waiting;
+            BOOL on = g_s.on, rs = g_s.restart;
+            DWORD wt = g_s.waiting;
             WCHAR v[40];
             if (w == WAIT_OBJECT_0) {
                 armed = FALSE;
                 later_armed = FALSE;          /* RestoreLater may have been made or removed: opened again */
             } else later_armed = FALSE;
-            vx_wcscpyn(v, g_ver, 40);
+            vx_wcscpyn(v, g_s.ver, 40);
             read_state();
-            if (on != g_on || rs != g_restart || wt != g_waiting || vx_wcsicmp(v, g_ver)) update_icon(FALSE);
+            if (on != g_s.on || rs != g_s.restart || wt != g_s.waiting || vx_wcsicmp(v, g_s.ver)) update_icon(FALSE);
+            flyout_update(&g_s);
             service_tips(TRUE);
             continue;
         }
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return 0;
+            if (flyout_message(&msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

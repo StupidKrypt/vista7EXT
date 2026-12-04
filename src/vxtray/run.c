@@ -10,6 +10,7 @@
  * does the same as administrator (vxcenter /run). */
 #include "vxtray_int.h"
 #include "../common/openwith.h"
+#include "../common/change.h"
 #include <shellapi.h>
 
 #define ANSWER_MS 120000             /* a whole scan of the programs may be running */
@@ -31,7 +32,7 @@ int run_with_vistaext(void)
 {
     int argc = 0, code = -1;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    WCHAR full[MAX_PATH], req[MAX_PATH + 16], rep[256], m[OPENWITH_TEXT], win[MAX_PATH], *line;
+    WCHAR full[MAX_PATH], req[MAX_PATH + 16], rep[256], win[MAX_PATH], *line;
     const WCHAR *args = rest_of_line(3);
     if (!argv || argc < 3 || !GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) return 2;
     vx_wcscpyn(req, L"OPENWITH ", MAX_PATH + 16);
@@ -41,16 +42,15 @@ int run_with_vistaext(void)
     case VXP_OPEN_READY:
         return start_program(full, args, NULL);
     case VXP_OPEN_NOT_PROGRAM: case VXP_OPEN_64BIT: case VXP_OPEN_WINDOWS: case VXP_OPEN_OFF:
-        openwith_text(code, full, m);
-        MessageBoxW(NULL, m, L"VistaExt", (code == VXP_OPEN_64BIT ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_SETFOREGROUND);
+        openwith_tell(code, full);
         return 2;
     }
     /* as administrator */
-    tool_path(L"vxcenter.exe", win);
+    vx_tool_path(L"vxcenter.exe", win);
     if (!(line = HeapAlloc(GetProcessHeap(), 0, (MAX_PATH + 20 + vx_wcslen(args)) * sizeof(WCHAR)))) return 1;
     wsprintfW(line, L"/run \"%s\" ", full);
     vx_wcscatn(line, args, MAX_PATH + 20 + vx_wcslen(args));
-    code = start_program(win, line, NULL);             /* (vxcenter asks for the rights itself: its manifest) */
+    code = start_program(win, line, L"runas");
     HeapFree(GetProcessHeap(), 0, line);
     return code;
 }

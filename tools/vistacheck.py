@@ -33,7 +33,7 @@ bad = 0
 for f in sys.argv[1:]:
     pe = PE(f)
     bits = '64' if pe.is64 else '32'
-    for dll, names in pe.imports():
+    for dll, names in pe.imports() + pe.delay_imports():
         t = table(dll)
         if t is None:
             continue

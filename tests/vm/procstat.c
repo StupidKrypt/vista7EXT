@@ -6,6 +6,11 @@
  *   procstat run <program> [args]     run it (in a job): elapsed time, CPU
  *                                     time, peak memory of all its processes
  *   procstat ready <program> [args]   start it, time until it waits for input
+ *   procstat gui <seconds> <program> [args]  start a windowed program, let it
+ *                                     settle, and say what it costs: the time
+ *                                     until its window is there, memory, CPU,
+ *                                     threads, handles, GDI and USER objects.
+ *                                     Then it is closed.
  *   procstat service <name> <pipe>    start a stopped service, time until it
  *                                     runs and its pipe answers
  * Lines start with "PERF " so the log can be searched. */
@@ -165,6 +170,70 @@ static void command_line(int argc, WCHAR **argv, int from, WCHAR *out, SIZE_T cc
     }
 }
 
+typedef struct { DWORD pid; HWND wnd; } find_wnd;
+static BOOL CALLBACK find_proc(HWND w, LPARAM lp)
+{
+    find_wnd *f = (find_wnd *)lp;
+    DWORD pid = 0;
+    RECT r;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != f->pid || !IsWindowVisible(w) || !GetWindowRect(w, &r) || r.right - r.left < 60 || r.bottom - r.top < 40) return TRUE;
+    f->wnd = w;
+    return FALSE;
+}
+
+/* one process of a snapshot */
+static const proc_info *by_pid(const BYTE *b, DWORD pid)
+{
+    const proc_info *p = (const proc_info *)b;
+    for (;;) {
+        if ((DWORD)(ULONG_PTR)p->ProcessId == pid) return p;
+        if (!p->NextEntryOffset) return NULL;
+        p = (const proc_info *)((const BYTE *)p + p->NextEntryOffset);
+    }
+}
+
+static int gui(int argc, WCHAR **argv, LARGE_INTEGER f)
+{
+    static WCHAR cmd[8192];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    LARGE_INTEGER t0;
+    find_wnd w;
+    DWORD secs = 0, shown, gdi, usr;
+    const WCHAR *s = argv[2];
+    const proc_info *p;
+    BYTE *b;
+    while (*s >= '0' && *s <= '9') secs = secs * 10 + (DWORD)(*s++ - '0');
+    command_line(argc, argv, 3, cmd, 8192);
+    vx_memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    QueryPerformanceCounter(&t0);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        con_print(L"PERF cannot start %s (error %u)\r\n", argv[3], GetLastError());
+        return 1;
+    }
+    w.pid = pi.dwProcessId;
+    w.wnd = NULL;
+    while (EnumWindows(find_proc, (LPARAM)&w), !w.wnd && ms_since(t0, f) < 15000) Sleep(2);
+    shown = (DWORD)ms_since(t0, f);
+    WaitForInputIdle(pi.hProcess, 15000);
+    Sleep(secs * 1000);
+    gdi = GetGuiResources(pi.hProcess, 0 /* GR_GDIOBJECTS */);
+    usr = GetGuiResources(pi.hProcess, 1 /* GR_USEROBJECTS */);
+    if (!(b = snapshot()) || !(p = by_pid(b, pi.dwProcessId)) || !p->NumberOfThreads) {
+        con_print(L"PERF %s: ended by itself\r\n", argv[3]);
+        return 1;
+    }
+    con_print(L"PERF gui %-40s window after %4u ms%s  private %6u KB  in RAM %6u KB  %2u threads  %3u handles  %3u GDI  %3u USER  CPU %4u ms\r\n",
+              argv[3], shown, w.wnd ? L"" : L" (none)", (DWORD)(p->PagefileUsage / 1024), (DWORD)(p->WorkingSetSize / 1024),
+              p->NumberOfThreads, p->HandleCount, gdi, usr,
+              (DWORD)udiv((ULONGLONG)(p->UserTime.QuadPart + p->KernelTime.QuadPart), 10000));
+    if (w.wnd) PostMessageW(w.wnd, WM_CLOSE, 0, 0);
+    if (WaitForSingleObject(pi.hProcess, 1500)) TerminateProcess(pi.hProcess, 0);
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     LARGE_INTEGER f, t0;
@@ -254,6 +323,7 @@ int wmain(int argc, WCHAR **argv)
         con_print(L"PERF service %s: running after %u ms, answering after %u ms\r\n", argv[2], running, (DWORD)ms_since(t0, f));
         return 0;
     }
-    con_print(L"usage: procstat show|idle|run|ready|service ...\r\n");
+    if (argc > 3 && !vx_wcsicmp(argv[1], L"gui")) return gui(argc, argv, f);
+    con_print(L"usage: procstat show|idle|run|ready|gui|service ...\r\n");
     return 2;
 }
