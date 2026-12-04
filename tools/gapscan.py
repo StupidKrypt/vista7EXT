@@ -19,6 +19,7 @@ the program needs to start at all ("static") and those loaded when used
 """
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -33,15 +34,19 @@ OSES = [('vista', 'vista64'), ('win7', 'win7x64'), ('win8', 'win8x64')]
 # supply these on every one of these Windows; listed apart, not as gaps
 RUNTIME = ('api-ms-win-crt-', 'ucrtbase.dll', 'vcruntime140', 'msvcp140', 'concrt140', 'vccorlib140')
 
-# what VistaExt's companions stand in for (the program's import is switched)
-COMPANION = {'kernel32.dll': 'kernelvx.dll', 'kernelbase.dll': 'kernelvx.dll', 'user32.dll': 'uservx.dll',
-             'advapi32.dll': 'advapivx.dll', 'shell32.dll': 'shellvx.dll',
-             'bcryptprimitives.dll': 'bcryptprimvx.dll', 'ntdll.dll': 'ntvx.dll', 'ws2_32.dll': 'ws2vx.dll',
-             'cfgmgr32.dll': 'cfgmgrvx.dll', 'ole32.dll': 'olevx.dll', 'version.dll': 'versvx.dll',
-             'dxgi.dll': 'dxvx.dll', 'dnsapi.dll': 'dnsvx.dll', 'winhttp.dll': 'winhtvx.dll', 'userenv.dll': 'uenvvx.dll',
-             'wintrust.dll': 'wintrvx.dll',
-             'gdi32.dll': 'gdivx.dll', 'd3d11.dll': 'd11vx.dll', 'bcrypt.dll': 'bcryvx.dll', 'dwrite.dll': 'dwrvx.dll',
-             'ncrypt.dll': 'ncryvx.dll', 'tbs.dll': 'tbx.dll'}
+
+def stand_ins():
+    """VistaExt's DLLs for each of Windows' (src/common/companions.h, the list the
+    loader itself uses; which of them a build has, its folder says)"""
+    out = defaultdict(list)
+    text = open(os.path.join(ROOT, 'src', 'common', 'companions.h')).read()
+    for dll, ours in re.findall(r'VX_(?:COMPANION|NEWDLL)\((\w+),\s*(\w+)', re.sub(r'/\*.*?\*/', '', text, flags=re.S)):
+        if ours + '.dll' not in out[dll + '.dll']:
+            out[dll + '.dll'].append(ours + '.dll')
+    return out
+
+
+COMPANION = stand_ins()
 
 
 class OSView:
@@ -108,11 +113,7 @@ def vistaext_supplies(os_, bits, dll, func):
     if not os.path.isdir(b):
         return False
     d = dll.lower()
-    cands = []
-    if d in COMPANION:
-        cands.append(os.path.join(b, COMPANION[d]))
-    cands.append(os.path.join(b, 'vxapi.dll' if d.startswith(('api-', 'ext-')) else d))
-    for c in cands:
+    for c in (os.path.join(b, f) for f in (['vxapi.dll'] if d.startswith(('api-', 'ext-')) else COMPANION.get(d, []))):
         if os.path.exists(c):
             try:
                 ex = PE(c).exports()

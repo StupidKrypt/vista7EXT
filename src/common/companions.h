@@ -1,5 +1,5 @@
 /* The Windows DLLs VistaExt stands in for, and its companion for each: one
- * list for vxload (in-memory mode), vxpatch (file mode) and kernelvx
+ * list for vxload (imports), libvxpatch (which programs need VistaExt) and kernelvx
  * (GetProcAddress). Each user defines
  *     VX_COMPANION(dll, companion, numbers)
  * and expands VX_COMPANIONS. "numbers": the companion exports the original's
@@ -9,19 +9,18 @@
  * a companion only on Windows 8.0 (vx_companion_here).
  *
  * Per Windows (build.sh: -DVX_OS): Vista has no bcryptprimitives.dll at all;
- * VistaExt installs its own, which programs then use directly. Windows 7 has
- * one without ProcessPrng, which bcryptprimvx adds (on 8, the generator
- * forwards it to Windows where Windows 8 has it).
+ * VistaExt has one (VX_NEWDLLS). Windows 7 has one without ProcessPrng, which
+ * bcryptprimvx adds. Windows 8's has it.
  *
- * A companion's name is never longer than its DLL's (the in-memory mode
- * renames imports in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
+ * A companion's name is never longer than its DLL's (vxload renames imports
+ * in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
  * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, bcrypt -> bcryvx, dwrite -> dwrvx,
  * ncrypt -> ncryvx, gdi32 -> gdivx, tbs -> tbx (Windows 8's gdi32 and tbs lack
  * nothing VistaExt has). These keep no export numbers (no list of them is kept). */
 #ifndef VX_COMPANIONS_H
 #define VX_COMPANIONS_H
 
-#if VX_OS >= 601
+#if VX_OS == 601
 #define VX_COMPANION_BCRYPT VX_COMPANION(bcryptprimitives, bcryptprimvx, 1)
 #else
 #define VX_COMPANION_BCRYPT

@@ -1,12 +1,10 @@
-/* shellvx.dll - shell32 companion for Windows Vista (taskbar app IDs and
- * known-folder helpers from Windows 7). */
+/* shellvx.dll - shell32 companion: programs started through ShellExecute, and for
+ * Vista what Windows 7 added (taskbar app IDs, SHGetKnownFolderItem). */
 #include "../common/vx.h"
 #include <objbase.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
-
-static WCHAR g_appid[256];
 
 /* ---- starting programs ---------------------------------------------------------
  * A setup that restarts itself with administrator rights, or starts its
@@ -68,17 +66,19 @@ VX_EXPORT HINSTANCE WINAPI vx_ShellExecuteA(HWND h, LPCSTR op, LPCSTR file, LPCS
 }
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
+static WCHAR g_appid[256];
+
 VX_EXPORT HRESULT WINAPI vx_SetCurrentProcessExplicitAppUserModelID(PCWSTR id)
-{ VX_NATIVE(L"shell32.dll", SetCurrentProcessExplicitAppUserModelID, HRESULT, (PCWSTR id), (id));
+{
+    VX_TRACE("SetCurrentProcessExplicitAppUserModelID");
     if (!id || vx_wcslen(id) >= 128) return E_INVALIDARG;
     vx_wcscpyn(g_appid, id, 256);
     return S_OK;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT HRESULT WINAPI vx_GetCurrentProcessExplicitAppUserModelID(PWSTR *id)
-{ VX_NATIVE(L"shell32.dll", GetCurrentProcessExplicitAppUserModelID, HRESULT, (PWSTR *id), (id));
+{
+    VX_TRACE("GetCurrentProcessExplicitAppUserModelID");
     SIZE_T n;
     *id = NULL;
     if (!g_appid[0]) return E_FAIL;
@@ -88,23 +88,19 @@ VX_EXPORT HRESULT WINAPI vx_GetCurrentProcessExplicitAppUserModelID(PWSTR *id)
     vx_memcpy(*id, g_appid, n);
     return S_OK;
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT HRESULT WINAPI vx_SHGetPropertyStoreForWindow(HWND h, REFIID riid, void **ppv)
-{ VX_NATIVE(L"shell32.dll", SHGetPropertyStoreForWindow, HRESULT, (HWND h, REFIID riid, void **ppv), (h, riid, ppv));
+{
+    VX_TRACE("SHGetPropertyStoreForWindow");
     *ppv = NULL;
     return E_NOTIMPL;      /* taskbar window properties: Windows 7 taskbar only */
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
-VX_EXPORT HRESULT WINAPI vx_Shell_NotifyIconGetRect(const void *id, RECT *rc) { VX_NATIVE(L"shell32.dll", Shell_NotifyIconGetRect, HRESULT, (const void *id, RECT *rc), (id, rc)); return E_NOTIMPL; }
-#endif
+VX_EXPORT HRESULT WINAPI vx_Shell_NotifyIconGetRect(const void *id, RECT *rc) { VX_TRACE("Shell_NotifyIconGetRect"); return E_NOTIMPL; }
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT HRESULT WINAPI vx_SHGetKnownFolderItem(REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, REFIID riid, void **ppv)
-{ VX_NATIVE(L"shell32.dll", SHGetKnownFolderItem, HRESULT, (REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, REFIID riid, void **ppv), (id, flags, tok, riid, ppv));
+{
+    VX_TRACE("SHGetKnownFolderItem");
     PWSTR path = NULL;
     HRESULT hr = SHGetKnownFolderPath(id, flags, tok, &path);
     *ppv = NULL;
@@ -113,43 +109,3 @@ VX_EXPORT HRESULT WINAPI vx_SHGetKnownFolderItem(REFKNOWNFOLDERID id, DWORD flag
     return hr;
 }
 #endif
-
-VX_EXPORT HRESULT WINAPI vx_SHCreateItemInKnownFolder(REFKNOWNFOLDERID id, DWORD flags, PCWSTR item, REFIID riid, void **ppv)
-{ VX_NATIVE(L"shell32.dll", SHCreateItemInKnownFolder, HRESULT, (REFKNOWNFOLDERID id, DWORD flags, PCWSTR item, REFIID riid, void **ppv), (id, flags, item, riid, ppv));
-    PWSTR path = NULL;
-    WCHAR full[MAX_PATH * 2];
-    HRESULT hr = SHGetKnownFolderPath(id, flags, NULL, &path);
-    *ppv = NULL;
-    if (FAILED(hr)) return hr;
-    /* never a shortened path: that would be another file */
-    if (vx_wcslen(path) + 1 + (item ? vx_wcslen(item) : 0) >= MAX_PATH * 2) {
-        CoTaskMemFree(path);
-        return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
-    }
-    vx_wcscpyn(full, path, MAX_PATH * 2);
-    CoTaskMemFree(path);
-    if (item && *item) {
-        vx_wcscatn(full, L"\\", MAX_PATH * 2);
-        vx_wcscatn(full, item, MAX_PATH * 2);
-    }
-    return SHCreateItemFromParsingName(full, NULL, riid, ppv);
-}
-
-VX_EXPORT HRESULT WINAPI vx_SHGetKnownFolderIDList(REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, PIDLIST_ABSOLUTE *pidl)
-{ VX_NATIVE(L"shell32.dll", SHGetKnownFolderIDList, HRESULT, (REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, PIDLIST_ABSOLUTE *pidl), (id, flags, tok, pidl));
-    PWSTR path = NULL;
-    HRESULT hr = SHGetKnownFolderPath(id, flags, tok, &path);
-    *pidl = NULL;
-    if (SUCCEEDED(hr)) hr = SHParseDisplayName(path, NULL, pidl, 0, NULL);
-    CoTaskMemFree(path);
-    return hr;
-}
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

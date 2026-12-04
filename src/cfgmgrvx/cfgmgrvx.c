@@ -16,8 +16,10 @@
  * Unregistering runs on the window's thread, so no callback of it is running
  * or still to come once it returns. */
 #include "../common/vx.h"
+#include <setupapi.h>
 
 typedef DWORD CONFIGRET;
+#define MAX_DEVICE_ID_LEN 200
 #define CFG L"cfgmgr32.dll"
 #define CR_SUCCESS               0x00
 #define CR_OUT_OF_MEMORY         0x02
@@ -33,6 +35,7 @@ typedef DWORD CONFIGRET;
 #define CR_INVALID_PROPERTY      0x35
 
 #define CR_FAILURE               0x13
+#define CR_NO_SUCH_DEVICE_INTERFACE 0x37
 
 /* CM_NOTIFY_FILTER / CM_NOTIFY_EVENT_DATA (cfgmgr32.h, Windows 8) */
 #define VX_FILTER_INTERFACE 0
@@ -217,7 +220,8 @@ static LRESULT CALLBACK cwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 VX_EXPORT CONFIGRET WINAPI vx_CM_Register_Notification(PVOID filter, PVOID ctx, PVOID cb, HANDLE *h)
-{ VX_NATIVE(CFG, CM_Register_Notification, CONFIGRET, (PVOID filter, PVOID ctx, PVOID cb, HANDLE *h), (filter, ctx, cb, h));
+{
+    VX_TRACE("CM_Register_Notification");
     VX_CM_NOTIFY_FILTER *f = filter;
     vx_creg *r;
     HWND w;
@@ -253,7 +257,8 @@ VX_EXPORT CONFIGRET WINAPI vx_CM_Register_Notification(PVOID filter, PVOID ctx, 
 }
 
 VX_EXPORT CONFIGRET WINAPI vx_CM_Unregister_Notification(HANDLE h)
-{ VX_NATIVE(CFG, CM_Unregister_Notification, CONFIGRET, (HANDLE h), (h));
+{
+    VX_TRACE("CM_Unregister_Notification");
     if (!h) return CR_INVALID_POINTER;
     if (!g_cw.hwnd) return CR_INVALID_DATA;
     return (CONFIGRET)vx_send(g_cw.hwnd, WM_VX_REMOVE, 0, (LPARAM)h);
@@ -261,7 +266,8 @@ VX_EXPORT CONFIGRET WINAPI vx_CM_Unregister_Notification(HANDLE h)
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT DWORD WINAPI vx_CM_MapCrToWin32Err(CONFIGRET cr, DWORD dflt)
-{ VX_NATIVE(CFG, CM_MapCrToWin32Err, DWORD, (CONFIGRET cr, DWORD dflt), (cr, dflt));
+{
+    VX_TRACE("CM_MapCrToWin32Err");
     switch (cr) {
     case CR_SUCCESS: return ERROR_SUCCESS;
     case CR_OUT_OF_MEMORY: return ERROR_NOT_ENOUGH_MEMORY;
@@ -275,21 +281,75 @@ VX_EXPORT DWORD WINAPI vx_CM_MapCrToWin32Err(CONFIGRET cr, DWORD dflt)
     }
     return dflt;
 }
-#endif
 
-/* device properties by key (Windows 7): not available on Vista */
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
-VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_PropertyW(DWORD dev, const void *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
-{ VX_NATIVE(CFG, CM_Get_DevNode_PropertyW, CONFIGRET, (DWORD dev, const void *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags), (dev, key, type, buf, size, flags));
-    return CR_CALL_NOT_IMPLEMENTED;
-}
-#endif
+/* ---- device properties by key -----------------------------------------------
+ * Windows 7's cfgmgr32 has them; Vista's has not, but its setupapi gives the same
+ * properties for a device or an interface in a "device information set". hidapi and
+ * SDL (game controllers) ask cfgmgr32. setupapi is loaded when first asked for. */
+typedef struct { GUID fmtid; ULONG pid; } VX_DEVPROPKEY;
+static struct {
+    HDEVINFO (WINAPI *create)(const GUID *, HWND);
+    BOOL (WINAPI *destroy)(HDEVINFO);
+    BOOL (WINAPI *open)(HDEVINFO, PCWSTR, HWND, DWORD, PSP_DEVINFO_DATA);
+    BOOL (WINAPI *open_if)(HDEVINFO, PCWSTR, DWORD, PSP_DEVICE_INTERFACE_DATA);
+    BOOL (WINAPI *get)(HDEVINFO, PSP_DEVINFO_DATA, const VX_DEVPROPKEY *, ULONG *, BYTE *, DWORD, DWORD *, DWORD);
+    BOOL (WINAPI *get_if)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, const VX_DEVPROPKEY *, ULONG *, BYTE *, DWORD, DWORD *, DWORD);
+} g_su;
 
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
+static BOOL setupapi(void)
 {
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
+    static volatile LONG state;             /* 1: there, 2: not */
+    HMODULE m;
+    if (!state) {                           /* (two threads at once find the same) */
+        m = LoadLibraryW(L"setupapi.dll");
+#define F(member, name) (*(FARPROC *)&g_su.member = m ? GetProcAddress(m, name) : NULL) != NULL
+        state = F(create, "SetupDiCreateDeviceInfoList") && F(destroy, "SetupDiDestroyDeviceInfoList") &&
+                F(open, "SetupDiOpenDeviceInfoW") && F(open_if, "SetupDiOpenDeviceInterfaceW") &&
+                F(get, "SetupDiGetDevicePropertyW") && F(get_if, "SetupDiGetDeviceInterfacePropertyW") ? 1 : 2;
+#undef F
     }
-    return TRUE;
+    return state == 1;
 }
+
+/* of the device (id) or of the interface (path) */
+static CONFIGRET property(PCWSTR id, PCWSTR path, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size)
+{
+    SP_DEVINFO_DATA dev;
+    SP_DEVICE_INTERFACE_DATA ifc;
+    HDEVINFO set;
+    DWORD need = 0, e = 0;
+    BOOL found;
+    if (!key || !type || !size || (*size && !buf)) return CR_INVALID_POINTER;
+    if (!setupapi() || (set = g_su.create(NULL, NULL)) == INVALID_HANDLE_VALUE) return CR_FAILURE;
+    dev.cbSize = sizeof(dev);
+    ifc.cbSize = sizeof(ifc);
+    found = path ? g_su.open_if(set, path, 0, &ifc) : g_su.open(set, id, NULL, 0, &dev);
+    if (found && !(path ? g_su.get_if(set, &ifc, key, type, *size ? buf : NULL, *size, &need, 0)
+                        : g_su.get(set, &dev, key, type, *size ? buf : NULL, *size, &need, 0))) e = GetLastError();
+    g_su.destroy(set);
+    if (!found) return path ? CR_NO_SUCH_DEVICE_INTERFACE : CR_NO_SUCH_DEVNODE;
+    if (!e || e == ERROR_INSUFFICIENT_BUFFER) { *size = need; return e ? CR_BUFFER_SMALL : CR_SUCCESS; }
+    if (e == ERROR_NOT_FOUND) { *size = 0; *type = 0; return CR_NO_SUCH_VALUE; }
+    return e == ERROR_ACCESS_DENIED ? CR_ACCESS_DENIED : e == ERROR_INVALID_DATA ? CR_INVALID_PROPERTY : CR_FAILURE;
+}
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_PropertyW(DWORD dev, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+{
+    static CONFIGRET (WINAPI * volatile id_of)(DWORD, PWSTR, ULONG, ULONG);
+    WCHAR id[MAX_DEVICE_ID_LEN + 1];
+    CONFIGRET cr;
+    VX_TRACE("CM_Get_DevNode_PropertyW");
+    if (flags) return CR_INVALID_FLAG;
+    if (!id_of) id_of = (CONFIGRET (WINAPI *)(DWORD, PWSTR, ULONG, ULONG))(void *)GetProcAddress(GetModuleHandleW(CFG), "CM_Get_Device_IDW");
+    if (!id_of) return CR_FAILURE;
+    if ((cr = id_of(dev, id, MAX_DEVICE_ID_LEN + 1, 0))) return cr;
+    return property(id, NULL, key, type, buf, size);
+}
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_PropertyW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+{
+    VX_TRACE("CM_Get_Device_Interface_PropertyW");
+    if (flags) return CR_INVALID_FLAG;
+    return path ? property(NULL, path, key, type, buf, size) : CR_INVALID_POINTER;
+}
+#endif

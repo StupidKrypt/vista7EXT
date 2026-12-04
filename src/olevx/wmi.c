@@ -89,16 +89,18 @@ typedef struct { DWORD maj, min, build, sp; WCHAR csd[64]; } told;
 static BOOL version_told(told *t)
 {
     typedef void (NTAPI *fn)(DWORD *, DWORD *, DWORD *);
-    static fn real;
     static DWORD rmaj, rmin, rbld;
+    static volatile LONG asked;
     BYTE *peb = vx_peb();
     const UNICODE_STRING *c = (const UNICODE_STRING *)(peb + VX_PEB_CSDSTR);
     SIZE_T i;
-    if (!real) {
-        real = (fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers");
+    if (!asked) {
+        fn real = (fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers");
+        DWORD b;
         if (!real) return FALSE;
-        real(&rmaj, &rmin, &rbld);
-        rbld &= 0xFFFF;
+        real(&rmaj, &rmin, &b);
+        rbld = b & 0xFFFF;
+        asked = 1;                                /* (last: another thread may look now) */
     }
     vx_peb_version(&t->maj, &t->min, &t->build);
     t->sp = *(USHORT *)(peb + VX_PEB_CSDNUM) >> 8;
@@ -273,7 +275,6 @@ static void caption(const told *t, const WCHAR *real, WCHAR *out, SIZE_T cch)
     vx_wcscatn(out, e, cch);
 }
 
-
 static void put_bstr(VARIANT *v, const WCHAR *s)
 {
     BSTR b = oa_SysAllocString(s);
@@ -432,8 +433,8 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
     if (SUCCEEDED(hr) && out && *out && clsid && IsEqualCLSID(clsid, &g_clsid_locator)) *out = vx_VxWmiWrap(*out, iid);
 #if VX_OS < 601
     else if (SUCCEEDED(hr) && out && *out && clsid) {
-        vx_link_made(clsid, *out);
-        vx_options_made(clsid, *out);
+        link_made(clsid, *out);
+        options_made(clsid, *out);
     }
 #endif
     return hr;

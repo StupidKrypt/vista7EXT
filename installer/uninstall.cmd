@@ -1,6 +1,6 @@
 @echo off
 rem VistaExt uninstaller. Right-click and choose "Run as administrator".
-rem The work is done by "vxauto.exe /remove" (src/vxauto/vxauto.c, "removing
+rem The work is done by "vxauto.exe /remove" (src/vxauto/remove.c, "removing
 rem VistaExt"); this script then deletes that program, itself and the folder.
 rem
 rem Option: /quiet (no questions or pauses: VistaExtSetup.exe /uninstall uses it)

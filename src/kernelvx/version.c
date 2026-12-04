@@ -1,0 +1,138 @@
+/* kernelvx - the Windows version the program is told. */
+#include "kernelvx_int.h"
+
+/* ---- Windows version reporting ------------------------------------------
+ * GetVersion, GetVersionEx, VerifyVersionInfo and RtlGetVersion all read the
+ * OS version from the PEB, so changing it there covers every caller in the
+ * process (this is what Microsoft's own "version lie" shims do). */
+typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } VX_USTR;
+
+void apply_version(void)
+{
+    const vx_osver *v = g_layer.ver;
+    BYTE *peb = vx_peb();
+    VX_USTR *csd = (VX_USTR *)(peb + VX_PEB_CSDSTR);
+    *(ULONG *)(peb + VX_PEB_MAJOR) = v->major;
+    *(ULONG *)(peb + VX_PEB_MINOR) = v->minor;
+    *(USHORT *)(peb + VX_PEB_BUILD) = (USHORT)v->build;
+    *(USHORT *)(peb + VX_PEB_CSDNUM) = (USHORT)(v->spmajor << 8);
+    csd->Buffer = (PWSTR)v->csd;
+    csd->Length = (USHORT)(vx_wcslen(v->csd) * sizeof(WCHAR));
+    csd->MaximumLength = csd->Length + sizeof(WCHAR);
+}
+
+/* The program's own version calls also come here, so the setting
+ * holds even where a system reads the version from somewhere else (and
+ * Windows 8.1+'s "manifest" cap on GetVersionEx does not apply). */
+static void fix_vi(OSVERSIONINFOW *vi, BOOL wide)
+{
+    const vx_osver *v = g_layer.ver;
+    vi->dwMajorVersion = v->major;
+    vi->dwMinorVersion = v->minor;
+    vi->dwBuildNumber = v->build;
+    vi->dwPlatformId = VER_PLATFORM_WIN32_NT;
+    if (wide) vx_wcscpyn(vi->szCSDVersion, v->csd, 128);
+    else WideCharToMultiByte(CP_ACP, 0, v->csd, -1, ((OSVERSIONINFOA *)vi)->szCSDVersion, 128, NULL, NULL);
+    if (vi->dwOSVersionInfoSize >= (wide ? sizeof(OSVERSIONINFOEXW) : sizeof(OSVERSIONINFOEXA))) {
+        if (wide) { ((OSVERSIONINFOEXW *)vi)->wServicePackMajor = v->spmajor; ((OSVERSIONINFOEXW *)vi)->wServicePackMinor = 0; }
+        else      { ((OSVERSIONINFOEXA *)vi)->wServicePackMajor = v->spmajor; ((OSVERSIONINFOEXA *)vi)->wServicePackMinor = 0; }
+    }
+}
+
+VX_EXPORT BOOL WINAPI vx_GetVersionExW(LPOSVERSIONINFOW vi)
+{
+    if (!GetVersionExW(vi)) return FALSE;
+    if (g_layer.ver) fix_vi(vi, TRUE);
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetVersionExA(LPOSVERSIONINFOA vi)
+{
+    if (!GetVersionExA(vi)) return FALSE;
+    if (g_layer.ver) fix_vi((OSVERSIONINFOW *)vi, FALSE);
+    return TRUE;
+}
+
+VX_EXPORT DWORD WINAPI vx_GetVersion(void)
+{
+    const vx_osver *v = g_layer.ver;
+    if (!v) return GetVersion();
+    return (v->build << 16) | (v->minor << 8) | v->major;
+}
+
+static int cmp_cond(ULONGLONG have, ULONGLONG want, BYTE cond)
+{
+    switch (cond) {
+    case VER_EQUAL:         return have == want;
+    case VER_GREATER:       return have > want;
+    case VER_GREATER_EQUAL: return have >= want;
+    case VER_LESS:          return have < want;
+    case VER_LESS_EQUAL:    return have <= want;
+    }
+    return 0;
+}
+
+static BYTE cond_of(ULONGLONG mask, DWORD type)
+{
+    int bit = 0;
+    while (!(type & 1)) { type >>= 1; bit++; }
+    return (BYTE)((mask >> (bit * 3)) & 7);
+}
+
+/* Delphi's runtime (12 and later; every Inno Setup setup since 6.4) copies
+ * memory with AVX if the processor has it and Windows is 7 SP1 or newer: the
+ * first that saves those registers when it changes threads. Here the second is
+ * what VistaExt says, and on Vista, which does not save them, the first copy
+ * ends the program ("Runtime error 255"). The processor knows whether Windows
+ * saves them (CPUID 1, ECX bit 27, OSXSAVE). Only this question, asked by a
+ * Delphi program (they all have the resource DVCLAL), gets the true answer. */
+static BOOL delphi_wants_avx(const OSVERSIONINFOEXW *vi, DWORD type, void *caller)
+{
+    DWORD a = 1, b, c = 0, d;
+    HMODULE m;
+    if (type != (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR) ||
+        vi->dwMajorVersion != 6 || vi->dwMinorVersion != 1 || vi->wServicePackMajor != 1) return FALSE;
+    __asm__ __volatile__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    if (c & (1u << 27)) return FALSE;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, caller, &m) &&
+           FindResourceW(m, L"DVCLAL", (LPCWSTR)RT_RCDATA);
+}
+
+/* Same rules as RtlVerifyVersionInfo: major, minor and service pack are
+ * compared together as one version using the first condition given. */
+VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask)
+{
+    const vx_osver *v = g_layer.ver;
+    DWORD vtypes = VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR | VER_BUILDNUMBER;
+    DWORD rest = type & ~vtypes;
+    if (!v || !(type & vtypes)) return VerifyVersionInfoW(vi, type, mask);
+    if (delphi_wants_avx(vi, type, __builtin_return_address(0))) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
+    if (type & (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR)) {
+        DWORD first = (type & VER_MAJORVERSION) ? VER_MAJORVERSION : (type & VER_MINORVERSION) ? VER_MINORVERSION :
+                      (type & VER_SERVICEPACKMAJOR) ? VER_SERVICEPACKMAJOR : VER_SERVICEPACKMINOR;
+        ULONGLONG have = 0, want = 0;
+        if (type & VER_MAJORVERSION)     { have |= (ULONGLONG)v->major << 48;   want |= (ULONGLONG)vi->dwMajorVersion << 48; }
+        if (type & VER_MINORVERSION)     { have |= (ULONGLONG)v->minor << 32;   want |= (ULONGLONG)vi->dwMinorVersion << 32; }
+        if (type & VER_SERVICEPACKMAJOR) { have |= (ULONGLONG)v->spmajor << 16; want |= (ULONGLONG)vi->wServicePackMajor << 16; }
+        if (type & VER_SERVICEPACKMINOR) { want |= vi->wServicePackMinor; }
+        if (!cmp_cond(have, want, cond_of(mask, first))) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
+    }
+    if ((type & VER_BUILDNUMBER) && !cmp_cond(v->build, vi->dwBuildNumber, cond_of(mask, VER_BUILDNUMBER))) {
+        SetLastError(ERROR_OLD_WIN_VERSION);
+        return FALSE;
+    }
+    return rest ? VerifyVersionInfoW(vi, rest, mask) : TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoA(LPOSVERSIONINFOEXA vi, DWORD type, DWORDLONG mask)
+{
+    OSVERSIONINFOEXW w;
+    if (!g_layer.ver) return VerifyVersionInfoA(vi, type, mask);
+    vx_memset(&w, 0, sizeof(w));
+    w.dwOSVersionInfoSize = sizeof(w);
+    w.dwMajorVersion = vi->dwMajorVersion; w.dwMinorVersion = vi->dwMinorVersion;
+    w.dwBuildNumber = vi->dwBuildNumber; w.dwPlatformId = vi->dwPlatformId;
+    w.wServicePackMajor = vi->wServicePackMajor; w.wServicePackMinor = vi->wServicePackMinor;
+    w.wSuiteMask = vi->wSuiteMask; w.wProductType = vi->wProductType;
+    return vx_VerifyVersionInfoW(&w, type, mask);
+}

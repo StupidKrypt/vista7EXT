@@ -1,7 +1,8 @@
-/* setupkind.h - is this program a setup, or a driver package? By its name, its
+/* setupkind.h - is this program a setup? By its name, its
  * version information and its installer engine, like Windows' own installer
- * detection. Used by the service (what it does with setups: vxauto.c) and by
- * "Open with VistaExt" (vxcenter.c). Needs version.dll. */
+ * detection. Used by the service (what it does with setups: vxauto/programs.c),
+ * by "Open with VistaExt" (vxcenter.c) and for the version a program is told
+ * (vxpatch/recommend.c). Needs version.dll. */
 #ifndef VX_SETUPKIND_H
 #define VX_SETUPKIND_H
 #include "vx.h"
@@ -80,11 +81,5 @@ static BOOL is_setup(const WCHAR *path)
     int i;
     for (i = 0; i < 6; i++) if (contains_ci(b, words[i])) return TRUE;
     return version_strings_have(path, words, 6) || engine_manifest(path);
-}
-
-static BOOL looks_like_driver(const WCHAR *path)
-{
-    static const WCHAR *words[] = { L"driver" };
-    return contains_ci(setup_base_name(path), L"driver") || version_strings_have(path, words, 1);
 }
 #endif

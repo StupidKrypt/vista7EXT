@@ -2,7 +2,7 @@
 
 This document says where VistaExt rests on assumptions that have not been proven, what it can break, and what has and has not been tested. Read it before you install VistaExt on a PC you depend on.
 
-**In short:** VistaExt works by changing other programs' files and by telling programs they run on a newer Windows. Both are effective, but both are guesses about how a program will behave. Each real program tried so far has found at least one wrong guess. Treat every new program as untested until you have seen it run.
+**In short:** VistaExt works by giving programs functions this Windows does not have, and by telling them they run on a newer Windows. Both are effective, but both are guesses about how a program will behave. Each real program tried so far has found at least one wrong guess. Treat every new program as untested until you have seen it run.
 
 ---
 
@@ -76,10 +76,10 @@ These were found by running real programs. They show the *kind* of failure to ex
 
 | With | What can happen | What VistaExt does |
 |---|---|---|
-| **Code signatures** | In file mode, every patched file loses its valid Authenticode signature. In the default in-memory mode only files whose header asks for Windows 10 do. Checks by others fail: AppLocker/SRP publisher rules, some updaters, Explorer's Properties. | Programs VistaExt runs that check themselves or their own files through `WinVerifyTrust` pass: the untouched original next to the file (`.vxorig`) is checked instead, and only if nothing but VistaExt's two header fields differs (`src/wintrvx`). Programs with their own check of the file fail: use Undo for them. |
-| **Anti-cheat and DRM** | A changed game file can be treated as cheating (account bans) or tampering. | The VistaExt service now skips game libraries and anti-cheat folders. Manual patching is still possible; don't do it to online games. |
-| **Antivirus** | A service that rewrites other programs' executables behaves like a file infector. Antivirus may quarantine `vxauto.exe` or the patched files, or block the writes. | Untested. Add an exclusion if needed. |
-| **Self-repairing programs / Windows Installer repair** | They put the original file back. The VistaExt service patches it again. | After 3 times in an hour it stops and logs it. |
+| **Code signatures** | None any more: no program file is changed (since 1.5). Only the DLLs inside VistaExt's own copy of an `.msi` package are. | Files that 1.4 and earlier changed are put back by the update; one that is running, when it is closed; one on a drive that is not plugged in, when it is there again. |
+| **`Debugger` entries** (Image File Execution Options) | A program whose header asks for a newer Windows is started through `vxrun.exe`. Task Manager shows both, as two processes. If someone ends `vxrun`, the program itself goes on, but who started it thinks it has ended. Security software may dislike such entries: malware uses them as well. `CreateProcess` of a program that needs administrator rights shows the UAC question, where Windows would give the caller error 740. | Only programs with such a header get the entry. Programs VistaExt runs start others directly, without it. |
+| **Anti-cheat and DRM** | Redirected functions in a game's process can be treated as cheating (account bans). | The service skips game libraries and anti-cheat folders. "Open with VistaExt" still works on them: don't use it for online games. |
+| **Antivirus** | A DLL that Windows loads first into other programs, and redirected functions, look like an attack. Antivirus may quarantine VistaExt's files or stop programs. | Untested. Add an exclusion if needed. |
 | **Windows Installer patches and cached packages** | msifix installs a *modified* package with the same package code. Later `.msp` patches, repairs that fall back to the original source, or a "different package with the same code" check can fail. | The fixed copy is kept in `ProgramData\VistaExt\Packages`, so repairs use it. Updates via `.msp` are untested. |
 | **`.msi` file association** | VistaExt changes what double-clicking an `.msi` does, so every package goes through msifix (now a windowed program: no console window). A package msifix doesn't change installs as usual. | The previous command is saved and restored when VistaExt is switched off or uninstalled. If another program changes the association while VistaExt is installed, VistaExt puts *its* saved value back. |
 | **DLLs Windows lacks** (`combase`, `shcore`, `d3d12`, Vista's `kernelbase` and `bcryptprimitives`, the `api-ms-win-*` API sets) | **Fixed in 1.3.** Up to 1.2 VistaExt put them into System32 under their Windows names, where **every** program found them, also those VistaExt does not run: a browser that runs on Vista by itself (Supermium) then loaded VistaExt's `bcryptprimitives.dll` in its sandboxed tab processes, whose `ProcessPrng` ends the process when `RtlGenRandom` fails there - every tab crashed. And any program that loaded `kernelvx` through one of them was told the global Windows version. Since 1.3 they have names of VistaExt's own (`combvx`, `shcrvx`, `d3dvx`, `bcryptprimvx`, `vxs-ms-*`/`vxe-ms-*`; Vista has no `kernelbase` of VistaExt's at all, `kernelvx` stands in for it). Programs VistaExt runs get them in place of the Windows name - imports (`vxload`, `vxpatch`) and `LoadLibrary`/`GetModuleHandle` (`kernelvx`), always asking Windows first; other programs find exactly what Windows has (VM test: a probe program's view before and after installing is compared). An update removes the earlier version's files. `kernelvx` also leaves a process VistaExt does not run unchanged even if it gets loaded there. **Windows' own DLLs inside a program VistaExt runs** take the newer Windows' paths when the program is told a newer version, and then load API sets this Windows lacks (Windows 7's shell, told Windows 10, loads `api-ms-win-core-url-l1-1-0` and refuses to start programs without it - found in the VMs after the rename). On Windows 7 and 8, `vxload` therefore gives each program it runs its own copy of Windows' API-set map (`PEB->ApiSetMap`) with an entry for each API set Windows lacks and VistaExt has, pointing at VistaExt's `vxs-ms-*` copy: Windows' entries are never overridden, no file is shadowed, and the programs it starts get Windows' map. (A `PATH` entry was tried first and dropped: children started by Windows' own code, such as a browser opened from a link, inherited it.) Vista has no API-set map, and its own DLLs use no API sets. Windows 7 and 8 RTM both use the map's version 2 (checked in their `apisetschema.dll`: 35 and 356 sets); 8.1's version 4 is left alone (no 8.1 copy to check it against). Non-API-set names (`combase`, `shcore`, `d3d12`) are not offered to Windows' own DLLs this way. | Verified in the VMs; see `probe.exe` in `tests/vm` (`/ldr`, `/child`). |
@@ -132,12 +132,8 @@ Measured in the VMs with `tests/vm/mitigtest` (no VistaExt involved): Windows 7 
 1. **Programs that run by themselves are left alone (since 1.3).** Up to 1.2 the service set up a whole program folder as soon as *any* file in it lacked something - also a DLL loaded on demand (delay-loaded imports, which programs check first) or an optional part made for newer Windows - and gave it the recommended settings (Chromium: no sandbox, no GPU, told Windows 10). A program that ran fine without VistaExt could break. Now a program is set up only if it **cannot start on this Windows by itself** (`vxp_runs_natively`: its header, and every function it and the DLLs it loads at start from its own folder import, checked against Windows' own DLLs and API sets, not VistaExt's files). Programs next to it that run by themselves stay as they are. An update looks again at what earlier versions set up (`vxauto /review`) and puts back every program that runs by itself, except those the user chose (right-click, the VistaExt window, `vxpatch`). Each decision is written to `decisions.log` in the diagnostics folder. A program that starts by itself but loads a DLL needing VistaExt later (with `LoadLibrary`) is not detected: use "Open with VistaExt" for it.
 2. **The version DLL is switched in every file of a program with a version setting.** `versvx` changes the file version of kernel32, kernelbase and ntdll only. It does nothing for other files, but it is still a different DLL in that program.
 3. **System-wide new DLLs**: none since 1.3 (see the table above).
-4. **Uninstalling** puts every recorded file back. Two exceptions:
-   - A file a program updated since it was patched is kept as the new version.
-   - Programs installed while VistaExt was present stop working, as they need it.
-
-   Patched files that were never recorded (for example in a copy of the folder made after patching) stay patched, along with their `.vxorig` backups.
-5. **Upgrading from earlier VistaExt builds** was tested only with the same build installed twice. The saved-settings format gained the `OFF` value. Older builds don't know it and treat such a program as having no setting.
+4. **After uninstalling**, programs made for newer Windows stop starting, as they need VistaExt. Files that 1.4 and earlier changed are put back, except those the program has updated since (the new version stays), and copies of a folder made after it was changed (nothing recorded them): they and their `.vxorig` files stay.
+5. **Going back to 1.4** from a later version: 1.4 changes files again.
 
 ## 6. Security
 
@@ -162,11 +158,11 @@ Windows 7 SP1 x64 and Vista SP2 x64. Fresh installs plus Microsoft's C runtime u
 
 Firefox, Epic and Steam were last run on the build *before* the final two changes (process attributes, service disk priority). Brave and Discord were run on the final build. The basic suites were rerun on the final build (see the README for the totals).
 
-## 8. In-memory mode (now the default) and the crash window
+## 8. In-memory mode (since 1.5 the only one) and the crash window
 
 **What it fixes.**
-- Program files are no longer rewritten. The exception is a header that asks for Windows 10, see below.
-- Signatures stay valid in most cases, and updaters and repairs put back files that need nothing.
+- Program files are not changed (since 1.5 also not those whose header asks for Windows 10: `vxrun`).
+- Signatures stay valid, and updaters and repairs put back files that need nothing.
 - Undo is a registry change. Programs on read-only media can run (setups on a CD).
 
 **Verified in the VMs (Vista and 7, x86 and x64):**
@@ -197,8 +193,7 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 
   Vista x64 and both 32-bit systems showed the same: heap operations 5–35× slower before, the same as plain Windows now. **The fix:** when `vxload.dll` starts, it finds the provider descriptor `verifier.dll` handed to Windows and empties its hook lists, before Windows applies them. It only does this when the descriptor is found exactly once and looks as expected, and only when `VerifierFlags` is VistaExt's own 0x80000000, so a real verifier session someone set up is left alone. If it can't recognise the structures, it changes nothing: the program then runs at the old, slow speed but still works. If `verifier.dll` added the page-heap flag on its own, that flag is removed too. `VX_KEEP_VERIFIER=1` turns the fix off for comparison. **Risk:** this depends on the layout of `verifier.dll`'s descriptor, which is undocumented. It was checked on Vista SP2 and 7 SP1 (x86 and x64). A Windows update to `verifier.dll` could make the check fail, which is safe, just slow again. Programs that look for a debugger or verifier (some games, DRM, anti-cheat) may still react to `verifier.dll` being loaded.
 - **Image File Execution Options go by file name.** Registering `setup.exe` or `launcher.exe` switches on the verifier for *every* program of that name. vxload then does nothing in the others, but `verifier.dll` is still loaded into them. Another tool's IFEO values for the same name are kept and put back on undo.
-- **The header is still patched for programs that say "Windows 10".** Windows refuses such a file at process creation, before any DLL can help, so these files still lose their signature. Many current programs are like this (Discord.exe, Brave's helpers).
-- **Only processes of a registered program are covered.** A program's DLL loaded into another process (a shell extension in Explorer, a plug-in of another program) is not redirected there. File mode handled that.
+- **Only processes of a registered program are covered.** A program's DLL loaded into another process (a shell extension in Explorer, a plug-in of another program) is not redirected there.
 - **When the redirect happens:** the in-memory rewrite relies on Windows announcing each DLL before resolving its imports. That holds on the tested Vista SP2 and 7 SP1 builds. A later update to ntdll could change it.
 
 **Crash window:**
@@ -272,7 +267,7 @@ The test PC: one processor, 1 GB of memory, a disk limited to 20 MB/s and 100 op
 
 **Kept, with the reason:**
 - **The crash window is one small process per windowed program VistaExt runs** (0.7–1.4 MB private each). One shared watcher would save that, but it would be one more thing that must be running, and a program's watcher must outlive the program.
-- **`CreateFileMapping` with an access list costs about 15 µs** instead of under 1 µs: VistaExt names such sections so that Vista/7 apply the list (see the comment in `kernelvx/misc.c`). There is no cheaper way on Vista/7.
+- **`CreateFileMapping` with an access list costs about 15 µs** instead of under 1 µs: VistaExt names such sections so that Vista/7 apply the list (see the comment in `kernelvx/memory.c`). There is no cheaper way on Vista/7.
 - **The service starts with Windows, not delayed.** A delayed start was tried: it broke the switch and setup handling for the first two minutes after signing in, while the service's own start costs 10–70 ms.
 - **A 200 MB unsigned setup is still read once** for the check against Windows' catalogs (Microsoft's own files can be signed only there).
 
@@ -392,7 +387,6 @@ Such programs may describe the TLS they want with `SCH_CREDENTIALS` (Windows 10 
 
 ## 9. Further design ideas
 
-- Patch the "needs Windows 10" header without changing the file, through a launcher that creates the process from a corrected image. That works, but it is the technique malware uses, and antivirus software reacts to it.
 - Per-path IFEO filtering (`UseFilter`, Windows 7 and later) would stop the verifier being switched on for other programs of the same name. It wasn't used because Vista doesn't support it.
 
 ## Changes from the code audit (AUDIT.md)
@@ -417,10 +411,6 @@ Such programs may describe the TLS they want with `SCH_CREDENTIALS` (Windows 10 
   exactly the folders a program names. A program that relied on the old,
   looser search (falling back to the current folder and PATH) may now get
   "module not found" where Windows 8 would give it too.
-- **Programs with a Windows 10 header in memory mode** still have that one
-  field lowered in their file (with a .vxorig backup): Windows checks it
-  before any VistaExt code runs. Such a file's signature is then invalid
-  (UAC shows "unknown publisher" for it).
 - **AddDllDirectory on Vista/7 without KB2533623** still also adds the
   folder to PATH (so DLLs there find their own dependencies), which child
   processes inherit.

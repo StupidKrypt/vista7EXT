@@ -1,0 +1,25 @@
+/* kernelvx_int.h - what kernelvx's files share:
+ *   main.c       the start: is this a program VistaExt runs, and with which settings?
+ *   version.c    the Windows version it is told
+ *   modules.c    GetProcAddress and loading DLLs: what Windows lacks comes from VistaExt
+ *   process.c    starting processes
+ *   watch.c      what is known about the program when it goes wrong
+ * and the functions these Windows lack, or have with less in them:
+ *   absent.c (app packages, pseudo consoles), file.c, handle.c, locale.c, memory.c,
+ *   path.c, pool.c, power.c, synch.c, sysinfo.c, thread.c, xstate.c */
+#ifndef KERNELVX_INT_H
+#define KERNELVX_INT_H
+#include "../common/vx.h"
+
+extern vx_layer g_layer;                    /* the program's settings (main.c) */
+void apply_version(void);                /* version.c: g_layer's, for every DLL of the process */
+BOOL own_dll(const char *name);          /* modules.c: the name of one that imports are pointed at */
+void init_errmode(void);                 /* thread.c */
+
+/* watch.c */
+void start_watch(const WCHAR *exe);
+void note_missing(HMODULE h, const char *name);      /* asked for, and not there */
+void note_missing_dll(const WCHAR *name);
+void child_begin(void);                  /* around starting a process: it must not get the error mode VistaExt set */
+void child_end(void);
+#endif

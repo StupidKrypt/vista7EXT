@@ -12,31 +12,27 @@
  * options only widen access checks, so the plain open is the safe fallback */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT NTSTATUS NTAPI vx_NtOpenKeyEx(PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options)
-{ VX_NATIVE(NTDLL, NtOpenKeyEx, NTSTATUS, (PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options), (key, access, attr, options));
-    /* REG_OPTION_OPEN_LINK: the link itself, not the key it leads to. Vista
-     * takes that as an attribute of the name. (REG_OPTION_BACKUP_RESTORE only
-     * widens the access of those who hold the privilege.) */
-    if (options & REG_OPTION_OPEN_LINK && attr) {
-        OBJECT_ATTRIBUTES a = *attr;
-        a.Attributes |= OBJ_OPENLINK;
-        return NtOpenKey(key, access, &a);
-    }
+{
+    VX_TRACE("NtOpenKeyEx");
+    /* The options change nothing here: REG_OPTION_OPEN_LINK is ignored by
+     * Windows 8's own, too (measured; the attribute OBJ_OPENLINK opens a link),
+     * and REG_OPTION_BACKUP_RESTORE only widens the access of those who hold
+     * the privilege. */
     return NtOpenKey(key, access, attr);
 }
 VX_EXPORT NTSTATUS NTAPI vx_ZwOpenKeyEx(PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options)
-{ VX_NATIVE(NTDLL, ZwOpenKeyEx, NTSTATUS, (PHANDLE key, ACCESS_MASK access, POBJECT_ATTRIBUTES attr, ULONG options), (key, access, attr, options));
-    return NtOpenKey(key, access, attr);
+{
+    return vx_NtOpenKeyEx(key, access, attr, options);
 }
-#endif
 
-/* Windows 7 */
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceCounter(LARGE_INTEGER *c)
-{ VX_NATIVE(NTDLL, RtlQueryPerformanceCounter, BOOLEAN, (LARGE_INTEGER *c), (c));
+{
+    VX_TRACE("RtlQueryPerformanceCounter");
     return (BOOLEAN)QueryPerformanceCounter(c);
 }
 VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceFrequency(LARGE_INTEGER *f)
-{ VX_NATIVE(NTDLL, RtlQueryPerformanceFrequency, BOOLEAN, (LARGE_INTEGER *f), (f));
+{
+    VX_TRACE("RtlQueryPerformanceFrequency");
     return (BOOLEAN)QueryPerformanceFrequency(f);
 }
 
@@ -140,7 +136,7 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlUnicodeToUTF8N(PCHAR dst, ULONG dstbytes, PULONG 
  * programs (Edge) stop at start-up when this is missing. */
 VX_EXPORT void NTAPI vx_RtlGetDeviceFamilyInfoEnum(ULONGLONG *uap, DWORD *family, DWORD *form)
 {
-    VX_NATIVE_VOID(NTDLL, RtlGetDeviceFamilyInfoEnum, (ULONGLONG *uap, DWORD *family, DWORD *form), (uap, family, form));
+    VX_TRACE("RtlGetDeviceFamilyInfoEnum");
     if (uap) {
         ULONG maj, min, bld;
         vx_peb_version(&maj, &min, &bld);
@@ -201,7 +197,8 @@ static PRUNTIME_FUNCTION CALLBACK gft_lookup(DWORD64 pc, PVOID ctx)
 
 VX_EXPORT DWORD NTAPI vx_RtlAddGrowableFunctionTable(PVOID *dyn, PRUNTIME_FUNCTION table, DWORD count, DWORD max,
                                                      ULONG_PTR base, ULONG_PTR end)
-{ VX_NATIVE(NTDLL, RtlAddGrowableFunctionTable, DWORD, (PVOID *dyn, PRUNTIME_FUNCTION table, DWORD count, DWORD max, ULONG_PTR base, ULONG_PTR end), (dyn, table, count, max, base, end));
+{
+    VX_TRACE("RtlAddGrowableFunctionTable");
     vx_gft *g;
     if (!dyn || !table || count > max || end <= base) return 0xC000000D;   /* STATUS_INVALID_PARAMETER */
     if (!(g = HeapAlloc(GetProcessHeap(), 0, sizeof(*g)))) return 0xC0000017;   /* STATUS_NO_MEMORY */
@@ -215,24 +212,17 @@ VX_EXPORT DWORD NTAPI vx_RtlAddGrowableFunctionTable(PVOID *dyn, PRUNTIME_FUNCTI
 }
 
 VX_EXPORT void NTAPI vx_RtlGrowFunctionTable(PVOID dyn, DWORD count)
-{ VX_NATIVE_VOID(NTDLL, RtlGrowFunctionTable, (PVOID dyn, DWORD count), (dyn, count));
+{
+    VX_TRACE("RtlGrowFunctionTable");
     vx_gft *g = dyn;
     if (g && count <= g->max) g->count = count;
 }
 
 VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
-{ VX_NATIVE_VOID(NTDLL, RtlDeleteGrowableFunctionTable, (PVOID dyn), (dyn));
+{
+    VX_TRACE("RtlDeleteGrowableFunctionTable");
     if (!dyn) return;
     RtlDeleteFunctionTable((PRUNTIME_FUNCTION)((DWORD64)dyn | 3));
     HeapFree(GetProcessHeap(), 0, dyn);
 }
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

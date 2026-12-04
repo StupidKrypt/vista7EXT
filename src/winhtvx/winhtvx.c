@@ -255,7 +255,8 @@ static DWORD WINAPI resolve_proc(LPVOID p)
 }
 
 VX_EXPORT DWORD WINAPI vx_WinHttpCreateProxyResolver(HINTERNET session, HINTERNET *out)
-{ VX_NATIVE(WH, WinHttpCreateProxyResolver, DWORD, (HINTERNET session, HINTERNET *out), (session, out));
+{
+    VX_TRACE("WinHttpCreateProxyResolver");
     resolver *r;
     if (!out) return ERROR_INVALID_PARAMETER;
     *out = NULL;
@@ -274,7 +275,8 @@ VX_EXPORT DWORD WINAPI vx_WinHttpCreateProxyResolver(HINTERNET session, HINTERNE
 }
 
 VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyForUrlEx(HINTERNET h, PCWSTR url, WINHTTP_AUTOPROXY_OPTIONS *opts, DWORD_PTR ctx)
-{ VX_NATIVE(WH, WinHttpGetProxyForUrlEx, DWORD, (HINTERNET h, PCWSTR url, WINHTTP_AUTOPROXY_OPTIONS *opts, DWORD_PTR ctx), (h, url, opts, ctx));
+{
+    VX_TRACE("WinHttpGetProxyForUrlEx");
     resolver *r = res_find(h);
     DWORD e = ERROR_IO_PENDING;
     if (!r) return ERROR_WINHTTP_INCORRECT_HANDLE_TYPE;
@@ -330,7 +332,8 @@ static BOOL entry_of(const WCHAR *s, SIZE_T n, VX_PROXY_ENTRY *e)
 }
 
 VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyResult(HINTERNET h, VX_PROXY_RESULT *out)
-{ VX_NATIVE(WH, WinHttpGetProxyResult, DWORD, (HINTERNET h, VX_PROXY_RESULT *out), (h, out));
+{
+    VX_TRACE("WinHttpGetProxyResult");
     resolver *r = res_find(h);
     DWORD e = ERROR_SUCCESS, n = 0, k = 0;
     const WCHAR *p;
@@ -362,7 +365,8 @@ VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyResult(HINTERNET h, VX_PROXY_RESULT *ou
 }
 
 VX_EXPORT VOID WINAPI vx_WinHttpFreeProxyResult(VX_PROXY_RESULT *res)
-{ VX_NATIVE_VOID(WH, WinHttpFreeProxyResult, (VX_PROXY_RESULT *res), (res));
+{
+    VX_TRACE("WinHttpFreeProxyResult");
     DWORD i;
     if (!res) return;
     for (i = 0; res->pEntries && i < res->cEntries; i++) if (res->pEntries[i].pwszProxy) GlobalFree(res->pEntries[i].pwszProxy);
@@ -403,23 +407,15 @@ VX_EXPORT BOOL WINAPI vx_WinHttpCloseHandle(HINTERNET h)
 
 /* ---- WebSockets: not on this Windows ------------------------------------------------ */
 VX_EXPORT HINTERNET WINAPI vx_WinHttpWebSocketCompleteUpgrade(HINTERNET req, DWORD_PTR ctx)
-{ VX_NATIVE(WH, WinHttpWebSocketCompleteUpgrade, HINTERNET, (HINTERNET req, DWORD_PTR ctx), (req, ctx));
+{
+    VX_TRACE("WinHttpWebSocketCompleteUpgrade");
     SetLastError(ERROR_NOT_SUPPORTED);
     return NULL;
 }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketSend(HINTERNET ws, int type, PVOID buf, DWORD len) { VX_NATIVE(WH, WinHttpWebSocketSend, DWORD, (HINTERNET ws, int type, PVOID buf, DWORD len), (ws, type, buf, len)); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketReceive(HINTERNET ws, PVOID buf, DWORD len, DWORD *got, int *type) { VX_NATIVE(WH, WinHttpWebSocketReceive, DWORD, (HINTERNET ws, PVOID buf, DWORD len, DWORD *got, int *type), (ws, buf, len, got, type)); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketShutdown(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_NATIVE(WH, WinHttpWebSocketShutdown, DWORD, (HINTERNET ws, USHORT st, PVOID r, DWORD n), (ws, st, r, n)); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketClose(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_NATIVE(WH, WinHttpWebSocketClose, DWORD, (HINTERNET ws, USHORT st, PVOID r, DWORD n), (ws, st, r, n)); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketQueryCloseStatus(HINTERNET ws, USHORT *st, PVOID r, DWORD n, DWORD *got) { VX_NATIVE(WH, WinHttpWebSocketQueryCloseStatus, DWORD, (HINTERNET ws, USHORT *st, PVOID r, DWORD n, DWORD *got), (ws, st, r, n, got)); return ERROR_INVALID_HANDLE; }
+VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketSend(HINTERNET ws, int type, PVOID buf, DWORD len) { VX_TRACE("WinHttpWebSocketSend"); return ERROR_INVALID_HANDLE; }
+VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketReceive(HINTERNET ws, PVOID buf, DWORD len, DWORD *got, int *type) { VX_TRACE("WinHttpWebSocketReceive"); return ERROR_INVALID_HANDLE; }
+VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketShutdown(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_TRACE("WinHttpWebSocketShutdown"); return ERROR_INVALID_HANDLE; }
+VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketClose(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_TRACE("WinHttpWebSocketClose"); return ERROR_INVALID_HANDLE; }
+VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketQueryCloseStatus(HINTERNET ws, USHORT *st, PVOID r, DWORD n, DWORD *got) { VX_TRACE("WinHttpWebSocketQueryCloseStatus"); return ERROR_INVALID_HANDLE; }
 
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

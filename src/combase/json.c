@@ -152,5 +152,5 @@ static BOOL is_json(HSTR cls)
 }
 
 /* for RoGetActivationFactory and RoActivateInstance */
-HRESULT vx_json_factory(HSTR cls, REFIID iid, void **out) { return is_json(cls) ? f_query(&g_factory, iid, out) : REGDB_E_CLASSNOTREG; }
-HRESULT vx_json_make(HSTR cls, void **out) { return is_json(cls) ? make(out) : REGDB_E_CLASSNOTREG; }
+HRESULT json_factory(HSTR cls, REFIID iid, void **out) { return is_json(cls) ? f_query(&g_factory, iid, out) : REGDB_E_CLASSNOTREG; }
+HRESULT json_make(HSTR cls, void **out) { return is_json(cls) ? make(out) : REGDB_E_CLASSNOTREG; }

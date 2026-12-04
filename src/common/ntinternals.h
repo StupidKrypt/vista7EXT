@@ -50,4 +50,15 @@ static __inline void vx_peb_version(ULONG *maj, ULONG *min, ULONG *bld)
 #define VX_KUSER_NT_MINOR       (*(volatile ULONG *)(ULONG_PTR)(VX_KUSER + 0x270)) /* never changed per program */
 #define VX_KUSER_SAFE_BOOT      (*(volatile BYTE *)(ULONG_PTR)(VX_KUSER + 0x2EC))  /* SafeBootMode */
 
+/* the interrupt clock, in 100 ns: time since the PC was started, with the time it
+ * slept. Nobody can set it. */
+static __inline ULONGLONG vx_interrupt_time(void)
+{
+    volatile LONG *p = VX_KUSER_INTERRUPT_TIME;
+    LONG hi;
+    ULONG lo;
+    do { hi = p[1]; lo = (ULONG)p[0]; } while (hi != p[2]);
+    return ((ULONGLONG)(ULONG)hi << 32) | lo;
+}
+
 #endif

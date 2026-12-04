@@ -35,21 +35,6 @@ static BOOL has_alpn(void)
     return major > 6 || (major == 6 && minor >= 3);
 }
 
-static BOOL is_schannel(const void *name, BOOL wide)
-{
-    static const char *const names[] = { UNISP_NAME_A, "Schannel", TLS1SP_NAME_A, SSL3SP_NAME_A };
-    int k, i;
-    for (k = 0; name && k < 4; k++)
-        for (i = 0; ; i++) {
-            unsigned c = wide ? ((const WCHAR *)name)[i] : ((const unsigned char *)name)[i], w = (unsigned char)names[k][i];
-            if (c >= 'A' && c <= 'Z') c += 32;
-            if (w >= 'A' && w <= 'Z') w += 32;
-            if (c != w) break;
-            if (!c) return TRUE;
-        }
-    return FALSE;
-}
-
 /* out, or auth itself if it is not the new kind or cannot be said the old way
  * (TLS 1.3 only: these Windows do not have it, and refuse) */
 static void *old_way(const void *package, BOOL wide, ULONG use, void *auth, SCHANNEL_CRED *out)
@@ -177,6 +162,7 @@ VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
 #include "sspicli.inc"
 #undef SEC_FN
     };
+    vx_pin(real[0]);                  /* Windows' DLL stays from now on: a program can load, use and drop it again and again */
     EnterCriticalSection(&g_cs);
     vx_memcpy(&g_real, real, sizeof(g_real));
     LeaveCriticalSection(&g_cs);

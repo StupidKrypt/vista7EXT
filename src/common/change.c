@@ -9,7 +9,7 @@
 #include <shellapi.h>
 #include <objbase.h>
 
-/* (a switch puts back every program VistaExt changed: that can take minutes) */
+/* (putting back what an earlier VistaExt changed can take minutes) */
 #define CHANGE_TIMEOUT 600000
 
 void vx_tool_path(const WCHAR *file, WCHAR *out)

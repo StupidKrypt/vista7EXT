@@ -11,7 +11,7 @@
  *  - vxwatch.exe, the crash window, for the main process of a windowed
  *    program, unless the user turned it off for that program.
  * With neither, nothing here is set up. */
-#include "../common/vx.h"
+#include "kernelvx_int.h"
 #include <winternl.h>
 #include "../common/ntpipe.h"
 
@@ -338,7 +338,7 @@ static void note(const WCHAR *t)
     ReleaseSRWLockExclusive(&g_missing_lock);
 }
 
-void vx_note_missing(HMODULE h, const char *name)
+void note_missing(HMODULE h, const char *name)
 {
     WCHAR t[VX_MISSING_TEXT], path[MAX_PATH];
     SIZE_T n = 0, i;
@@ -352,7 +352,7 @@ void vx_note_missing(HMODULE h, const char *name)
     note(t);
 }
 
-void vx_note_missing_dll(const WCHAR *name)
+void note_missing_dll(const WCHAR *name)
 {
     WCHAR t[VX_MISSING_TEXT];
     SIZE_T n;
@@ -397,14 +397,14 @@ static SRWLOCK g_mode_lock = SRWLOCK_INIT;
 static BOOL g_no_box;           /* VistaExt set SEM_NOGPFAULTERRORBOX (the program had not) */
 static LONG g_starting;         /* processes being started now */
 
-void vx_child_begin(void)
+void child_begin(void)
 {
     AcquireSRWLockExclusive(&g_mode_lock);
     if (!g_starting++ && g_no_box) SetErrorMode(GetErrorMode() & ~SEM_NOGPFAULTERRORBOX);
     ReleaseSRWLockExclusive(&g_mode_lock);
 }
 
-void vx_child_end(void)
+void child_end(void)
 {
     DWORD e = GetLastError();
     AcquireSRWLockExclusive(&g_mode_lock);
@@ -482,7 +482,8 @@ static DWORD WINAPI watch_start(LPVOID unused)
     WCHAR req[900];
     ULONG k;
     if (g_reports) {
-        /* in-memory mode: vxload has said already that it runs */
+        /* vxload has said already that it runs; it is not there only in a file
+         * that an earlier version changed and that is not put back yet */
         if (!GetModuleHandleW(L"vxload.dll")) {
             k = ntpipe_add(req, 0, 900, L"RUNS p ", 7);
             k = ntpipe_add(req, k, 900, g_watch->cmdline, 900);
@@ -497,7 +498,7 @@ static DWORD WINAPI watch_start(LPVOID unused)
 }
 
 /* (kernelvx's DllMain, only in a program VistaExt runs) */
-void vx_start_watch(const WCHAR *exe)
+void start_watch(const WCHAR *exe)
 {
     BYTE *base = (BYTE *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nh;

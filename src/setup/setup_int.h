@@ -5,11 +5,12 @@
 #ifndef SETUP_INT_H
 #define SETUP_INT_H
 #include "../common/vx.h"
+#include "../common/thisversion.h"
 #include "resource.h"
 
-/* this release; build.sh checks that it matches version.rci and
- * install.cmd's DisplayVersion */
-#define VX_THIS_VERSION L"1.4.0"
+#define VX_WIDE2(s) L##s
+#define VX_WIDE(s)  VX_WIDE2(s)
+#define VX_THIS_VERSION VX_WIDE(VX_VERSION)
 
 /* what is being done, in words, for the window (NULL: nobody looks) */
 typedef void (*say_fn)(HWND wnd, const WCHAR *what);

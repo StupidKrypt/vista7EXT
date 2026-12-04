@@ -32,12 +32,3 @@ VX_EXPORT HRESULT WINAPI vx_CreateDXGIFactory2(UINT flags, REFIID riid, void **o
     if (!f1) return VX_DXGI_ERROR_UNSUPPORTED;      /* Vista without its Platform Update */
     return f1(riid, out);
 }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

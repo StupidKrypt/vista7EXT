@@ -111,7 +111,8 @@ static DWORD WINAPI job_proc(LPVOID p)
 }
 
 VX_EXPORT DNS_STATUS WINAPI vx_DnsQueryEx(VX_DNS_QUERY_REQUEST *req, VX_DNS_QUERY_RESULT *res, VX_DNS_QUERY_CANCEL *cancel)
-{ VX_NATIVE(DNSAPI, DnsQueryEx, DNS_STATUS, (VX_DNS_QUERY_REQUEST *req, VX_DNS_QUERY_RESULT *res, VX_DNS_QUERY_CANCEL *cancel), (req, res, cancel));
+{
+    VX_TRACE("DnsQueryEx");
     WCHAR local[256];
     const WCHAR *name;
     IP4_ARRAY *servers;
@@ -180,7 +181,8 @@ VX_EXPORT DNS_STATUS WINAPI vx_DnsQueryEx(VX_DNS_QUERY_REQUEST *req, VX_DNS_QUER
 }
 
 VX_EXPORT DNS_STATUS WINAPI vx_DnsCancelQuery(VX_DNS_QUERY_CANCEL *cancel)
-{ VX_NATIVE(DNSAPI, DnsCancelQuery, DNS_STATUS, (VX_DNS_QUERY_CANCEL *cancel), (cancel));
+{
+    VX_TRACE("DnsCancelQuery");
     dns_job *j;
     LONG id;
     if (!cancel || ((DWORD *)cancel->Reserved)[0] != CANCEL_MAGIC) return ERROR_INVALID_PARAMETER;
@@ -270,13 +272,4 @@ VX_EXPORT DWORD WINAPI vx_DnsServiceDeRegister(void *request, void *cancel)
 {
     VX_NATIVE_UPDATE(DNSAPI, DnsServiceDeRegister, DWORD, (void *request, void *cancel), (request, cancel));
     return request ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;         /* nothing was ever registered */
-}
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
 }

@@ -123,7 +123,8 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LP
                                        lookup_done done, LPHANDLE handle)
 {
     lookup *l;
-    if (!ov) return GetAddrInfoExW(name, service, ns, nsp, hints, result, timeout, NULL, (void *)done, handle);
+    /* (without the timeout: with one, Vista and 7 refuse the call, WSAEINVAL) */
+    if (!ov) return GetAddrInfoExW(name, service, ns, nsp, hints, result, NULL, NULL, (void *)done, handle);
     VX_TRACE("GetAddrInfoExW (overlapped)");
     if (!result || (done && ov->hEvent)) return WSAEINVAL;
     if (!name && !service) return WSAHOST_NOT_FOUND;
@@ -164,7 +165,8 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LP
 }
 
 VX_EXPORT INT WINAPI vx_GetAddrInfoExCancel(LPHANDLE h)
-{ VX_NATIVE(WS2, GetAddrInfoExCancel, INT, (LPHANDLE h), (h));
+{
+    VX_TRACE("GetAddrInfoExCancel");
     lookup *l = h && *h ? take(NULL, (ULONG_PTR)*h) : NULL;
     if (!l) return WSA_INVALID_HANDLE;
     /* an event is set at once; a routine is called on another thread, as the
@@ -174,7 +176,8 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExCancel(LPHANDLE h)
 }
 
 VX_EXPORT INT WINAPI vx_GetAddrInfoExOverlappedResult(LPOVERLAPPED ov)
-{ VX_NATIVE(WS2, GetAddrInfoExOverlappedResult, INT, (LPOVERLAPPED ov), (ov));
+{
+    VX_TRACE("GetAddrInfoExOverlappedResult");
     ULONG_PTR e;
     if (!ov) return WSAEINVAL;
     e = *(volatile ULONG_PTR *)&ov->Internal;
@@ -191,7 +194,8 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExOverlappedResult(LPOVERLAPPED ov)
  * same name. */
 #if VX_OS < 602   /* Windows 8 and later have it: their .def forwards there */
 VX_EXPORT INT WINAPI vx_GetHostNameW(PWSTR name, INT namelen)
-{ VX_NATIVE(WS2, GetHostNameW, INT, (PWSTR name, INT namelen), (name, namelen));
+{
+    VX_TRACE("GetHostNameW");
     char a[257];
     WCHAR w[257], dns[257];
     DWORD dn = 257;
@@ -255,12 +259,3 @@ VX_EXPORT SOCKET WINAPI vx_WSASocketA(int af, int type, int protocol, LPWSAPROTO
     return not_inherited(WSASocketA(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
 }
 #endif
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

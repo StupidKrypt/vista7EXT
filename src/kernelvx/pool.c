@@ -51,15 +51,6 @@ static ULONGLONG sys_now(void)
     return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime;
 }
 
-static ULONGLONG int_now(void)
-{
-    volatile LONG *p = VX_KUSER_INTERRUPT_TIME;
-    LONG hi1, hi2;
-    ULONG lo;
-    do { hi1 = p[1]; lo = (ULONG)p[0]; hi2 = p[2]; } while (hi1 != hi2);
-    return ((ULONGLONG)(ULONG)hi1 << 32) | lo;
-}
-
 /* the record for o (created if asked), with its bucket locked */
 static prec *find_locked(void *o, BOOL create, unsigned *b)
 {
@@ -97,9 +88,9 @@ static void arm(prec *r, const FILETIME *due, DWORD period)
         ULONGLONG now = sys_now();
         r->abs = TRUE;
         r->expiry = (ULONGLONG)d;
-        r->left_by = int_now() + (r->expiry > now ? r->expiry - now : 0);
+        r->left_by = vx_interrupt_time() + (r->expiry > now ? r->expiry - now : 0);
     }
-    else { r->abs = FALSE; r->expiry = int_now() + (ULONGLONG)(-d); }     /* 0: now */
+    else { r->abs = FALSE; r->expiry = vx_interrupt_time() + (ULONGLONG)(-d); }     /* 0: now */
 }
 
 /* was r's setting certainly still waiting for its time? (checked after
@@ -108,7 +99,7 @@ static BOOL not_due_yet(const prec *r)
 {
     ULONGLONG now;
     if (r->never) return TRUE;
-    now = int_now();
+    now = vx_interrupt_time();
     if (!r->abs) return now + MARGIN_100NS < r->expiry;
     /* both clocks must agree: the system clock may have been set meanwhile */
     return now + MARGIN_100NS < r->left_by && sys_now() + MARGIN_100NS < r->expiry;
@@ -135,7 +126,8 @@ VX_EXPORT void WINAPI vx_SetThreadpoolTimer(PTP_TIMER t, PFILETIME due, DWORD pe
 }
 
 VX_EXPORT BOOL WINAPI vx_SetThreadpoolTimerEx(PTP_TIMER t, PFILETIME due, DWORD period, DWORD window)
-{ VX_NATIVE(K32, SetThreadpoolTimerEx, BOOL, (PTP_TIMER t, PFILETIME due, DWORD period, DWORD window), (t, due, period, window));
+{
+    VX_TRACE("SetThreadpoolTimerEx");
     unsigned b;
     prec *r = find_locked(t, TRUE, &b);
     BOOL was = r && r->armed, cancelled;
@@ -204,7 +196,8 @@ VX_EXPORT void WINAPI vx_SetThreadpoolWait(PTP_WAIT w, HANDLE h, PFILETIME timeo
 }
 
 VX_EXPORT BOOL WINAPI vx_SetThreadpoolWaitEx(PTP_WAIT w, HANDLE h, PFILETIME timeout, PVOID reserved)
-{ VX_NATIVE(K32, SetThreadpoolWaitEx, BOOL, (PTP_WAIT w, HANDLE h, PFILETIME timeout, PVOID reserved), (w, h, timeout, reserved));
+{
+    VX_TRACE("SetThreadpoolWaitEx");
     unsigned b;
     prec *r, old;
     BOOL was, cancelled = FALSE;

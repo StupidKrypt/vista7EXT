@@ -8,6 +8,7 @@
 #define JOB_OBJECT_UILIMIT_HANDLES 0x01
 #define JOB_OBJECT_UILIMIT_DESKTOP 0x40
 #endif
+#include <winternl.h>
 #include <oleauto.h>
 #include <wbemcli.h>
 #include <shlobj.h>
@@ -19,7 +20,6 @@
  * against its own import library that says they live in kernel32/user32. */
 
 LONG WINAPI GetCurrentPackageFullName(UINT32 *, PWSTR);   /* appmodel.h */
-LONG WINAPI RtlGetVersion(OSVERSIONINFOW *);
 void WINAPI RtlGetNtVersionNumbers(DWORD *, DWORD *, DWORD *);
 DWORD WINAPI SHGetValueW(HKEY, LPCWSTR, LPCWSTR, DWORD *, void *, DWORD *);   /* shlwapi: a Windows DLL reads it */
 
@@ -612,6 +612,159 @@ static void shortcut_check(void)
         DeleteFileW(path);
     }
     if (init) CoUninitialize();
+}
+
+/* What the rebuild of December 2026 found wrong (docs/REBUILD.md, "Found on the way") */
+static void rebuild_checks(void)
+{
+    FARPROC f;
+    /* events with an activity but no related one: Vista's own call refuses them */
+    if ((f = any(L"advapi32.dll", "EventWriteTransfer"))) {
+        typedef struct { USHORT id; BYTE ver, chan, level, op; USHORT task; ULONGLONG kw; } descr;
+        static const GUID prov = { 0x5b2d1f10, 0x7c11, 0x4c0e, { 0x9a, 1, 2, 3, 4, 5, 6, 7 } }, act = { 1, 2, 3, { 4 } };
+        ULONG (WINAPI *ewt)(ULONGLONG, const descr *, const GUID *, const GUID *, ULONG, void *) = (void *)f;
+        ULONG (WINAPI *reg)(const GUID *, void *, void *, ULONGLONG *) = (void *)any(L"advapi32.dll", "EventRegister");
+        ULONG (WINAPI *unreg)(ULONGLONG) = (void *)any(L"advapi32.dll", "EventUnregister");
+        ULONG (WINAPI *idc)(ULONG, GUID *) = (void *)any(L"advapi32.dll", "EventActivityIdControl");
+        descr d = { 1, 0, 0, 4, 0, 0, 0 };
+        GUID before, after;
+        ULONGLONG h = 0;
+        if (reg && unreg && idc && !reg(&prov, NULL, NULL, &h)) {
+            idc(1 /* get */, &before);
+            CHECK(!ewt(h, &d, NULL, NULL, 0, NULL), L"EventWriteTransfer without any activity");
+            CHECK(!ewt(h, &d, &act, NULL, 0, NULL), L"... with an activity and no related one");
+            idc(1, &after);
+            CHECK(IsEqualGUID(&before, &after), L"... and the thread's own activity is as before");
+            unreg(h);
+        }
+    }
+
+    /* a registry link itself, not the key it leads to */
+    if ((f = any(L"ntdll.dll", "ZwOpenKeyEx"))) {
+        LONG (WINAPI *oke)(HANDLE *, DWORD, OBJECT_ATTRIBUTES *, ULONG) = (void *)f;
+        LONG (WINAPI *qvk)(HANDLE, UNICODE_STRING *, int, void *, ULONG, ULONG *) = (void *)any(L"ntdll.dll", "NtQueryValueKey");
+        static WCHAR path[] = L"\\Registry\\Machine\\System\\CurrentControlSet", val[] = L"SymbolicLinkValue";
+        UNICODE_STRING p = { sizeof(path) - 2, sizeof(path), path }, v = { sizeof(val) - 2, sizeof(val), val };
+        OBJECT_ATTRIBUTES oa;
+        HANDLE k = NULL;
+        BYTE out[512];
+        ULONG got;
+        LONG st;
+        InitializeObjectAttributes(&oa, &p, OBJ_CASE_INSENSITIVE | 0x100 /* OBJ_OPENLINK */, NULL, NULL);
+        st = oke(&k, KEY_QUERY_VALUE, &oa, 0);
+        CHECK(st >= 0 && qvk(k, &v, 2, out, sizeof(out), &got) >= 0, L"ZwOpenKeyEx with OBJ_OPENLINK opens the link itself");
+        if (k) CloseHandle(k);
+    }
+
+    /* two handles, one object? */
+    {
+        HMODULE set = LoadLibraryW(L"api-ms-win-core-handle-l1-1-0.dll");
+        BOOL (WINAPI *cmp)(HANDLE, HANDLE) = set ? (void *)GetProcAddress(set, "CompareObjectHandles") : NULL;
+        CHECK(cmp, L"CompareObjectHandles is in its API set");
+        if (cmp && on_wine()) con_print(L"  info  Wine's list of handles has no objects: CompareObjectHandles not tried\r\n");
+        else if (cmp) {
+            HANDLE e1 = CreateEventW(NULL, TRUE, FALSE, NULL), e2 = CreateEventW(NULL, TRUE, FALSE, NULL), d = NULL;
+            HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId());
+            DuplicateHandle(GetCurrentProcess(), e1, GetCurrentProcess(), &d, EVENT_MODIFY_STATE, FALSE, 0);
+            CHECK(cmp(e1, d) && cmp(e1, e1), L"... true for a second handle of the same event");
+            SetLastError(0);
+            CHECK(!cmp(e1, e2) && GetLastError() == 1656 /* ERROR_NOT_SAME_OBJECT */, L"... false for another event");
+            CHECK(cmp(GetCurrentProcess(), p) && !cmp(p, e1), L"... true for this process, by a handle that may only wait");
+            CloseHandle(d);
+            SetLastError(0);
+            CHECK(!cmp(e1, NULL) && GetLastError() == ERROR_INVALID_HANDLE, L"... false for no handle");
+            CloseHandle(e1); CloseHandle(e2); CloseHandle(p);
+        }
+    }
+
+    /* a function VistaExt has in one of its DLLs, reached by way of an API set */
+    {
+        HMODULE set = LoadLibraryW(L"api-ms-win-core-com-l1-1-0.dll");
+        HRESULT (WINAPI *at)(int *, int *) = set ? (void *)GetProcAddress(set, "CoGetApartmentType") : NULL;
+        int t, q;
+        CHECK(at && at(&t, &q) != E_INVALIDARG, L"CoGetApartmentType is in its API set");
+    }
+
+    /* a known folder that is not on a disk */
+    if ((f = any(L"shell32.dll", "SHGetKnownFolderIDList"))) {
+        static const GUID computer = { 0x0AC0837C, 0xBBF8, 0x452A, { 0x85, 0x0D, 0x79, 0xD0, 0x8E, 0x66, 0x7C, 0xA7 } };
+        void *pidl = NULL;
+        HRESULT hr = ((HRESULT (WINAPI *)(const GUID *, DWORD, HANDLE, void **))(void *)f)(&computer, 0, NULL, &pidl);
+        CHECK(SUCCEEDED(hr) && pidl, L"SHGetKnownFolderIDList of Computer");
+        if (pidl) CoTaskMemFree(pidl);
+    }
+
+    /* (Chromium, Rust and Go programs do not start without it) */
+    if ((f = any(L"bcryptprimitives.dll", "ProcessPrng"))) {
+        BYTE a[32] = { 0 }, b[32] = { 0 };
+        BOOL (WINAPI *pp)(BYTE *, SIZE_T) = (void *)f;
+        CHECK(pp(a, 32) && pp(b, 32) && memcmp(a, b, 32), L"ProcessPrng gives random numbers");
+    } else CHECK(FALSE, L"bcryptprimitives has ProcessPrng");
+
+    /* the TLS part, loaded, dropped and loaded again: redirected the second time, too */
+    {
+        static const WCHAR *const dll[2] = { L"secur32.dll", L"sspicli.dll" };
+        int i;
+        for (i = 0; i < 2; i++) {
+            BYTE first[8], *p;
+            HMODULE m = GetModuleHandleW(dll[i]);
+            if (m || !(m = LoadLibraryW(dll[i])) || !(p = (BYTE *)GetProcAddress(m, "AcquireCredentialsHandleW"))) continue;
+            CopyMemory(first, p, 8);
+            FreeLibrary(m);
+            if (!(m = LoadLibraryW(dll[i])) || !(p = (BYTE *)GetProcAddress(m, "AcquireCredentialsHandleW"))) continue;
+            /* (a jump's distance differs if the DLL got another address) */
+            CHECK(p[0] == first[0] && p[1] == first[1], i ? L"sspicli loaded again is as the first time" : L"secur32 loaded again is as the first time");
+        }
+    }
+
+    /* a lookup with a time limit */
+    if ((f = any(L"ws2_32.dll", "GetAddrInfoExW"))) {
+        int (WINAPI *start)(WORD, void *) = (void *)any(L"ws2_32.dll", "WSAStartup");
+        struct { LONG sec, usec; } limit = { 10, 0 };
+        BYTE data[512];
+        void *res = NULL;
+        if (start && !start(0x202, data) && !on_wine()) {       /* (Windows takes a limit only with an OVERLAPPED) */
+            OVERLAPPED ov = { 0 };
+            int e;
+            ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+            e = ((int (WINAPI *)(PCWSTR, PCWSTR, DWORD, GUID *, void *, void **, void *, OVERLAPPED *, void *, HANDLE *))(void *)f)
+                (L"127.0.0.1", NULL, 0, NULL, NULL, &res, &limit, &ov, NULL, NULL);
+            CHECK((!e || (e == ERROR_IO_PENDING && !WaitForSingleObject(ov.hEvent, 15000))) && res, L"GetAddrInfoExW with a timeout");
+            CloseHandle(ov.hEvent);
+        }
+    }
+
+    /* device properties by key: the first device, its own name asked for */
+    {
+        typedef struct { GUID g; ULONG pid; } key;
+        static const key inst = { { 0x78c34fc8, 0x104a, 0x4aca, { 0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57 } }, 256 };
+        static const key none = { { 0x78c34fc8, 0x104a, 0x4aca, { 0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x58 } }, 77 };
+        DWORD (WINAPI *lst)(PCWSTR, WCHAR *, ULONG, ULONG) = (void *)any(L"cfgmgr32.dll", "CM_Get_Device_ID_ListW");
+        DWORD (WINAPI *lsz)(ULONG *, PCWSTR, ULONG) = (void *)any(L"cfgmgr32.dll", "CM_Get_Device_ID_List_SizeW");
+        DWORD (WINAPI *loc)(DWORD *, WCHAR *, ULONG) = (void *)any(L"cfgmgr32.dll", "CM_Locate_DevNodeW");
+        DWORD (WINAPI *prop)(DWORD, const key *, ULONG *, BYTE *, ULONG *, ULONG) = (void *)any(L"cfgmgr32.dll", "CM_Get_DevNode_PropertyW");
+        DWORD (WINAPI *ifp)(PCWSTR, const key *, ULONG *, BYTE *, ULONG *, ULONG) = (void *)any(L"cfgmgr32.dll", "CM_Get_Device_Interface_PropertyW");
+        ULONG n = 0, type = 0, cb = 0;
+        DWORD dev = 0, e;
+        WCHAR *ids, got[201];
+        if (!on_wine() && lst && lsz && loc && !lsz(&n, NULL, 0) && n > 1 && (ids = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (n + 1) * sizeof(WCHAR)))) {
+            if (!lst(NULL, ids, n, 0) && !loc(&dev, ids, 1 /* not present ones, too */)) {
+                con_print(L"  info  the device %s\r\n", ids);
+                e = prop ? prop(dev, &inst, &type, NULL, &cb, 0) : 0xFFFF;
+                CHECK(e == 0x1A && cb == (vx_wcslen(ids) + 1) * sizeof(WCHAR), L"CM_Get_DevNode_Property says how much room it needs (CR_BUFFER_SMALL)");
+                cb = sizeof(got);
+                e = prop ? prop(dev, &inst, &type, (BYTE *)got, &cb, 0) : 0xFFFF;
+                CHECK(!e && type == 0x12 && !vx_wcsicmp(got, ids), L"... and gives the device's name");
+                cb = sizeof(got);
+                CHECK(prop && prop(dev, &none, &type, (BYTE *)got, &cb, 0) == 0x25, L"... a property it has not: CR_NO_SUCH_VALUE");
+                cb = sizeof(got);
+                e = ifp ? ifp(L"\\\\?\\no#such#device", &inst, &type, (BYTE *)got, &cb, 0) : 0;
+                con_print(L"  info  an interface that is not there: 0x%X\r\n", e);
+                CHECK(e, L"CM_Get_Device_Interface_Property of an interface that is not there fails");
+            }
+            HeapFree(GetProcessHeap(), 0, ids);
+        }
+    }
 }
 
 static void behaviour_checks(void)
@@ -1520,7 +1673,7 @@ int wmain(int argc, WCHAR **argv)
         vi.dwOSVersionInfoSize = sizeof(vi);
         GetVersionExW(&vi);
         rv.dwOSVersionInfoSize = sizeof(rv);
-        RtlGetVersion(&rv);
+        RtlGetVersion((void *)&rv);
         con_print(L"  info  GetVersionEx %u.%u.%u \"%s\" | PEB %u.%u.%u | Wine RtlGetVersion %u.%u.%u\r\n",
                   vi.dwMajorVersion, vi.dwMinorVersion, vi.dwBuildNumber, vi.szCSDVersion,
                   pmaj, pmin, pbld, rv.dwMajorVersion, rv.dwMinorVersion, rv.dwBuildNumber);
@@ -1589,6 +1742,7 @@ int wmain(int argc, WCHAR **argv)
     }
     shortcut_check();
     behaviour_checks();
+    rebuild_checks();
     con_print(fails ? L"%d test(s) FAILED\r\n" : L"all tests passed\r\n", fails);
     return fails;
 }

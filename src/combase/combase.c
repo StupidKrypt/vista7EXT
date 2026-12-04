@@ -179,8 +179,8 @@ VX_EXPORT HRESULT WINAPI vx_RoInitialize(int type)
 VX_EXPORT void WINAPI vx_RoUninitialize(void) { CoUninitialize(); }
 
 /* the one class there is (json.c); any other: not registered */
-HRESULT vx_json_factory(HSTR cls, REFIID iid, void **out);
-HRESULT vx_json_make(HSTR cls, void **out);
+HRESULT json_factory(HSTR cls, REFIID iid, void **out);
+HRESULT json_make(HSTR cls, void **out);
 
 /* with VX_TRACE=1: which class a program asks for */
 static void trace_class(const char *what, HSTR cls)
@@ -195,15 +195,15 @@ static void trace_class(const char *what, HSTR cls)
     vx_trace(b);
 }
 
-HRESULT vx_apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);        /* apiinfo.c */
+HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);        /* apiinfo.c */
 
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
     trace_class("RoGetActivationFactory ", cls);
     if (!f) return E_POINTER;
     *f = NULL;
-    if (cls && vx_apiinfo_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
-    return vx_json_factory(cls, riid, f);
+    if (cls && apiinfo_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+    return json_factory(cls, riid, f);
 }
 
 VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst)
@@ -211,7 +211,7 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst)
     trace_class("RoActivateInstance ", cls);
     if (!inst) return E_POINTER;
     *inst = NULL;
-    return vx_json_make(cls, inst);
+    return json_make(cls, inst);
 }
 
 VX_EXPORT HRESULT WINAPI vx_RoRegisterActivationFactories(HSTR *c, void *f, UINT32 n, void *cookie) { return E_NOTIMPL; }
@@ -420,13 +420,4 @@ VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
     CloseHandle(r->quit);
     HeapFree(GetProcessHeap(), 0, r);
     return S_OK;
-}
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
 }

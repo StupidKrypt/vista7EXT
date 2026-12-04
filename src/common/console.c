@@ -38,7 +38,7 @@ void con_print(const WCHAR *fmt, ...)
     con_write(buf);
 }
 
-/* log callback for patchlib */
+/* log callback for the patch library */
 void con_log(void *ctx, const WCHAR *line) { con_write(line); con_write(L"\r\n"); }
 
 void mainCRTStartup(void)

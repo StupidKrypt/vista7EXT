@@ -30,12 +30,3 @@ VX_EXPORT HRESULT WINAPI vx_D3D12SerializeRootSignature(const void *desc, int ve
 VX_EXPORT HRESULT WINAPI vx_D3D12SerializeVersionedRootSignature(const void *desc, void **blob, void **err) { return none(blob, err); }
 VX_EXPORT HRESULT WINAPI vx_D3D12CreateRootSignatureDeserializer(const void *data, SIZE_T size, REFIID riid, void **out) { return none(out, NULL); }
 VX_EXPORT HRESULT WINAPI vx_D3D12CreateVersionedRootSignatureDeserializer(const void *data, SIZE_T size, REFIID riid, void **out) { return none(out, NULL); }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

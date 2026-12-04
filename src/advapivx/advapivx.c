@@ -3,26 +3,52 @@
 #include <evntprov.h>
 
 VX_EXPORT ULONG WINAPI vx_EventSetInformation(REGHANDLE h, int cls, PVOID info, ULONG len)
-{ VX_NATIVE(L"advapi32.dll", EventSetInformation, ULONG, (REGHANDLE h, int cls, PVOID info, ULONG len), (h, cls, info, len));
+{
+    VX_TRACE("EventSetInformation");
     return ERROR_NOT_SUPPORTED;   /* provider traits etc.: callers ignore this */
 }
 
+#if VX_OS < 601   /* Windows 7 and later have them, and need no help: their .def forwards there */
+/* AddConditionalAce (Windows 7): an access right with a condition. Vista's access
+ * check knows none, so the list is left as it is and the program is told so.
+ * (Chromium programs import it and would end at the call.) */
+VX_EXPORT BOOL WINAPI vx_AddConditionalAce(PACL acl, DWORD rev, DWORD flags, UCHAR type, DWORD access, PSID sid, PWCHAR cond, DWORD *len)
+{
+    VX_TRACE("AddConditionalAce");
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+ULONG WINAPI EventActivityIdControl(ULONG code, GUID *id);
+#define ACTIVITY_SET     2              /* EVENT_ACTIVITY_CTRL_SET_ID */
+#define ACTIVITY_GET_SET 4              /* EVENT_ACTIVITY_CTRL_GET_SET_ID: the old one comes back */
+
+/* Vista's EventWriteTransfer refuses an event without a related activity (error 87,
+ * measured), which is an ordinary event since Windows 7. EventWrite takes the
+ * activity from the thread, so it is set there for the call. */
 VX_EXPORT ULONG WINAPI vx_EventWriteTransfer(REGHANDLE h, PCEVENT_DESCRIPTOR d, LPCGUID act, LPCGUID rel,
         ULONG n, PEVENT_DATA_DESCRIPTOR data)
-{ VX_NATIVE(L"advapi32.dll", EventWriteTransfer, ULONG, (REGHANDLE h, PCEVENT_DESCRIPTOR d, LPCGUID act, LPCGUID rel,         ULONG n, PEVENT_DATA_DESCRIPTOR data), (h, d, act, rel, n, data));
-    return EventWrite(h, d, n, data);
+{
+    GUID id;
+    ULONG e;
+    if (rel) return EventWriteTransfer(h, d, act, rel, n, data);
+    VX_TRACE("EventWriteTransfer");
+    if (!act) return EventWrite(h, d, n, data);
+    id = *act;
+    if (EventActivityIdControl(ACTIVITY_GET_SET, &id)) return EventWrite(h, d, n, data);
+    e = EventWrite(h, d, n, data);
+    EventActivityIdControl(ACTIVITY_SET, &id);
+    return e;
 }
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT ULONG WINAPI vx_EventWriteEx(REGHANDLE h, PCEVENT_DESCRIPTOR d, ULONG64 filter, ULONG flags,
         LPCGUID act, LPCGUID rel, ULONG n, PEVENT_DATA_DESCRIPTOR data)
-{ VX_NATIVE(L"advapi32.dll", EventWriteEx, ULONG, (REGHANDLE h, PCEVENT_DESCRIPTOR d, ULONG64 filter, ULONG flags,         LPCGUID act, LPCGUID rel, ULONG n, PEVENT_DATA_DESCRIPTOR data), (h, d, filter, flags, act, rel, n, data));
-    return EventWrite(h, d, n, data);
+{
+    VX_TRACE("EventWriteEx");
+    return vx_EventWriteTransfer(h, d, act, rel, n, data);
 }
-#endif
 
-#if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
-VX_EXPORT ULONG WINAPI vx_TraceSetInformation(ULONG64 h, int cls, PVOID info, ULONG len) { VX_NATIVE(L"advapi32.dll", TraceSetInformation, ULONG, (ULONG64 h, int cls, PVOID info, ULONG len), (h, cls, info, len)); return ERROR_NOT_SUPPORTED; }
+VX_EXPORT ULONG WINAPI vx_TraceSetInformation(ULONG64 h, int cls, PVOID info, ULONG len) { VX_TRACE("TraceSetInformation"); return ERROR_NOT_SUPPORTED; }
 
 /* EnableTraceEx2 (Windows 7) through Vista's EnableTraceEx, which it replaced.
  * Microsoft Learn, EnableTraceEx, shows how the arguments of one become the
@@ -53,7 +79,7 @@ VX_EXPORT ULONG WINAPI vx_EnableTraceEx2(ULONG64 h, const GUID *provider, ULONG 
     return EnableTraceEx(provider, p ? &p->SourceId : NULL, h, code, level, any, all, p ? p->EnableProperty & 3 : 0, filter);
 }
 #endif
-VX_EXPORT ULONG WINAPI vx_TraceQueryInformation(ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret) { VX_NATIVE(L"advapi32.dll", TraceQueryInformation, ULONG, (ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret), (h, cls, info, len, ret)); return ERROR_NOT_SUPPORTED; }
+VX_EXPORT ULONG WINAPI vx_TraceQueryInformation(ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret) { VX_TRACE("TraceQueryInformation"); return ERROR_NOT_SUPPORTED; }
 
 /* ---- drivers that start with Windows -------------------------------------------
  * A setup told another Windows version (VistaExt's setting) may pick files
@@ -223,13 +249,4 @@ VX_EXPORT BOOL WINAPI vx_ChangeServiceConfigA(SC_HANDLE h, DWORD type, DWORD sta
         return FALSE;
     if (path && !service_is_driver(h, type)) prepare_service_a(SERVICE_WIN32, path);
     return ChangeServiceConfigA(h, type, start, err, path, group, tag, deps, user, pw, disp);
-}
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
 }

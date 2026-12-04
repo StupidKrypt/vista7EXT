@@ -226,7 +226,8 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         local dentry=DllMainCRTStartup; [ "$arch" = i686 ] && dentry=DllMainCRTStartup@12
         clang "${LF[@]}" -shared -Wl,--entry=$dentry -o "$O/memdll.dll" "$O/obj/memdll.o" \
             -Wl,--out-implib,"$O/obj/libmemdll.a" "$O/obj/libk32new.a" -lkernel32 || return 1
-        clang "${LF[@]}" -o "$O/memhost.exe" "$O/obj/memhost.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
+        llvm-windres --target=$arch-w64-mingw32 -I tests/vm tests/vm/memhost.rc -o "$O/obj/memhost.res.o" || return 1
+        clang "${LF[@]}" -o "$O/memhost.exe" "$O/obj/memhost.o" "$O/obj/memhost.res.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libmemdll.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,--subsystem,windows:6.0 -o "$O/crashtest.exe" \
             "$O/obj/crashtest.o" "$O/obj/libk32new.a" -lkernel32 -luser32 || return 1
@@ -308,13 +309,15 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             { echo "out/test/vista-$out/app/vxtest.exe missing or patched: run tests/run_wine.sh"; return 1; }
         cp "out/test/vista-$out/app/vxtest.exe" "$O/"   # the same program for both builds
         # ... and with a header that asks for Windows 10 (current Electron programs)
-        python3 -I - "$O/vxtest.exe" "$O/vxtest10.exe" <<'PY' || return 1
+        # the test program with a header that asks for Windows 10, and for Windows 7
+        python3 -I - "$O/vxtest.exe" "$O/vxtest10.exe" "$O/vxtest7.exe" <<'PY' || return 1
 import struct, sys
 b = bytearray(open(sys.argv[1], 'rb').read())
 o = struct.unpack_from('<I', b, 0x3c)[0] + 24
-struct.pack_into('<HH', b, o + 40, 10, 0)        # MajorOperatingSystemVersion
-struct.pack_into('<HH', b, o + 48, 10, 0)        # MajorSubsystemVersion
-open(sys.argv[2], 'wb').write(b)
+for out, v in (sys.argv[2], (10, 0)), (sys.argv[3], (6, 1)):
+    struct.pack_into('<HH', b, o + 40, *v)       # MajorOperatingSystemVersion
+    struct.pack_into('<HH', b, o + 48, *v)       # MajorSubsystemVersion
+    open(out, 'wb').write(b)
 PY
     done
 }
@@ -578,7 +581,7 @@ make_videocd() {
     crlf "$H/video.cmd" "$S/vxvm/run.cmd"
     # VX_VIDEO_APPS="firefox edge": these browsers (default: brave firefox)
     printf '%s\r\n' ${VX_VIDEO_APPS:-brave firefox} > "$S/vxvm/video-apps.txt"
-    # VX_VIDEO_LENIENT=1: VX_LENIENT_CHILDREN=1 for the browsers (see misc.c)
+    # VX_VIDEO_LENIENT=1: VX_LENIENT_CHILDREN=1 for the browsers (see kernelvx/process.c)
     [ "${VX_VIDEO_LENIENT:-0}" = 1 ] && echo on > "$S/vxvm/lenient.txt"
     genisoimage -quiet -udf -J -joliet-long -r -V VXVIDEO -o "$VMS/video.iso" "$S" || return 1
     echo "video CD: $VMS/video.iso ($(du -h "$VMS/video.iso" | cut -f1))"

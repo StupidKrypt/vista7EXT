@@ -235,7 +235,7 @@ static void start_job(int op)
     if (op == OP_APPLY) read_controls(j->layer, 600);
     SetWindowTextW(g_log, L"");
     status(ST_BUSY, op == OP_CHECK ? L"Looking at the program..." : op == OP_APPLY ? L"Setting the program up..."
-                                                                                   : L"Putting the original files back...");
+                                                                                   : L"Undoing it...");
     set_busy(TRUE);
     if (!start_thread(worker, j)) HeapFree(GetProcessHeap(), 0, j);
 }
@@ -608,7 +608,7 @@ static LRESULT on_command(int id)
     case IDOK: case IDC_APPLY: start_job(OP_APPLY); break;
     case IDC_UNDO:
         if (!g_busy && take_path() &&
-            ui_ask(g_wnd, NULL, L"Undo what VistaExt changed?", L"The program's original files are put back, its settings here are removed, and "
+            ui_ask(g_wnd, NULL, L"Undo what VistaExt changed?", L"The program runs without VistaExt again: its settings here are removed, and "
                                                                 L"VistaExt leaves it alone from now on.", L"&Undo")) start_job(OP_UNDO);
         break;
     case IDC_RUN: run_program(); break;

@@ -1,0 +1,154 @@
+/* explorer.c - VistaExt in Explorer: its right-click entries, double-clicking an .msi,
+ * and "Open with VistaExt". */
+#include "patch_int.h"
+
+/* ---- Explorer entries and .msi double-click --------------------------------
+ * One entry in a right-click menu, never more:
+ *   a program     "Open with VistaExt" ("VistaExt settings..." only with Shift
+ *                 held: Windows' "Extended" entries)
+ *   a shortcut    the same one, and nothing is registered for it: Windows adds
+ *                 a program's own entries to the menu of its shortcuts (Microsoft
+ *                 Learn, IContextMenu::QueryContextMenu, CMF_VERBSONLY). Up to
+ *                 1.3.1 there was one for shortcuts too, so it was there twice.
+ *   a folder      "VistaExt settings..."
+ *   an .msi file  nothing: its own "Install" (and a double-click) goes through
+ *                 msifix; a package that needs no change is installed as it is.
+ * The .msi command found before is kept (MsiOpenCommand) and put back when the
+ * entries are removed. Used by vxcenter (/register, /unregister) and by the
+ * on/off switch (vxauto). */
+#define MSI_OPEN L"SOFTWARE\\Classes\\Msi.Package\\shell\\Open\\command"
+
+static BOOL contains_i(const WCHAR *h, const WCHAR *n)
+{
+    SIZE_T ln = vx_wcslen(n);
+    for (; *h; h++) if (!vx_wcsnicmp(h, n, ln)) return TRUE;
+    return FALSE;
+}
+
+/* (Windows' own .msi command is "%SystemRoot%\System32\msiexec.exe" ..., which
+ * only a REG_EXPAND_SZ value expands) */
+static void set_sz(const WCHAR *sub, const WCHAR *name, const WCHAR *val)
+{
+    HKEY k;
+    DWORD type = contains_i(val, L"%SystemRoot%") || contains_i(val, L"%windir%") ? REG_EXPAND_SZ : REG_SZ;
+    if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, sub, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+        RegSetValueExW(k, name, 0, type, (const BYTE *)val, (DWORD)((vx_wcslen(val) + 1) * sizeof(WCHAR)));
+        RegCloseKey(k);
+    }
+}
+
+static BOOL get_sz(const WCHAR *sub, const WCHAR *name, WCHAR *out, DWORD cch)
+{
+    HKEY k;
+    DWORD cb = (cch - 1) * sizeof(WCHAR), type;
+    LONG r;
+    out[0] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    r = RegQueryValueExW(k, name, NULL, &type, (BYTE *)out, &cb);
+    RegCloseKey(k);
+    if (r || (type != REG_SZ && type != REG_EXPAND_SZ)) { out[0] = 0; return FALSE; }
+    out[cb / sizeof(WCHAR)] = 0;
+    return TRUE;
+}
+
+/* One entry: the text, and <exe in dir> <args> as its command. With an icon
+ * it is the main one, shown without Shift. */
+static void add_entry(const WCHAR *key, const WCHAR *text, const WCHAR *dir, const WCHAR *exe, const WCHAR *args, BOOL icon,
+                      BOOL only_with_shift)
+{
+    WCHAR sub[200], v[MAX_PATH * 2];
+    set_sz(key, NULL, text);
+    if (icon) { wsprintfW(v, L"\"%s%s\",0", dir, exe); set_sz(key, L"Icon", v); }
+    if (only_with_shift) set_sz(key, L"Extended", L"");
+    wsprintfW(sub, L"%s\\command", key);
+    wsprintfW(v, L"\"%s%s\" %s", dir, exe, args);
+    set_sz(sub, NULL, v);
+}
+
+void vxp_shell_entries(BOOL on, const WCHAR *dir)
+{
+#define CLASSES L"SOFTWARE\\Classes\\"
+    static const WCHAR *const keys[] = {
+        CLASSES L"exefile\\shell\\VistaExtRun",
+        CLASSES L"exefile\\shell\\VistaExt",
+        CLASSES L"Directory\\shell\\VistaExt",
+        CLASSES L"lnkfile\\shell\\VistaExtRun",            /* up to 1.3.1 */
+        CLASSES L"Msi.Package\\shell\\VistaExtInstall",    /* up to 1.3.1 */
+    };
+    WCHAR cmd[MAX_PATH * 2], sub[200], prev[MAX_PATH * 2];
+    unsigned i;
+    /* always from the start: nothing of an earlier version's entries stays */
+    for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        wsprintfW(sub, L"%s\\command", keys[i]);
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, sub);
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, keys[i]);
+    }
+    if (on) {
+        /* vxtray: not as administrator, so there is no question to answer; the
+         * service does the work (a program's own arguments: a shortcut's) */
+        add_entry(keys[0], L"Open with VistaExt", dir, L"vxtray.exe", L"/run \"%1\" %*", TRUE, FALSE);
+        add_entry(keys[1], L"VistaExt settings...", dir, L"vxcenter.exe", L"\"%1\"", FALSE, TRUE);
+        add_entry(keys[2], L"VistaExt settings...", dir, L"vxcenter.exe", L"\"%1\"", FALSE, FALSE);
+        if (get_sz(MSI_OPEN, NULL, prev, MAX_PATH * 2) && !contains_i(prev, L"msifix.exe"))
+            set_sz(VX_REG_ROOT, L"MsiOpenCommand", prev);
+        wsprintfW(cmd, L"\"%smsifix.exe\" /install \"%%1\"", dir);
+        set_sz(MSI_OPEN, NULL, cmd);
+    } else if (get_sz(VX_REG_ROOT, L"MsiOpenCommand", prev, MAX_PATH * 2) && prev[0] &&
+               get_sz(MSI_OPEN, NULL, cmd, MAX_PATH * 2) && contains_i(cmd, L"msifix.exe"))
+        set_sz(MSI_OPEN, NULL, prev);                   /* .msi double-click: its own command again */
+}
+
+/* ---- "Open with VistaExt" ---------------------------------------------------- */
+/* a 64-bit program on 32-bit Windows: nothing can make it run */
+BOOL vxp_wrong_bits(const WCHAR *path)
+{
+    HANDLE h;
+    DWORD got, pe;
+    BYTE b[4];
+    WORD machine = 0;
+    if (sizeof(void *) == 8) return FALSE;                  /* (VistaExt's tools are 32-bit only on 32-bit Windows) */
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    if (SetFilePointer(h, 0x3C, NULL, FILE_BEGIN) == 0x3C && ReadFile(h, &pe, 4, &got, NULL) && got == 4 && pe < 0x10000000 &&
+        SetFilePointer(h, (LONG)pe, NULL, FILE_BEGIN) == pe && ReadFile(h, b, 4, &got, NULL) && got == 4 &&
+        b[0] == 'P' && b[1] == 'E' && !b[2] && !b[3])
+        if (!ReadFile(h, &machine, 2, &got, NULL) || got != 2) machine = 0;
+    CloseHandle(h);
+    return machine == 0x8664 /* x64 */ || machine == 0xAA64 /* ARM64 */;
+}
+
+int vxp_open_with(const WCHAR *exe, BOOL setup)
+{
+    WCHAR layer[600];
+    vxp_stats st = { 0 };
+    DWORD flags, a = GetFileAttributesW(exe);
+    vx_layer l;
+    BOOL saved;
+    int r;
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY) || !ends_with(exe, L".exe")) return VXP_OPEN_NOT_PROGRAM;
+    if (vxp_wrong_bits(exe)) return VXP_OPEN_64BIT;
+    if (!vxp_enabled()) return VXP_OPEN_OFF;
+    if (vxp_off_limits(exe)) return VXP_OPEN_WINDOWS;
+    if (vxp_windows_name(file_part(exe))) return VXP_OPEN_SAME_NAME;
+    /* its own setting, or its folder's; "undone" does not count any more: the
+     * user has just asked for VistaExt */
+    if ((saved = vx_lookup_layer(exe, layer, 600))) {
+        vx_parse_layer(layer, &l);
+        saved = !l.off;
+    }
+    if (!saved) vxp_recommend(exe, layer, 600);
+    flags = vxp_flags_for_layer(layer) | VXP_USER | VXP_QUIET | VXP_REGALL;
+    /* a setup that refuses this Windows: the helpers it starts are told the
+     * version too */
+    if (setup) flags |= VXP_SETUP;
+    vxp_work_begin(INFINITE);
+    r = vxp_process_file(exe, flags, NULL, NULL, &st);
+    if (r >= 0 && !saved) {
+        HANDLE imp = vxp_unimpersonate();           /* the service: the setting is everybody's */
+        r = vx_set_layer(exe, layer) ? -1 : r;
+        vxp_reimpersonate(imp);
+        if (r >= 0) vx_forget_user_layers(exe);
+    }
+    vxp_work_end();
+    return r < 0 ? VXP_OPEN_FAILED : VXP_OPEN_READY;
+}

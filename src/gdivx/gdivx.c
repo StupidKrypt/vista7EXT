@@ -87,12 +87,3 @@ VX_EXPORT LONG WINAPI vx_D3DKMTEnumAdapters(kmt_enum *e)
     e->NumAdapters = n;
     return 0;
 }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

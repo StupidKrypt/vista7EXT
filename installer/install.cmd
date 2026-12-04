@@ -174,16 +174,17 @@ if exist "%HERE%README.txt" call :install_tool "%HERE%README.txt" "%VX%\README.t
 start "" /wait "%VX%\vxcenter.exe" /register
 rem Programs an earlier version made compatible are looked at again with this
 rem version's rules: one that runs on this Windows by itself is put back as it
-rem was (unless the user chose it), and patched files get this version's DLL
-rem names. While switched off this happens when it is switched on.
+rem was (unless the user chose it), and files changed by 1.4 or earlier are put
+rem back. While switched off this happens when it is switched on.
 if not defined ISOFF "%VX%\vxauto.exe" /review
 
 rem Add/Remove Programs (Programs and Features)
 set "ARP=HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VistaExt"
 set "UNINST=cmd.exe /c \"\"%VX%\uninstall.cmd\"\""
 if exist "%VX%\VistaExtSetup.exe" set "UNINST=\"%VX%\VistaExtSetup.exe\" /uninstall"
+rem (the version is put in by package.sh: src/common/thisversion.h)
 reg add "%ARP%" /v DisplayName /d "VistaExt" /f >nul
-reg add "%ARP%" /v DisplayVersion /d "1.4.0 (Beta 1.4)" /f >nul
+reg add "%ARP%" /v DisplayVersion /d "@VERSION@" /f >nul
 reg add "%ARP%" /v Publisher /d "VistaExt project" /f >nul
 reg add "%ARP%" /v DisplayIcon /d "%VX%\vxcenter.exe" /f >nul
 reg add "%ARP%" /v InstallLocation /d "%VX%" /f >nul

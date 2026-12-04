@@ -91,7 +91,7 @@ for dll, comp in (('kernel32', 'kernelvx'), ('user32', 'uservx')):
     open('%s/obj/fake_%s.def' % (W, dll), 'w').write('LIBRARY %s.dll\nEXPORTS\n%s\n' % (dll, '\n'.join('  %s = wine.%s' % (n, n) for n in names)))
     print('fake %s: %d exports (%d this build implements removed)' % (dll, len(names), len(added)))
 PY
-    clang "${CF[@]}" -c src/vxapi/vxapi.c -o "$W/obj/stub.o"
+    clang "${CF[@]}" -c src/common/dllmain.c -o "$W/obj/stub.o"
     for d in kernel32 user32; do
         clang "${LF[@]}" -shared -o "$W/fakesys/$d.dll" "$W/obj/stub.o" "$W/obj/common.o" "$W/obj/pin.o" "$W/obj/format.o" "$W/obj/fake_$d.def" \
             -Wl,--entry=$entry -lkernel32 -ladvapi32

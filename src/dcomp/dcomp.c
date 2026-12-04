@@ -20,12 +20,3 @@ VX_EXPORT HRESULT WINAPI vx_DCompositionCreateDevice3(IUnknown *rendering, REFII
 VX_EXPORT HRESULT WINAPI vx_DCompositionCreateSurfaceHandle(DWORD access, SECURITY_ATTRIBUTES *sa, HANDLE *h) { return none((void **)h); }
 VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseWheelToHwnd(IUnknown *visual, HWND w, BOOL on) { return none(NULL); }
 VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseDragToHwnd(IUnknown *visual, HWND w, BOOL on) { return none(NULL); }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD r, LPVOID p)
-{
-    if (r == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}

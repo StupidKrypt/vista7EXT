@@ -75,18 +75,6 @@ static SecBuffer *find(PSecBufferDesc d, DWORD type)
 }
 
 /* ---- credentials ----------------------------------------------------------- */
-static BOOL same(const void *name, BOOL wide, const char *what)
-{
-    DWORD i;
-    for (i = 0; ; i++) {
-        unsigned c = wide ? ((const WCHAR *)name)[i] : ((const unsigned char *)name)[i], w = (unsigned char)what[i];
-        if (c >= 'A' && c <= 'Z') c += 32;
-        if (w >= 'A' && w <= 'Z') w += 32;
-        if (c != w) return FALSE;
-        if (!c) return TRUE;
-    }
-}
-
 /* The newest version is always TLS 1.2, also when the program names older ones
  * only (it does not know better: Vista had none). The oldest is the program's:
  * one that asks for TLS 1.2 gets nothing less. */
@@ -101,8 +89,7 @@ static BOOL acquire(const void *package, BOOL wide, ULONG use, void *auth, PCred
 {
     cred *c;
     DWORD flags = 0, low = BR_TLS10;
-    if (!package || !h || use != SECPKG_CRED_OUTBOUND) return FALSE;
-    if (!same(package, wide, UNISP_NAME_A) && !same(package, wide, "Schannel") && !same(package, wide, TLS1SP_NAME_A) && !same(package, wide, SSL3SP_NAME_A)) return FALSE;
+    if (!h || use != SECPKG_CRED_OUTBOUND || !is_schannel(package, wide)) return FALSE;
     if (auth) {
         const SCHANNEL_CRED *a = auth;
         const new_cred *b = auth;
@@ -410,6 +397,7 @@ VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
 #include "secur32.inc"
 #undef SEC_FN
     };
+    vx_pin(real[0]);                  /* Windows' DLL stays from now on: a program can load, use and drop it again and again */
     EnterCriticalSection(&g_cs);
     vx_memcpy(&g_real, real, sizeof(g_real));
     LeaveCriticalSection(&g_cs);

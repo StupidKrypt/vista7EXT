@@ -172,7 +172,7 @@ call :expect "the installer picked the build for this Windows (!WANTB!)" 0 !erro
 if "%CV%"=="6.0" call :exists "Vista build: VistaExt's bcryptprimitives as bcryptprimvx.dll" "%SYS%\bcryptprimvx.dll"
 if "%CV%"=="6.0" call :absent "Vista build: no bcryptprimitives.dll (Vista has none; programs VistaExt does not run must not find one)" "%SYS%\bcryptprimitives.dll"
 if "%CV%"=="6.1" call :exists "Windows 7 build: bcryptprimvx.dll added" "%SYS%\bcryptprimvx.dll"
-if "%CV%"=="6.2" call :exists "Windows 8 build: bcryptprimvx.dll added" "%SYS%\bcryptprimvx.dll"
+if "%CV%"=="6.2" call :absent "Windows 8 build: no bcryptprimvx.dll (Windows 8 has what it adds)" "%SYS%\bcryptprimvx.dll"
 findstr /m /l /c:"VistaExt-owned-file" "%SYS%\kernelvx.dll" >nul 2>&1
 call :expect "VistaExt's DLLs carry the ownership marker" 0 !errorlevel!
 findstr /m /l /c:"VistaExt-owned-file" "%SYS%\kernel32.dll" >nul 2>&1
@@ -587,6 +587,20 @@ call :run 60 "%W%\vxtest.exe"
 call :expect "%A% memory: the program runs, all checks pass" 0 !RC!
 call :run 60 "%W%\memhost.exe"
 call :expect "%A% memory: a DLL loaded at start and one loaded later are redirected too" 0 !RC!
+rem (memhost also wants comctl32 version 6 despite "loadFrom" in its manifest,
+rem and a shortcut object after SetDefaultDllDirectories: its exit codes 4, 5)
+rem The same program by its short name, right below the drive: C:\VXLONG~1\...
+set "LONGDIR=%SystemDrive%\Vx long folder %A%"
+mkdir "%LONGDIR%" 2>nul
+for %%f in (memhost.exe memdll.dll memdll2.dll) do copy /y "%W%\%%f" "%LONGDIR%\" >nul
+"%VX%\vxpatch.exe" /q "%LONGDIR%" >nul
+for %%s in ("%LONGDIR%") do set "SHORTDIR=%%~fss"
+if /i "!SHORTDIR!"=="%LONGDIR%" (call :say "  (this disk has no short names)") else (
+    call :run 60 "!SHORTDIR!\memhost.exe"
+    call :expect "%A% memory: a program started by its short name is recognised (!SHORTDIR!)" 0 !RC!
+)
+"%VX%\vxpatch.exe" /undo "%LONGDIR%" >nul
+rd /s /q "%LONGDIR%"
 call :run 60 "%T%\%A%\other\vxtest.exe"
 call :expect "%A% memory: a program of the same name elsewhere is left alone" -1073741511 !RC!
 rem API sets: the import goes to VistaExt's vxapi.dll (no api-ms file of
@@ -938,6 +952,17 @@ reg add "%LAYERS%" /v "%GV%\vxtest.exe" /d "REAL" /f >nul
 call :run 60 "%GV%\vxtest.exe" /expectall:!REALVER!
 call :expect "a program set to this Windows' own version sees the real one, everywhere" 0 !RC!
 reg delete "%LAYERS%" /v "%GV%\vxtest.exe" /f >nul
+rem its header says from which Windows on it runs: 6.1, Windows 7 (Telegram)
+call :run 60 "%VX%\vxauto.exe" /pipe SETVER WIN10
+copy /y "%B%\vxtest7.exe" "%GV%\vxold.exe" >nul
+copy /y "%B%\vxtest7.exe" "%GV%\vxold-setup.exe" >nul
+call :run 120 "%VX%\vxpatch.exe" /auto /q "%GV%\vxold.exe"
+call :run 60 "%GV%\vxold.exe" /expectall:6.1.7601
+call :expect "a program made to run from Windows 7 on is told Windows 7, not Windows 10" 0 !RC!
+call :run 120 "%VX%\vxpatch.exe" /auto /q "%GV%\vxold-setup.exe"
+call :run 60 "%GV%\vxold-setup.exe" /expectall:10.0.19045
+call :expect "... a setup with such a header is told the global version" 0 !RC!
+reg delete "%LAYERS%" /v "%GV%\vxold.exe" /f >nul 2>&1
 call :run 60 "%VX%\vxauto.exe" /pipe SETVER WIN99
 call :expect "a version VistaExt does not know is refused" 1 !RC!
 call :run 60 "%VX%\vxauto.exe" /pipe SETVER REAL

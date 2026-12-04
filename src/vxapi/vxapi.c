@@ -13,12 +13,3 @@
 #include "../common/vx.h"
 
 const char vx_apiset = 0;               /* what the names of the sets stand for */
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD reason, LPVOID reserved)
-{
-    if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(h);
-        vx_pin((void *)DllMainCRTStartup);
-    }
-    return TRUE;
-}
