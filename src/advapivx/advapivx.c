@@ -147,11 +147,35 @@ static BOOL refuse_driver(const WCHAR *service)
     return TRUE;
 }
 
+/* A setup that registers a service often starts it at once (Chrome's updater
+ * does, through COM). Windows' service manager starts it, not the setup, so
+ * the folder watch was too late: the first start failed, and the setup with
+ * it. VistaExt's service looks at the program as soon as it is registered. */
+static void prepare_service(DWORD type, LPCWSTR path)
+{
+    static void (WINAPI *volatile p)(LPCWSTR);
+    DWORD e = GetLastError();
+    if (!path || !path[0] || type == SERVICE_NO_CHANGE || !(type & SERVICE_WIN32)) return;
+    if (!p) {
+        HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+        p = k ? (void (WINAPI *)(LPCWSTR))(void *)GetProcAddress(k, "VxPrepareService") : NULL;
+    }
+    if (p) p(path);
+    SetLastError(e);
+}
+
+static void prepare_service_a(DWORD type, LPCSTR path)
+{
+    WCHAR w[MAX_PATH * 2];
+    if (path && MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH * 2)) prepare_service(type, w);
+}
+
 VX_EXPORT SC_HANDLE WINAPI vx_CreateServiceW(SC_HANDLE m, LPCWSTR name, LPCWSTR disp, DWORD access, DWORD type, DWORD start,
                                              DWORD err, LPCWSTR path, LPCWSTR group, LPDWORD tag, LPCWSTR deps,
                                              LPCWSTR user, LPCWSTR pw)
 {
     if (boot_driver(type, start) && refuse_driver(name)) return NULL;
+    prepare_service(type, path);
     return CreateServiceW(m, name, disp, access, type, start, err, path, group, tag, deps, user, pw);
 }
 
@@ -164,6 +188,7 @@ VX_EXPORT SC_HANDLE WINAPI vx_CreateServiceA(SC_HANDLE m, LPCSTR name, LPCSTR di
         if (name) MultiByteToWideChar(CP_ACP, 0, name, -1, w, 256);
         if (refuse_driver(w)) return NULL;
     }
+    prepare_service_a(type, path);
     return CreateServiceA(m, name, disp, access, type, start, err, path, group, tag, deps, user, pw);
 }
 
@@ -187,6 +212,7 @@ VX_EXPORT BOOL WINAPI vx_ChangeServiceConfigW(SC_HANDLE h, DWORD type, DWORD sta
 {
     if ((start == SERVICE_BOOT_START || start == SERVICE_SYSTEM_START) && service_is_driver(h, type) && refuse_driver(disp))
         return FALSE;
+    if (path && !service_is_driver(h, type)) prepare_service(SERVICE_WIN32, path);
     return ChangeServiceConfigW(h, type, start, err, path, group, tag, deps, user, pw, disp);
 }
 
@@ -195,6 +221,7 @@ VX_EXPORT BOOL WINAPI vx_ChangeServiceConfigA(SC_HANDLE h, DWORD type, DWORD sta
 {
     if ((start == SERVICE_BOOT_START || start == SERVICE_SYSTEM_START) && service_is_driver(h, type) && refuse_driver(NULL))
         return FALSE;
+    if (path && !service_is_driver(h, type)) prepare_service_a(SERVICE_WIN32, path);
     return ChangeServiceConfigA(h, type, start, err, path, group, tag, deps, user, pw, disp);
 }
 

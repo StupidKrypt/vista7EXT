@@ -1,0 +1,13 @@
+# tbs.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+Tbsi_Context_Create vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsi_GetDeviceInfo win8-32,win8-64
+Tbsi_Get_OwnerAuth win8-32,win8-64
+Tbsi_Get_TCG_Log vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsi_Physical_Presence_Command vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsi_Revoke_Attestation win8-32,win8-64
+Tbsip_Cancel_Commands vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsip_Context_Close vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsip_Submit_Command vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Tbsip_Submit_Command_NonBlocking win8-32,win8-64
+Tbsip_TestMorBit win8-32,win8-64

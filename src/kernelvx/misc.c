@@ -851,7 +851,7 @@ static BOOL i_am_setup(void)
     return r;
 }
 
-VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir)
+static void ask_about(LPCWSTR file, LPCWSTR dir, BOOL setup)
 {
     WCHAR path[MAX_PATH], win[MAX_PATH], req[MAX_PATH + 16], rep[64];
     SIZE_T n;
@@ -863,7 +863,7 @@ VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir)
         return;                    /* Windows' own (not Windows\Temp: installers for every user unpack there) */
     if (!vx_setting(L"Enabled", 1)) return;
     if (reg_has(VX_REG_ROOT L"\\Memory", path, NULL)) return;     /* already registered */
-    vx_wcscpyn(req, i_am_setup() ? L"PREPARE setup " : L"PREPARE ", MAX_PATH + 16);
+    vx_wcscpyn(req, setup ? L"PREPARE setup " : L"PREPARE ", MAX_PATH + 16);
     vx_wcscatn(req, path, MAX_PATH + 16);
     VX_TRACE("asking VistaExt's service about a program about to start");
     /* the service bounds its own work (5 s for its lock, then the
@@ -871,6 +871,13 @@ VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir)
      * It acts as this program (impersonate): the file work is this user's */
     vx_pipe_call(req, rep, 64, 30000, TRUE);
 }
+
+VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir) { ask_about(file, dir, i_am_setup()); }
+
+/* A service the program registers (advapivx): Windows' service manager starts
+ * it, so nothing asks at that moment. It is there to stay, so it is never
+ * taken for a setup's helper that is only watched. */
+VX_EXPORT void WINAPI vx_VxPrepareService(LPCWSTR cmd) { ask_about(cmd, NULL, FALSE); }
 
 static void prepare_child(LPCWSTR app, LPCWSTR cmd, LPCWSTR dir)
 {

@@ -84,7 +84,7 @@ def note(first, os_, found):
 
 def update_ords(dll, os_, dirs):
     p = os.path.join(W, dll + '.ords')
-    if not os.path.exists(p):
+    if not os.path.exists(p) or not any(find(d, dll) for _, d in dirs):
         return
     head, rows = [], {}
     for l in open(p):

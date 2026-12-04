@@ -2365,9 +2365,11 @@ static int review(void)
             if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES || vxp_user_registered(p)) continue;
             if (memory_data(p, data, 16) && !vx_wcsicmp(data, L"setup")) {
                 /* a setup told the version (1.2 did that by default): with
-                 * that off, one that runs by itself is only watched */
+                 * that off, one that runs by itself is only watched. Since
+                 * then they are there for a reason: it refused this Windows
+                 * as it was (set_up_after_all), or the user chose it. */
                 vxp_stats st = { 0 };
-                if (setups_on() || !vxp_runs_natively(p, why, 400)) continue;
+                if (was >= 3 || setups_on() || !vxp_runs_natively(p, why, 400)) continue;
                 if ((r = vxp_restore_file(p, log_cb, NULL)) < 0) { busy++; continue; }
                 if (vxp_process_file(p, VXP_MEMORY | VXP_QUIET | VXP_REGALL | VXP_WATCH, log_cb, NULL, &st) < 0) busy++;
                 else {
