@@ -24,7 +24,7 @@ Run **`VistaExtSetup.exe`** (one file, 32-bit, for all four builds). It is a sho
 
 **Using it.** After that, nothing is needed per program. Setup programs you download and programs you install are made compatible by themselves, the way Windows' own compatibility system works. Double-click a setup as on newer Windows: it goes through the usual UAC prompt and installs into its usual folders, with its own entry in Programs and Features.
 
-The only visible part is **VistaExt's icon in the notification area**. Click it for:
+The only visible part is **VistaExt's icon in the notification area**. A left click opens a small window with the on/off switch; a right click opens the menu:
 - **on/off** for the whole system;
 - **the Windows version programs are told**: Windows 7 SP1, 8, 8.1, 10 22H2 (10.0.19045), 11 23H2 (10.0.22631), this Windows' own version, or a custom version;
 - **"Also tell setup programs"**;
@@ -203,4 +203,4 @@ The test CD also works on its own, for another VM program or a spare PC: `tests/
 
 ## License
 
-GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0).
+GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0). `secvx.dll` for Vista contains BearSSL by Thomas Pornin (MIT licence, `third_party/bearssl/LICENSE.txt`).

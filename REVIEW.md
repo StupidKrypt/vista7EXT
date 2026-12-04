@@ -690,3 +690,34 @@ administrator for a standard user, other languages than English.
 - nsis.sourceforge.io/StdUtils_plug-in: ExecShellAsUser is "ShellExecute() as
   NON-elevated user from elevated installer". How it does that the page does not
   say; that Steam.exe comes from Explorer was concluded from the logs.
+
+## Night of 2026-12-04 to 05, branch overnight-2026-12-04
+
+Not pushed. `main` and Beta 1.4 are as they were.
+
+### Two bugs of the released Beta 1.4
+- **Installing again before the restart** removed VistaExt's files and service. Fixed in b16b7b7.
+- **Updating** patched programs with a Windows 10 header on disk and they did not start any more (Spotify, Discord). Fixed in 0100ece; a program 1.4 did this to is repaired by the update.
+
+### New or rebuilt
+- The windows follow each Windows: main window, tray flyout, crash window, setup as Windows' own wizard, icons (3781190, 2db00f1, d2a69ef).
+- TLS 1.2 on Vista for programs VistaExt runs, with BearSSL (f56b921). On 7 and 8 the Windows 10 way of asking for TLS is translated to Windows' own (e3d10a7).
+- SHA-256 file signatures on Vista (eaad56b), Windows 7's folder listing options on Vista (e05ddcd), a second job for a process on Vista and 7 (4a0f018).
+- Font fallback and the sandbox switch for Chromium 152 and later (98b09f1).
+- Setups that refuse this Windows, and programs Windows could not start, are set up and offered again (302f852, d917ed4).
+- `dcomp`, `ncrypt` and `tbs` companions; services are looked at when they are registered (f693838, ef26b0b).
+
+### Mistakes of that night worth remembering
+- `findstr "A: B"` searches for `A:` **or** `B`. A clean-up line with it deleted every service of the Windows 7 test VM. Use `findstr /c:"..."`.
+- `tools/addwinexports.py` dropped the export numbers of every DLL that was not in the given folder. Found in the diff, restored, and the tool fixed.
+- A key press can go to Vista's Start menu instead of a message box. Earlier "failures" of Signal and Obsidian on Vista were this; use clicks.
+
+### Sources (learn.microsoft.com unless noted)
+- /windows/win32/uxguide/: vis-layout, win-wizards, winenv-ctrl-panels, winenv-notification, ctrl-command-links, vis-icons
+- /windows/win32/secauthn/: "Creating a Secure Connection Using Schannel", InitializeSecurityContext (Schannel), EncryptMessage, DecryptMessage; /windows/win32/api/schannel/: SCHANNEL_CRED, SCH_CREDENTIALS; CertVerifyCertificateChainPolicy; RFC 5246
+- "Windows Authenticode Portable Executable Signature Format"; CryptInstallOIDFunctionAddress
+- /windows/win32/api/tbs/nf-tbs-tbsi_getdeviceinfo, ns-tbs-tpm_device_info, /windows/win32/tbs/tbs-return-codes
+- /windows/win32/api/ncrypt/nf-ncrypt-ncryptcreateclaim, -ncryptverifyclaim (Windows 10)
+- ApiInformation.IsApiContractPresent
+- Electron `electron_api_app.cc`; Chromium's DirectWrite font proxy and `sandbox_win.cc`; Skia's `SkFontMgr_win_dw.cpp`
+- From measurements or disassembly, no page read: nested jobs, `FindFirstFileExW` levels on Vista, DirectComposition's functions, Delphi's AVX check, Windows 7's `bcrypt.dll`
