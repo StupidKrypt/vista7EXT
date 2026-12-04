@@ -54,10 +54,8 @@
 #include "../common/releases.h"
 #include "../common/ntpipe.h"
 #include "vxload_int.h"
-#if VX_OS < 601
 #define SECURITY_WIN32
 #include <sspi.h>
-#endif
 
 #define DLL_PROCESS_VERIFIER 4
 #ifndef NtCurrentProcess
@@ -790,18 +788,14 @@ static void loaded(PVOID base, const UNICODE_STRING *full)
 }
 
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full);
-#if VX_OS < 601
 static void secur32_loaded(BYTE *base, const UNICODE_STRING *full);
-#endif
 static BOOL g_hooks_on;
 static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *data, void *ctx)
 {
     if (reason == 1 /* LDR_DLL_NOTIFICATION_REASON_LOADED */ && data) {
         if (g_hooks_on) {
             ole32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
-#if VX_OS < 601
             secur32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
-#endif
         }
         loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
     }
@@ -1440,16 +1434,25 @@ static BOOL is_file(const UNICODE_STRING *full, const WCHAR *name)        /* (na
     return b + i == n;
 }
 
-#if VX_OS < 601
-/* ---- TLS for Vista -------------------------------------------------------------
+/* ---- TLS -----------------------------------------------------------------------
+ * Windows 7 and 8: sspicli.dll has the functions (secur32.dll forwards there).
+ * Programs told Windows 10 describe the TLS they want in a way these do not
+ * know; secvx.dll translates (src/secvx/newcred.c).
  * Vista's own ends at TLS 1.0, which hardly any server accepts. Its functions
  * (secur32.dll; WinINet and WinHTTP get them from security.dll, which forwards
  * there) go to secvx.dll, which does the outgoing TLS connections itself and
  * gives everything else back to Windows. It is loaded when the first
  * credentials are asked for. VX_NO_TLS=1 leaves Windows' own. */
+#if VX_OS < 601
+#define SEC_LIST "../secvx/secur32.inc"
+#define SEC_DLL  L"secur32.dll"
+#else
+#define SEC_LIST "../secvx/sspicli.inc"
+#define SEC_DLL  L"sspicli.dll"
+#endif
 enum {
 #define SEC_FN(name, ret, params, args) SEC_##name,
-#include "../secvx/secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
     SEC_COUNT
 };
@@ -1484,19 +1487,19 @@ static BOOL sec_on(int which)
     { \
         return ((ret (WINAPI *) params)(sec_on(SEC_##name) ? g_sec[SEC_##name] : g_sec_real[SEC_##name])) args; \
     }
-#include "../secvx/secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
 
 static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
 {
     static const struct { const char *name; void *hook; } f[] = {
 #define SEC_FN(name, ret, params, args) { #name, (void *)sec_##name },
-#include "../secvx/secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
     };
     void *real[SEC_COUNT], *hook[SEC_COUNT];
     unsigned i, n = 0;
-    if (g_sec_real[0] || !base || !is_file(full, L"secur32.dll") || env_set(L"VX_NO_TLS")) return;
+    if (g_sec_real[0] || !base || !is_file(full, SEC_DLL) || env_set(L"VX_NO_TLS")) return;
     for (i = 0; i < SEC_COUNT; i++) {                      /* all or none */
         ANSI_STRING fn;
         fn.Buffer = (PCHAR)f[i].name; fn.Length = (USHORT)slen(f[i].name); fn.MaximumLength = fn.Length + 1;
@@ -1507,7 +1510,6 @@ static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
     import_hook(real, hook, n);
     trace("TLS goes to secvx.dll", NULL, NULL);
 }
-#endif
 
 /* ole32 arrives later: when it is loaded, before anything is linked to it */
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full)
@@ -1883,9 +1885,7 @@ static void version_hooks(void)
     if (nt) stub_hook(nt->DllBase, "NtQueryInformationToken", (void *)hook_qit, &g_real_qit);
 #endif
     if (ole) ole32_loaded(ole->DllBase, &ole->FullDllName);
-#if VX_OS < 601
-    if ((ole = find_module(L"secur32.dll"))) secur32_loaded(ole->DllBase, &ole->FullDllName);
-#endif
+    if ((ole = find_module(SEC_DLL))) secur32_loaded(ole->DllBase, &ole->FullDllName);
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)

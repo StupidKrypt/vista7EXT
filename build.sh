@@ -162,6 +162,12 @@ build_arch() {
         printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
         clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ"/secvx_{secvx,tls,certs}.o "$OBJ/chkstk.o" "$OBJ/libbearssl.a" "$OBJ/libvxcommon.a" \
             "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
+    else
+        # Windows 7 and 8: their own TLS, asked for the Windows 10 way
+        clang "${CFLAGS[@]}" -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
+        printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
+        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ/secvx_newcred.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/secvx.def" \
+            -Wl,--entry=$entry -lkernel32 -ladvapi32
     fi
 
     # the in-memory mode's loader hook: a verifier provider, ntdll only
