@@ -1,4 +1,5 @@
 /* vxload_int.h - what vxload.c shares with its per-Windows parts:
+ *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest
  *   os_win7_win8_apisetmap.c   Windows 7 and 8: VistaExt's API sets in the
  *                              process's API-set map (build.sh: win7, win8)
  *   os_win8_maphook.c          Windows 8: imports rewritten as soon as a
@@ -35,6 +36,7 @@ ULONG idx_count(void);
 const char *idx_name(ULONG i);           /* "vxs-ms-win-core-synch-l1-2-0.dll", sorted */
 
 /* the per-Windows parts (called from DllMainCRTStartup) */
+void correct_load_from(void);             /* os_vista_actctx.c */
 void extend_apiset_map(void);             /* os_win7_win8_apisetmap.c */
 void map_hook(void);                      /* os_win8_maphook.c */
 #endif
