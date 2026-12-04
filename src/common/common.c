@@ -195,7 +195,16 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
         while (*s == ' ') s++;
         if (!*s) break;
         if (!vx_wcsnicmp(s, L"ARGS:", 5)) {      /* rest of the string */
-            vx_wcscpyn(out->args, s + 5, sizeof(out->args) / sizeof(WCHAR));
+            /* (settings saved by VistaExt up to 1.4 have the plain form, see
+             * VXP_CHROMIUM_ARGS) */
+            static const WCHAR was[] = L"--no-sandbox --disable-gpu --disable-gpu-compositing";
+            SIZE_T w = sizeof(was) / sizeof(WCHAR) - 1;
+            s += 5;
+            if (!vx_wcsnicmp(s, was, w) && (!s[w] || s[w] == ' ')) {
+                vx_wcscpyn(out->args, L"--no-sandbox=1", sizeof(out->args) / sizeof(WCHAR));
+                s += 12;
+            }
+            vx_wcscatn(out->args, s, sizeof(out->args) / sizeof(WCHAR));
             break;
         }
         if (!vx_wcsnicmp(s, L"VER:", 4)) {

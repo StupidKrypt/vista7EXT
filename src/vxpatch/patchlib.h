@@ -68,7 +68,11 @@ int  vxp_restore_all(vxp_log_fn log, void *ctx, int *failed);
  * and Electron programs get "WIN10 ARGS:<VXP_CHROMIUM_ARGS>", programs whose
  * header requires Windows 10 get "WIN10", others "". Returns TRUE if the
  * folder is a Chromium/Electron program. */
-#define VXP_CHROMIUM_ARGS L"--no-sandbox --disable-gpu --disable-gpu-compositing"
+/* "=1": Chromium only looks whether the switch is there. Electron's
+ * app.enableSandbox(), which Slack and others call, takes the plain form away
+ * again (RemoveNoSandboxSwitch, electron_api_app.cc) when Chromium has already
+ * started without the sandbox's desktop, and the program crashes; this one stays. */
+#define VXP_CHROMIUM_ARGS L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
 BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch);
 DWORD vxp_flags_for_layer(const WCHAR *layer);
 /* stop / resume impersonating a user on this thread (vxauto) */
