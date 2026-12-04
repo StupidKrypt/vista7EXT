@@ -196,11 +196,11 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
-        for c in src/common/console.c src/common/common.c src/common/pin.c tests/vm/nofault.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do
+        for c in src/common/console.c src/common/common.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do
             clang "${CF[@]}" -c "$c" -o "$O/obj/$(basename "${c%.c}").o" || return 1
         done
         for t in nofault guishot msitest vxdbg probe mitigtest; do
-            clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+            clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
                 -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
         done
         # apitest imports through API-set DLL names: import libraries for them
@@ -214,7 +214,7 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         printf 'LIBRARY api-ms-win-core-processthreads-l1-1-3.dll\nEXPORTS\n  %s\n' $d5 > "$O/obj/pt13.def"
         llvm-dlltool -m $m -k -d "$O/obj/sysinfo.def" -l "$O/obj/libsysinfo.a" || return 1
         llvm-dlltool -m $m -k -d "$O/obj/pt13.def" -l "$O/obj/libpt13.a" || return 1
-        clang "${LF[@]}" -o "$O/apitest.exe" "$O/obj/apitest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/apitest.exe" "$O/obj/apitest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libsynch.a" "$O/obj/libsysinfo.a" "$O/obj/libpt13.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         python3 -I tools/peexp.py "$O/apitest.exe" imports | grep -q '^api-ms-win-core-synch-l1-2-0.dll' ||
             { echo "apitest.exe does not import through the API set"; return 1; }
@@ -226,14 +226,14 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         local dentry=DllMainCRTStartup; [ "$arch" = i686 ] && dentry=DllMainCRTStartup@12
         clang "${LF[@]}" -shared -Wl,--entry=$dentry -o "$O/memdll.dll" "$O/obj/memdll.o" \
             -Wl,--out-implib,"$O/obj/libmemdll.a" "$O/obj/libk32new.a" -lkernel32 || return 1
-        clang "${LF[@]}" -o "$O/memhost.exe" "$O/obj/memhost.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/memhost.exe" "$O/obj/memhost.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libmemdll.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,--subsystem,windows:6.0 -o "$O/crashtest.exe" \
             "$O/obj/crashtest.o" "$O/obj/libk32new.a" -lkernel32 -luser32 || return 1
         clang "${CF[@]}" -c tests/vm/procstat.c -o "$O/obj/procstat.o" || return 1
-        clang "${LF[@]}" -o "$O/procstat.exe" "$O/obj/procstat.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/procstat.exe" "$O/obj/procstat.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lntdll -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
-        clang "${LF[@]}" -o "$O/spawntest.exe" "$O/obj/spawntest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/spawntest.exe" "$O/obj/spawntest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         # errtest: the error reports (windowed, console, a setup that runs by
         # itself), and two programs that cannot start even with VistaExt
@@ -248,49 +248,49 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${CF[@]}" -DVX_NATIVE_SETUP -DVX_SAYS_TEN -c tests/vm/errtest.c -o "$O/obj/errten.o" || return 1
         printf '__declspec(dllimport) void __stdcall NoSuchFunctionVx(void);\nvoid WinMainCRTStartup(void) { NoSuchFunctionVx(); }\n' > "$O/obj/errno.c"
         clang "${CF[@]}" -c "$O/obj/errno.c" -o "$O/obj/errno.o" || return 1
-        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errtest.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errtest.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -ladvapi32 || return 1
-        clang "${LF[@]}" -o "$O/errcon.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/errcon.exe" "$O/obj/errtest.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -ladvapi32 || return 1
-        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnative.exe" "$O/obj/errnative.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnative.exe" "$O/obj/errnative.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -ladvapi32 || return 1
-        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errten.exe" "$O/obj/errten.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errten.exe" "$O/obj/errten.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnofn.exe" "$O/obj/errno.o" "$O/obj/libnofn.a" || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnodll.exe" "$O/obj/errno.o" "$O/obj/libnodll.a" || return 1
         # probe.exe with a header that asks for Windows 10 (as Discord.exe and
         # Chromium's setup.exe have): Windows refuses to start it as it is
         clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" \
-            "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
+            "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
         # the same as a setup that runs by itself (only what Vista has)
         clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/spawntest.c -o "$O/obj/spawnnative.o" || return 1
-        clang "${LF[@]}" -o "$O/spawnnative.exe" "$O/obj/spawnnative.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/spawnnative.exe" "$O/obj/spawnnative.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/nettest.c -o "$O/obj/nettest.o" || return 1
-        clang "${LF[@]}" -o "$O/nettest.exe" "$O/obj/nettest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/nettest.exe" "$O/obj/nettest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lwinhttp -lwininet -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/dltest.c -o "$O/obj/dltest.o" || return 1
-        clang "${LF[@]}" -Wl,--entry=mainCRTStartup -o "$O/dltest.exe" "$O/obj/dltest.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -Wl,--entry=mainCRTStartup -o "$O/dltest.exe" "$O/obj/dltest.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lwininet -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/afdtest.c -o "$O/obj/afdtest.o" || return 1
-        clang "${LF[@]}" -o "$O/afdtest.exe" "$O/obj/afdtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/afdtest.exe" "$O/obj/afdtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lws2_32 -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/tlstest.c -o "$O/obj/tlstest.o" || return 1
-        clang "${LF[@]}" -o "$O/tlstest.exe" "$O/obj/tlstest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/tlstest.exe" "$O/obj/tlstest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lws2_32 -lsecur32 -lbcrypt -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/loadtest.c -o "$O/obj/loadtest.o" || return 1
-        clang "${LF[@]}" -o "$O/loadtest.exe" "$O/obj/loadtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/loadtest.exe" "$O/obj/loadtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/vercheck.c -o "$O/obj/vercheck.o" || return 1
-        clang "${LF[@]}" -o "$O/vercheck.exe" "$O/obj/vercheck.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/vercheck.exe" "$O/obj/vercheck.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         # vxbench: VistaExt's cost (vxbench-native.exe is the plain-Windows baseline)
         clang "${CF[@]}" -c tests/vm/vxbench.c -o "$O/obj/vxbench.o" || return 1
         clang "${CF[@]}" -DVX_BENCH_NATIVE -c tests/vm/vxbench.c -o "$O/obj/vxbench-native.o" || return 1
         clang "${CF[@]}" -c tests/vm/benchdll.c -o "$O/obj/benchdll.o" || return 1
-        clang "${LF[@]}" -o "$O/vxbench.exe" "$O/obj/vxbench.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/vxbench.exe" "$O/obj/vxbench.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             "$O/obj/libk32new.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
-        clang "${LF[@]}" -o "$O/vxbench-native.exe" "$O/obj/vxbench-native.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" \
+        clang "${LF[@]}" -o "$O/vxbench-native.exe" "$O/obj/vxbench-native.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -shared -Wl,--entry=$dentry -o "$O/benchdll.dll" "$O/obj/benchdll.o" -lkernel32 || return 1
         # the test program from run_wine.sh, which leaves it unpatched
