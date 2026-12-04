@@ -193,7 +193,6 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 - **Image File Execution Options go by file name.** Registering `setup.exe` or `launcher.exe` switches on the verifier for *every* program of that name. vxload then does nothing in the others, but `verifier.dll` is still loaded into them. Another tool's IFEO values for the same name are kept and put back on undo.
 - **The header is still patched for programs that say "Windows 10".** Windows refuses such a file at process creation, before any DLL can help, so these files still lose their signature. Many current programs are like this (Discord.exe, Brave's helpers).
 - **Only processes of a registered program are covered.** A program's DLL loaded into another process (a shell extension in Explorer, a plug-in of another program) is not redirected there. File mode handled that.
-- **A program started through an 8.3 short path** (`C:\PROGRA~1\...`) is not recognised. Registrations are kept by long path, and vxload can't convert paths before kernel32 exists.
 - **When the redirect happens:** the in-memory rewrite relies on Windows announcing each DLL before resolving its imports. That holds on the tested Vista SP2 and 7 SP1 builds. A later update to ntdll could change it.
 
 **Crash window:**

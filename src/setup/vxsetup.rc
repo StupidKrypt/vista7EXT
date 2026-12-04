@@ -1,6 +1,64 @@
 #include <winver.h>
+#include "resource.h"
 #define VX_DESC "VistaExt Setup"
 #define VX_NAME "VistaExtSetup"
 1 24 "../common/requireAdministrator.manifest"
 #include "../common/version.rci"
 1 ICON "../icons/app-aero.ico"
+2 ICON "../icons/app-flat.ico"        /* (shown on 8) */
+
+#define WS_CHILD   0x40000000
+#define WS_VISIBLE 0x10000000
+#define WS_TABSTOP 0x00010000
+#define WS_GROUP   0x00020000
+#define DS_PAGE    0x44A        /* DS_SHELLFONT | DS_3DLOOK | DS_CONTROL: a page of a property sheet */
+#define BS_AUTOCHECKBOX 0x0003
+#define BS_MULTILINE    0x2000
+#define BS_TOP          0x0400
+#define BS_COMMANDLINK  0x000E
+#define PBS_MARQUEE     0x08
+
+/* Pages of Windows' wizard ("Wizards", Microsoft Learn): the title is the
+ * wizard's own. In dialog units: a check box is 10 high, related things are 4
+ * apart, others 7 ("Layout"). */
+IDD_START DIALOGEX 0, 0, 290, 138
+STYLE DS_PAGE | WS_CHILD
+CAPTION "VistaExt Setup"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "VistaExt lets programs made for Windows 8, 10 and 11 run on this PC. It adds files to Windows and never replaces Windows' own.", IDC_TEXT, 0, 0, 290, 18
+    LTEXT "VistaExt is experimental. Programs may go wrong or lose data, and in the worst case Windows has to be repaired or installed again. Back up your files first. It is free software without any warranty (GNU General Public License, version 2).", IDC_WARNING, 0, 25, 290, 36
+    CONTROL "I &understand this and want to install VistaExt", IDC_AGREE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 68, 290, 10
+    CONTROL "Create a System &Restore point first (recommended)", IDC_RP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 82, 290, 10
+    CONTROL "<a>Back up your files with Windows Backup</a>", IDC_BACKUP, "SysLink", WS_TABSTOP, 0, 103, 290, 10
+END
+
+IDD_EXISTING DIALOGEX 0, 0, 290, 138
+STYLE DS_PAGE | WS_CHILD
+CAPTION "VistaExt Setup"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_TEXT, 0, 0, 290, 18
+    CONTROL "", IDC_UPDATE, "Button", BS_COMMANDLINK | WS_TABSTOP, 0, 22, 290, 38
+    CONTROL "", IDC_REMOVE, "Button", BS_COMMANDLINK | WS_TABSTOP, 0, 62, 290, 38
+    CONTROL "Create a System &Restore point first (recommended)", IDC_RP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 6, 112, 284, 10
+END
+
+IDD_PROGRESS DIALOGEX 0, 0, 290, 138
+STYLE DS_PAGE | WS_CHILD
+CAPTION "VistaExt Setup"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_STATUS, 0, 0, 290, 18
+    CONTROL "", IDC_BAR, "msctls_progress32", PBS_MARQUEE, 0, 22, 290, 10
+END
+
+IDD_DONE DIALOGEX 0, 0, 290, 138
+STYLE DS_PAGE | WS_CHILD
+CAPTION "VistaExt Setup"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_TEXT, 0, 0, 290, 96
+    CONTROL "", IDC_UPDATES, "SysLink", WS_TABSTOP, 0, 99, 290, 18
+    CONTROL "Show VistaExt's &icon next to the clock", IDC_TRAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 125, 290, 10
+END

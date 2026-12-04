@@ -186,20 +186,22 @@ build_arch() {
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv \
         -lcrypt32 -lwintrust -lversion -lole32 -luuid -lntdll
+    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32
     # the setup program: one for all four builds (32-bit, so it runs on every
     # Vista/7); it picks the build to install (src/setup/vxsetup.c)
     if [ "$arch" = i686 ] && [ "$os" = vista ]; then
         # the version setup compares with the installed one: the same everywhere
-        v=$(sed -n 's/^#define VX_THIS_VERSION L"\(.*\)"/\1/p' src/setup/vxsetup.c)
+        v=$(sed -n 's/^#define VX_THIS_VERSION L"\(.*\)"/\1/p' src/setup/setup_int.h)
         grep -q "\"FileVersion\", \"$v\"" src/common/version.rci && grep -q "DisplayVersion /d \"$v " installer/install.cmd || {
-            echo "version mismatch: vxsetup.c says '$v'; check version.rci and install.cmd" >&2; exit 1; }
+            echo "version mismatch: setup_int.h says '$v'; check version.rci and install.cmd" >&2; exit 1; }
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
-        clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
-            -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 \
+        clang "${CFLAGS[@]}" -c src/setup/wizard.c -o "$OBJ/vxsetup_wizard.o"
+        # (uxtheme is no "known DLL": loaded by path once it runs, never from its folder, Downloads)
+        clang $(delay uxtheme) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup_wizard.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
+            -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 \
             -ladvapi32 -lkernel32
     fi
-    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32
     # the crash window (installed next to the DLLs; kernelvx starts it)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxwatch/vxwatch.rc -o "$OBJ/vxwatch.res.o"
     clang "${CFLAGS[@]}" -c src/vxwatch/vxwatch.c -o "$OBJ/vxwatch.o"

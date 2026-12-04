@@ -729,8 +729,30 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags
     return vx_LoadLibraryExW(w, file, flags);
 }
 
+#if VX_OS == 600
+/* Vista with KB3063858 (or KB2533623): user32 loads the visual style when the
+ * program's first window is made, and that fails once the default folders are
+ * set: every window then has the classic look (seen with VistaExt's own setup;
+ * 7 and 8 do not have the fault). So the first window is made before. */
+static void visual_style_first(void)
+{
+    static LONG done;
+    HWND (WINAPI *create)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+    BOOL (WINAPI *destroy)(HWND);
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    HWND w;
+    if (!u || InterlockedExchange(&done, 1)) return;          /* (no user32: no windows so far) */
+    create = (void *)GetProcAddress(u, "CreateWindowExW");
+    destroy = (void *)GetProcAddress(u, "DestroyWindow");
+    if (create && destroy && (w = create(0, L"STATIC", NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL))) destroy(w);
+}
+#endif
+
 VX_EXPORT BOOL WINAPI vx_SetDefaultDllDirectories(DWORD flags)
 {
+#if VX_OS == 600
+    if (vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
+#endif
     VX_NATIVE_UPDATE(K32, SetDefaultDllDirectories, BOOL, (DWORD), (flags));
     if (!(flags & VX_SEARCH_MASK)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     g_default_dirs = flags & VX_SEARCH_MASK;

@@ -2948,8 +2948,11 @@ static void end_windows(const WCHAR *vx)
         for (i = 0; i < sizeof(names) / sizeof(names[0]) && vx_wcsicmp(pe.szExeFile, names[i]); i++) ;
         if (i == sizeof(names) / sizeof(names[0])) continue;
         if (!(p = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pe.th32ProcessID))) continue;
-        if (QueryFullProcessImageNameW(p, 0, path, &n) && (under(path, vx) || under(path, win)) && TerminateProcess(p, 1))
-            WaitForSingleObject(p, 5000);              /* its file can be deleted only then */
+        if (QueryFullProcessImageNameW(p, 0, path, &n)) {
+            GetLongPathNameW(path, path, MAX_PATH);    /* (started through a short path, C:\PROGRA~1) */
+            if ((under(path, vx) || under(path, win)) && TerminateProcess(p, 1))
+                WaitForSingleObject(p, 5000);          /* its file can be deleted only then */
+        }
         CloseHandle(p);
     } while (Process32NextW(snap, &pe));
     CloseHandle(snap);
