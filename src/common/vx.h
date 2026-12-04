@@ -13,6 +13,15 @@
 #define WINVER 0x0A00
 #include <windows.h>
 
+/* the same without user32 (format.c) */
+int WINAPI vx_wvsprintfW(WCHAR *out, const WCHAR *fmt, va_list ap);
+int WINAPIV vx_wsprintfW(WCHAR *out, const WCHAR *fmt, ...);
+int WINAPIV vx_wsprintfA(char *out, const char *fmt, ...);
+#undef wvsprintfW
+#define wvsprintfW vx_wvsprintfW
+#define wsprintfW vx_wsprintfW
+#define wsprintfA vx_wsprintfA
+
 #define VX_EXPORT /* marker only, export list comes from the .def */
 
 /* Registry layout (always the 64-bit view, see VX_REG_VIEW). */

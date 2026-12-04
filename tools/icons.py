@@ -5,8 +5,8 @@ run this only to change them). Needs rsvg-convert and Pillow.
  app-aero   the program's icon on Vista and 7: rounded, with light from above
  app-flat   on 8 and 8.1: flat
  off-*      the same in grey: VistaExt is off
- tray-*     the notification area on 7 and 8, where Windows' own icons are
-            white with a soft dark edge (Vista: the coloured ones)
+The notification area has the same ones. (White like Windows' own on 7 and 8
+was tried: new icons start in the box of hidden icons, which is white.)
 Sizes: Microsoft Learn, "Icons" (16, 32, 48, 256) and "Notification Area"
 (16, 20, 24), and those between for 125% and 150%."""
 import io, struct, subprocess, sys
@@ -56,17 +56,6 @@ def flat(s, on):
     return svg(s, b + check(s, "#fff", max(2.0, s * .10)))
 
 
-def tray(s, on):
-    """white; a soft dark edge keeps it visible on a light taskbar"""
-    o, u = (1.0 if on else .5), s / 16
-    shape = (f'<rect x="{1.5 * u}" y="{1.5 * u}" width="{13 * u}" height="{13 * u}" rx="{1.5 * u}" fill="none" stroke="COL" stroke-width="{1.15 * u}"/>'
-             f'<path d="M{4.4 * u} {8.3 * u} L{7 * u} {10.9 * u} L{11.7 * u} {5.4 * u}" fill="none" stroke="COL" stroke-width="{1.8 * u}" stroke-linecap="square"/>')
-    if not on:
-        shape = shape.split("<path")[0] + f'<path d="M{5 * u} {5 * u} L{11 * u} {11 * u} M{11 * u} {5 * u} L{5 * u} {11 * u}" fill="none" stroke="COL" stroke-width="{1.5 * u}"/>'
-    defs = f'<filter id="b" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="{.55 * u}"/></filter>'
-    return svg(s, f'<g opacity="{.85 * o}" filter="url(#b)">{shape.replace("COL", "#000")}</g><g opacity="{o if on else .75}">{shape.replace("COL", "#fff")}</g>', defs)
-
-
 def render(s, text):
     png = subprocess.run(["rsvg-convert", "-w", str(s), "-h", str(s)], input=text.encode(), capture_output=True, check=True).stdout
     return Image.open(io.BytesIO(png)).convert("RGBA")
@@ -107,9 +96,7 @@ def ico(name, draw, on, sizes):
 
 
 if __name__ == "__main__":
-    APP, SMALL = [256, 48, 40, 32, 24, 20, 16], [32, 24, 20, 16]
+    APP = [256, 48, 40, 32, 24, 20, 16]
     for style, draw in (("aero", aero), ("flat", flat)):
         ico(f"app-{style}.ico", draw, True, APP)
         ico(f"off-{style}.ico", draw, False, [48, 40, 32, 24, 20, 16])
-    ico("tray-on.ico", tray, True, SMALL)
-    ico("tray-off.ico", tray, False, SMALL)

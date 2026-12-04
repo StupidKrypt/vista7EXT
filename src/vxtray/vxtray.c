@@ -94,8 +94,7 @@ static void update_icon(BOOL add)
     g_nid.uID = 1;
     g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE;
     g_nid.uCallbackMessage = WM_TRAY;
-    /* (3 and 4: white, for the dark taskbar of 7 and 8; Vista's has coloured ones) */
-    g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW((VX_OS >= 601 ? 3 : 1) + !g_s.on), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+    g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(g_s.on ? 1 : 2), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                     GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     if (g_s.on) wsprintfW(tip, L"VistaExt - on\nPrograms are told %s", g_s.label);
     else vx_wcscpyn(tip, L"VistaExt - off", 128);
