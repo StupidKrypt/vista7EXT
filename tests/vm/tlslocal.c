@@ -10,6 +10,7 @@
 #include <sspi.h>
 #include <schannel.h>
 #include <wincrypt.h>
+#include "../../src/secvx/newcred.h"
 
 static int g_bad;
 static void check(const WCHAR *what, BOOL ok, DWORD code)
@@ -46,19 +47,24 @@ static PCCERT_CONTEXT make_cert(HCRYPTPROV *prov)
 typedef struct { CredHandle cred; CtxtHandle ctx; BOOL have, done; BYTE in[70000]; DWORD n; SECURITY_STATUS st; } side;
 
 /* one step of one side; what it says is put into the other's input */
+static BOOL g_offer;
 static void step(side *me, side *other, BOOL server, DWORD req)
 {
     SecBuffer ib[2], ob[1];
     SecBufferDesc id = { SECBUFFER_VERSION, 2, ib }, od = { SECBUFFER_VERSION, 1, ob };
     ULONG attr;
     TimeStamp ts;
+    /* SEC_APPLICATION_PROTOCOLS: one list of 11 bytes, ALPN, "http/1.1" */
+    static BYTE alpn[] = { 15, 0, 0, 0, 2, 0, 0, 0, 9, 0, 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    SecBuffer pb = { sizeof(alpn), 18 /* SECBUFFER_APPLICATION_PROTOCOLS */, alpn };
+    SecBufferDesc offer = { SECBUFFER_VERSION, 1, &pb };
     ib[0].BufferType = SECBUFFER_TOKEN; ib[0].pvBuffer = me->in; ib[0].cbBuffer = me->n;
     ib[1].BufferType = SECBUFFER_EMPTY; ib[1].pvBuffer = NULL; ib[1].cbBuffer = 0;
     ob[0].BufferType = SECBUFFER_TOKEN; ob[0].pvBuffer = NULL; ob[0].cbBuffer = 0;
     if (server) me->st = AcceptSecurityContext(&me->cred, me->have ? &me->ctx : NULL, &id, ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM | ASC_REQ_CONFIDENTIALITY,
                                                0, me->have ? NULL : &me->ctx, &od, &attr, &ts);
     else me->st = InitializeSecurityContextW(&me->cred, me->have ? &me->ctx : NULL, (LPWSTR)L"vx.test", ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM | ISC_REQ_CONFIDENTIALITY | req,
-                                             0, 0, me->have ? &id : NULL, 0, me->have ? NULL : &me->ctx, &od, &attr, &ts);
+                                             0, 0, me->have ? &id : g_offer ? &offer : NULL, 0, me->have ? NULL : &me->ctx, &od, &attr, &ts);
     if (me->st == SEC_E_INCOMPLETE_MESSAGE) return;
     if (me->st >= 0) me->have = TRUE;
     if (me->st >= 0 && ib[1].BufferType == SECBUFFER_EXTRA) { memmove(me->in, me->in + me->n - ib[1].cbBuffer, ib[1].cbBuffer); me->n = ib[1].cbBuffer; }
@@ -121,6 +127,35 @@ static BOOL send_text(side *a, side *b, DWORD n, BOOL old_way)
     return TRUE;
 }
 
+/* the Windows 10 way: SCH_CREDENTIALS, ALPN (src/secvx/newcred.h) */
+static void new_way(side *c, side *s)
+{
+    new_cred nc;
+    new_tls nt;
+    alpn_answer a;
+    SECURITY_STATUS st;
+    SecPkgContext_ConnectionInfo ci;
+    vx_memset(&nc, 0, sizeof(nc));
+    vx_memset(&nt, 0, sizeof(nt));
+    nc.version = 5; nc.flags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION; nc.tlss = 1; nc.tls = &nt;
+    nt.disabled = 0x80000000u;
+    FreeCredentialsHandle(&c->cred);
+    st = AcquireCredentialsHandleW(NULL, (LPWSTR)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &nc, NULL, NULL, &c->cred, NULL);
+    check(L"client credentials the Windows 10 way (SCH_CREDENTIALS)", !st, st);
+    if (st) return;
+    g_offer = TRUE;
+    st = shake(c, s, ISC_REQ_MANUAL_CRED_VALIDATION);
+    g_offer = FALSE;
+    check(L"a connection with them, with ALPN offered", !st, st);
+    if (st) return;
+    vx_memset(&a, 0xFF, sizeof(a));
+    st = QueryContextAttributesW(&c->ctx, 35 /* SECPKG_ATTR_APPLICATION_PROTOCOL */, &a);
+    check(L"... no protocol was agreed on, and it says so", !st && !a.status && !a.size, st);
+    st = QueryContextAttributesW(&c->ctx, SECPKG_ATTR_CONNECTION_INFO, &ci);
+    check(L"... other questions still work", !st, st);
+    check(L"... text arrives", send_text(c, s, 1400, FALSE) && send_text(s, c, 1400, FALSE), 0);
+}
+
 static void end(side *x) { if (x->have) DeleteSecurityContext(&x->ctx); x->have = x->done = FALSE; x->n = 0; }
 
 int wmain(int argc, WCHAR **argv)
@@ -146,7 +181,7 @@ int wmain(int argc, WCHAR **argv)
     sc.dwVersion = SCHANNEL_CRED_VERSION; sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_AUTO_CRED_VALIDATION;
     st = AcquireCredentialsHandleW(NULL, (LPWSTR)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &c.cred, NULL);
     check(L"client credentials", !st, st);
-    if (argc > 1) check(L"secvx.dll does it", GetModuleHandleW(L"secvx.dll") != NULL, 0);
+    if (argc > 1) check(L"secvx.dll is there", GetModuleHandleW(L"secvx.dll") != NULL, 0);
 
     st = shake(&c, &s, 0);
     check(L"a certificate nobody trusts is refused", st == SEC_E_UNTRUSTED_ROOT, st);
@@ -209,6 +244,7 @@ int wmain(int argc, WCHAR **argv)
     st = DecryptMessage(&c.ctx, &d, 0, NULL);
     check(L"the server closes, the client hears it", st == SEC_I_CONTEXT_EXPIRED, st);
     end(&c); end(&s);
+    if (argc > 1) { new_way(&c, &s); end(&c); end(&s); }
     st = FreeCredentialsHandle(&c.cred);
     check(L"the credentials go", !st && !FreeCredentialsHandle(&s.cred), st);
 

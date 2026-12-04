@@ -18,6 +18,7 @@
  * EncryptMessage and DecryptMessage (Schannel), QueryContextAttributes
  * (Schannel), SCHANNEL_CRED, SCH_CREDENTIALS. */
 #include "secvx_int.h"
+#include "newcred.h"
 
 /* ---- Windows' own functions, in the order of vxload's table (secur32.inc) ---- */
 #define SEC_FN(name, ret, params, args) typedef ret (WINAPI *name##_fn) params;
@@ -85,10 +86,6 @@ static BOOL same(const void *name, BOOL wide, const char *what)
         if (!c) return TRUE;
     }
 }
-
-/* SCH_CREDENTIALS, dwVersion 5 (Windows 10 1809) */
-typedef struct { DWORD alpns; void *alpn; DWORD disabled, cryptos; void *crypto; DWORD flags; } new_tls;
-typedef struct { DWORD version, format, creds; PCCERT_CONTEXT *cred; HCERTSTORE roots; DWORD mappers; void *mapper; DWORD life, flags, tlss; new_tls *tls; } new_cred;
 
 /* The newest version is always TLS 1.2, also when the program names older ones
  * only (it does not know better: Vista had none). The oldest is the program's:
@@ -355,6 +352,9 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
         SecPkgContext_Lifespan *l = out;
         l->tsStart.LowPart = 0; l->tsStart.HighPart = 0; l->tsExpiry.LowPart = 0xFFFFFFFF; l->tsExpiry.HighPart = 0x7FFFFFFF;
         return SEC_E_OK; }
+    case 35:                                              /* SECPKG_ATTR_APPLICATION_PROTOCOL: none was offered */
+        vx_memset(out, 0, sizeof(alpn_answer));
+        return SEC_E_OK;
     }
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
