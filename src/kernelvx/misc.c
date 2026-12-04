@@ -315,6 +315,42 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
     return FALSE;
 }
 
+#if VX_OS < 601
+/* FindFirstFileEx: FindExInfoBasic (no short names) and
+ * FIND_FIRST_EX_LARGE_FETCH came with Windows 7 (documented at
+ * FINDEX_INFO_LEVELS and FindFirstFileExW); Vista refuses the call with
+ * ERROR_INVALID_PARAMETER, measured. Every program written in Rust lists
+ * folders with FindExInfoBasic and has no fallback: Discord's media module
+ * stopped the whole program. Both only save time, so the plain form answers;
+ * the short name is cleared, as Windows 7 leaves it. */
+VX_EXPORT HANDLE WINAPI vx_FindFirstFileExW(LPCWSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
+                                            LPVOID filter, DWORD flags)
+{
+    HANDLE h = FindFirstFileExW(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
+                                flags & ~FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAW *)data)->cAlternateFileName[0] = 0;
+    return h;
+}
+
+VX_EXPORT HANDLE WINAPI vx_FindFirstFileExA(LPCSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
+                                            LPVOID filter, DWORD flags)
+{
+    HANDLE h = FindFirstFileExA(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
+                                flags & ~FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAA *)data)->cAlternateFileName[0] = 0;
+    return h;
+}
+
+/* CompareStringEx: SORT_DIGITSASNUMBERS ("a2" before "a10") is Windows 7's.
+ * Vista refuses it, and a program that does not expect a failure sorts at
+ * random; without the flag the order is the plain alphabetical one. */
+VX_EXPORT int WINAPI vx_CompareStringEx(LPCWSTR loc, DWORD flags, LPCWCH a, int al, LPCWCH b, int bl,
+                                        LPNLSVERSIONINFO v, LPVOID r, LPARAM p)
+{
+    return CompareStringEx(loc, flags & ~(DWORD)SORT_DIGITSASNUMBERS, a, al, b, bl, v, r, p);
+}
+#endif
+
 /* InitializeCriticalSectionEx: Windows 8 accepts more flags in the high byte
  * (FORCE_DEBUG_INFO and others) than Vista/7, which refuse the call. Programs
  * told they run on Windows 8+ pass them (Chromium's crash reporter does). */

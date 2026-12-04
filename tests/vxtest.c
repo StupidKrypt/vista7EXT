@@ -747,6 +747,27 @@ static void behaviour_checks(void)
         }
     }
 
+    /* options that came with Windows 7, of functions every Windows has */
+    if ((f = any(L"kernel32.dll", "FindFirstFileExW"))) {
+        HANDLE (WINAPI *fff)(LPCWSTR, int, void *, int, void *, DWORD) = (HANDLE (WINAPI *)(LPCWSTR, int, void *, int, void *, DWORD))f;
+        WIN32_FIND_DATAW d;
+        HANDLE h = fff(L"C:\\*", 1 /* FindExInfoBasic */, &d, 0, NULL, 2 /* LARGE_FETCH */);
+        int files = 0;
+        if (h != INVALID_HANDLE_VALUE) {
+            do files++; while (FindNextFileW(h, &d));
+            FindClose(h);
+        }
+        CHECK(files > 1, L"FindFirstFileExW(FindExInfoBasic, LARGE_FETCH) lists a folder");
+        h = fff(L"C:\\no such folder\\*", 1, &d, 0, NULL, 2);
+        CHECK(h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PATH_NOT_FOUND, L"FindFirstFileExW: a missing folder is reported as one");
+    }
+    if ((f = any(L"kernel32.dll", "CompareStringEx"))) {
+        int (WINAPI *cse)(LPCWSTR, DWORD, LPCWSTR, int, LPCWSTR, int, void *, void *, LPARAM) =
+            (int (WINAPI *)(LPCWSTR, DWORD, LPCWSTR, int, LPCWSTR, int, void *, void *, LPARAM))f;
+        CHECK(cse(L"en-US", 8 /* SORT_DIGITSASNUMBERS */, L"a", 1, L"b", 1, NULL, NULL, 0) == CSTR_LESS_THAN,
+              L"CompareStringEx(SORT_DIGITSASNUMBERS) compares");
+    }
+
     /* PathAllocCanonicalize's flags */
     /* (the PATHCCH_ENSURE_* and CANONICALIZE_SLASHES flags are Windows 10's:
      * Windows 8's own function is only reported) */
