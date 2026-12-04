@@ -1544,9 +1544,10 @@ static BOOL recent_file(const WCHAR *path)
 
 /* 1: VistaExt runs it (now, or already), 0: it runs as it is, -1: refused.
  * from: who is about to start it: FROM_SETUP, a setup VistaExt runs or watches;
+ * FROM_ITSELF, a setup it runs, which unpacked a copy or its second half (WiX, Inno);
  * FROM_PROGRAM, any other program it runs; waited_for: that one waits for the
  * answer (PREPARE) */
-enum { FROM_NONE, FROM_SETUP, FROM_PROGRAM };
+enum { FROM_NONE, FROM_SETUP, FROM_ITSELF, FROM_PROGRAM };
 /* a step of looking at a program that took long (a slow disk, a huge file):
  * logged, so that the log says where the time went */
 static void slow_step(const WCHAR *path, const WCHAR *step, DWORD since)
@@ -1631,14 +1632,14 @@ static int handle_single(const WCHAR *path, const WCHAR *why, int from, BOOL wai
 
 static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL waited_for)
 {
-    BOOL from_setup = from == FROM_SETUP;
+    BOOL from_setup = from == FROM_SETUP || from == FROM_ITSELF;
     WCHAR dir[MAX_PATH], layer[600];
     vxp_stats st = { 0 };
     SIZE_T n = vx_wcslen(path);
     DWORD a = GetFileAttributesW(path), flags;
     BOOL own, need, setup = FALSE, dll_problem = FALSE, watch_only = FALSE;
     int r;
-    if (n < 8 || path[1] != ':' || path[2] != '\\' || vx_wcsnicmp(path + n - 4, L".exe", 4)) return 0;
+    if (n < 8 || path[1] != ':' || path[2] != '\\' || !vxp_is_program(path)) return 0;
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
     if (system_place(path) || is_off(path, FALSE)) return 0;
     if (vxp_memory_registered(path)) return 1;
@@ -1701,8 +1702,9 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
         }
         setup = TRUE;
         /* (a program's own update: the program is told the version, so what it
-         * downloads for itself is made for that one. Signal's refused.) */
-        watch_only = !setups_on() && !(from == FROM_PROGRAM && version_told());
+         * downloads for itself is made for that one. Signal's refused. The same
+         * for what a setup that is told it unpacked of itself.) */
+        watch_only = !setups_on() && !((from == FROM_PROGRAM || from == FROM_ITSELF) && version_told());
         /* it would start, only to say that it needs Windows 10 (Spotify's) */
         t = GetTickCount();
         if (watch_only && vxp_asks_for_ten(path, says, 200)) {
@@ -2618,7 +2620,7 @@ static BOOL client_is_admin(HANDLE pipe)
  * ask before a program they start (kernelvx, vxload, shellvx), so only those
  * may make the service set one up: anyone else could otherwise have any
  * program set up for every user of this PC. */
-BOOL client_runs_with_vistaext(HANDLE pipe)
+static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself)
 {
     ULONG pid = 0;
     HANDLE p;
@@ -2630,6 +2632,7 @@ BOOL client_runs_with_vistaext(HANDLE pipe)
     if (QueryFullProcessImageNameW(p, 0, img, &n)) {
         GetLongPathNameW(img, img, MAX_PATH);
         ok = vxp_memory_registered(img);
+        *itself = ok && copy && vxp_same_setup(img, copy) && vxp_memory_setup(img);
         if (!ok && (list = list_entries(VX_REG_PATCHED_LIST))) {
             SIZE_T dl;
             file_dir(img, dir);
@@ -2643,6 +2646,12 @@ BOOL client_runs_with_vistaext(HANDLE pipe)
     return ok;
 }
 
+BOOL client_runs_with_vistaext(HANDLE pipe)
+{
+    BOOL itself = FALSE;
+    return client_is(pipe, NULL, &itself);
+}
+
 static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
 {
     WCHAR *arg = req;
@@ -2653,8 +2662,9 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         /* "PREPARE [setup ]<path>": "setup" when the program asking was
          * registered as a setup program */
         int r = 0;
-        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), ours = client_runs_with_vistaext(pipe);
+        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), itself = FALSE, ours;
         if (from_setup) arg += 6;
+        ours = client_is(pipe, arg, &itself);
         if (!ours && !client_is_admin(pipe)) {
             logf(L"%s: asked about by a program VistaExt does not run; not looked at", arg);
             wsprintfW(rep, L"0\n");
@@ -2662,7 +2672,7 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
             r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start",
-                              from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
+                              itself ? FROM_ITSELF : from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
             RevertToSelf();
         }
         wsprintfW(rep, L"%d\n", r);

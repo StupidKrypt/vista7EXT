@@ -1434,7 +1434,7 @@ if "%CV%"=="6.2" set "OSB=win8"
 if "%CV%"=="6.3" set "OSB=win8"
 set "NEWK=%T%\VistaExt\!OSB!\%OSA%\kernelvx.dll"
 set "UP=%T%\upgrade"
-mkdir "%UP%\file" "%UP%\mem" "%UP%\busy" 2>nul
+mkdir "%UP%\file" "%UP%\mem" "%UP%\busy" "%UP%\ten" 2>nul
 call :say "### update: the earlier release installed and used"
 start "" /wait "%T%\VistaExtSetup-old.exe" /quiet
 call :expect "the earlier release installs" 0 !errorlevel!
@@ -1446,6 +1446,8 @@ copy /y "%B%\vxtest.exe" "%UP%\mem\vxupmem.exe" >nul
 copy /y "%B%\vxtest.exe" "%UP%\busy\vxupbusy.exe" >nul
 call :run 120 "%VX%\vxpatch.exe" /file /q "%UP%\file\vxup.exe"
 call :run 120 "%VX%\vxpatch.exe" /memory /q "%UP%\mem"
+copy /y "%B%\vxtest10.exe" "%UP%\ten\vxupten.exe" >nul
+call :run 120 "%VX%\vxpatch.exe" /memory /q "%UP%\ten"
 call :run 120 "%VX%\vxpatch.exe" /file /q "%UP%\busy\vxupbusy.exe"
 call :run 60 "%UP%\file\vxup.exe"
 rem (the test program's own checks are this release's: against the earlier
@@ -1507,9 +1509,21 @@ call :run 60 "%UP%\file\vxup.exe"
 call :expect "a program the earlier release patched still runs" 0 !RC!
 call :run 60 "%UP%\mem\vxupmem.exe"
 call :expect "an in-memory program the earlier release registered still runs" 0 !RC!
+rem (its header was changed on disk, its imports are redirected in memory: the
+rem service's look at it after an update must leave both. 1.4's did not.)
+call :run 60 "%UP%\ten\vxupten.exe"
+call :expect "... also one whose header asks for Windows 10" 0 !RC!
+call :run 120 "%VX%\vxauto.exe" /review
+reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%UP%\ten\vxupten.exe" >nul 2>&1
+call :expect "... it stays in memory mode when it is looked at again" 0 !errorlevel!
+call :run 60 "%UP%\ten\vxupten.exe"
+call :expect "... and still runs" 0 !RC!
 for /l %%w in (1,1,20) do (sc query VistaExtAuto 2>nul | find "RUNNING" >nul || ping -n 2 127.0.0.1 >nul)
 sc query VistaExtAuto 2>nul | find "RUNNING" >nul
 call :expect "the service runs again" 0 !errorlevel!
+ping -n 4 127.0.0.1 >nul
+reg query "HKLM\SOFTWARE\VistaExt\Memory" 2>nul | find /i "\SquirrelTemp\Update.exe" >nul
+call :expect "the helper of Squirrel setups is registered before it exists" 0 !errorlevel!
 fc /b "%VX%\VistaExtSetup.exe" "%T%\VistaExtSetup.exe" >nul
 call :expect "the uninstaller is the new one" 0 !errorlevel!
 taskkill /f /im vxupbusy.exe >nul 2>&1

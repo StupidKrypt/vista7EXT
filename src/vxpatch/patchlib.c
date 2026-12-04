@@ -1323,6 +1323,50 @@ BOOL vxp_memory_registered(const WCHAR *path)
     return r;
 }
 
+static BOOL ends_with(const WCHAR *s, const WCHAR *suf)
+{
+    SIZE_T a = vx_wcslen(s), b = vx_wcslen(suf);
+    return a >= b && !vx_wcsicmp(s + a - b, suf);
+}
+
+/* A program: an .exe, or the second half of an Inno Setup setup, which that
+ * unpacks as Temp\is-XXXXX.tmp\<the setup's name>.tmp and starts. It is a
+ * normal program, does all the work, and checks the Windows version. */
+BOOL vxp_is_program(const WCHAR *path)
+{
+    const WCHAR *f = file_part(path), *d = f;
+    if (ends_with(path, L".exe")) return TRUE;
+    if (!ends_with(path, L".tmp") || f - path < 10 || vx_wcsnicmp(f - 5, L".tmp\\", 5)) return FALSE;
+    for (d = f - 1; d > path && d[-1] != '\\'; d--) ;
+    return !vx_wcsnicmp(d, L"is-", 3);
+}
+
+/* the same file name, .exe or .tmp: a setup and the copy of itself, or the
+ * second half, that it unpacked (WiX, Inno Setup) */
+BOOL vxp_same_setup(const WCHAR *a, const WCHAR *b)
+{
+    SIZE_T n;
+    if (!vxp_is_program(a) || !vxp_is_program(b)) return FALSE;
+    a = file_part(a);
+    b = file_part(b);
+    n = vx_wcslen(a);
+    return n == vx_wcslen(b) && !vx_wcsnicmp(a, b, n - 4);
+}
+
+/* registered as a setup that runs with VistaExt, not only watched */
+BOOL vxp_memory_setup(const WCHAR *path)
+{
+    WCHAR now[16];
+    HKEY k;
+    DWORD type = 0, cb = sizeof(now) - sizeof(WCHAR);
+    BOOL r;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    vx_memset(now, 0, sizeof(now));
+    r = !RegQueryValueExW(k, path, NULL, &type, (BYTE *)now, &cb) && type == REG_SZ && !vx_wcsicmp(now, L"setup");
+    RegCloseKey(k);
+    return r;
+}
+
 /* another registered program with the same file name (IFEO is shared) */
 static BOOL name_still_used(const WCHAR *exe)
 {
@@ -2209,12 +2253,6 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
     }
     release_file(d);
     return ret;
-}
-
-static BOOL ends_with(const WCHAR *s, const WCHAR *suf)
-{
-    SIZE_T a = vx_wcslen(s), b = vx_wcslen(suf);
-    return a >= b && !vx_wcsicmp(s + a - b, suf);
 }
 
 typedef int (*walk_fn)(const WCHAR *path, void *arg);

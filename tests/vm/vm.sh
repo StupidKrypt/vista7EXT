@@ -300,6 +300,15 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         python3 -I tools/peexp.py "out/test/vista-$out/app/vxtest.exe" imports | grep -q '^kernel32.dll' ||
             { echo "out/test/vista-$out/app/vxtest.exe missing or patched: run tests/run_wine.sh"; return 1; }
         cp "out/test/vista-$out/app/vxtest.exe" "$O/"   # the same program for both builds
+        # ... and with a header that asks for Windows 10 (current Electron programs)
+        python3 -I - "$O/vxtest.exe" "$O/vxtest10.exe" <<'PY' || return 1
+import struct, sys
+b = bytearray(open(sys.argv[1], 'rb').read())
+o = struct.unpack_from('<I', b, 0x3c)[0] + 24
+struct.pack_into('<HH', b, o + 40, 10, 0)        # MajorOperatingSystemVersion
+struct.pack_into('<HH', b, o + 48, 10, 0)        # MajorSubsystemVersion
+open(sys.argv[2], 'wb').write(b)
+PY
     done
 }
 

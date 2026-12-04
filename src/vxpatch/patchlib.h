@@ -83,6 +83,9 @@ HANDLE vxp_unimpersonate(void);
 BOOL  vxp_memory_available(void);
 DWORD vxp_default_mode(void);
 BOOL  vxp_memory_registered(const WCHAR *path);
+BOOL  vxp_is_program(const WCHAR *path);         /* .exe, or the .tmp an Inno Setup setup starts */
+BOOL  vxp_same_setup(const WCHAR *a, const WCHAR *b);   /* a setup and the copy or second half it unpacked */
+BOOL  vxp_memory_setup(const WCHAR *path);       /* a setup that runs with VistaExt (not one only watched) */
 BOOL  vxp_expected(const WCHAR *path);
 void  vxp_expect_squirrel(const WCHAR *local_appdata);
 BOOL  vxp_folder_needs(const WCHAR *file);
