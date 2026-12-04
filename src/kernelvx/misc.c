@@ -315,6 +315,37 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
     return FALSE;
 }
 
+#if VX_OS < 602
+/* AssignProcessToJobObject: since Windows 8 a process can be in several jobs
+ * (nested jobs); on Vista and 7 the call fails with ERROR_ACCESS_DENIED for a
+ * process that is in one already. Programs made for Windows 10 end the child
+ * then and start it again: Chromium's network process, without end (until the
+ * memory was used up) when the program was started from the Run key on Vista,
+ * which keeps those in a job of its own for the first 60 seconds ("boxed").
+ * A job that only ties the child's life to this program's, or limits what it
+ * uses, is left out: the child runs, outside that job. One that restricts what
+ * the child may do (a sandbox: user interface limits, no processes of its own)
+ * is never said to work when it does not. */
+VX_EXPORT BOOL WINAPI vx_AssignProcessToJobObject(HANDLE job, HANDLE process)
+{
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui;
+    JOBOBJECT_BASIC_LIMIT_INFORMATION lim;
+    BOOL in = FALSE;
+    if (AssignProcessToJobObject(job, process)) return TRUE;
+    if (GetLastError() != ERROR_ACCESS_DENIED) return FALSE;
+    if (IsProcessInJob(process, NULL, &in) && in &&
+        QueryInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui), NULL) && !ui.UIRestrictionsClass &&
+        QueryInformationJobObject(job, JobObjectBasicLimitInformation, &lim, sizeof(lim), NULL) &&
+        !(lim.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)) {
+        VX_TRACE("AssignProcessToJobObject: already in a job, and this Windows has no nested ones; left out of the second");
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+#endif
+
 #if VX_OS < 601
 /* FindFirstFileEx: FindExInfoBasic (no short names) and
  * FIND_FIRST_EX_LARGE_FETCH came with Windows 7 (documented at

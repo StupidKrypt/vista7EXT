@@ -768,6 +768,44 @@ static void behaviour_checks(void)
               L"CompareStringEx(SORT_DIGITSASNUMBERS) compares");
     }
 
+    /* jobs within jobs: this program puts itself in one, then a child of its
+     * own (which is in that job too) in a second. Windows 8 has nested jobs;
+     * on Vista and 7 VistaExt lets a job that restricts nothing pass, and
+     * never one that does */
+    if ((f = any(L"kernel32.dll", "AssignProcessToJobObject"))) {
+        BOOL (WINAPI *apj)(HANDLE, HANDLE) = (BOOL (WINAPI *)(HANDLE, HANDLE))f;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION e;
+        JOBOBJECT_BASIC_UI_RESTRICTIONS ui = { JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_HANDLES };
+        HANDLE j1 = CreateJobObjectW(NULL, NULL), j2 = CreateJobObjectW(NULL, NULL), j3 = CreateJobObjectW(NULL, NULL);
+        WCHAR cmd[MAX_PATH + 20];
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        BOOL in = FALSE, plain, box, r;
+        vx_memset(&e, 0, sizeof(e));
+        e.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(j2, JobObjectExtendedLimitInformation, &e, sizeof(e));
+        SetInformationJobObject(j3, JobObjectBasicUIRestrictions, &ui, sizeof(ui));
+        vx_memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        GetSystemDirectoryW(cmd, MAX_PATH);
+        vx_wcscatn(cmd, L"\\ping.exe 127.0.0.1", MAX_PATH + 20);
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            r = AssignProcessToJobObject(j1, pi.hProcess);
+            IsProcessInJob(pi.hProcess, NULL, &in);
+            plain = apj(j2, pi.hProcess);
+            box = apj(j3, pi.hProcess);
+            if (!r || !in) con_print(L"  info  the first job did not work here (%u)\r\n", GetLastError());
+            else {
+                CHECK(plain, L"AssignProcessToJobObject: a second job without restrictions is accepted");
+                CHECK(!box || IsProcessInJob(pi.hProcess, j3, &in) && in,
+                      L"AssignProcessToJobObject: a job with restrictions only succeeds if it really applies");
+            }
+            TerminateProcess(pi.hProcess, 0);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+        CloseHandle(j1); CloseHandle(j2); CloseHandle(j3);
+    }
+
     /* PathAllocCanonicalize's flags */
     /* (the PATHCCH_ENSURE_* and CANONICALIZE_SLASHES flags are Windows 10's:
      * Windows 8's own function is only reported) */
