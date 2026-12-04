@@ -129,6 +129,20 @@ Each step ends with all suites passing on Vista, 7 and 8.
    the loader's part went from about 250 lines to 126 (`src/vxload/apisets.c`), the
    map extension of 7 and 8 from 245 to 149. The setup is 17.0 MB (was 23.6).
 
+## Part 1, results so far
+
+`vxrunc` against a plain start of the same program (`out/night/given.c`: command
+line, folder, environment, shortcut title, window state, C runtime data, pipes,
+priority, console or none, exit code), seven kinds of start, 64- and 32-bit:
+Vista SP2 x64 and 8 x64, no difference, at most about 15 ms more. Not yet tried:
+7, programs with windows, services, administrator rights, Ctrl+C.
+
+How to leave the `Debugger` entry alone differs: Vista and 7 have a field of two
+bits in the start flags (value 0x200), 8 one bit (4), which Vista ignores. The
+first try had only the latter: on Vista `vxrun` started itself without end until
+the VM had no memory left. So a second "use the Debugger entry" from Windows is now
+turned into an ordinary error, and `vxrun` starts nothing without its hook.
+
 ## Found on the way
 
 - `OpenSCManagerA` of `api-ms-win-service-winsvc-l1-1-0` led to another function.
