@@ -230,6 +230,10 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             "$O/obj/libmemdll.a" -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,--subsystem,windows:6.0 -o "$O/crashtest.exe" \
             "$O/obj/crashtest.o" "$O/obj/libk32new.a" -lkernel32 -luser32 || return 1
+        # (advapi32 first: kernel32 has some of its functions too, but only from Windows 7 on)
+        clang "${CF[@]}" -c tests/vm/limited.c -o "$O/obj/limited.o" || return 1
+        clang "${LF[@]}" -o "$O/limited.exe" "$O/obj/limited.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
+            -ladvapi32 -lkernel32 -luser32 -lshell32 || return 1
         clang "${CF[@]}" -c tests/vm/procstat.c -o "$O/obj/procstat.o" || return 1
         clang "${LF[@]}" -o "$O/procstat.exe" "$O/obj/procstat.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lntdll -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
@@ -335,6 +339,8 @@ make_testcd() {
     [ "${VX_VM_ONLY:-}" = menus ] && echo menus > "$S/vxvm/only-menus.txt" && cp "$S/vxvm/only-menus.txt" "$S/vxvm/only-reports.txt"
     # VX_VM_ONLY=bench: install, measure performance, nothing else
     [ "${VX_VM_ONLY:-}" = bench ] && echo bench > "$S/vxvm/only-bench.txt"
+    # VX_VM_ONLY=ten: install, then only the programs made for Windows 10
+    [ "${VX_VM_ONLY:-}" = ten ] && echo ten > "$S/vxvm/only-ten.txt"
     # VX_VM_ONLY=diag: install, then the version/helper diagnostics under vxdbg
     [ "${VX_VM_ONLY:-}" = diag ] && echo diag > "$S/vxvm/only-diag.txt"
     # VX_VM_ONLY=mitig: only mitigtest (how this Windows treats mitigation

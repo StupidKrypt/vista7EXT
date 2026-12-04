@@ -252,6 +252,11 @@ if exist "%T%\only-reports.txt" (
     call :menuentries
     goto :finish
 )
+if exist "%T%\only-ten.txt" (
+    call :tentests x64
+    call :tentests x86
+    goto :finish
+)
 if exist "%T%\only-diag.txt" goto :diag
 if exist "%T%\only-shellx.txt" goto :shellx
 if exist "%T%\only-watch.txt" goto :watchdiag
@@ -278,6 +283,8 @@ call :msitests
 rem ------------------------------------- the global version, setups, the switch
 call :globaltests
 call :setuptests
+call :tentests x64
+call :tentests x86
 call :nativetests
 call :diagtests
 call :switchtests
@@ -365,7 +372,8 @@ call :absent "no VistaExt.off folder is left in System32" "%SYS%\VistaExt.off"
 call :absent "Start menu: the VistaExt folder is removed" "%SM%\VistaExt"
 call :absent "the change log is removed" "%ProgramData%\VistaExt\VistaExt.log"
 reg query "%IFEO%" /s /d /f vxload.dll > "%R%\uninstall-ifeo.txt" 2>&1
-findstr /i /c:"VerifierDlls" "%R%\uninstall-ifeo.txt" >nul
+reg query "%IFEO%" /s /d /f vxrun >> "%R%\uninstall-ifeo.txt" 2>&1
+findstr /i /c:"VerifierDlls" /c:"Debugger" "%R%\uninstall-ifeo.txt" >nul
 call :expect "no Image File Execution Options entry of VistaExt's is left, for any program" 1 !errorlevel!
 del /f /q "%REPL%" >nul 2>&1
 call :run 60 "%B%\apitest.exe"
@@ -925,6 +933,51 @@ call :run 60 "%VX%\vxauto.exe" /pipe SETVER WIN99
 call :expect "a version VistaExt does not know is refused" 1 !RC!
 call :run 60 "%VX%\vxauto.exe" /pipe SETVER REAL
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%GV%"
+goto :eof
+
+:tentests
+rem tentests <x64|x86>: programs whose header asks for Windows 10. Windows
+rem starts vxrun in their place (Image File Execution Options, "Debugger"),
+rem and their files stay exactly as they are.
+set "A=%~1"
+if "%A%"=="x64" if not "%OSA%"=="x64" goto :eof
+call :say "### %A% programs whose header asks for Windows 10: they start, and their files stay as they are"
+set "TD=%USERPROFILE%\Downloads\vx ten %A%"
+set "TX=vxten%A%.exe"
+mkdir "%TD%\other" 2>nul
+copy /y "%T%\bin\%A%\vxtest10.exe" "%TD%\%TX%" >nul
+for /l %%w in (1,1,20) do (reg query "%IFEO%\%TX%" /v Debugger >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
+reg query "%IFEO%\%TX%" /v Debugger 2>nul | findstr /i /c:"VistaExt\vxrunc.exe" >nul
+call :expect "%A% ten: the service sets it up by itself" 0 !errorlevel!
+call :run 90 "%TD%\%TX%"
+call :expect "%A% ten: started by a program VistaExt is not in, it runs with VistaExt" 0 !RC!
+call :run 90 "%TD%\%TX%" /expect:1.2.3
+call :nonzero "%A% ten: its exit code arrives" !RC!
+rem (a token as UAC gives one. Windows 7 noticed with it that the start lacked
+rem the access to the file; Vista only did with a real sign-in of that kind)
+call :run 90 "%B%\limited.exe" "%TD%\%TX%"
+call :expect "%A% ten: the same without administrator rights" 0 !RC!
+fc /b "%TD%\%TX%" "%T%\bin\%A%\vxtest10.exe" >nul
+call :expect "%A% ten: its file is as it was" 0 !errorlevel!
+call :absent "%A% ten: no copy of it is kept" "%TD%\%TX%.vxorig"
+copy /y "%T%\bin\%A%\probe.exe" "%TD%\other\%TX%" >nul
+call :run 60 "%TD%\other\%TX%"
+call :expect "%A% ten: another program of the same name runs without VistaExt" 0 !RC!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%TD%\%TX%"
+reg query "%IFEO%\%TX%" >nul 2>&1
+call :expect "%A% ten: /undo removes the entry" 1 !errorlevel!
+rem another tool's entry is its own
+copy /y "%T%\bin\%A%\vxtest10.exe" "%TEMP%\vxtendbg%A%.exe" >nul
+reg add "%IFEO%\vxtendbg%A%.exe" /v Debugger /d "C:\nosuch\tool.exe" /f >nul
+call :run 120 "%VX%\vxpatch.exe" /memory /q "%TEMP%\vxtendbg%A%.exe"
+reg query "%IFEO%\vxtendbg%A%.exe" /v Debugger 2>nul | find "C:\nosuch\tool.exe" >nul
+call :expect "%A% ten: another tool's Debugger entry is left alone" 0 !errorlevel!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%TEMP%\vxtendbg%A%.exe"
+reg query "%IFEO%\vxtendbg%A%.exe" /v Debugger 2>nul | find "C:\nosuch\tool.exe" >nul
+call :expect "%A% ten: ... by /undo, too" 0 !errorlevel!
+reg delete "%IFEO%\vxtendbg%A%.exe" /f >nul 2>&1
+del /f /q "%TEMP%\vxtendbg%A%.exe" >nul 2>&1
+rd /s /q "%TD%" >nul 2>&1
 goto :eof
 
 :setuptests
