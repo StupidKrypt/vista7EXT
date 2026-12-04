@@ -176,6 +176,9 @@ build_arch() {
     # the in-memory loader: shared part, and each Windows' own (src/vxload/vxload_int.h)
     vxl=("$OBJ/vxload.o")
     clang "${CFLAGS[@]}" -c src/vxload/vxload.c -o "$OBJ/vxload.o"
+    if [ "$os" = vista ]; then
+        clang "${CFLAGS[@]}" -c src/vxload/os_vista_actctx.c -o "$OBJ/vxload_actctx.o"; vxl+=("$OBJ/vxload_actctx.o")
+    fi
     if [ $os = win7 ] || [ $os = win8 ]; then
         clang "${CFLAGS[@]}" -c src/vxload/os_win7_win8_apisetmap.c -o "$OBJ/vxload_apisetmap.o"; vxl+=("$OBJ/vxload_apisetmap.o")
     fi

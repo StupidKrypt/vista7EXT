@@ -789,11 +789,17 @@ static void loaded(PVOID base, const UNICODE_STRING *full)
 
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full);
 static void secur32_loaded(BYTE *base, const UNICODE_STRING *full);
+#if VX_OS < 601
+static void kernel32_loaded(PVOID base, const UNICODE_STRING *full);
+#endif
 static BOOL g_hooks_on;
 static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *data, void *ctx)
 {
     if (reason == 1 /* LDR_DLL_NOTIFICATION_REASON_LOADED */ && data) {
         if (g_hooks_on) {
+#if VX_OS < 601
+            kernel32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
+#endif
             ole32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
             secur32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
         }
@@ -1555,6 +1561,32 @@ static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
     trace("TLS goes to secvx.dll", NULL, NULL);
 }
 
+#if VX_OS < 601
+/* After SetDefaultDllDirectories (KB2533623), Vista's LoadLibraryEx refuses a
+ * name without a folder together with LOAD_WITH_ALTERED_SEARCH_PATH (error 87;
+ * measured on SP2). COM loads its objects that way, and Vista registers some
+ * without a folder - the shortcut object: "shell32.dll". So a program that asks
+ * for safe folders, as Inno Setup's setups do, gets no shortcuts. Microsoft Learn
+ * calls that combination undefined; newer Windows looks in the default folders,
+ * and so does this, for every DLL of the process that calls kernel32 itself. */
+typedef HMODULE (WINAPI *lle_fn)(LPCWSTR, HANDLE, DWORD);
+static void *g_real_lle;
+
+static HMODULE WINAPI hook_lle(LPCWSTR name, HANDLE file, DWORD flags)
+{
+    HMODULE m = ((lle_fn)g_real_lle)(name, file, flags);
+    const WCHAR *p = name;
+    if (m || flags != LOAD_WITH_ALTERED_SEARCH_PATH || NtCurrentTeb()->LastErrorValue != ERROR_INVALID_PARAMETER || !p) return m;
+    while (*p && *p != '\\' && *p != '/' && *p != ':') p++;
+    return *p || p == name ? m : ((lle_fn)g_real_lle)(name, file, 0);
+}
+
+static void kernel32_loaded(PVOID base, const UNICODE_STRING *full)
+{
+    if (!g_real_lle && base && is_file(full, L"kernel32.dll")) redirect(base, "LoadLibraryExW", (void *)hook_lle, &g_real_lle);
+}
+#endif
+
 /* ole32 arrives later: when it is loaded, before anything is linked to it */
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full)
 {
@@ -1967,6 +1999,9 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             g_real_build &= 0xFFFF;
             g_real_csd = *(USHORT *)(vx_peb() + VX_PEB_CSDNUM);
             if (!env_set(L"VX_NO_REGHOOK")) { g_hooks_on = TRUE; version_hooks(); }
+#if VX_OS < 601
+            correct_load_from();                  /* os_vista_actctx.c */
+#endif
 #if VX_OS >= 602                        /* os_win8_maphook.c */
             map_hook();
 #endif
