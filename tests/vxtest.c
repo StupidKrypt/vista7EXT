@@ -216,6 +216,29 @@ static BOOL on_wine(void) { return GetProcAddress(GetModuleHandleW(L"ntdll.dll")
 
 /* What parts of Discord (discord_utils, discord_voice), Spotify and the Epic
  * Games Launcher import, and would not load without. */
+/* a text for DirectWrite's font fallback (IDWriteTextAnalysisSource) */
+typedef struct { const void *const *vtbl; const WCHAR *t; UINT32 n; } dw_source;
+static HRESULT STDMETHODCALLTYPE dw_query(dw_source *s, REFIID iid, void **out) { *out = s; return S_OK; }
+static ULONG STDMETHODCALLTYPE dw_ref(dw_source *s) { return 1; }
+static HRESULT STDMETHODCALLTYPE dw_text(dw_source *s, UINT32 pos, const WCHAR **t, UINT32 *n)
+{
+    *t = pos < s->n ? s->t + pos : NULL;
+    *n = pos < s->n ? s->n - pos : 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dw_before(dw_source *s, UINT32 pos, const WCHAR **t, UINT32 *n)
+{
+    *t = pos && pos <= s->n ? s->t : NULL;
+    *n = pos && pos <= s->n ? pos : 0;
+    return S_OK;
+}
+static int STDMETHODCALLTYPE dw_reading(dw_source *s) { return 0; }
+static HRESULT STDMETHODCALLTYPE dw_locale(dw_source *s, UINT32 pos, UINT32 *n, const WCHAR **l) { *n = s->n - pos; *l = L"en-us"; return S_OK; }
+static HRESULT STDMETHODCALLTYPE dw_numbers(dw_source *s, UINT32 pos, UINT32 *n, void **o) { *n = s->n - pos; *o = NULL; return S_OK; }
+static const void *const g_dw_source[8] = {
+    (void *)dw_query, (void *)dw_ref, (void *)dw_ref, (void *)dw_text, (void *)dw_before, (void *)dw_reading, (void *)dw_locale, (void *)dw_numbers
+};
+
 static void test_program_imports(void)
 {
     typedef struct { UINT h; LUID luid; ULONG sources; BOOL ppr; } info_t;
@@ -324,9 +347,10 @@ static void test_program_imports(void)
     }
     {   /* Chromium 110 and later: IDWriteFactory3, told Windows 10 */
         static const GUID iid_f  = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
+        static const GUID iid_f2 = { 0x0439fc60, 0xca44, 0x4994, { 0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec } };
         static const GUID iid_f3 = { 0x9a1b41c3, 0xd3bb, 0x466a, { 0x87, 0xfc, 0xfe, 0x67, 0x55, 0x6a, 0x3b, 0x65 } };
         HRESULT (WINAPI *mk)(int, REFIID, IUnknown **) = (void *)GetProcAddress(LoadLibraryW(L"dwrite.dll"), "DWriteCreateFactory");
-        IUnknown *f = NULL, *f3 = NULL, *co = NULL, *set = (IUnknown *)1;
+        IUnknown *f = NULL, *f2 = NULL, *f3 = NULL, *co = NULL, *set = (IUnknown *)1;
         if (mk && SUCCEEDED(mk(0, &iid_f, &f)) && f) {
             OSVERSIONINFOW v = { sizeof(v) };
             GetVersionExW(&v);
@@ -341,6 +365,36 @@ static void test_program_imports(void)
                     if (SUCCEEDED(hr) && set) set->lpVtbl->Release(set); }
                 f3->lpVtbl->Release(f3);
             } else CHECK(v.dwMajorVersion < 10, L"DirectWrite: a program told Windows 10 gets an IDWriteFactory3");
+            /* Chromium 152 and later: IDWriteFactory2 and its font fallback */
+            if (SUCCEEDED(f->lpVtbl->QueryInterface(f, &iid_f2, (void **)&f2)) && f2) {
+                static const struct { WCHAR t[4]; UINT len, mapped; BOOL found; const WCHAR *what; } T[] = {
+                    { { 'a', 'b', 'c', 0 }, 3, 3, TRUE, L"Latin" },
+                    { { 0x05D0, 0x05D1, 0 }, 2, 2, TRUE, L"Hebrew" },
+                    { { 0x4E2D, 0x6587, 0 }, 2, 2, TRUE, L"Chinese" },
+                    { { 0xDBFF, 0xDFF0, 0 }, 2, 2, FALSE, L"a character no font has" },
+                };
+                IUnknown *fb = NULL;
+                int k;
+                CHECK(SUCCEEDED(((HRESULT (STDMETHODCALLTYPE *)(void *, IUnknown **))(*(void ***)f2)[26])(f2, &fb)) && fb,
+                      L"DirectWrite: IDWriteFactory2 has a font fallback");
+                for (k = 0; fb && k < 4; k++) {
+                    dw_source src = { g_dw_source, T[k].t, T[k].len };
+                    IUnknown *font = NULL;
+                    UINT32 n = 0;
+                    FLOAT sc = 0;
+                    BOOL has = FALSE;
+                    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE *)(void *, void *, UINT32, UINT32, void *, const WCHAR *, int, int, int, UINT32 *, IUnknown **, FLOAT *))
+                                  (*(void ***)fb)[3])(fb, &src, 0, T[k].len, NULL, L"Segoe UI", 400, 0, 5, &n, &font, &sc);
+                    if (font) ((HRESULT (STDMETHODCALLTYPE *)(void *, UINT32, BOOL *))(*(void ***)font)[12])(font, T[k].t[0], &has);
+                    con_print(L"  info  font fallback for %s: 0x%08x, %u characters, font %d\r\n", T[k].what, (UINT)hr, n, font != NULL);
+                    /* (which scripts there are fonts for depends on the Windows) */
+                    CHECK(SUCCEEDED(hr) && n == T[k].mapped && (!font || has) && (T[k].found || !font) && (k || font),
+                          L"DirectWrite: the font fallback names a font that has the characters, or none");
+                    if (font) font->lpVtbl->Release(font);
+                }
+                if (fb) fb->lpVtbl->Release(fb);
+                f2->lpVtbl->Release(f2);
+            } else CHECK(v.dwMajorVersion < 10, L"DirectWrite: a program told Windows 10 gets an IDWriteFactory2");
             f->lpVtbl->Release(f);
         }
     }

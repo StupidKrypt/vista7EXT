@@ -225,7 +225,7 @@ mkdir "%FC%" 2>nul
 copy /y "%B%\vxtest.exe" "%FC%\app.exe" >nul
 copy /y "%B%\memdll.dll" "%FC%\chrome_elf.dll" >nul
 call :run 120 "%VX%\vxpatch.exe" /file /auto /q "%FC%"
-reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "ARGS:--no-sandbox --disable-gpu" >nul
+reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
 call :expect "... the saved setting has the options, intact" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FC%"
 reg delete "%LAYERS%" /v "%FC%\\" /f >nul 2>&1
@@ -238,7 +238,7 @@ copy /y "%B%\memdll.dll" "%FE%\1.0.0.0\browser_elf.dll" >nul
 > "%FE%\1.0.0.0\icudtl.dat" echo x
 > "%FE%\1.0.0.0\v8_context_snapshot.bin" echo x
 call :run 120 "%VX%\vxpatch.exe" /file /auto /q "%FE%"
-reg query "%LAYERS%" /v "%FE%\\" 2>nul | find "ARGS:--no-sandbox --disable-gpu" >nul
+reg query "%LAYERS%" /v "%FE%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
 call :expect "... a renamed Chromium (only V8/ICU data files) is recognized too" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FE%"
 reg delete "%LAYERS%" /v "%FE%\\" /f >nul 2>&1
