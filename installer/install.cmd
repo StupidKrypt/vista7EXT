@@ -127,9 +127,10 @@ rem The service and the tray icon are stopped first: they must not work while
 rem the files are being replaced, and a running program's file cannot be
 rem overwritten. The service is only stopped, not removed, so it is still
 rem there if this install is interrupted. An update keeps the earlier choice:
-rem installed without the service, it stays without.
+rem installed without the service, it stays without. (Without its settings
+rem VistaExt was removed, and this file waits for the restart.)
 if exist "%VX%\vxauto.exe" (
-    sc query VistaExtAuto >nul 2>&1 || set "NOAUTO=1"
+    sc query VistaExtAuto >nul 2>&1 || (reg query "HKLM\SOFTWARE\VistaExt" >nul 2>&1 && set "NOAUTO=1")
     net stop VistaExtAuto >nul 2>&1
     if defined NOAUTO "%VX%\vxauto.exe" /uninstall >nul 2>&1
 )
