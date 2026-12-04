@@ -215,8 +215,9 @@ VX_EXPORT INT WINAPI vx_GetHostNameW(PWSTR name, INT namelen)
 
 /* ---- WSASocket ------------------------------------------------------------------
  * WSA_FLAG_NO_HANDLE_INHERIT: "supported on Windows 7 with SP1 ... and later"
- * (Microsoft Learn, WSASocketW). Before that the call fails with WSAEINVAL, and
- * the network libraries of Rust and Go programs always pass it: Discord's
+ * (Microsoft Learn, WSASocketW). Before that the call fails with WSAEINVAL, or
+ * with WSAEPROTOTYPE for a stream socket with protocol 0 (tried on Vista SP2:
+ * every TCP connection of Signal's failed with it), and the network libraries of Rust and Go programs always pass it: Discord's
  * updater on Vista, "tcp open error ... 10022". Refused with it, the socket is
  * made without it and marked afterwards; a program started by another thread
  * in between could inherit it, as with any older program. */
@@ -224,6 +225,14 @@ VX_EXPORT INT WINAPI vx_GetHostNameW(PWSTR name, INT namelen)
 #ifndef WSA_FLAG_NO_HANDLE_INHERIT
 #define WSA_FLAG_NO_HANDLE_INHERIT 0x80
 #endif
+
+static BOOL flag_refused(SOCKET s, DWORD flags)
+{
+    int e;
+    if (s != INVALID_SOCKET || !(flags & WSA_FLAG_NO_HANDLE_INHERIT)) return FALSE;
+    e = WSAGetLastError();
+    return e == WSAEINVAL || e == WSAEPROTOTYPE;
+}
 
 static SOCKET not_inherited(SOCKET s)
 {
@@ -234,7 +243,7 @@ static SOCKET not_inherited(SOCKET s)
 VX_EXPORT SOCKET WINAPI vx_WSASocketW(int af, int type, int protocol, LPWSAPROTOCOL_INFOW info, GROUP g, DWORD flags)
 {
     SOCKET s = WSASocketW(af, type, protocol, info, g, flags);
-    if (s != INVALID_SOCKET || !(flags & WSA_FLAG_NO_HANDLE_INHERIT) || WSAGetLastError() != WSAEINVAL) return s;
+    if (!flag_refused(s, flags)) return s;
     VX_TRACE("WSASocketW: not inheritable, in two steps");
     return not_inherited(WSASocketW(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
 }
@@ -242,7 +251,7 @@ VX_EXPORT SOCKET WINAPI vx_WSASocketW(int af, int type, int protocol, LPWSAPROTO
 VX_EXPORT SOCKET WINAPI vx_WSASocketA(int af, int type, int protocol, LPWSAPROTOCOL_INFOA info, GROUP g, DWORD flags)
 {
     SOCKET s = WSASocketA(af, type, protocol, info, g, flags);
-    if (s != INVALID_SOCKET || !(flags & WSA_FLAG_NO_HANDLE_INHERIT) || WSAGetLastError() != WSAEINVAL) return s;
+    if (!flag_refused(s, flags)) return s;
     return not_inherited(WSASocketA(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
 }
 #endif
