@@ -23,9 +23,11 @@ if not defined ADMIN (
     if not defined QUIET pause
     exit /b 1
 )
+rem (a 32-bit command prompt's environment can come along: the 64-bit folder counts)
+if defined ProgramW6432 set "ProgramFiles=%ProgramW6432%"
 set "VX=%ProgramFiles%\VistaExt"
 if not exist "%VX%\vxauto.exe" (
-    echo %VX%\vxauto.exe is missing. Install VistaExt again, then remove it.
+    echo !VX!\vxauto.exe is missing. Install VistaExt again, then remove it.
     echo Nothing has been removed.
     if not defined QUIET pause
     exit /b 1

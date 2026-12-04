@@ -1446,7 +1446,7 @@ for /f "tokens=7" %%a in ('findstr /c:"/v DisplayVersion /d" "%T%\VistaExt\insta
 call :say "    this release: VistaExt !NEWV!"
 set "WANTUPD=Update VistaExt to !NEWV!"
 echo !OLDV!| find "!NEWV!" >nul && set "WANTUPD=Reinstall VistaExt !NEWV!"
->>"%LOG%" 2>&1 "%NF%" 60 "%B%\guishot.exe" "%T%\VistaExtSetup.exe" - "%R%\setup-existing.bmp" /onscreen /class:VistaExtSetup
+>>"%LOG%" 2>&1 "%NF%" 60 "%B%\guishot.exe" "%T%\VistaExtSetup.exe" - "%R%\setup-existing.bmp" /onscreen /class:NativeHWNDHost
 call :expect "the setup window opens" 0 !errorlevel!
 call :has "it offers: !WANTUPD!" "%LOG%" "!WANTUPD!"
 call :has "it offers: Uninstall VistaExt" "%LOG%" "ninstall VistaExt"

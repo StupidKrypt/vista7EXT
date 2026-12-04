@@ -1,6 +1,6 @@
 /* guishot <vxcenter.exe> <program to open> <out.bmp> [/onscreen] [/class:<window class>]
  * (<program to open> "-": none; /class: another program's window, e.g.
- * VistaExtSetup.exe's wizard "VistaExtSetup")
+ * VistaExtSetup.exe's wizard, "NativeHWNDHost" as every wizard of Windows')
  * Starts VistaExt Center hidden (so nothing appears on screen), lists its
  * controls, captures the window with PrintWindow and closes it.
  * /onscreen (test VMs): shows it normally and copies it from the screen;
@@ -20,6 +20,15 @@ static BOOL CALLBACK child(HWND h, LPARAM lp)
         con_print(L"  [Edit] %d chars%s%s\r\n", n, n && n < 120 ? L": " : L"", n && n < 120 ? text : L"");
     }
     return TRUE;
+}
+
+/* the window of that class that belongs to the program started here */
+static HWND find_window(const WCHAR *cls, DWORD pid)
+{
+    HWND w = NULL;
+    DWORD p;
+    while ((w = FindWindowExW(NULL, w, cls, NULL))) if (GetWindowThreadProcessId(w, &p) && p == pid) break;
+    return w;
 }
 
 int wmain(int argc, WCHAR **argv)
@@ -46,7 +55,7 @@ int wmain(int argc, WCHAR **argv)
     else wsprintfW(cmd, L"\"%s\" \"%s\"", argv[1], argv[2]);
     if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { con_print(L"start failed\r\n"); return 1; }
     WaitForInputIdle(pi.hProcess, 10000);
-    for (i = 0; i < 100 && !(w = FindWindowW(cls, NULL)); i++) Sleep(100);
+    for (i = 0; i < 100 && !(w = find_window(cls, pi.dwProcessId)); i++) Sleep(100);
     if (!w) { con_print(L"window not found\r\n"); TerminateProcess(pi.hProcess, 1); return 1; }
     /* show it off-screen, without a taskbar button, so PrintWindow has pixels
      * but nothing appears on the desktop */

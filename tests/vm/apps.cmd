@@ -171,21 +171,21 @@ exit /b 0
 
 rem =========================================================================
 rem VistaExt's own setup wizard, on the VM's keyboard as a user would click:
-rem Accept the warning, keep "create a restore point", Install, Finish (which
+rem tick "I understand", keep "create a restore point", Install, Close (which
 rem starts the tray icon). A picture of each page.
 :wizard
 call :say "### install VistaExt with its setup wizard (keyboard, as a user would)"
 start "" "%T%\VistaExtSetup.exe"
 ping -n 9 127.0.0.1 >nul
-2>nul >COM1 echo SHOT wizard-1-warning
+2>nul >COM1 echo SHOT wizard-1-start
 ping -n 4 127.0.0.1 >nul
-2>nul >COM1 echo KEYS alt-a
+2>nul >COM1 echo KEYS alt-u
 ping -n 4 127.0.0.1 >nul
-2>nul >COM1 echo SHOT wizard-2-backup
+2>nul >COM1 echo SHOT wizard-2-agreed
 ping -n 4 127.0.0.1 >nul
 2>nul >COM1 echo KEYS alt-i
 ping -n 6 127.0.0.1 >nul
-2>nul >COM1 echo SHOT wizard-3-restorepoint
+2>nul >COM1 echo SHOT wizard-3-progress
 for /l %%w in (1,1,120) do (
     reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VistaExt" /v UninstallString >nul 2>&1 && goto :wiz_installed
     ping -n 6 127.0.0.1 >nul
@@ -193,16 +193,11 @@ for /l %%w in (1,1,120) do (
 call :say "wizard: NOT installed within 12 minutes"
 :wiz_installed
 ping -n 16 127.0.0.1 >nul
-2>nul >COM1 echo SHOT wizard-4-finish
+2>nul >COM1 echo SHOT wizard-4-done
 ping -n 4 127.0.0.1 >nul
-rem (Next: only there if Windows lacks updates; the list of them is the last page then)
-2>nul >COM1 echo KEYS alt-n
-ping -n 5 127.0.0.1 >nul
-2>nul >COM1 echo SHOT wizard-4b-updates
-ping -n 4 127.0.0.1 >nul
-2>nul >COM1 echo KEYS alt-f
+2>nul >COM1 echo KEYS alt-c
 ping -n 12 127.0.0.1 >nul
-tasklist /fi "imagename eq vxtray.exe" 2>nul | find /i "vxtray.exe" >nul && (call :say "wizard: Finish started the tray icon") || (call :say "wizard: tray icon NOT running after Finish")
+tasklist /fi "imagename eq vxtray.exe" 2>nul | find /i "vxtray.exe" >nul && (call :say "wizard: Close started the tray icon") || (call :say "wizard: tray icon NOT running after Close")
 tasklist /fi "imagename eq VistaExtSetup.exe" 2>nul | find /i "VistaExtSetup.exe" >nul && (call :say "wizard: setup still open") || (call :say "wizard: setup closed")
 2>nul >COM1 echo SHOT wizard-5-tray
 wmic /namespace:\\root\default path SystemRestore get Description > "%T%\rp.txt" 2>&1
