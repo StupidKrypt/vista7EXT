@@ -1,0 +1,126 @@
+# Rebuilding VistaExt's core (started 2026-12-04)
+
+Asked for: how would this layer be built today, from scratch, knowing every bug
+and workaround so far? Then rewrite whatever deserves it, core functions too.
+
+## What the bugs so far have in common
+
+Every entry of REVIEW.md, KNOWN_RISKS.md and the commit messages was sorted by
+its cause. Five causes account for most of the work:
+
+1. **Program files are changed.** A program made for Windows 10 says so in its
+   header, and Windows refuses to start it. VistaExt lowers that number in the
+   file. From this follow: a broken signature ("unknown publisher" in the UAC
+   prompt, programs that check themselves), `wintrvx` to hide that, a full copy
+   of every changed program (`.vxorig`, 180 MB for an Electron program), putting
+   files back (now, later, when the program is closed, at uninstall), updates
+   that bring a new file, Beta 1.4's worst bug, and a second complete way of
+   working ("file mode") with its own rewriting, checksums and undo.
+2. **262 API-set files in System32** (per architecture), an index of them, two
+   pieces of code that choose between them, and everything that has to install,
+   move, count, check and remove them.
+3. **Guessing what will be started.** A program has to be registered before it
+   starts. The folder watch, the early look, the "watch" registrations, PREPARE
+   and LOOK all serve that.
+4. **Answers worked out twice.** "Does this DLL have that function", "is this in
+   the Windows folder", "which companion": in `vxload`, in `patchlib`, in
+   `kernelvx`, each slightly different. Each difference was a bug once.
+5. **Very large files.** `vxauto.c` (3,400 lines) holds about ten jobs,
+   `patchlib.c` (2,800) and `vxload.c` (2,000) several each.
+
+## What stays, and why
+
+- **The way in: an Application Verifier provider** registered under the
+  program's name (`Image File Execution Options`). Nothing else Windows offers
+  runs before a program's imports are resolved. VxKex used a launcher first and
+  moved to the same mechanism ("removes many bugs and deficiencies of the
+  previous architecture", release notes of 1.0.0.999).
+- **One companion DLL per Windows DLL.** Functions are also imported by number,
+  and the numbers of two DLLs clash, so they cannot be one DLL.
+- **Nothing of Windows' is replaced; no Windows process loads VistaExt.** So:
+  no hook in Explorer (VxKex patches Explorer's `CreateProcess` check from a
+  browser helper object), no AppInit_DLLs, no driver, no changed "open" verb for
+  programs. Microsoft's own advice on in-process extensions: "A crash or hang in
+  your extension will crash or hang Explorer" (learn.microsoft.com,
+  windows/win32/shell/shell-exts). `IShellExecuteHook` would be the moment
+  needed, but "Windows Vista removed" it (Raymond Chen, 2008-09-10).
+- **Not taken over from VxKex: handing the layer to child processes by writing
+  code into them** (a jump in the child's `NtOpenKey`). It would save the
+  question to the service, but needs four variants of machine code, writes
+  between 32- and 64-bit processes, and looks like an attack to antivirus
+  software. The question to the service costs well under a millisecond when the
+  program is known.
+
+## Part 1: program files are never changed
+
+The version check is in `kernel32`, in the process that *starts* the program,
+after `NtCreateUserProcess` has already made the new process: it compares
+`SubSystemVersion` of the `SECTION_IMAGE_INFORMATION` that call returned
+(attribute 6) with the version in KUSER_SHARED_DATA (disassembly of Vista's and
+7's kernel32, 64-bit: one call, right after the process was made).
+Measured on clean VMs (`out/night/exp1.c`, 64-bit starter; a 64-bit and a 32-bit
+program whose header says 10.0):
+
+| | Vista SP2 x64 | 7 SP1 x64 | 8 x64 |
+|---|---|---|---|
+| plain start | error 193 | error 193 | error 193 |
+| `Debugger` value for the program | the named program is started instead: Windows looks at this **before** the check | same | same |
+| answer of `NtCreateUserProcess` corrected in the starting process | **runs**, file unchanged | **runs** | **runs** |
+
+Vista reads the 32-bit registry view for a 32-bit program's `Debugger` value, 7
+and 8 have one key for both. (Geoff Chappell's pages on
+`LdrOpenImageFileOptionsKey` say the same.)
+
+So:
+- **A program VistaExt runs starts another one:** `vxload` is in the starting
+  process and already stands in `NtCreateUserProcess`. It corrects the answer.
+- **Anything else starts it** (Explorer, the service manager, the UAC service, a
+  scheduled task): the program is registered with
+  `Debugger = "...\VistaExt\vxrun.exe"`. Windows starts `vxrun` with the
+  program's own command line; `vxrun` starts the program with the corrected
+  answer and everything it was given itself, waits, and ends with its exit code.
+  Only programs with such a header get the entry. (Using `Debugger` for a
+  service's program is Microsoft's own documented way to debug one.)
+- **An earlier VistaExt's changed files** are put back by the update. The code
+  that puts files back stays for that; everything that changes files goes, "file
+  mode" included.
+
+What has to be shown before this replaces the old way: programs with a window,
+console programs (output, input, exit code, Ctrl+C), services, programs that
+need administrator rights, programs that start themselves again, programs that
+are waited for, taskbar grouping, focus, and the time it costs.
+
+## Part 2: one API-set DLL
+
+An import from any API set goes to one DLL, `vxapi.dll`, which forwards every
+function of every set VistaExt knows. Checked on the generated lists: of about
+2,700 names, 19 (Vista) to 26 (8) lead to two different places, and those are
+the same function reached through another DLL. One real mistake came to light:
+`OpenSCManagerA` of `api-ms-win-service-winsvc-l1-1-0` led to
+`NotifyServiceStatusChangeA` (a slip in One-Core-API's list).
+
+It is also what Windows does: on 7 and later, loading an API set returns the
+host DLL, with everything that DLL has.
+
+Gone with it: 262 files per architecture in System32, their index and its
+builder, the two ways `vxload` looked into them, their part in install, switch,
+check and uninstall. What remains is the list of set *names* (a program that asks
+for a set to find out what Windows can do must get the right answer).
+
+## Part 3: one job per file
+
+`vxauto`, `patchlib` and `vxload` are divided by job, and what both the service
+and the loader need to know is in one place. Only after parts 1 and 2, because
+those remove a good part of the code.
+
+## Order of work
+
+Each step ends with all suites passing on Vista, 7 and 8.
+
+1. `vxapi.dll` (part 2).
+2. `vxrun`, the corrected answer in `vxload` (part 1), beside the old way.
+3. The old way removed; putting back what earlier versions changed.
+4. Dividing the files (part 3).
+5. Whatever the reading of every file on the way turns up (below).
+
+## Found on the way
