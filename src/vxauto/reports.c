@@ -11,7 +11,7 @@
  * never from the request, and a request about another program is checked
  * (its child; its own session):
  *   RUNS <kind> <command line>     I have started (w watched only, s setup,
- *                                  m in memory, p its file was changed)
+ *                                  m any other program)
  *   CHILD <pid> <command line>     I have started this one
  *   BLOCK <section handle>         my notes are here (vx_watch, common/vx.h)
  *   CRASH <thread> <pointers>      nothing caught this exception: the answer

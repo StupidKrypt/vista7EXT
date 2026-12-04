@@ -7,19 +7,17 @@
 #define VXP_FORCE     0x1   /* load kernelvx even if nothing is missing (needed for
                                the Windows version setting and extra arguments) */
 #define VXP_DRYRUN    0x2   /* report only, change nothing */
-#define VXP_NOBACKUP  0x4   /* do not keep a .vxorig copy (used for temp files) */
+#define VXP_REWRITE   0x4   /* write the switched imports into the file itself, without a copy: only for
+                               files nobody starts (msifix, the tests under Wine). Without it a program
+                               is registered (vxload, vxrun), and its file stays as it is */
 #define VXP_QUIET     0x8   /* only log files that need or got changes */
-#define VXP_MEMORY    0x20  /* in-memory mode: the program's imports are redirected while it
-                               loads (vxload.dll), its files are not rewritten. One whose header
-                               asks for a newer Windows is started by vxrun (only a program called
-                               like one of Windows' still has its header lowered on disk) */
-#define VXP_REGALL    0x40  /* in-memory mode: register every program file, also one that needs
+#define VXP_REGALL    0x40  /* register every program file, also one that needs
                                nothing itself (a DLL next to it does) */
-#define VXP_SETUP     0x80  /* in-memory mode: registered as a setup program (its new helper
+#define VXP_SETUP     0x80  /* registered as a setup program (its new helper
                                programs are told the same version, see vxauto) */
-#define VXP_USER      0x100 /* in-memory mode: the user chose this program (right-click, VistaExt's
+#define VXP_USER      0x100 /* the user chose this program (right-click, VistaExt's
                                window, vxpatch): never taken back because it would run without */
-#define VXP_WATCH     0x200 /* in-memory mode: registered only to watch the programs it starts
+#define VXP_WATCH     0x200 /* registered only to watch the programs it starts
                                (a setup that runs by itself): vxload changes nothing of it */
 #define VXP_LAYER     0x10  /* a Windows version setting is in effect: version.dll
                                imports go to versvx in every file (programs that
@@ -29,20 +27,23 @@ typedef void (*vxp_log_fn)(void *ctx, const WCHAR *line);
 
 typedef struct {
     int files;        /* PE files looked at */
-    int patched;      /* files changed (or that would be, with VXP_DRYRUN) */
-    int failed;       /* files that could not be read or written */
+    int patched;      /* programs set up (with VXP_DRYRUN: files that need VistaExt) */
+    int failed;       /* files that could not be read, programs that could not be set up */
     int unsupported;  /* functions still missing after VistaExt */
 } vxp_stats;
 
-/* Returns 1 if patched, 0 if nothing to do, -1 on error. */
+/* Returns 1 if set up (or would be), 0 if nothing to do, -1 on error. */
 int  vxp_process_file(const WCHAR *path, DWORD flags, vxp_log_fn log, void *ctx, vxp_stats *st);
-/* Every .exe and .dll under dir (recursive). Returns number patched. */
+/* Every .exe and .dll under dir (recursive). Returns how many of them (as above). */
 int  vxp_process_dir(const WCHAR *dir, DWORD flags, vxp_log_fn log, void *ctx, vxp_stats *st);
-/* Put back the original from <file>.vxorig. Returns 1 if restored, 0 if
+/* Undo: the program is no longer set up, and a file that an earlier version
+ * changed is put back (vxp_original_back). */
+int  vxp_restore_file(const WCHAR *path, vxp_log_fn log, void *ctx);
+/* Put back the original from <file>.vxorig (VistaExt up to 1.4 changed files). Returns 1 if restored, 0 if
  * there was nothing to restore (no backup, or the program was updated or
  * removed since it was patched: then the outdated backup is deleted), -1 if
  * the file could not be replaced (program running?). */
-int  vxp_restore_file(const WCHAR *path, vxp_log_fn log, void *ctx);
+int  vxp_original_back(const WCHAR *path, vxp_log_fn log, void *ctx);
 /* Every .vxorig under dir. Returns the number restored; *failed (optional)
  * gets the number that could not be. */
 int  vxp_restore_dir(const WCHAR *dir, vxp_log_fn log, void *ctx, int *failed);
@@ -78,14 +79,11 @@ BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch);
 DWORD vxp_flags_for_layer(const WCHAR *layer);
 /* stop / resume impersonating a user on this thread (vxauto) */
 HANDLE vxp_unimpersonate(void);
-/* in-memory mode: is vxload.dll installed; the mode to use by default
- * (VXP_MEMORY unless HKLM\SOFTWARE\VistaExt\Mode = "file"); is this
- * program registered */
+/* is vxload.dll installed; is this program registered */
 BOOL  vxp_memory_available(void);
-DWORD vxp_default_mode(void);
 BOOL  vxp_memory_registered(const WCHAR *path);
-BOOL  vxp_renew_start(const WCHAR *path, BOOL dry);   /* a registered program's file may be a new one: is
-                                                         it started by vxrun now? TRUE: changed, or would be */
+BOOL  vxp_renew_start(const WCHAR *path);        /* a registered program's file may be another one now:
+                                                    vxrun starts it if its header needs that. TRUE: new */
 BOOL  vxp_is_program(const WCHAR *path);         /* .exe, or the .tmp an Inno Setup setup starts */
 BOOL  vxp_same_setup(const WCHAR *a, const WCHAR *b);   /* a setup and the copy or second half it unpacked */
 BOOL  vxp_memory_setup(const WCHAR *path);       /* a setup that runs with VistaExt (not one only watched) */
@@ -103,8 +101,6 @@ BOOL  vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 BOOL  vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
 /* registered for the in-memory mode by the user's choice (VXP_USER) */
 BOOL  vxp_user_registered(const WCHAR *path);
-/* the mode for this program or folder (file mode for sandboxed Gecko programs) */
-DWORD vxp_mode_for(const WCHAR *path);
 void vxp_reimpersonate(HANDLE token);
 /* Explorer entries and .msi double-click (dir: VistaExt's tool folder, with a
  * trailing backslash); off puts the .msi command found before back */
@@ -113,7 +109,8 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir);
  * VistaExt's window, as administrator, where that is not possible): sets one
  * program up because the user asked for it, whether or not it seems to need
  * it. setup: it is a setup program. Does not start it. */
-enum { VXP_OPEN_READY, VXP_OPEN_FAILED, VXP_OPEN_NOT_PROGRAM, VXP_OPEN_64BIT, VXP_OPEN_WINDOWS, VXP_OPEN_OFF };
+enum { VXP_OPEN_READY, VXP_OPEN_FAILED, VXP_OPEN_NOT_PROGRAM, VXP_OPEN_64BIT, VXP_OPEN_WINDOWS, VXP_OPEN_OFF,
+       VXP_OPEN_SAME_NAME };
 int  vxp_open_with(const WCHAR *exe, BOOL setup);
 /* a 64-bit program on 32-bit Windows: nothing can make it run */
 BOOL vxp_wrong_bits(const WCHAR *path);

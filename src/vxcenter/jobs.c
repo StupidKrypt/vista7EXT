@@ -1,8 +1,8 @@
 /* jobs.c - what VistaExt's window does with a program: check it, set it up,
  * undo that.
  *
- * Checking only reads. The other two change files in Program Files and
- * HKEY_LOCAL_MACHINE, so when the window runs without administrator rights
+ * Checking only reads. The other two change HKEY_LOCAL_MACHINE (undoing also
+ * files that earlier versions changed), so when the window runs without administrator rights
  * (as it does, like Windows' own) it starts itself a second time with them:
  *
  *   vxcenter /job <window> <operation> "<path>" <settings>
@@ -22,8 +22,8 @@ static void apply(job *j, vxp_log_fn log, void *ctx)
     DWORD flags = vxp_flags_for_layer(j->layer);           /* settings need VistaExt loaded */
     WCHAR m[700];
     LONG r;
-    flags |= vxp_mode_for(j->path) | VXP_USER;             /* the user's choice: kept as it is */
-    if ((flags & VXP_MEMORY) && !j->isdir && vxp_folder_needs(j->path)) flags |= VXP_REGALL;
+    flags |= VXP_USER;                                     /* the user's choice: kept as it is */
+    if (!j->isdir && vxp_folder_needs(j->path)) flags |= VXP_REGALL;
     if (j->isdir) vxp_process_dir(j->path, flags, log, ctx, &j->st);
     else vxp_process_file(j->path, flags, log, ctx, &j->st);
     if ((r = vx_choose_layer(j->key, j->layer))) {

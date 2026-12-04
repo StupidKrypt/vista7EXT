@@ -15,7 +15,7 @@ typedef struct proc {
     DWORD tcrash;                   /* and when its crash had been looked at */
     volatile LONG ended;
     int users;                      /* threads working with it outside the lock */
-    WCHAR kind;                     /* w watched only, s setup, m in memory, p patched, c child of one, i a package (.msi) */
+    WCHAR kind;                     /* w watched only, s setup, m run, c child of one, i a package (.msi) */
     BOOL gui, is64;
     BOOL noted;                     /* its start is in programs.log */
     BOOL judged;                    /* its end has been looked at: nothing changes any more */

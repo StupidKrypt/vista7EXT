@@ -10,27 +10,23 @@ L"\r\n"
 L"  vxpatch [options] <program.exe | folder> ...\r\n"
 L"\r\n"
 L"  /check          only report what is missing; change nothing\r\n"
-L"  /undo           put back the original files (<file>.vxorig)\r\n"
-L"  /undoall        put back every file VistaExt has patched on this PC\r\n"
+L"  /undo           run the program without VistaExt again\r\n"
+L"  /undoall        the same for every program on this PC\r\n"
 L"  /native <exe>   can it start on this Windows without VistaExt? (exit 0: yes, 1: no)\r\n"
 L"  /winver:<v>     tell the program it runs on another Windows version:\r\n"
 L"                  VISTA, WIN7, WIN8, WIN81, WIN10, WIN11, or OFF\r\n"
 L"  /args:\"...\"     extra command line arguments to add when it starts\r\n"
 L"  /webview2       use the WebView2 runtime set up by vx-webview2-setup\r\n"
 L"  /force          load VistaExt even if nothing is missing\r\n"
-L"  /memory         redirect the imports in memory while the program runs\r\n"
-L"                  (its files are not changed; the default when vxload.dll\r\n"
-L"                  is installed)\r\n"
-L"  /file           rewrite the imports in the files instead\r\n"
 L"  /auto           choose the settings itself (Windows 10 and the Chromium\r\n"
 L"                  options for Chromium/Electron programs)\r\n"
 L"  /wv2runtime:x64 register <folder> as the WebView2 runtime (x86 or x64)\r\n"
 L"                  and patch it; used by vx-webview2-setup.cmd\r\n"
-L"  /q              list only files that need or got changes\r\n"
+L"  /q              list only what needs VistaExt\r\n"
 L"\r\n"
-L"Folders are processed with every .exe and .dll inside them. Settings for a\r\n"
-L"folder apply to every program in it. Changing settings and patching files in\r\n"
-L"Program Files needs an administrator command prompt.\r\n");
+L"No program's files are changed. A folder means every program in it; settings\r\n"
+L"for a folder apply to all of them. Everything but /check needs an\r\n"
+L"administrator command prompt.\r\n");
 }
 
 #define WV2_ARGS L"--no-sandbox --disable-gpu --disable-features=RendererCodeIntegrity"
@@ -65,7 +61,7 @@ static int wv2_register(const WCHAR *arch, const WCHAR *folder)
 int wmain(int argc, WCHAR **argv)
 {
     DWORD flags = 0;
-    BOOL undo = FALSE, set = FALSE, webview2 = FALSE, any = FALSE, autoset = FALSE, mode_chosen = FALSE;
+    BOOL undo = FALSE, set = FALSE, webview2 = FALSE, any = FALSE, autoset = FALSE;
     const vx_osver *ver = NULL;
     const WCHAR *args = L"";
     vxp_stats st = { 0 };
@@ -96,8 +92,8 @@ int wmain(int argc, WCHAR **argv)
             return 1;
         }
         if (!vx_wcsicmp(a, L"check")) flags |= VXP_DRYRUN;
-        else if (!vx_wcsicmp(a, L"memory")) { flags |= VXP_MEMORY; mode_chosen = TRUE; }
-        else if (!vx_wcsicmp(a, L"file")) { flags &= ~VXP_MEMORY; mode_chosen = TRUE; }
+        else if (!vx_wcsicmp(a, L"memory")) ;                  /* (how it always works since 1.5) */
+        else if (!vx_wcsicmp(a, L"rewrite")) flags |= VXP_REWRITE;      /* for the tests under Wine, which has no verifier DLLs */
         else if (!vx_wcsicmp(a, L"undo")) undo = TRUE;
         else if (!vx_wcsicmp(a, L"force")) flags |= VXP_FORCE;
         else if (!vx_wcsicmp(a, L"auto")) autoset = TRUE;
@@ -119,13 +115,12 @@ int wmain(int argc, WCHAR **argv)
         else if (!vx_wcsicmp(a, L"?") || !vx_wcsicmp(a, L"help")) { usage(); return 0; }
         else { con_print(L"Unknown option /%s\r\n", a); return 2; }
     }
-    if (!mode_chosen) flags |= vxp_default_mode();     /* per program below: vxp_mode_for */
-    if ((flags & VXP_MEMORY) && !vxp_memory_available()) {
-        con_print(L"vxload.dll is not installed: /memory needs VistaExt installed (install.cmd).\r\n");
-        return 2;
-    }
     if (!undo && !vxp_enabled()) {
         con_print(L"VistaExt is off, so its DLLs are not in place. Turn it on first (vxauto /enable).\r\n");
+        return 2;
+    }
+    if (!undo && !(flags & (VXP_DRYRUN | VXP_REWRITE)) && !vxp_memory_available()) {
+        con_print(L"vxload.dll is missing. Install VistaExt again.\r\n");
         return 2;
     }
     if (!(flags & VXP_DRYRUN)) vxp_work_begin(INFINITE);       /* (released when vxpatch ends) */
@@ -158,14 +153,13 @@ int wmain(int argc, WCHAR **argv)
             if (ver) flags |= VXP_LAYER;
             con_print(L"%s: %s\r\n", full, rec[0] ? rec : L"no special settings needed");
         }
-        if (!mode_chosen) flags = (flags & ~VXP_MEMORY) | vxp_mode_for(full);
         flags |= VXP_USER;              /* asked for on the command line: the user's choice */
         if (attr & FILE_ATTRIBUTE_DIRECTORY) {
             SIZE_T n = vx_wcslen(full);
             if (n && full[n - 1] == '\\') full[--n] = 0;
             if (undo) {
                 int failed, n = vxp_restore_dir(full, con_log, NULL, &failed);
-                con_print(L"%d file(s) restored in %s\r\n", n, full);
+                con_print(L"%d program(s) put back in %s\r\n", n, full);
                 st.failed += failed;
                 vx_wcscatn(full, L"\\", MAX_PATH);
                 vx_choose_layer(full, L"OFF");   /* the service leaves it alone from now on */
@@ -182,15 +176,14 @@ int wmain(int argc, WCHAR **argv)
             }
         } else {
             if (undo) {
-                BOOL had = vxp_has_backup(full);
                 int r = vxp_restore_file(full, con_log, NULL);
                 if (r < 0) st.failed++;
-                else if (!r && !had) con_print(L"%s: no backup found\r\n", full);
+                else if (!r) con_print(L"%s: VistaExt does not run it\r\n", full);
                 vx_choose_layer(full, L"OFF");   /* the service leaves it alone from now on */
             } else {
                 DWORD f = flags;
-                /* in memory: also when only a DLL next to it needs VistaExt */
-                if ((f & VXP_MEMORY) && !(f & VXP_DRYRUN) && vxp_folder_needs(full)) f |= VXP_REGALL;
+                /* also when only a DLL next to it needs VistaExt */
+                if (!(f & (VXP_DRYRUN | VXP_REWRITE)) && vxp_folder_needs(full)) f |= VXP_REGALL;
                 vxp_process_file(full, f, con_log, NULL, &st);
                 if (set && !(flags & VXP_DRYRUN)) {
                     WCHAR layer[600];
@@ -206,7 +199,7 @@ int wmain(int argc, WCHAR **argv)
     if (undo && st.failed) con_print(L"%d program(s) could not be put back. Close them, then try again as administrator.\r\n", st.failed);
     if (!undo)
         con_print(L"\r\n%d file(s) checked, %d %s, %d function(s) still missing, %d error(s)\r\n",
-                  st.files, st.patched, (flags & VXP_DRYRUN) ? L"would be patched" : L"patched",
+                  st.files, st.patched, (flags & VXP_DRYRUN) ? L"need VistaExt" : (flags & VXP_REWRITE) ? L"rewritten" : L"set up",
                   st.unsupported, st.failed);
     return st.failed ? 2 : st.unsupported ? 1 : 0;
 }

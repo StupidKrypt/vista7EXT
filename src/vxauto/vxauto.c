@@ -245,10 +245,10 @@ static BOOL auto_on(void) { return vx_setting(L"Auto", 1) && vxp_enabled(); }
 static void new_file(const WCHAR *path, const root *r);
 static BOOL still_written(const WCHAR *path);
 static void reg_failed(LONG e, const WCHAR *key, const WCHAR *name);
-#define VX_REG_LATER VX_REG_ROOT L"\\RestoreLater"   /* patched, running when switched off */
 static int list_count(const WCHAR *key);
 static void review_if_due(void);
-static int restore_later(void);
+static int put_back_earlier(void);
+static DWORD g_back_wait = 10000;          /* ... and when to try again what is left */
 static void lock(void) { vxp_work_begin(INFINITE); }
 static void unlock(void) { vxp_work_end(); }
 
@@ -332,36 +332,6 @@ static void queue_at(const WCHAR *dir, DWORD when, int tries)
 
 static void queue(const WCHAR *dir) { queue_at(dir, GetTickCount(), 0); }
 
-/* ---- loop protection: count patches per file ------------------------------ */
-#define MAXHIST 512
-static struct { WCHAR path[MAX_PATH]; DWORD first; int n; } g_hist[MAXHIST];
-static int g_nhist;
-
-static BOOL too_often(const WCHAR *path)
-{
-    int i;
-    for (i = 0; i < g_nhist; i++)
-        if (!vx_wcsicmp(g_hist[i].path, path)) return g_hist[i].n >= 3 && GetTickCount() - g_hist[i].first <= 3600 * 1000;
-    return FALSE;
-}
-
-/* the program was really changed */
-static void count_change(const WCHAR *path)
-{
-    int i;
-    DWORD now = GetTickCount();
-    for (i = 0; i < g_nhist; i++) {
-        if (vx_wcsicmp(g_hist[i].path, path)) continue;
-        if (now - g_hist[i].first > 3600 * 1000) { g_hist[i].first = now; g_hist[i].n = 0; }
-        g_hist[i].n++;
-        return;
-    }
-    i = g_nhist < MAXHIST ? g_nhist++ : (int)(now % MAXHIST);
-    vx_wcscpyn(g_hist[i].path, path, MAX_PATH);
-    g_hist[i].first = now;
-    g_hist[i].n = 1;
-}
-
 typedef struct { DWORD flags; int failed; } walkctx;
 
 /* "OFF" saved for this file or folder (or a folder above it) */
@@ -399,61 +369,6 @@ static BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
     for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) if (name && !vx_wcsicmp(name, names[i])) return TRUE;
     for (i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])); i++) if (exists_in(dir, marks[i])) return TRUE;
     return FALSE;
-}
-
-static int process_files(const WCHAR *dir, walkctx *w, int depth)
-{
-    WCHAR pat[MAX_PATH], full[MAX_PATH];
-    WIN32_FIND_DATAW fd;
-    HANDLE h;
-    int n = 0;
-    if (depth > 12) return 0;
-    if (is_game_dir(dir, NULL)) {
-        WCHAR m[MAX_PATH + 100];
-        wsprintfW(m, L"%s: a game (or a folder with an anti-cheat); not changed automatically", dir);
-        logw(m);
-        return 0;
-    }
-    vx_wcscpyn(pat, dir, MAX_PATH);
-    vx_wcscatn(pat, L"\\*", MAX_PATH);
-    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return 0;
-    do {
-        SIZE_T l = vx_wcslen(fd.cFileName);
-        if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
-        vx_wcscpyn(full, dir, MAX_PATH);
-        vx_wcscatn(full, L"\\", MAX_PATH);
-        vx_wcscatn(full, fd.cFileName, MAX_PATH);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && !is_game_dir(full, fd.cFileName))
-                n += process_files(full, w, depth + 1);
-            else if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                WCHAR m[MAX_PATH + 100];
-                wsprintfW(m, L"%s: games or anti-cheat; not changed automatically", full);
-                logw(m);
-            }
-        } else if (is_pe_name(fd.cFileName, l)) {
-            vxp_stats st = { 0 };
-            DWORD f = w->flags;
-            int r;
-            if (!vx_wcsnicmp(fd.cFileName + l - 4, L".dll", 4)) f &= ~VXP_FORCE;
-            if (is_off(full, FALSE)) continue;
-            r = vxp_process_file(full, f | VXP_DRYRUN | VXP_QUIET, NULL, NULL, &st);
-            if (r != 1) continue;
-            if (too_often(full)) {
-                WCHAR m[MAX_PATH + 100];
-                wsprintfW(m, L"%s: keeps being put back by the program itself; left alone", full);
-                logw(m);
-                continue;
-            }
-            vx_memset(&st, 0, sizeof(st));
-            r = change_program(full, f | VXP_QUIET, &st);
-            if (r < 0) w->failed++;
-            else n++;
-            if (r > 0) count_change(full);
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return n;
 }
 
 /* ---- users' own folders ----------------------------------------------------
@@ -548,7 +463,7 @@ static BOOL make_compatible(const WCHAR *dir, BOOL early, DWORD *saved)
 
 /* The programs (.exe) under a folder that cannot start on this Windows by
  * themselves (vxp_runs_natively). Game and anti-cheat folders and links are
- * left out, as in process_files. */
+ * left out. */
 static BOOL version_told(void);
 typedef struct { WCHAR (*p)[MAX_PATH]; int n, cap, native; BOOL busy, early; WCHAR uninst[MAX_PATH]; } exelist;
 
@@ -686,8 +601,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD 
         if (vxp_recommend(dir, all, 600) && all[0] && vx_wcsicmp(all, layer)) { vx_wcscpyn(layer, all, 600); own = FALSE; }
     } else if (!own) vxp_recommend(dir, layer, 600);
     vx_parse_layer(layer, &l);
-    w.flags |= vxp_flags_for_layer(layer) | vxp_mode_for(dir);
-    if (early && !(w.flags & VXP_MEMORY)) goto done;         /* files are changed only once they are all there */
+    w.flags |= vxp_flags_for_layer(layer);
     if (!own && layer[0]) {
         HANDLE imp = vxp_unimpersonate();
         if (vx_set_layer(key, layer) == 0) {
@@ -696,31 +610,28 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD 
         }
         vxp_reimpersonate(imp);
     }
-    if (w.flags & VXP_MEMORY) {
-        /* in memory: each program that needs it is registered (its DLLs are
-         * switched while it loads); programs next to it that run by
-         * themselves are not */
-        for (i = 0; i < ex.n; i++) {
-            vxp_stats st = { 0 };
-            BOOL was = vxp_memory_registered(ex.p[i]);
-            DWORD flags = w.flags;
-            int r;
-            if (stopping()) { w.failed++; break; }          /* the rest at the next start */
-            if (!layer[0] && !early) flags |= own_folder_settings(ex.p[i]);
-            r = change_program(ex.p[i], flags | VXP_REGALL | VXP_QUIET, &st);
-            if (r < 0) w.failed++;
-            else if (r > 0) {
-                n++;
-                if (!was) decided(L"%s: set up for VistaExt (in memory)", ex.p[i]);
-            }
+    /* each program that needs it is registered (its DLLs are switched
+     * while it loads); programs next to it that run by themselves are not */
+    for (i = 0; i < ex.n; i++) {
+        vxp_stats st = { 0 };
+        BOOL was = vxp_memory_registered(ex.p[i]);
+        DWORD flags = w.flags;
+        int r;
+        if (stopping()) { w.failed++; break; }          /* the rest at the next start */
+        if (!layer[0] && !early) flags |= own_folder_settings(ex.p[i]);
+        r = change_program(ex.p[i], flags | VXP_REGALL | VXP_QUIET, &st);
+        if (r < 0) w.failed++;
+        else if (r > 0) {
+            n++;
+            if (!was) decided(L"%s: set up for VistaExt", ex.p[i]);
         }
-        if (ex.uninst[0] && !w.failed && version_told()) {
-            vxp_stats st = { 0 };
-            if (change_program(ex.uninst, VXP_MEMORY | VXP_QUIET | VXP_FORCE | VXP_REGALL | VXP_SETUP, &st) < 0) w.failed++;
-            else decided(L"%s: removes a program VistaExt runs; it is told the chosen Windows version", ex.uninst);
-        }
-    } else n = process_files(dir, &w, 0);          /* file mode: every file that needs a change */
-    if (n) { wsprintfW(m, L"%s: %d file(s) made compatible", dir, n); logw(m); }
+    }
+    if (ex.uninst[0] && !w.failed && version_told()) {
+        vxp_stats st = { 0 };
+        if (change_program(ex.uninst, VXP_QUIET | VXP_FORCE | VXP_REGALL | VXP_SETUP, &st) < 0) w.failed++;
+        else decided(L"%s: removes a program VistaExt runs; it is told the chosen Windows version", ex.uninst);
+    }
+    if (n) { wsprintfW(m, L"%s: %d program(s) made compatible", dir, n); logw(m); }
     ok = w.failed == 0 && !ex.busy;
 done:
     if (ex.p) HeapFree(GetProcessHeap(), 0, ex.p);
@@ -1021,7 +932,7 @@ static void add_profile(const WCHAR *prof, HANDLE token)
         if (kp) CoTaskMemFree(kp);
         if (!p[0]) { vx_wcscpyn(p, prof, MAX_PATH); vx_wcscatn(p, f[i].sub, MAX_PATH); }
         add_root(p, prof, f[i].loose);
-        if (!i && auto_on() && vxp_default_mode() == VXP_MEMORY && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
+        if (!i && auto_on() && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
             vxp_expect_squirrel(p);
     }
 }
@@ -1133,10 +1044,10 @@ static BOOL look_waits(const pending *p)
     return !p->tries && p->looks < EARLY_TRIES && p->looked != p->last;
 }
 
-/* milliseconds until the next queued item is due; INFINITE if none */
-static DWORD next_due(BOOL later)
+/* milliseconds until the next queued item is due, at most <best> */
+static DWORD next_due(DWORD best)
 {
-    DWORD now = GetTickCount(), best = INFINITE;
+    DWORD now = GetTickCount();
     int i;
     EnterCriticalSection(&g_cs);
     for (i = 0; i < g_nfiles; i++) {
@@ -1150,7 +1061,6 @@ static DWORD next_due(BOOL later)
         if (d < best) best = d;
     }
     LeaveCriticalSection(&g_cs);
-    if (later && best > 10000) best = 10000;
     return best;
 }
 
@@ -1340,25 +1250,23 @@ static DWORD WINAPI worker(LPVOID p)
     {
         HKEY rk = NULL;
         HANDLE regev = CreateEventW(NULL, FALSE, FALSE, NULL), hs[3];
-        DWORD last_later = GetTickCount() - 10000;
+        DWORD last_later = GetTickCount();
         /* VistaExt's own settings only (the key's values): not every
          * registration the service writes below it, which would wake it again */
         RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_NOTIFY | VX_REG_VIEW, &rk);
         if (rk && regev) RegNotifyChangeKeyValue(rk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, regev, TRUE);
         hs[0] = g_stop; hs[1] = g_work; hs[2] = regev;
         for (;;) {
-            /* switched off while changed programs ran: they are put back once
-             * closed. Windows has no event for "this file is no longer in
-             * use", so while one waits it is tried every 10 s (only then). */
-            BOOL later = !vxp_enabled() && list_count(VX_REG_LATER) > 0;
+            /* programs that an earlier version changed (put_back_earlier) */
+            DWORD later = list_count(VX_REG_PATCHED_LIST) ? g_back_wait : INFINITE;
             DWORD w = WaitForMultipleObjects(regev ? 3 : 2, hs, FALSE, next_due(later));
             if (w == WAIT_OBJECT_0 || w == WAIT_FAILED) break;
             if (w == WAIT_OBJECT_0 + 2 && rk)
                 RegNotifyChangeKeyValue(rk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, regev, TRUE);
             do_due_files();
-            if (later && GetTickCount() - last_later >= 9000) {
+            if (later != INFINITE && GetTickCount() - last_later >= later - 1000) {
                 last_later = GetTickCount();
-                lock(); restore_later(); unlock();
+                lock(); put_back_earlier(); unlock();
             }
             do_due_folders();
             early_look(FALSE);
@@ -1675,7 +1583,7 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
     if (system_place(path) || is_off(path, FALSE)) return 0;
     if (vxp_memory_registered(path)) {
-        vxp_renew_start(path, FALSE);                  /* (an update may have brought a file made for a newer Windows) */
+        vxp_renew_start(path);                         /* (an update may have brought a file made for a newer Windows) */
         return 1;
     }
     /* looked at before, unchanged: runs by itself (a setup's fresh helper is
@@ -1760,10 +1668,10 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
     if (watch_only) {
         layer[0] = 0;
         own = TRUE;                                          /* no setting saved */
-        flags = VXP_MEMORY | VXP_QUIET | VXP_REGALL | VXP_WATCH;
+        flags = VXP_QUIET | VXP_REGALL | VXP_WATCH;
     } else {
         if (!own) vxp_recommend(path, layer, 600);
-        flags = vxp_flags_for_layer(layer) | VXP_MEMORY | VXP_QUIET;
+        flags = vxp_flags_for_layer(layer) | VXP_QUIET;
     }
     if (setup && !watch_only) flags |= VXP_FORCE;          /* registered although nothing is missing */
     if (dll_problem) flags |= VXP_REGALL;                  /* its DLL is what needs VistaExt: register the program */
@@ -2042,40 +1950,10 @@ static BOOL restart_needed(void)
     return r > 0;
 }
 
-static void list_set_data(const WCHAR *key, const WCHAR *path, BOOL add, const WCHAR *data)
-{
-    HKEY k;
-    LONG e = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL);
-    if (!e) {
-        if (add) e = RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)data, (DWORD)((vx_wcslen(data) + 1) * sizeof(WCHAR)));
-        else if ((e = RegDeleteValueW(k, path)) == ERROR_FILE_NOT_FOUND) e = 0;    /* not listed: nothing to remove */
-        RegCloseKey(k);
-    }
-    reg_failed(e, key, path);
-}
-
-#define list_set(key, p, add) list_set_data(key, p, add, L"")
-/* a file the switch put back; "memory": it was registered for the
- * in-memory mode too (and patched on disk only for its header) */
-#define repatch_list(p, add) list_set(VX_REG_REPATCH, p, add)
-static void repatch_add(const WCHAR *p, BOOL memory) { list_set_data(VX_REG_REPATCH, p, TRUE, memory ? L"memory" : L"file"); }
-
-static BOOL repatch_memory(const WCHAR *p)
-{
-    HKEY k;
-    WCHAR d[16] = L"";
-    DWORD cb = sizeof(d) - sizeof(WCHAR), type;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_REPATCH, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
-    if (RegQueryValueExW(k, p, NULL, &type, (BYTE *)d, &cb) || type != REG_SZ) d[0] = 0;
-    RegCloseKey(k);
-    return !vx_wcsicmp(d, L"memory");
-}
-
-/* a list's entries as "a\0b\0\0": the files VistaExt patched, those the
- * switch put back (to patch again when switched on), or those it could not
- * put back yet. The buffer grows as needed: every entry is listed, however
- * many there are (a cut-off list would leave programs patched while VistaExt
- * says it is off). NULL: out of memory (logged). */
+/* a list's entries as "a\0b\0\0": the programs set up, or the files an earlier
+ * version changed. The buffer grows as needed: every entry is listed, however
+ * many there are (a cut-off list would leave programs changed). NULL: out of
+ * memory (logged). */
 WCHAR *list_entries(const WCHAR *key)
 {
     HKEY k;
@@ -2108,7 +1986,6 @@ oom:
     logf(L"%s: not enough memory to list its entries; nothing changed for them", key);
     return NULL;
 }
-#define repatch_entries() list_entries(VX_REG_REPATCH)
 
 static int list_count(const WCHAR *key)
 {
@@ -2120,20 +1997,89 @@ static int list_count(const WCHAR *key)
     return (int)n;
 }
 
-/* switched off, a patched program was running: put it back once it is closed */
-static int restore_later(void)
+static BOOL is_exe_path(const WCHAR *p)
+{
+    SIZE_T n = vx_wcslen(p);
+    return n > 4 && !vx_wcsicmp(p + n - 4, L".exe");
+}
+
+/* A program whose file is as it was again: set up with the settings saved for
+ * it, unless it runs by itself (the user's own choice is kept either way). */
+static void set_up_again(const WCHAR *path, BOOL user)
+{
+    WCHAR layer[600] = L"";
+    vxp_stats st = { 0 };
+    if (vxp_memory_registered(path)) { vxp_renew_start(path); return; }
+    if (is_off(path, FALSE) || (!user && vxp_runs_natively(path, NULL, 0))) return;
+    vx_lookup_layer(path, layer, 600);
+    vxp_process_file(path, vxp_flags_for_layer(layer) | VXP_QUIET | VXP_REGALL | (user ? VXP_USER : 0), log_cb, NULL, &st);
+}
+
+/* VistaExt up to 1.4 kept a list of the files it had put back when it was
+ * switched off, to change them again when it is switched on */
+static void set_up_put_back(void)
+{
+    WCHAR *list = list_entries(VX_REG_REPATCH), *p;
+    if (!list) return;
+    for (p = list; *p; p += vx_wcslen(p) + 1)
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES && is_exe_path(p)) set_up_again(p, FALSE);
+    HeapFree(GetProcessHeap(), 0, list);
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, VX_REG_REPATCH, VX_REG_VIEW, 0);
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\RestoreLater", VX_REG_VIEW, 0);
+}
+
+/* the programs next to this DLL, set up unless they run by themselves */
+static void set_up_neighbours(const WCHAR *file)
+{
+    WCHAR dir[MAX_PATH], pat[MAX_PATH], full[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    file_dir(file, dir);
+    vx_wcscpyn(pat, dir, MAX_PATH);
+    vx_wcscatn(pat, L"\\*.exe", MAX_PATH);
+    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        vx_wcscpyn(full, dir, MAX_PATH);
+        vx_wcscatn(full, L"\\", MAX_PATH);
+        vx_wcscatn(full, fd.cFileName, MAX_PATH);
+        set_up_again(full, FALSE);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+/* Up to 1.4 VistaExt changed program files (the Windows version in the header;
+ * in "file mode" also the imports). Every one of them is put back, as soon as
+ * it is not running, and the program is set up instead. While VistaExt is off
+ * that only goes into the list, for when it is switched on.
+ * Returns how many are left, and says when to try again: Windows has no event
+ * for "this file is no longer in use", so every 10 s while a program runs, and
+ * every 10 min where something else is in the way. */
+static int put_back_earlier(void)
 {
     WCHAR *list, *p;
-    int left = 0;
-    if (!(list = list_entries(VX_REG_LATER))) return 0;
+    int left = 0, n = 0;
+    g_back_wait = 600000;
+    if (!(list = list_entries(VX_REG_PATCHED_LIST))) return 0;
     for (p = list; *p; p += vx_wcslen(p) + 1) {
-        BOOL mem = vxp_memory_registered(p);
-        int r = vxp_restore_file(p, log_cb, NULL);
-        if (r > 0) { repatch_add(p, mem); logf(L"%s: closed, so its original is back now", p); }
-        if (r >= 0) list_set(VX_REG_LATER, p, FALSE);
-        else left++;
+        BOOL user = vxp_user_registered(p);                      /* (putting it back takes it off the list) */
+        WCHAR drive[4] = { p[0], ':', '\\', 0 };
+        if (stopping()) { left++; break; }
+        if (p[1] == ':' && GetFileAttributesW(drive) == INVALID_FILE_ATTRIBUTES) { left++; continue; }     /* (not plugged in) */
+        if (vxp_original_back(p, NULL, NULL) < 0) {
+            DWORD err = GetLastError();
+            if (err == ERROR_SHARING_VIOLATION || err == ERROR_USER_MAPPED_FILE) g_back_wait = 10000;
+            left++;
+            continue;
+        }
+        n++;
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+        logf(L"%s: changed by an earlier version of VistaExt; the original is back", p);
+        if (is_exe_path(p)) set_up_again(p, user);
+        else set_up_neighbours(p);
     }
     HeapFree(GetProcessHeap(), 0, list);
+    if (n) logf(L"%d file(s) that an earlier version had changed are as they were%s", n, left ? L"; more follow when they are closed" : L"");
     return left;
 }
 
@@ -2141,8 +2087,8 @@ static int restore_later(void)
 static BOOL do_switch(BOOL on, BOOL quiet_if_done)
 {
     switch_stats fs = { 0 };
-    WCHAR dir[MAX_PATH + 2], *list, *p;
-    int progs, files = 0, later = 0;
+    WCHAR dir[MAX_PATH + 2];
+    int progs, later;
     lock();
     tool_dir(dir);
     vx_wcscatn(dir, L"\\", MAX_PATH + 2);
@@ -2150,51 +2096,20 @@ static BOOL do_switch(BOOL on, BOOL quiet_if_done)
     if (!on) {
         set_dword(L"Enabled", 0);                   /* first: nothing new gets VistaExt from here on */
         progs = vxp_memory_switch(FALSE, quiet_if_done ? NULL : log_cb, NULL);
-        /* patched files: put back now, or as soon as a running one is closed */
-        if ((list = list_entries(VX_REG_PATCHED_LIST))) {
-            for (p = list; *p; p += vx_wcslen(p) + 1) {
-                BOOL mem = vxp_memory_registered(p);
-                int r = vxp_restore_file(p, log_cb, NULL);
-                if (r > 0) { repatch_add(p, mem); files++; continue; }
-                if (r < 0) {
-                    logf(L"%s: running; its original is put back as soon as it is closed", p);
-                    list_set(VX_REG_LATER, p, TRUE);
-                    later++;
-                } else vxp_unlist_patched(p);
-            }
-            HeapFree(GetProcessHeap(), 0, list);
-        }
         vxp_shell_entries(FALSE, dir);
         move_system_files(FALSE, &fs);
     } else {
-        /* still patched (they were running all along): nothing to put back */
-        RegDeleteKeyExW(HKEY_LOCAL_MACHINE, VX_REG_LATER, VX_REG_VIEW, 0);
         move_system_files(TRUE, &fs);
         vxp_shell_entries(TRUE, dir);
-        set_dword(L"Enabled", 1);                   /* before re-patching: registrations write their IFEO again */
+        set_dword(L"Enabled", 1);                   /* first: the entries are only written while it is on */
         progs = vxp_memory_switch(TRUE, quiet_if_done ? NULL : log_cb, NULL);
-        if ((list = repatch_entries())) {
-            for (p = list; *p; p += vx_wcslen(p) + 1) {
-                WCHAR layer[600];
-                vxp_stats st = { 0 };
-                DWORD flags;
-                if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) { repatch_list(p, FALSE); continue; }
-                layer[0] = 0;
-                if (!vx_lookup_layer(p, layer, 600)) vxp_recommend(p, layer, 600);
-                /* the way it was done before: file mode, or in memory (+ header) */
-                flags = vxp_flags_for_layer(layer) | (repatch_memory(p) ? VXP_MEMORY : 0) | VXP_QUIET;
-                if ((flags & VXP_MEMORY) && vxp_folder_needs(p)) flags |= VXP_REGALL;
-                if (vxp_process_file(p, flags, log_cb, NULL, &st) >= 0) { repatch_list(p, FALSE); files++; }
-                else later++;
-            }
-            HeapFree(GetProcessHeap(), 0, list);
-        }
+        set_up_put_back();
     }
-    if (!quiet_if_done || fs.moved || files || later)
-        logf(L"VistaExt is %s: %d system file(s) moved %s, %d left (Windows' own or in use), %d program(s) %s, "
-             L"%d patched file(s) %s%s",
+    later = put_back_earlier();
+    if (!quiet_if_done || fs.moved || later)
+        logf(L"VistaExt is %s: %d system file(s) moved %s, %d left (Windows' own or in use), %d program(s) %s%s",
              on ? L"on" : L"off", fs.moved, on ? L"back into place" : L"aside (VistaExt.off)", fs.kept + fs.busy, progs,
-             on ? L"redirected again" : L"no longer redirected", files, on ? L"patched again" : L"put back",
+             on ? L"run with it again" : L"run without it",
              fs.reboot ? L"; Windows must restart to finish" : later ? L"; running ones follow when closed" : L"");
     if (fs.reboot) need_restart();
     if (on) review_if_due();
@@ -2204,17 +2119,14 @@ static BOOL do_switch(BOOL on, BOOL quiet_if_done)
 
 /* ---- looking again at what was set up earlier ------------------------------
  * The rules of this version are stricter than those of earlier ones: a
- * program that runs on this Windows by itself is never changed (earlier
+ * program that runs on this Windows by itself is never set up (earlier
  * versions set up a whole folder when any file in it - even a DLL loaded on
- * demand - lacked something). And VistaExt's DLLs that Windows lacks have
- * names of their own now, so files patched on disk by an earlier version may
- * name DLLs that are gone. So, once per set of rules ("Reviewed"):
- *  - registrations and patched files of programs that run by themselves are
- *    taken back (not those the user chose: right-click, VistaExt's window);
- *  - other patched files are patched again from their originals.
- * A file in use is left for the next time (the service tries again when it
- * starts). Runs after an update (install.cmd), when switched on, and at
- * service start until it has been done completely. */
+ * demand - lacked something). So, once per set of rules ("Reviewed"),
+ * registrations of programs that run by themselves are taken back (not those
+ * the user chose: right-click, VistaExt's window). Files that an earlier
+ * version changed are put back here, too (put_back_earlier). Runs after an
+ * update (install.cmd), when switched on, and at service start until it has
+ * been done completely. */
 /* 3 (1.3.1): a setup told the version while that is off is only watched;
  * programs whose own DLLs (loaded by name) need VistaExt count as not
  * running by themselves - 1.3's review put some back, so every program
@@ -2245,37 +2157,8 @@ static BOOL is_setup_registration(const WCHAR *path)
     return memory_data(path, data, 16) && (!vx_wcsicmp(data, L"setup") || !vx_wcsicmp(data, L"watch"));
 }
 
-static BOOL dir_programs_native(const WCHAR *file)
-{
-    WCHAR dir[MAX_PATH], pat[MAX_PATH], full[MAX_PATH];
-    WIN32_FIND_DATAW fd;
-    HANDLE h;
-    int seen = 0;
-    BOOL all = TRUE;
-    file_dir(file, dir);
-    vx_wcscpyn(pat, dir, MAX_PATH);
-    vx_wcscatn(pat, L"\\*.exe", MAX_PATH);
-    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        vx_wcscpyn(full, dir, MAX_PATH);
-        vx_wcscatn(full, L"\\", MAX_PATH);
-        vx_wcscatn(full, fd.cFileName, MAX_PATH);
-        seen++;
-        if (!vxp_runs_natively(full, NULL, 0)) { all = FALSE; break; }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return seen && all;
-}
-
-static BOOL is_exe_path(const WCHAR *p)
-{
-    SIZE_T n = vx_wcslen(p);
-    return n > 4 && !vx_wcsicmp(p + n - 4, L".exe");
-}
-
 /* ---- diagnostics report (vxauto /report <file>, from vx-diagnostics.cmd) ------
- * Every program VistaExt runs or patched, with: who chose it, its settings,
+ * Every program VistaExt runs, with: who chose it, its settings,
  * whether it would start on this Windows by itself (and if not, why), and
  * what VistaExt's check finds for it now. */
 static HANDLE g_rep;
@@ -2302,8 +2185,8 @@ static void rep_f(const WCHAR *fmt, ...)
 
 static int diag_report(const WCHAR *file)
 {
-    static const WCHAR *keys[] = { VX_REG_ROOT L"\\Memory", VX_REG_ROOT L"\\Patched", VX_REG_ROOT L"\\Repatch" };
-    static const WCHAR *what[] = { L"in memory", L"patched on disk", L"put back while switched off (patched again when on)" };
+    static const WCHAR *keys[] = { VX_REG_ROOT L"\\Memory", VX_REG_PATCHED_LIST };
+    static const WCHAR *what[] = { L"set up", L"its file was changed by an earlier version, and is put back once it is closed" };
     unsigned k;
     DWORD w;
     g_rep = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
@@ -2311,7 +2194,7 @@ static int diag_report(const WCHAR *file)
     WriteFile(g_rep, "\xEF\xBB\xBF", 3, &w, NULL);
     rep_f(L"VistaExt is %s. Programs it runs or changed, and what it finds for them now.", vxp_enabled() ? L"on" : L"off");
     rep_f(L"");
-    for (k = 0; k < 3; k++) {
+    for (k = 0; k < 2; k++) {
         WCHAR *list = list_entries(keys[k]), *p;
         if (!list) continue;
         for (p = list; *p; p += vx_wcslen(p) + 1) {
@@ -2390,7 +2273,7 @@ static int tidy(void)
 static int review(void)
 {
     WCHAR *list, *p, why[400], data[16];
-    int undone = 0, refreshed = 0, busy = 0, watched = 0, r;
+    int undone = 0, busy = 0, watched = 0, r;
     DWORD was = vx_setting(L"Reviewed", 0);
     lock();
     logw(L"looking again at the programs set up earlier (this version's rules)");
@@ -2406,7 +2289,7 @@ static int review(void)
                 vxp_stats st = { 0 };
                 if (was >= 3 || setups_on() || !vxp_runs_natively(p, why, 400)) continue;
                 if ((r = vxp_restore_file(p, log_cb, NULL)) < 0) { busy++; continue; }
-                if (vxp_process_file(p, VXP_MEMORY | VXP_QUIET | VXP_REGALL | VXP_WATCH, log_cb, NULL, &st) < 0) busy++;
+                if (vxp_process_file(p, VXP_QUIET | VXP_REGALL | VXP_WATCH, log_cb, NULL, &st) < 0) busy++;
                 else {
                     decided(L"%s: a setup that runs by itself; now only watched (it sees this Windows' real version)", p);
                     watched++;
@@ -2421,41 +2304,7 @@ static int review(void)
         }
         HeapFree(GetProcessHeap(), 0, list);
     }
-    if ((list = list_entries(VX_REG_PATCHED_LIST))) {
-        for (p = list; *p; p += vx_wcslen(p) + 1) {
-            BOOL native, user;
-            DWORD mode;
-            WCHAR layer[600];
-            vxp_stats st = { 0 };
-            if (stopping()) { busy++; break; }
-            if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
-            /* redirected in memory: only its header was changed on disk, which
-             * names no DLL. Nothing to renew (and the list above was asked
-             * whether it needs VistaExt at all). Up to 1.4 such a program was
-             * patched on disk here instead: without its DLLs, which only the
-             * in-memory mode covers, it did not start any more. */
-            if (vxp_memory_registered(p)) continue;
-            /* the user's own choice is never taken back, only renewed */
-            user = vxp_user_registered(p);              /* (restoring removes the entry) */
-            native = !user && (is_exe_path(p) ? vxp_runs_natively(p, why, 400) : dir_programs_native(p));
-            if ((r = vxp_restore_file(p, log_cb, NULL)) < 0) { busy++; continue; }
-            if (native) {
-                decided(L"%s: runs on this Windows by itself; its original is back", p);
-                undone++;
-                continue;
-            }
-            /* patched again, with this version's DLL names (and only the
-             * settings saved for it: nothing more than before) */
-            layer[0] = 0;
-            vx_lookup_layer(p, layer, 600);
-            /* (a program goes to the mode used now: that also repairs what 1.4 did) */
-            mode = is_exe_path(p) && (vxp_mode_for(p) & VXP_MEMORY) ? VXP_MEMORY | VXP_REGALL : 0;
-            if (vxp_process_file(p, vxp_flags_for_layer(layer) | VXP_QUIET | mode | (user ? VXP_USER : 0), log_cb, NULL, &st) < 0)
-                busy++;
-            else refreshed++;
-        }
-        HeapFree(GetProcessHeap(), 0, list);
-    }
+    put_back_earlier();                              /* (what is left follows from the service's loop) */
     if (!busy) {
         set_dword(L"Reviewed", VX_REVIEW_RULES);
         /* the check found too little before 3 (not the DLLs a program
@@ -2463,7 +2312,7 @@ static int review(void)
         if (was < 3) set_dword(L"AutoScanned", 0);
     }
     logf(L"looked again: %d program(s) put back (they run by themselves), %d setup(s) now only watched, "
-         L"%d patched file(s) renewed, %d in use (next time)", undone, watched, refreshed, busy);
+         L"%d in use (next time)", undone, watched, busy);
     unlock();
     return busy;
 }
@@ -2476,7 +2325,7 @@ static void review_if_due(void)
 /* at start: finish a switch that was interrupted (power cut, crash) */
 static void reconcile(void)
 {
-    WCHAR *list = repatch_entries();
+    WCHAR *list = list_entries(VX_REG_REPATCH);
     BOOL pending = list && list[0];
     if (list) HeapFree(GetProcessHeap(), 0, list);
     if (!vxp_enabled()) do_switch(FALSE, TRUE);
@@ -2508,7 +2357,7 @@ static BOOL valid_version(const WCHAR *tok, const WCHAR **label, WCHAR *norm, SI
 static int set_version(const WCHAR *tok)
 {
     const WCHAR *label;
-    WCHAR norm[40], *list, *p;
+    WCHAR norm[40];
     HKEY k;
     LONG r;
     if (!valid_version(tok, &label, norm, 40)) return ERROR_INVALID_PARAMETER;
@@ -2520,17 +2369,6 @@ static int set_version(const WCHAR *tok)
     }
     if (!r) {
         logf(L"programs VistaExt runs are now told: %s (%s); programs with their own setting keep it", label, norm);
-        /* programs patched on disk (file mode) may need versvx now */
-        if (vxp_enabled() && (list = list_entries(VX_REG_PATCHED_LIST))) {
-            for (p = list; *p; p += vx_wcslen(p) + 1) {
-                WCHAR layer[600] = L"";
-                vxp_stats st = { 0 };
-                if (!vx_lookup_layer(p, layer, 600)) vxp_recommend(p, layer, 600);
-                if (!(vxp_mode_for(p) & VXP_MEMORY))
-                    vxp_process_file(p, vxp_flags_for_layer(layer) | VXP_QUIET, log_cb, NULL, &st);
-            }
-            HeapFree(GetProcessHeap(), 0, list);
-        }
     }
     unlock();
     return (int)r;
@@ -2616,7 +2454,7 @@ static void status_text(WCHAR *out, SIZE_T cch)
     if (vx_global_version(v, 64)) valid_version(v, &label, norm, 40);
     DWORD su = vx_setting(L"Setups", 0);
     wsprintfW(out, L"enabled=%d\nversion=%s\nlabel=%s\nsetups=%d\nreports=%d\nrestart=%d\nwaiting=%d\n",
-              vxp_enabled() ? 1 : 0, norm[0] ? norm : L"REAL", label, su ? 1 : 0, reports_on() ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_LATER));
+              vxp_enabled() ? 1 : 0, norm[0] ? norm : L"REAL", label, su ? 1 : 0, reports_on() ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_PATCHED_LIST));
 }
 
 /* ---- the pipe: the tray icon, and programs about to start another ------------- */
@@ -2652,8 +2490,7 @@ static BOOL client_is_admin(HANDLE pipe)
     return r;
 }
 
-/* Is the program asking one VistaExt runs - registered for the in-memory
- * mode (also to be watched), or with a file of its folder patched? Only those
+/* Is the program asking one VistaExt runs (or watches)? Only those
  * ask before a program they start (kernelvx, vxload, shellvx), so only those
  * may make the service set one up: anyone else could otherwise have any
  * program set up for every user of this PC. */
@@ -2661,7 +2498,7 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself, BOOL *told)
 {
     ULONG pid = 0;
     HANDLE p;
-    WCHAR img[MAX_PATH], dir[MAX_PATH], *list, *e;
+    WCHAR img[MAX_PATH];
     DWORD n = MAX_PATH;
     BOOL ok = FALSE;
     if (!GetNamedPipeClientProcessId(pipe, &pid) || !(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)))
@@ -2671,14 +2508,6 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself, BOOL *told)
         ok = vxp_memory_registered(img);
         *told = ok && vxp_memory_setup(img);                   /* a setup that is told the version */
         *itself = *told && copy && vxp_same_setup(img, copy);
-        if (!ok && (list = list_entries(VX_REG_PATCHED_LIST))) {
-            SIZE_T dl;
-            file_dir(img, dir);
-            dl = vx_wcslen(dir);
-            for (e = list; *e && !ok; e += vx_wcslen(e) + 1)
-                ok = !vx_wcsnicmp(e, dir, dl) && e[dl] == '\\';
-            HeapFree(GetProcessHeap(), 0, list);
-        }
     }
     CloseHandle(p);
     return ok;
