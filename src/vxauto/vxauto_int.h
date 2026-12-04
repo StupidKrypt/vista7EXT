@@ -29,6 +29,7 @@ void folders_due_now(void);
 /* is a program of this name in a folder that waits to be looked at (which is done now)? */
 BOOL program_waits(const WCHAR *name);
 BOOL set_up_after_all(const WCHAR *path, HANDLE user);       /* a watched setup that needs VistaExt */
+BOOL set_up_failed(const WCHAR *path, HANDLE user);           /* a program that could not start: looked at, as its user */
 #define VX_REG_PATCHED_LIST VX_REG_ROOT L"\\Patched"
 #define VX_REG_MEMORY_LIST  VX_REG_ROOT L"\\Memory"
 

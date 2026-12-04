@@ -10,6 +10,8 @@
  * ones about programs VistaExt runs. */
 #include "vxauto_int.h"
 #include "../common/crashcodes.h"
+#include <tlhelp32.h>
+#include <wtsapi32.h>
 
 typedef HANDLE (WINAPI *evt_subscribe_fn)(HANDLE, HANDLE, LPCWSTR, LPCWSTR, HANDLE, PVOID, PVOID, DWORD);
 typedef HANDLE (WINAPI *evt_context_fn)(DWORD, LPCWSTR *, DWORD);
@@ -117,13 +119,16 @@ static DWORD event_hex(const vx_evt_variant *v)
     return r;
 }
 
-/* A program VistaExt left alone (it starts by itself) failed because this
- * Windows lacks a DLL or function: something the check before it starts
- * cannot see (a DLL it loads later, an optional import it calls without
- * checking). VistaExt does not change it on its own - it cannot tell from
- * the event whether it has what is missing, and a guess must not change a
- * program - but says so: in decisions.log, and as a tip at the tray icon
- * (value "Hint", shown once by each signed-in user's tray icon). */
+/* A program VistaExt does not run failed because this Windows lacks a DLL or
+ * a function. Most often nobody had looked at it yet: it was started from a
+ * folder VistaExt does not watch (a USB stick, D:\\Games). So it is looked at
+ * now, like every new program, with the rights of who started it; if it
+ * cannot start by itself and VistaExt has what it lacks, it is set up, and the
+ * tip at the tray icon says "start it again" (value "Hint", shown once by each
+ * signed-in user's tray icon).
+ * Otherwise it lacks something the check cannot see (a DLL it loads later, an
+ * optional import it calls without checking). VistaExt does not change it
+ * then - a guess must not change a program - but says what the user can do. */
 static BOOL names_dll(const WCHAR *t)
 {
     for (; *t; t++)
@@ -131,22 +136,65 @@ static BOOL names_dll(const WCHAR *t)
     return FALSE;
 }
 
-static void hint_missing(const WCHAR *app, const WCHAR *what)
+static WCHAR g_setup_name[MAX_PATH];     /* set up just now: Windows' other event about the same failure is old news */
+static DWORD g_setup_tick;
+
+static BOOL path_of(DWORD pid, const WCHAR *app, WCHAR *path)
 {
-    WCHAR t[600];
+    DWORD n = MAX_PATH;
+    HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : NULL;
+    BOOL ok = p && QueryFullProcessImageNameW(p, 0, path, &n) && !vx_wcsicmp(base_name(path), app);
+    if (p) CloseHandle(p);
+    return ok;
+}
+
+/* Where is it, and who started it? Windows 7 and 8 name the file in their
+ * report; on Vista, and for a message box, the process is still there: Windows
+ * ends it when the box is closed. */
+static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR *path)
+{
+    HANDLE user = NULL, snap;
+    DWORD session = WTSGetActiveConsoleSessionId();
+    if (named && named[0] && named[1] == ':' && !vx_wcsicmp(base_name(named), app)) {
+        vx_wcscpyn(path, named, MAX_PATH);
+    } else if (!path_of(pid, app, path)) {
+        PROCESSENTRY32W e;
+        BOOL found = FALSE;
+        e.dwSize = sizeof(e);
+        if ((snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) == INVALID_HANDLE_VALUE) return NULL;
+        if (Process32FirstW(snap, &e)) do {
+            pid = e.th32ProcessID;
+            found = !vx_wcsicmp(e.szExeFile, app) && path_of(pid, app, path);
+        } while (!found && Process32NextW(snap, &e));
+        CloseHandle(snap);
+        if (!found) return NULL;
+    }
+    if (pid) ProcessIdToSessionId(pid, &session);
+    return WTSQueryUserToken(session, &user) ? user : NULL;
+}
+
+static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const WCHAR *what)
+{
+    WCHAR t[600], path[MAX_PATH];
     HKEY k;
+    HANDLE user = NULL;
     DWORD id = GetTickCount();
     if (!vxp_enabled()) return;
     if (program_waits(app)) {
         /* just installed, and started before VistaExt had looked at it */
         decided(L"%s: started before VistaExt had looked at it (%s); looked at now", app, what);
         wsprintfW(t, L"%.120s was started before VistaExt had looked at it. It is being set up now: start it again in a moment.", app);
+    } else if ((user = who_started(app, pid, named, path)) && set_up_failed(path, user)) {
+        vx_wcscpyn(g_setup_name, app, MAX_PATH);
+        g_setup_tick = id;
+        wsprintfW(t, L"%.120s needs a newer Windows. VistaExt has set it up now: start it again.", app);
     } else {
-        decided(L"%s: VistaExt left it alone (it starts by itself), but it then failed: %s. "
+        decided(L"%s: failed (%s); VistaExt does not run it, and did not find what it lacks before it starts. "
                 L"Right-click it, \"Open with VistaExt\".", app, what);
         wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
                   app, what);
     }
+    if (user) CloseHandle(user);
     if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
         RegSetValueExW(k, L"Hint", 0, REG_SZ, (const BYTE *)t, (DWORD)((vx_wcslen(t) + 1) * sizeof(WCHAR)));
         RegSetValueExW(k, L"HintId", 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
@@ -156,13 +204,14 @@ static void hint_missing(const WCHAR *app, const WCHAR *what)
 
 static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
 {
-    DWORD code = 0;
-    WCHAR caption[256] = L"";
+    DWORD code = 0, pid = 0;
+    WCHAR caption[256] = L"", named[MAX_PATH] = L"";
     static WCHAR msg[8192], e[16384];
     WCHAR one[MAX_PATH] = L"", prov[128] = L"", app[MAX_PATH] = L"", mod[MAX_PATH] = L"", runs[2048], when[64] = L"?";
     vx_evt_variant *v;
     DWORD n = 0, used = 0, id = 0;
     HANDLE pub;
+    BOOL old;
     if (action != VX_EVT_DELIVER) return 0;
     EnterCriticalSection(&g_evcs);
     /* Windows' own fields: who reported it, which event, when */
@@ -186,6 +235,9 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
         if (n > 0 && v[0].type == 1 && v[0].v.s) vx_wcscpyn(app, v[0].v.s, MAX_PATH);
         if (n > 3 && v[3].type == 1 && v[3].v.s && !vx_wcsicmp(prov, L"Application Error")) vx_wcscpyn(mod, v[3].v.s, MAX_PATH);
         if (n > 6 && !vx_wcsicmp(prov, L"Application Error")) code = event_hex(&v[6]);
+        /* then the offset, the process, when it started and (7 and later) the file */
+        if (n > 8 && !vx_wcsicmp(prov, L"Application Error")) pid = event_hex(&v[8]);
+        if (n > 10 && v[10].type == 1 && v[10].v.s) vx_wcscpyn(named, v[10].v.s, MAX_PATH);
     }
     /* Application Popup: a message box Windows showed for a program (its
      * caption "<program> - <what>": "Update.exe - Entry Point Not Found") */
@@ -217,18 +269,23 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
     vx_wcscatn(e, msg[0] ? msg : L"(no text)", 16384);
     vx_wcscatn(e, L"\r\n\r\n", 16384);
     if (reports_on()) vx_diag_append(L"events.log", e);
-    if (app[0]) reports_event(app, one, e, crash_at_start(code));
+    /* its start before it was set up is nothing to report */
+    if (g_setup_name[0] && GetTickCount() - g_setup_tick > 20000) g_setup_name[0] = 0;
+    old = g_setup_name[0] && (!vx_wcsicmp(app, g_setup_name) ||
+                              (!vx_wcsnicmp(caption, g_setup_name, vx_wcslen(g_setup_name)) && caption[vx_wcslen(g_setup_name)] == ' '));
+    if (old) ;
+    else if (app[0]) reports_event(app, one, e, crash_at_start(code));
     else if (!vx_wcsicmp(prov, L"MsiInstaller")) reports_event(L"", L"", e, FALSE);
     else if (!vx_wcsicmp(prov, L"SideBySide") && runs_in_text(msg, one)) reports_event(base_name(one), one, e, TRUE);
     /* a DLL or a function this Windows lacks, in a program VistaExt does not run */
-    if (app[0] && !runs[0]) {
+    if (app[0] && !runs[0] && !old) {
         const WCHAR *what = code == 0xC0000135 ? L"a DLL it needs is missing" :
                             code == 0xC0000139 ? L"a function it needs is missing" :
                             code == 0xC06D007E ? L"a DLL it loads on demand is missing" :
                             code == 0xC06D007F ? L"a function it loads on demand is missing" : NULL;
-        if (what) hint_missing(app, what);
+        if (what) hint_missing(app, pid, named, what);
     }
-    if (caption[0]) {
+    if (caption[0] && !old) {
         /* only for Windows' "entry point" and "DLL not found" boxes: the
          * program name, then Windows' own text, which names the DLL in
          * every language (a crash box names none) */
@@ -240,7 +297,7 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
             if (runs[0]) reports_event(caption, one, e, names_dll(msg));
             else if (vx_wcslen(caption) > 4 && !vx_wcsicmp(caption + vx_wcslen(caption) - 4, L".exe") &&
                 names_dll(msg))
-                hint_missing(caption, sep + 3);
+                hint_missing(caption, 0, NULL, sep + 3);
         }
     }
     LeaveCriticalSection(&g_evcs);
