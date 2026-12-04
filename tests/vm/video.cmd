@@ -3,9 +3,8 @@ rem Video playback with real browsers (tests/vm/vm.sh video). Runs at logon
 rem from the video CD (%1 = its drive):
 rem   - installs Microsoft's C runtime update (\prereq\*.msu), restarting once
 rem   - installs VistaExt with VistaExtSetup.exe /quiet
-rem   - Brave and Firefox, each in in-memory mode (copied into Program Files,
-rem     made compatible by the automatic mode) and in file mode (vxpatch
-rem     /file): starts the browser with nothing but the test page's URL on
+rem   - Brave and Firefox, copied into Program Files and made compatible by the
+rem     automatic mode: starts the browser with nothing but the test page's URL on
 rem     its command line (any browser takes that). The page (video.html,
 rem     served by the host) plays a 4K YouTube video, measures it and sends
 rem     the results back. Meanwhile this script records the CPU load.
@@ -79,14 +78,11 @@ set "X_brave=brave.exe"
 set "X_firefox=firefox.exe"
 set "X_edge=msedge.exe"
 
-rem in-memory mode: what users get (automatic mode in Program Files);
-rem file mode in C:\Apps, for comparison
+rem what users get: the automatic mode in Program Files
 for %%b in (!WANT!) do (
     set "SRC=%CDR%\apps\%%b"
     if exist "%CDR%\apps\%%b-%OSA%" set "SRC=%CDR%\apps\%%b-%OSA%"
     xcopy "!SRC!" "%ProgramFiles%\VXT-%%b\" /e /i /q /y >nul
-    xcopy "!SRC!" "%SystemDrive%\Apps\%%b\" /e /i /q /y >nul
-    "%VX%\vxpatch.exe" /file /auto /q "%SystemDrive%\Apps\%%b" > "%R%\%%b-filepatch.txt" 2>&1
 )
 for %%b in (!WANT!) do call :wait_auto "%ProgramFiles%\VXT-%%b"
 
@@ -96,7 +92,7 @@ rem these are answered. In these throwaway test VMs (only here, with the
 rem owner's agreement) Firefox's own enterprise policies answer them: terms
 rem accepted, no default-browser question (Firefox is not made the default),
 rem no first-run page.
-for %%d in ("%ProgramFiles%\VXT-firefox" "%SystemDrive%\Apps\firefox") do if exist "%%~d" (
+for %%d in ("%ProgramFiles%\VXT-firefox") do if exist "%%~d" (
     mkdir "%%~d\distribution" 2>nul
     > "%%~d\distribution\policies.json" echo {"policies": {"SkipTermsOfUse": true, "DontCheckDefaultBrowser": true, "OverrideFirstRunPage": ""}}
 )
@@ -112,7 +108,6 @@ if exist "%CDR%\vxvm\lenient.txt" (
     call :say "VX_LENIENT_CHILDREN=1"
 )
 for %%b in (!WANT!) do call :vtest %%b memory "%ProgramFiles%\VXT-%%b\!X_%%b!"
-for %%b in (!WANT!) do call :vtest %%b file "%SystemDrive%\Apps\%%b\!X_%%b!"
 
 wevtutil qe Application /c:60 /rd:true /f:text > "%R%\events.txt" 2>&1
 copy /y "%ALOG%" "%R%\auto.log" >nul 2>&1

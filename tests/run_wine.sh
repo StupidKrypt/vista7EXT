@@ -108,9 +108,12 @@ PY
     note "$out: vxpatch /check"
     wine "$O/vxpatch.exe" /check "$APP"; echo "(exit $?)"
 
-    note "$out: vxpatch"
-    wine "$O/vxpatch.exe" "$APP"; rc=$?
-    expect "$out vxpatch patches the program" 0 $rc
+    # Wine has no verifier DLLs, so the program cannot be given VistaExt while it
+    # loads: its imports are rewritten instead, as VistaExt 1.4's "file mode" did
+    note "$out: vxpatch /rewrite"
+    cp "$W/app/vxtest.exe" "$W/app/vxtest.exe.vxorig"
+    wine "$O/vxpatch.exe" /rewrite "$APP"; rc=$?
+    expect "$out vxpatch rewrites the program's imports" 0 $rc
     python3 -I tools/peexp.py "$W/app/vxtest.exe" imports | grep -v '^    '
     # Wine searches the program folder first, so the companions go there
     cp "$O"/kernelvx.dll "$O"/uservx.dll "$O"/advapivx.dll "$O"/shellvx.dll "$O"/versvx.dll "$O"/ntvx.dll "$O"/cfgmgrvx.dll "$O"/ws2vx.dll "$O"/dxvx.dll "$O"/dnsvx.dll "$O"/winhtvx.dll "$O"/uenvvx.dll "$O"/wintrvx.dll "$O"/d11vx.dll "$O"/bcryvx.dll "$O"/dwrvx.dll "$O"/gdivx.dll "$O"/ncryvx.dll "$O"/tbx.dll "$O"/d3dvx.dll "$O"/vxapi.dll "$W/app/"
@@ -122,7 +125,7 @@ PY
     wine "$W/app/vxtest.exe"; expect "$out patched program, native-first" 0 $?
 
     note "$out: Windows version setting = Windows 11, chosen with vxpatch /winver"
-    wine "$O/vxpatch.exe" /q /winver:WIN11 "$APP" >/dev/null 2>&1
+    wine "$O/vxpatch.exe" /rewrite /q /winver:WIN11 "$APP" >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /expect:10.0.22631 | grep -E 'info  (Get|kernel32)|chosen|FAIL'; expect "$out reports Windows 11" 0 ${PIPESTATUS[0]}
     note "$out: Windows version setting = Windows 10, plus extra arguments"
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--hello-from-vistaext' /f /reg:64 >/dev/null 2>&1
@@ -138,12 +141,12 @@ PY
 
     note "$out: WebView2 runtime registration reaches patched programs"
     mkdir -p "$W/wv2rt"; cp "$W/app/vxtest.exe" "$W/wv2rt/msedgewebview2.exe"
-    wine "$O/vxpatch.exe" /q /wv2runtime:$archname "$(winepath -w "$W/wv2rt" 2>/dev/null)" | grep -E 'registered|patched|error'
+    wine "$O/vxpatch.exe" /rewrite /q /wv2runtime:$archname "$(winepath -w "$W/wv2rt" 2>/dev/null)" | grep -E 'registered|rewritten|error'
     wine "$W/app/vxtest.exe" | grep WEBVIEW2 | tee "$W/wv2.txt"
     grep -qi 'wv2rt' "$W/wv2.txt"; expect "$out patched program gets the WebView2 runtime folder" 0 $?
     wine reg delete 'HKLM\SOFTWARE\VistaExt\WebView2' /f /reg:64 >/dev/null 2>&1
 
-    note "$out: vxpatch /undo"
+    note "$out: vxpatch /undo (a file that an earlier version changed)"
     wine "$O/vxpatch.exe" /undo "$APP"
     python3 -I tools/peexp.py "$W/app/vxtest.exe" imports | grep -q '^kernel32.dll' ; expect "$out undo restores kernel32 import" 0 $?
     unset VX_SYSDIR

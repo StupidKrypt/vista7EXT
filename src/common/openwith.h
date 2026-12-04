@@ -33,9 +33,12 @@ static void openwith_tell(int code, const WCHAR *file)
         break;
     case VXP_OPEN_OFF:
         point = L"VistaExt is off", why = L"Turn it on first: click its icon next to the clock.", icon = TD_INFORMATION_ICON; break;
+    case VXP_OPEN_SAME_NAME:
+        point = L"Windows has a program of the same name";
+        why = L"VistaExt goes by a program's file name and never touches Windows' own programs. Rename this file, then open it with VistaExt again.";
+        icon = TD_INFORMATION_ICON; break;
     default:
-        why = L"It is probably running, or on a CD or a write-protected disk. Close it, or copy it to this PC, and try again.\n\n"
-              L"It now starts without VistaExt.";
+        why = L"Its settings could not be saved. Restart Windows and try again.\n\nIt now starts without VistaExt.";
     }
     vx_wcscpyn(t, why, MAX_PATH + 400);
     vx_wcscatn(t, L"\n\n", MAX_PATH + 400);

@@ -225,7 +225,7 @@ set "FC=%T%\fakechrome"
 mkdir "%FC%" 2>nul
 copy /y "%B%\vxtest.exe" "%FC%\app.exe" >nul
 copy /y "%B%\memdll.dll" "%FC%\chrome_elf.dll" >nul
-call :run 120 "%VX%\vxpatch.exe" /file /auto /q "%FC%"
+call :run 120 "%VX%\vxpatch.exe" /auto /q "%FC%"
 reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
 call :expect "... the saved setting has the options, intact" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FC%"
@@ -238,7 +238,7 @@ copy /y "%B%\vxtest.exe" "%FE%\browser.exe" >nul
 copy /y "%B%\memdll.dll" "%FE%\1.0.0.0\browser_elf.dll" >nul
 > "%FE%\1.0.0.0\icudtl.dat" echo x
 > "%FE%\1.0.0.0\v8_context_snapshot.bin" echo x
-call :run 120 "%VX%\vxpatch.exe" /file /auto /q "%FE%"
+call :run 120 "%VX%\vxpatch.exe" /auto /q "%FE%"
 reg query "%LAYERS%" /v "%FE%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
 call :expect "... a renamed Chromium (only V8/ICU data files) is recognized too" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FE%"
@@ -255,6 +255,10 @@ if exist "%T%\only-reports.txt" (
 if exist "%T%\only-ten.txt" (
     call :tentests x64
     call :tentests x86
+    goto :finish
+)
+if exist "%T%\only-setups.txt" (
+    call :setuptests
     goto :finish
 )
 if exist "%T%\only-diag.txt" goto :diag
@@ -304,27 +308,27 @@ call :reports x64
 call :reports x86
 
 rem -------------------------------------------------------------- uninstall
-call :say "### uninstall.cmd while a patched program is running"
+call :say "### uninstall.cmd while a program is running whose file an earlier version changed"
 set "BUSY=%T%\busy"
 mkdir "%BUSY%" 2>nul
 rem the test program: it needs VistaExt on Vista, 7 and 8 alike (/wait keeps it open)
 copy /y "%B%\vxtest.exe" "%BUSY%\vxbusy.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /file /q "%BUSY%\vxbusy.exe"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%T%\%OSA%\app\vxtest.exe"
+call :asearlier "%BUSY%\vxbusy.exe"
+call :run 120 "%VX%\vxpatch.exe" /q "%T%\%OSA%\app\vxtest.exe"
 start "" "%BUSY%\vxbusy.exe" /wait:300
 ping -n 4 127.0.0.1 >nul
 cmd /c ""%VX%\uninstall.cmd"" < nul > "%R%\uninstall-busy.txt" 2>&1
-call :expect "uninstall.cmd stops while a patched program is running" 1 !errorlevel!
+call :expect "uninstall.cmd stops: its file cannot be put back now" 1 !errorlevel!
 call :exists "... and removes nothing: the DLLs stay" "%SYS%\kernelvx.dll"
 call :exists "... and the tools stay" "%VX%\vxpatch.exe"
-fc /b "%T%\%OSA%\app\vxtest.exe" "%T%\bin\%OSA%\vxtest.exe" >nul
-call :expect "... and the other patched programs stay patched, so they keep working" 1 !errorlevel!
+call :run 60 "%T%\%OSA%\app\vxtest.exe"
+call :expect "... and the other programs keep working" 0 !RC!
 taskkill /f /im vxbusy.exe >nul 2>&1
 ping -n 3 127.0.0.1 >nul
 
-call :say "### uninstall.cmd (with programs still patched, switched off and on once)"
+call :say "### uninstall.cmd (with programs still set up, switched off and on once)"
 set "APP=%T%\%OSA%\app\vxtest.exe"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%APP%"
+call :run 120 "%VX%\vxpatch.exe" /q "%APP%"
 rem Windows Search's filter host can have VistaExt's API-set DLLs loaded (with
 rem the deps baseline's updates, a component it loads imports two of them; see
 rem KNOWN_RISKS "New system DLLs"). uninstall.cmd then rightly leaves them for
@@ -356,9 +360,9 @@ call :expect "Explorer entries removed" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "... none on shortcuts" 1 !errorlevel!
 fc /b "%APP%" "%T%\bin\%OSA%\vxtest.exe" >nul
-call :expect "uninstall puts patched programs back" 0 !errorlevel!
+call :expect "a program that was set up is as it was" 0 !errorlevel!
 fc /b "%BUSY%\vxbusy.exe" "%B%\vxtest.exe" >nul
-call :expect "... including the one that was running before" 0 !errorlevel!
+call :expect "... also the one an earlier version had changed and that was running before" 0 !errorlevel!
 call :exists "the file Windows replaced is kept" "%REPL%"
 reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt >nul 2>&1
 call :expect "the tray icon's autostart is removed" 1 !errorlevel!
@@ -409,26 +413,30 @@ set "ORIG=%T%\bin\%A%\vxtest.exe"
 mkdir "%W%\app" "%W%\wv2rt" 2>nul
 copy /y "%ORIG%" "%APP%" >nul
 
-call :say "### %A%: unpatched program"
+call :say "### %A%: without VistaExt"
 call :run 60 "%APP%"
-call :expect "%A% unpatched program is refused by Windows - entry point not found" -1073741511 !RC!
+call :expect "%A% the test program is refused by Windows - entry point not found" -1073741511 !RC!
 
 call :say "### %A%: vxpatch /check, then vxpatch"
 call :run 120 "%VX%\vxpatch.exe" /check "%APP%"
-call :run 120 "%VX%\vxpatch.exe" /file "%APP%"
-call :expect "%A% vxpatch makes the program compatible" 0 !RC!
+call :run 60 "%APP%"
+call :expect "%A% /check changes nothing" -1073741511 !RC!
+call :run 120 "%VX%\vxpatch.exe" "%APP%"
+call :expect "%A% vxpatch sets the program up" 0 !RC!
+fc /b "%APP%" "%ORIG%" >nul
+call :expect "%A% ... without changing its file" 0 !errorlevel!
 
-call :say "### %A%: patched program, VistaExt's own code"
+call :say "### %A%: the program with VistaExt's own code"
 set VX_NO_NATIVE=1
 call :run 60 "%APP%"
 set VX_NO_NATIVE=
-call :expect "%A% patched program runs, all checks pass - VistaExt's own code" 0 !RC!
-call :say "### %A%: patched program, Windows' own functions first"
+call :expect "%A% it runs, all checks pass - VistaExt's own code" 0 !RC!
+call :say "### %A%: the program with Windows' own functions first"
 call :run 60 "%APP%"
-call :expect "%A% patched program runs, all checks pass - Windows' functions first" 0 !RC!
+call :expect "%A% it runs, all checks pass - Windows' functions first" 0 !RC!
 
 call :say "### %A%: Windows version setting"
-call :run 60 "%VX%\vxpatch.exe" /q /file /winver:WIN11 "%APP%"
+call :run 60 "%VX%\vxpatch.exe" /q /winver:WIN11 "%APP%"
 call :run 60 "%APP%" /expect:10.0.22631
 call :expect "%A% set to Windows 11 with vxpatch /winver: versions and kernel32's file version agree" 0 !RC!
 reg add "%LAYERS%" /v "%APP%" /d "WIN10 ARGS:--hello-from-vistaext" /f >nul
@@ -449,31 +457,48 @@ call :run 120 "%VX%\vxpatch.exe" /q /wv2runtime:%A% "%W%\wv2rt"
 "%NF%" 60 "%APP%" > "%W%\wv2.txt" 2>&1
 type "%W%\wv2.txt" | find "WEBVIEW2" >> "%LOG%"
 find /i "wv2rt" "%W%\wv2.txt" >nul
-call :expect "%A% patched program is given the WebView2 runtime folder" 0 !errorlevel!
+call :expect "%A% the program is given the WebView2 runtime folder" 0 !errorlevel!
 reg delete "HKLM\SOFTWARE\VistaExt\WebView2" /f >nul 2>&1
+
+call :say "### %A%: the program updates itself"
+copy /b /y "%ORIG%" + "%T%\run.cmd" "%W%\new1.exe" >nul
+copy /y "%W%\new1.exe" "%APP%" >nul
+call :run 60 "%APP%"
+call :expect "%A% its new file runs at once" 0 !RC!
 
 call :say "### %A%: vxpatch /undo"
 call :run 120 "%VX%\vxpatch.exe" /undo "%APP%"
-fc /b "%APP%" "%ORIG%" >nul
-call :expect "%A% /undo puts the original file back" 0 !errorlevel!
-
-rem A program that updates itself replaces the patched file. Undo must not
-rem put the old version back, and patching the new one must renew the backup.
-call :say "### %A%: undo and patch after the program updated itself"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%APP%"
-copy /b /y "%ORIG%" + "%T%\run.cmd" "%W%\new1.exe" >nul
-copy /y "%W%\new1.exe" "%APP%" >nul
-call :run 120 "%VX%\vxpatch.exe" /undo "%APP%"
+call :run 60 "%APP%"
+call :expect "%A% /undo: refused by Windows again" -1073741511 !RC!
 fc /b "%APP%" "%W%\new1.exe" >nul
-call :expect "%A% /undo keeps the updated program, no old version put back" 0 !errorlevel!
-call :absent "%A% ... and deletes the outdated backup" "%APP%.vxorig"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%APP%"
-copy /b /y "%ORIG%" + "%T%\run.cmd" + "%T%\run.cmd" "%W%\new2.exe" >nul
-copy /y "%W%\new2.exe" "%APP%" >nul
-call :run 120 "%VX%\vxpatch.exe" /file "%APP%"
-call :run 120 "%VX%\vxpatch.exe" /undo "%APP%"
-fc /b "%APP%" "%W%\new2.exe" >nul
-call :expect "%A% patching an updated program renews its backup" 0 !errorlevel!
+call :expect "%A% ... and its file is still the new one" 0 !errorlevel!
+
+rem What VistaExt up to 1.4 changed on disk: put back when the service starts
+rem (it does after an update), and the program is set up instead.
+call :say "### %A%: files that an earlier version changed"
+mkdir "%W%\was" 2>nul
+copy /y "%ORIG%" "%W%\was\vxwas.exe" >nul
+call :asearlier "%W%\was\vxwas.exe"
+fc /b "%W%\was\vxwas.exe" "%ORIG%" >nul
+call :expect "%A% (the test changed one like that)" 1 !errorlevel!
+rem one that updated itself since then: its old copy must not come back
+copy /y "%ORIG%" "%W%\was\vxnew.exe" >nul
+call :asearlier "%W%\was\vxnew.exe"
+copy /y "%W%\new1.exe" "%W%\was\vxnew.exe" >nul
+net stop VistaExtAuto >nul 2>&1
+net start VistaExtAuto >nul 2>&1
+for /l %%w in (1,1,30) do (if exist "%W%\was\*.vxorig" ping -n 3 127.0.0.1 >nul)
+fc /b "%W%\was\vxwas.exe" "%ORIG%" >nul
+call :expect "%A% its original is back" 0 !errorlevel!
+call :absent "%A% ... its copy is gone" "%W%\was\vxwas.exe.vxorig"
+call :run 60 "%W%\was\vxwas.exe"
+call :expect "%A% ... and it runs" 0 !RC!
+fc /b "%W%\was\vxnew.exe" "%W%\new1.exe" >nul
+call :expect "%A% one that updated itself since then keeps its new file" 0 !errorlevel!
+call :absent "%A% ... its outdated copy is gone" "%W%\was\vxnew.exe.vxorig"
+call :run 60 "%W%\was\vxnew.exe"
+call :expect "%A% ... and it runs" 0 !RC!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%W%\was"
 copy /y "%ORIG%" "%APP%" >nul
 goto :eof
 
@@ -487,19 +512,12 @@ copy /y "%T%\bin\%A%\apitest.exe" "%W%\apitest.exe" >nul
 call :say "### %A%: program importing through API sets"
 call :run 60 "%W%\apitest.exe"
 call :nonzero "%A% unchanged it cannot start, exactly as without VistaExt (VistaExt's API sets are only for programs it runs)" !RC!
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%W%\apitest.exe"
+call :run 120 "%VX%\vxpatch.exe" /q "%W%\apitest.exe"
 call :run 60 "%W%\apitest.exe"
-call :expect "%A% in memory: it gets VistaExt's API sets, and runs" 0 !RC!
+call :expect "%A% set up: it gets VistaExt's API sets, and runs" 0 !RC!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%W%\apitest.exe"
 call :run 60 "%W%\apitest.exe"
 call :nonzero "%A% undone: as before" !RC!
-call :run 120 "%VX%\vxpatch.exe" /file "%W%\apitest.exe"
-call :expect "%A% file mode: vxpatch points the API-set imports at VistaExt" 0 !RC!
-call :run 60 "%W%\apitest.exe" /file
-call :expect "%A% ... and then the program runs" 0 !RC!
-call :run 120 "%VX%\vxpatch.exe" /undo "%W%\apitest.exe"
-fc /b "%W%\apitest.exe" "%T%\bin\%A%\apitest.exe" >nul
-call :expect "%A% /undo restores it" 0 !errorlevel!
 goto :eof
 
 rem -------------------------------------------------------------------------
@@ -559,7 +577,7 @@ copy /y "%T%\bin\%A%\vxtest.exe" "%T%\%A%\other\vxtest.exe" >nul
 call :say "### %A%: in-memory mode"
 call :run 60 "%W%\memhost.exe"
 call :expect "%A% memory: before, the program with a Windows 8 DLL is refused" -1073741511 !RC!
-call :run 120 "%VX%\vxpatch.exe" /memory "%W%"
+call :run 120 "%VX%\vxpatch.exe" "%W%"
 call :expect "%A% memory: vxpatch /memory registers the folder" 0 !RC!
 fc /b "%W%\vxtest.exe" "%T%\bin\%A%\vxtest.exe" >nul
 call :expect "%A% memory: the program file is not changed" 0 !errorlevel!
@@ -581,7 +599,7 @@ copy /y "%T%\bin\%A%\tlslocal.exe" "%T%\%A%\other\" >nul
 copy /y "%T%\bin\%A%\tlslocal.exe" "%W%\" >nul
 call :run 120 "%T%\%A%\other\tlslocal.exe"
 call :expect "%A% TLS: Windows' own, without VistaExt" 0 !RC!
-"%VX%\vxpatch.exe" /q /force /memory /winver:WIN10 "%W%\tlslocal.exe" >nul
+"%VX%\vxpatch.exe" /q /force /winver:WIN10 "%W%\tlslocal.exe" >nul
 set "SECVX="
 if exist "%AD%\secvx.dll" set "SECVX=/secvx"
 call :run 120 "%W%\tlslocal.exe" !SECVX!
@@ -685,7 +703,6 @@ set "E=%T%\err-%A%"
 mkdir "%E%" 2>nul
 for %%f in (errtest.exe errcon.exe errnofn.exe errnodll.exe) do copy /y "%T%\bin\%A%\%%f" "%E%\" >nul
 copy /y "%T%\bin\%A%\errtest.exe" "%E%\errsetup.exe" >nul
-copy /y "%T%\bin\%A%\errtest.exe" "%E%\errfile.exe" >nul
 copy /y "%T%\bin\%A%\errnative.exe" "%E%\errwatchsetup.exe" >nul
 rem "Open with VistaExt", as the tray program asks the service for it
 for %%f in (errtest errcon errnofn errnodll errsetup) do (
@@ -798,10 +815,6 @@ ping -n 4 127.0.0.1 >nul
 call :errcase "%E%\errwatchsetup.exe" /setup:4
 call :rhas "then it runs with VistaExt" "runs it (a setup)"
 
-call :run 120 "%VX%\vxpatch.exe" /file /q "%E%\errfile.exe"
-call :errcase "%E%\errfile.exe" /av
-call :rhas "a program changed on disk" "its file was changed"
-call :exists "%A% ... a crash dump" "!REP!\crash.dmp"
 taskkill /f /im vxwatch.exe >nul 2>&1
 
 call :errcase "%E%\errsetup.exe" /exit:0
@@ -880,26 +893,22 @@ goto :eof
 
 rem ---------------------------------------------------------------------------
 :bench
-rem VistaExt's cost: the same measurements on plain Windows, in file mode and
-rem in in-memory mode (numbers only: nothing here passes or fails)
+rem VistaExt's cost: the same measurements on plain Windows and with VistaExt
+rem (numbers only: nothing here passes or fails)
 set "W=%T%\bench"
-mkdir "%W%\native" "%W%\file" "%W%\mem" 2>nul
+mkdir "%W%\native" "%W%\mem" 2>nul
 copy /y "%B%\vxbench-native.exe" "%W%\native\" >nul
-for %%d in (native file mem) do copy /y "%B%\benchdll.dll" "%W%\%%d\" >nul
-for %%d in (file mem) do copy /y "%B%\vxbench.exe" "%W%\%%d\" >nul
+for %%d in (native mem) do copy /y "%B%\benchdll.dll" "%W%\%%d\" >nul
+copy /y "%B%\vxbench.exe" "%W%\mem\" >nul
 call :say "### performance: plain Windows (no VistaExt)"
 call :run 600 "%W%\native\vxbench-native.exe"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%W%\file"
-call :say "### performance: file mode"
-call :run 600 "%W%\file\vxbench.exe"
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%W%\mem"
-call :say "### performance: in-memory mode"
+call :run 120 "%VX%\vxpatch.exe" /q "%W%\mem"
+call :say "### performance: with VistaExt"
 call :run 600 "%W%\mem\vxbench.exe"
-call :say "### performance: in-memory mode, verifier.dll left as Windows sets it up (VX_KEEP_VERIFIER=1)"
+call :say "### performance: with VistaExt, verifier.dll left as Windows sets it up (VX_KEEP_VERIFIER=1)"
 set VX_KEEP_VERIFIER=1
 call :run 600 "%W%\mem\vxbench.exe"
 set VX_KEEP_VERIFIER=
-call :run 120 "%VX%\vxpatch.exe" /undo /q "%W%\file"
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%W%\mem"
 goto :eof
 
@@ -909,7 +918,7 @@ call :say "### the Windows version programs are told (the tray icon's setting)"
 set "GV=%T%\global"
 mkdir "%GV%" 2>nul
 copy /y "%B%\vxtest.exe" "%GV%\vxtest.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%GV%"
+call :run 120 "%VX%\vxpatch.exe" /q "%GV%"
 call :run 60 "%VX%\vxauto.exe" /pipe STATUS
 call :expect "the service answers the tray icon (status)" 0 !RC!
 call :run 60 "%VX%\vxauto.exe" /pipe SETVER WIN11
@@ -969,7 +978,7 @@ call :expect "%A% ten: /undo removes the entry" 1 !errorlevel!
 rem another tool's entry is its own
 copy /y "%T%\bin\%A%\vxtest10.exe" "%TEMP%\vxtendbg%A%.exe" >nul
 reg add "%IFEO%\vxtendbg%A%.exe" /v Debugger /d "C:\nosuch\tool.exe" /f >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%TEMP%\vxtendbg%A%.exe"
+call :run 120 "%VX%\vxpatch.exe" /q "%TEMP%\vxtendbg%A%.exe"
 reg query "%IFEO%\vxtendbg%A%.exe" /v Debugger 2>nul | find "C:\nosuch\tool.exe" >nul
 call :expect "%A% ten: another tool's Debugger entry is left alone" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%TEMP%\vxtendbg%A%.exe"
@@ -1092,9 +1101,10 @@ mkdir "%SW%\mem" "%SW%\file" "%SW%\busy" 2>nul
 copy /y "%B%\vxtest.exe" "%SW%\mem\vxtest.exe" >nul
 copy /y "%B%\vxtest.exe" "%SW%\file\vxfile.exe" >nul
 copy /y "%B%\vxtest.exe" "%SW%\busy\vxbusy2.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%SW%\mem"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%SW%\file\vxfile.exe"
-call :run 120 "%VX%\vxpatch.exe" /file /q "%SW%\busy\vxbusy2.exe"
+call :run 120 "%VX%\vxpatch.exe" /q "%SW%\mem"
+rem (two whose files an earlier version changed, one of them running)
+call :asearlier "%SW%\file\vxfile.exe"
+call :asearlier "%SW%\busy\vxbusy2.exe"
 start "" "%SW%\busy\vxbusy2.exe" /wait:300
 ping -n 4 127.0.0.1 >nul
 call :run 180 "%VX%\vxauto.exe" /pipe DISABLE
@@ -1108,7 +1118,7 @@ if "%OSA%"=="x64" call :absent "off: 32-bit kernelvx.dll is out of SysWOW64" "%W
 reg query "%IFEO%\vxtest.exe" /v VerifierDlls >nul 2>&1
 call :expect "off: the program's Image File Execution Options entry is gone" 1 !errorlevel!
 fc /b "%SW%\file\vxfile.exe" "%B%\vxtest.exe" >nul
-call :expect "off: a patched program file is put back" 0 !errorlevel!
+call :expect "off: a file that an earlier version changed is put back" 0 !errorlevel!
 call :run 60 "%SW%\mem\vxtest.exe"
 call :expect "off: a program that needs VistaExt is refused, exactly as on Windows without it" -1073741511 !RC!
 call :run 60 "%B%\apitest.exe"
@@ -1135,12 +1145,14 @@ call :exists "on: vxload.dll is back" "%SYS%\vxload.dll"
 call :absent "on: nothing left aside" "%SYS%\VistaExt.off\kernelvx.dll"
 reg query "%IFEO%\vxtest.exe" /v VerifierDlls >nul 2>&1
 call :expect "on: the Image File Execution Options entry is back" 0 !errorlevel!
-fc /b "%SW%\file\vxfile.exe" "%B%\vxtest.exe" >nul
-call :expect "on: the program file is patched again" 1 !errorlevel!
 call :run 60 "%SW%\mem\vxtest.exe"
-call :expect "on: the in-memory program runs again" 0 !RC!
+call :expect "on: the program runs again" 0 !RC!
 call :run 60 "%SW%\file\vxfile.exe"
-call :expect "on: the patched program runs again" 0 !RC!
+call :expect "on: ... and the one that was put back meanwhile" 0 !RC!
+call :run 60 "%SW%\busy\vxbusy2.exe"
+call :expect "on: ... also the one that was running" 0 !RC!
+fc /b "%SW%\file\vxfile.exe" "%B%\vxtest.exe" >nul
+call :expect "on: ... its file unchanged" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "on: Explorer's entries are back" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun\command" /ve 2>nul | find /i "vxtray.exe" >nul
@@ -1171,7 +1183,7 @@ call :say "### Safe Mode (Windows restarts twice)"
 set "SF=%T%\safe"
 mkdir "%SF%" 2>nul
 copy /y "%B%\vxtest.exe" "%SF%\vxtest.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%SF%"
+call :run 120 "%VX%\vxpatch.exe" /q "%SF%"
 call :run 60 "%SF%\vxtest.exe"
 call :expect "before: the program runs with VistaExt" 0 !RC!
 > "%SAFESTATE%" echo !PASS! !FAIL!
@@ -1229,7 +1241,7 @@ call :say "### uninstall (VistaExtSetup.exe) while a program VistaExt runs is op
 set "UN=%T%\uninst"
 mkdir "%UN%" 2>nul
 copy /y "%B%\vxtest.exe" "%UN%\vxbusy3.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%UN%"
+call :run 120 "%VX%\vxpatch.exe" /q "%UN%"
 start "" "%UN%\vxbusy3.exe" /wait:600
 ping -n 5 127.0.0.1 >nul
 tasklist /fi "imagename eq vxbusy3.exe" 2>nul | find /i "vxbusy3.exe" >nul
@@ -1303,7 +1315,7 @@ call :say "### a program VistaExt runs without sandbox asks for Windows 10's pro
 set "MT=%T%\vxmitig"
 mkdir "%MT%" 2>nul
 copy /y "%B%\mitigtest.exe" "%MT%\vxmitig.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q /winver:WIN10 "%MT%\vxmitig.exe"
+call :run 120 "%VX%\vxpatch.exe" /q /winver:WIN10 "%MT%\vxmitig.exe"
 call :run 60 "%MT%\vxmitig.exe" /w10 --no-sandbox
 call :expect "the child starts (the protections this Windows knows are kept, the others left out)" 0 !RC!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%MT%\vxmitig.exe"
@@ -1313,7 +1325,7 @@ set "VP=%T%\vxpathtest"
 mkdir "%VP%" 2>nul
 copy /y "%B%\probe.exe" "%VP%\vxpprobe.exe" >nul
 copy /y "%B%\probe.exe" "%VP%\vxpchild.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q /winver:WIN10 "%VP%\vxpprobe.exe"
+call :run 120 "%VX%\vxpatch.exe" /q /winver:WIN10 "%VP%\vxpprobe.exe"
 rem (Windows 10's processthreads-l1-1-3, which neither 7 nor 8 has; checked
 rem in their apisetschema.dll)
 call :run 60 "%VP%\vxpprobe.exe" /child api-ms-win-core-processthreads-l1-1-3.dll
@@ -1387,7 +1399,7 @@ reg add "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxrefused.exe" /d "setup" /f >nu
 mkdir "%T%\vxuserdir" 2>nul
 copy /y "%B%\probe.exe" "%T%\vxuserdir\vxuser.exe" >nul
 rem (a version setting makes vxpatch register it although nothing is missing)
-call :run 120 "%VX%\vxpatch.exe" /memory /q /winver:WIN10 "%T%\vxuserdir\vxuser.exe"
+call :run 120 "%VX%\vxpatch.exe" /q /winver:WIN10 "%T%\vxuserdir\vxuser.exe"
 call :run 300 "%VX%\vxauto.exe" /review
 call :expect "vxauto /review succeeds" 0 !RC!
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxreview.exe" >nul 2>&1
@@ -1476,7 +1488,7 @@ call :run 90 "%DL%\vxsetuptest.exe" "%B%\probe.exe" /shell
 net start VistaExtAuto >nul 2>&1
 call :say "--- F: plain cmd START of a registered helper copy"
 copy /y "%B%\vxtest.exe" "%TEMP%\vxchild-manual.exe" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%TEMP%\vxchild-manual.exe"
+call :run 120 "%VX%\vxpatch.exe" /q "%TEMP%\vxchild-manual.exe"
 start "" /wait "%TEMP%\vxchild-manual.exe"
 call :say "    START exit !errorlevel!"
 call :say "--- H: B under the debugger with the loader's messages (GlobalFlag 0x102)"
@@ -1593,16 +1605,20 @@ reg query "HKLM\SOFTWARE\VistaExt" /v Enabled 2>nul | find "0x1" >nul
 call :expect "VistaExt is still on" 0 !errorlevel!
 call :startmenu
 call :run 60 "%UP%\file\vxup.exe"
-call :expect "a program the earlier release patched still runs" 0 !RC!
+call :expect "a program the earlier release changed on disk still runs" 0 !RC!
+fc /b "%UP%\file\vxup.exe" "%B%\vxtest.exe" >nul
+call :expect "... and its original file is back" 0 !errorlevel!
+call :absent "... without a copy beside it" "%UP%\file\vxup.exe.vxorig"
 call :run 60 "%UP%\mem\vxupmem.exe"
 call :expect "an in-memory program the earlier release registered still runs" 0 !RC!
-rem (its header was changed on disk, its imports are redirected in memory: the
-rem service's look at it after an update must leave both. 1.4's did not.)
+rem (1.4 changed its header on disk)
 call :run 60 "%UP%\ten\vxupten.exe"
 call :expect "... also one whose header asks for Windows 10" 0 !RC!
+fc /b "%UP%\ten\vxupten.exe" "%B%\vxtest10.exe" >nul
+call :expect "... its original file is back too" 0 !errorlevel!
 call :run 120 "%VX%\vxauto.exe" /review
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%UP%\ten\vxupten.exe" >nul 2>&1
-call :expect "... it stays in memory mode when it is looked at again" 0 !errorlevel!
+call :expect "... it stays set up when it is looked at again" 0 !errorlevel!
 call :run 60 "%UP%\ten\vxupten.exe"
 call :expect "... and still runs" 0 !RC!
 for /l %%w in (1,1,20) do (sc query VistaExtAuto 2>nul | find "RUNNING" >nul || ping -n 2 127.0.0.1 >nul)
@@ -1614,9 +1630,11 @@ call :expect "the helper of Squirrel setups is registered before it exists" 0 !e
 fc /b "%VX%\VistaExtSetup.exe" "%T%\VistaExtSetup.exe" >nul
 call :expect "the uninstaller is the new one" 0 !errorlevel!
 taskkill /f /im vxupbusy.exe >nul 2>&1
-ping -n 3 127.0.0.1 >nul
+for /l %%w in (1,1,30) do (if exist "%UP%\busy\vxupbusy.exe.vxorig" ping -n 2 127.0.0.1 >nul)
+fc /b "%UP%\busy\vxupbusy.exe" "%B%\vxtest.exe" >nul
+call :expect "the program that was running: its original is back once it is closed" 0 !errorlevel!
 call :run 60 "%UP%\busy\vxupbusy.exe"
-call :expect "the program that was running starts again with the new version" 0 !RC!
+call :expect "... and it starts again with the new version" 0 !RC!
 
 call :say "### update while VistaExt is switched off: it stays off"
 call :run 180 "%VX%\vxauto.exe" /disable
@@ -1638,9 +1656,9 @@ call :expect "turned on again" 0 !RC!
 fc /b "%SYS%\kernelvx.dll" "!NEWK!" >nul
 call :expect "... the new kernelvx.dll is back in System32" 0 !errorlevel!
 call :run 60 "%UP%\file\vxup.exe"
-call :expect "... the patched program runs again" 0 !RC!
+call :expect "... the program runs again" 0 !RC!
 call :run 60 "%UP%\mem\vxupmem.exe"
-call :expect "... the in-memory program runs again" 0 !RC!
+call :expect "... the other one too" 0 !RC!
 
 call :say "### Uninstall VistaExt (Start menu entry): restore point, off, removed"
 set "LNKT="
@@ -1654,10 +1672,10 @@ call :wait_uninstaller
 copy /y "%ProgramData%\VistaExt\setup.log" "%R%\upgrade-uninstall.log" >nul 2>&1
 call :has "it turned VistaExt off first" "%R%\upgrade-uninstall.log" "Switching VistaExt off"
 fc /b "%UP%\file\vxup.exe" "%B%\vxtest.exe" >nul
-call :expect "the patched program is put back as it was" 0 !errorlevel!
+call :expect "the program's file is as it always was" 0 !errorlevel!
 call :exists "... and stays installed" "%UP%\file\vxup.exe"
 reg query "%IFEO%\vxupmem.exe" /v VistaExt >nul 2>&1
-call :expect "the in-memory registration is removed" 1 !errorlevel!
+call :expect "its registration is removed" 1 !errorlevel!
 call :absent "kernelvx.dll is removed" "%SYS%\kernelvx.dll"
 if exist "%SYS%\VistaExt.off" (
     >>"%LOG%" echo   in VistaExt.off until the restart:
@@ -1689,7 +1707,7 @@ call :say "### diagnostics: crash watchers of 32-bit programs"
 set "WD=%T%\watchdiag"
 mkdir "%WD%" 2>nul
 copy /y "%T%\bin\x86\crashtest.exe" "%WD%\" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%WD%"
+call :run 120 "%VX%\vxpatch.exe" /q "%WD%"
 call :say "--- a program that keeps running, then is ended (taskkill /f)"
 start "" "%WD%\crashtest.exe" /stay
 ping -n 6 127.0.0.1 >nul
@@ -1726,7 +1744,7 @@ copy /y "%B%\vxtest.exe" "%DG%\vxtest.exe" >nul
 copy /y "%B%\memhost.exe" "%DG%\memhost.exe" >nul
 copy /y "%B%\memdll.dll" "%DG%\memdll.dll" >nul
 copy /y "%B%\memdll.dll" "%DG%\memdll2.dll" >nul
-call :run 120 "%VX%\vxpatch.exe" /memory /q "%DG%"
+call :run 120 "%VX%\vxpatch.exe" /q "%DG%"
 call :run 60 "%VX%\vxauto.exe" /pipe SETVER WIN11
 set VX_TRACE=1
 "%NF%" 120 "%B%\vxdbg.exe" 60 "%DG%\vxtest.exe" /expectall:10.0.22631 > "%R%\diag-vxtest.txt" 2>&1
@@ -1750,6 +1768,13 @@ copy /y "%ProgramData%\VistaExt\VistaExt.log" "%R%\diag-VistaExt.log" >nul 2>&1
 goto :finish
 
 rem ------------------------------------------------------------- helpers
+:asearlier
+rem asearlier <program file>: changed on disk as VistaExt 1.4's "file mode" did it
+copy /y "%~1" "%~1.vxorig" >nul
+call :run 120 "%VX%\vxpatch.exe" /rewrite /q "%~1"
+reg add "HKLM\SOFTWARE\VistaExt\Patched" /v "%~1" /d "" /f >nul
+goto :eof
+
 :run
 rem run <seconds> <program> [arguments]: output to the log, exit code in RC
 >>"%LOG%" 2>&1 "%NF%" %*

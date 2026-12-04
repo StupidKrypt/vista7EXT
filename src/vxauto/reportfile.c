@@ -723,7 +723,7 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
             h.machine == IMAGE_FILE_MACHINE_I386 ? L"32-bit" : L"for another processor", p->gui ? L"with windows" : L"console", h.maj, h.min,
             ver[0] ? L", version " : L"", ver);
     t_f(&t, L"  VistaExt      %s\r\n", p->kind == 'w' ? L"watches it (a setup that runs by itself; nothing of it is changed)" :
-        p->kind == 's' ? L"runs it (a setup)" : p->kind == 'm' ? L"runs it (in memory)" : p->kind == 'p' ? L"runs it (its file was changed)" :
+        p->kind == 's' ? L"runs it (a setup)" : p->kind == 'm' ? L"runs it" :
         p->kind == 'i' ? L"looked at it first (a package)" : L"does not run it (another program it runs started it)");
     if (vx_lookup_layer(p->exe, layer, 600)) item(&t, L"  Settings      ", layer);
     time_text(p->started, when, L"%04u-%02u-%02u %02u:%02u:%02u");

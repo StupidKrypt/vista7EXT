@@ -596,9 +596,8 @@ static void shortcut_check(void)
     if (sl) sl->lpVtbl->Release(sl);
     con_print(L"  info  shortcut with an application ID: store 0x%08X, SetValue 0x%08X, Commit 0x%08X, Save 0x%08X\r\n", hr, hs, hc, hf);
     if (SUCCEEDED(hr)) {
-        /* Vista's own answer is an error; olevx corrects it, where the program's
-         * ole32 imports go there (in memory always, in file mode only if ole32
-         * lacks a function the program needs) */
+        /* Vista's own answer is an error; olevx corrects it (not there under Wine,
+         * where only those imports are rewritten that Wine lacks) */
         if (FAILED(hc) && !GetModuleHandleW(L"olevx.dll")) con_print(L"  info  olevx is not loaded: that is Windows' own answer\r\n");
         else CHECK(SUCCEEDED(hs) && SUCCEEDED(hc) && SUCCEEDED(hf), L"a shortcut with an application ID can be made");
         sl = NULL; pf = NULL;
@@ -613,92 +612,6 @@ static void shortcut_check(void)
         DeleteFileW(path);
     }
     if (init) CoUninitialize();
-}
-
-/* A signed file whose header version VistaExt changed (the original is kept as
- * .vxorig): its signature still counts, any other change does not
- * (wintrvx). Windows' own boot loader and kernel carry a signature. */
-static LONG signature_of(const WCHAR *path)
-{
-    static LONG (WINAPI *wvt)(HWND, GUID *, void *);
-    static GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    WINTRUST_FILE_INFO fi = { sizeof(fi) };
-    WINTRUST_DATA d = { sizeof(d) };
-    LONG r;
-    if (!wvt) wvt = (void *)GetProcAddress(LoadLibraryW(L"wintrust.dll"), "WinVerifyTrust");
-    if (!wvt) return -1;
-    fi.pcwszFilePath = path;
-    d.dwUIChoice = WTD_UI_NONE;
-    d.fdwRevocationChecks = WTD_REVOKE_NONE;
-    d.dwUnionChoice = WTD_CHOICE_FILE;
-    d.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-    d.dwStateAction = WTD_STATEACTION_VERIFY;
-    d.pFile = &fi;
-    r = wvt(INVALID_HANDLE_VALUE, &action, &d);
-    d.dwStateAction = WTD_STATEACTION_CLOSE;
-    wvt(INVALID_HANDLE_VALUE, &action, &d);
-    return r;
-}
-
-static void put_byte(const WCHAR *path, DWORD at, BYTE flip)
-{
-    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    BYTE b;
-    DWORD n;
-    if (h == INVALID_HANDLE_VALUE) return;
-    SetFilePointer(h, (LONG)at, NULL, FILE_BEGIN);
-    if (ReadFile(h, &b, 1, &n, NULL) && n == 1) {
-        b ^= flip;
-        SetFilePointer(h, (LONG)at, NULL, FILE_BEGIN);
-        WriteFile(h, &b, 1, &n, NULL);
-    }
-    CloseHandle(h);
-}
-
-static void signature_check(void)
-{
-    static const WCHAR *const files[] = { L"winload.exe", L"ntoskrnl.exe", L"ci.dll", L"winresume.exe", L"drivers\\ksecdd.sys", L"drivers\\cng.sys" };
-    WCHAR src[MAX_PATH], f[MAX_PATH], o[MAX_PATH];
-    LONG plain = -1, changed, kept, other;
-    DWORD nt = 0, n;
-    BOOL wow = FALSE;
-    HANDLE h;
-    unsigned i;
-    IsWow64Process(GetCurrentProcess(), &wow);
-    GetTempPathW(MAX_PATH - 30, f);
-    vx_wcscatn(f, L"vxtest-signed.exe", MAX_PATH);
-    vx_wcscpyn(o, f, MAX_PATH);
-    vx_wcscatn(o, L".vxorig", MAX_PATH);
-    for (i = 0; i < sizeof(files) / sizeof(files[0]) && plain; i++) {
-        GetWindowsDirectoryW(src, MAX_PATH - 40);
-        vx_wcscatn(src, wow ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
-        vx_wcscatn(src, files[i], MAX_PATH);
-        DeleteFileW(f);
-        if (!CopyFileW(src, f, FALSE)) continue;
-        SetFileAttributesW(f, FILE_ATTRIBUTE_NORMAL);
-        plain = signature_of(f);
-        con_print(L"  info  signature of %s: 0x%08X\r\n", files[i], plain);
-    }
-    if (!plain && (h = CreateFileW(f, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
-        SetFilePointer(h, 0x3C, NULL, FILE_BEGIN);
-        ReadFile(h, &nt, 4, &n, NULL);
-        CloseHandle(h);
-        DeleteFileW(o);
-        CopyFileW(f, o, FALSE);
-        put_byte(f, nt + 24 + 48, 1);                  /* the header version, as VistaExt changes it */
-        kept = signature_of(f);
-        put_byte(f, 0x4000, 1);                        /* and something else */
-        other = signature_of(f);
-        put_byte(f, 0x4000, 1);
-        DeleteFileW(o);
-        changed = signature_of(f);                     /* no original beside it: Windows' own answer */
-        con_print(L"  info  header changed: 0x%08X; more changed: 0x%08X; without the original: 0x%08X\r\n", kept, other, changed);
-        CHECK(kept == 0, L"a signed file keeps its signature when VistaExt changed its header version");
-        CHECK(other != 0, L"... but not when anything else in it changed");
-        CHECK(changed != 0, L"... and not without the original");
-    } else con_print(L"  info  no file with a signature of its own found here: not checked\r\n");
-    DeleteFileW(f);
-    DeleteFileW(o);
 }
 
 static void behaviour_checks(void)
@@ -1675,7 +1588,6 @@ int wmain(int argc, WCHAR **argv)
         }
     }
     shortcut_check();
-    if (GetModuleHandleW(L"kernelvx.dll")) signature_check();
     behaviour_checks();
     con_print(fails ? L"%d test(s) FAILED\r\n" : L"all tests passed\r\n", fails);
     return fails;

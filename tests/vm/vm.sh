@@ -23,7 +23,7 @@
 #       Video playback: Brave and Firefox (VX_VIDEO_APPS="... edge" adds
 #       Edge; all from out/apps) open the
 #       browser-independent test page tests/vm/video.html (a 4K YouTube
-#       video) in in-memory and in file mode; results in
+#       video); results in
 #       out/vm/<vm>/results/video.
 #   tests/vm/vm.sh prepare <vm>
 #       Once per VM: installs Microsoft's updates from out/apps/dl/prereq and
@@ -341,6 +341,8 @@ make_testcd() {
     [ "${VX_VM_ONLY:-}" = bench ] && echo bench > "$S/vxvm/only-bench.txt"
     # VX_VM_ONLY=ten: install, then only the programs made for Windows 10
     [ "${VX_VM_ONLY:-}" = ten ] && echo ten > "$S/vxvm/only-ten.txt"
+    # VX_VM_ONLY=setups: install, then only setups and what they start
+    [ "${VX_VM_ONLY:-}" = setups ] && echo setups > "$S/vxvm/only-setups.txt"
     # VX_VM_ONLY=diag: install, then the version/helper diagnostics under vxdbg
     [ "${VX_VM_ONLY:-}" = diag ] && echo diag > "$S/vxvm/only-diag.txt"
     # VX_VM_ONLY=mitig: only mitigtest (how this Windows treats mitigation

@@ -14,8 +14,9 @@
  * /explorer: like a setup that has Explorer start what it installed (NSIS'
  * StdUtils: Signal's). It copies <program> to
  * %LOCALAPPDATA%\Programs\VxLook-<n>\vxlook.exe, asks COM for Explorer's
- * windows, and looks whether the program is set up by then (registered, and its header
- * changed): 0 if it is. Then the same again over it, as an update does. */
+ * windows, and looks whether the program is set up by then: 0 if it is registered,
+ * Windows starts vxrun for it (its header asks for Windows 10), and its file is as it
+ * was copied. Then the same again over it, as an update does. */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
 #include <shellapi.h>
@@ -25,7 +26,8 @@ static int explorer(const WCHAR *program)
     static const GUID windows = { 0x9BA05972, 0xF6A8, 0x11CF, { 0xA4, 0x42, 0x00, 0xA0, 0xC9, 0x0A, 0x8F, 0x39 } };
     static const GUID unknown = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
     WCHAR f[MAX_PATH];
-    DWORD t, err = 0, hdr[256], got;
+    WCHAR run[MAX_PATH];
+    DWORD t, err = 0, hdr[256], got, cb;
     int round;
     HKEY k;
     HANDLE h;
@@ -52,12 +54,23 @@ static int explorer(const WCHAR *program)
             err = RegQueryValueExW(k, f, NULL, NULL, NULL, NULL);
             RegCloseKey(k);
         }
+        if (!err && (err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\vxlook.exe",
+                                         0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k)) == 0) {
+            cb = sizeof(run) - sizeof(WCHAR);
+            vx_memset(run, 0, sizeof(run));
+            err = RegQueryValueExW(k, L"Debugger", NULL, NULL, (BYTE *)run, &cb);
+            RegCloseKey(k);
+            for (cb = 0; run[cb] && vx_wcsnicmp(run + cb, L"\\vxrun", 6); cb++) {}
+            if (!err && !run[cb]) err = 1;
+        }
         /* the header's subsystem version: the optional header's bytes 48 and 49 */
-        got = 0;
-        if (!err && (h = CreateFileW(f, GENERIC_READ, 7, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
-            if (ReadFile(h, hdr, sizeof(hdr), &got, NULL) && got == sizeof(hdr) && hdr[15] < 800)
-                err = *(WORD *)((BYTE *)hdr + hdr[15] + 24 + 48) >= 10;
-            CloseHandle(h);
+        if (!err) {
+            err = 1;
+            if ((h = CreateFileW(f, GENERIC_READ, 7, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
+                if (ReadFile(h, hdr, sizeof(hdr), &got, NULL) && got == sizeof(hdr) && hdr[15] < 800)
+                    err = *(WORD *)((BYTE *)hdr + hdr[15] + 24 + 48) != 10;
+                CloseHandle(h);
+            }
         }
         con_print(L"Explorer's windows: 0x%08X after %u ms; %s: %s\r\n", hr, t, f, err ? L"NOT set up" : L"set up");
     }

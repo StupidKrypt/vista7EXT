@@ -371,7 +371,7 @@ static int fix_binaries(MSIHANDLE db)
                     DWORD put;
                     BOOL ok = h != INVALID_HANDLE_VALUE && WriteFile(h, buf, size, &put, NULL) && put == size;
                     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-                    if (ok && vxp_process_file(tmp, VXP_NOBACKUP | VXP_QUIET, NULL, NULL, NULL) == 1) {
+                    if (ok && vxp_process_file(tmp, VXP_REWRITE | VXP_QUIET, NULL, NULL, NULL) == 1) {
                         vx_wcscpyn(files[n], tmp, MAX_PATH);
                         n++;
                     } else DeleteFileW(tmp);

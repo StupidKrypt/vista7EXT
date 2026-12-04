@@ -41,7 +41,7 @@ int run_with_vistaext(void)
     switch (code) {
     case VXP_OPEN_READY:
         return start_program(full, args, NULL);
-    case VXP_OPEN_NOT_PROGRAM: case VXP_OPEN_64BIT: case VXP_OPEN_WINDOWS: case VXP_OPEN_OFF:
+    case VXP_OPEN_NOT_PROGRAM: case VXP_OPEN_64BIT: case VXP_OPEN_WINDOWS: case VXP_OPEN_OFF: case VXP_OPEN_SAME_NAME:
         openwith_tell(code, full);
         return 2;
     }

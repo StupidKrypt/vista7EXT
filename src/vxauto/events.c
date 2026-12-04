@@ -60,45 +60,36 @@ static BOOL vistaext_file_name(const WCHAR *n)
     return l > 6 && !vx_wcsicmp(n + l - 6, L"vx.dll");                     /* kernelvx, uservx, combvx, ... */
 }
 
-/* the registered or patched programs called <name> ("chrome.exe"), as text;
+/* the registered programs called <name> ("chrome.exe"), as text;
  * one: the first of them */
 static void runs_by_name(const WCHAR *name, WCHAR *out, SIZE_T cch, WCHAR *one /* MAX_PATH */)
 {
-    static const WCHAR *keys[] = { VX_REG_MEMORY_LIST, VX_REG_PATCHED_LIST };
-    unsigned k;
+    WCHAR *list = list_entries(VX_REG_MEMORY_LIST), *p;
     out[0] = one[0] = 0;
-    for (k = 0; k < 2; k++) {
-        WCHAR *list = list_entries(keys[k]), *p;
-        if (!list) continue;
-        for (p = list; *p; p += vx_wcslen(p) + 1) {
-            const WCHAR *b = base_name(p);
-            if (vx_wcsicmp(b, name)) continue;
-            if (out[0]) vx_wcscatn(out, L"; ", cch);
-            else vx_wcscpyn(one, p, MAX_PATH);
-            vx_wcscatn(out, p, cch);
-            vx_wcscatn(out, k ? L" (patched)" : vxp_user_registered(p) ? L" (in memory, chosen by the user)" : L" (in memory)", cch);
-        }
-        HeapFree(GetProcessHeap(), 0, list);
+    if (!list) return;
+    for (p = list; *p; p += vx_wcslen(p) + 1) {
+        if (vx_wcsicmp(base_name(p), name)) continue;
+        if (out[0]) vx_wcscatn(out, L"; ", cch);
+        else vx_wcscpyn(one, p, MAX_PATH);
+        vx_wcscatn(out, p, cch);
+        if (vxp_user_registered(p)) vx_wcscatn(out, L" (chosen by the user)", cch);
     }
+    HeapFree(GetProcessHeap(), 0, list);
 }
 
-/* the registered or patched program whose full path is in <t> (Windows'
+/* the registered program whose full path is in <t> (Windows'
  * side-by-side errors name the program that way) */
 static BOOL runs_in_text(const WCHAR *t, WCHAR *one)
 {
-    static const WCHAR *keys[] = { VX_REG_MEMORY_LIST, VX_REG_PATCHED_LIST };
-    unsigned k;
+    WCHAR *list = list_entries(VX_REG_MEMORY_LIST), *p;
     const WCHAR *s;
     one[0] = 0;
-    for (k = 0; k < 2 && !one[0]; k++) {
-        WCHAR *list = list_entries(keys[k]), *p;
-        if (!list) continue;
-        for (p = list; *p && !one[0]; p += vx_wcslen(p) + 1) {
-            SIZE_T n = vx_wcslen(p);
-            for (s = t; *s && !one[0]; s++) if (!vx_wcsnicmp(s, p, n)) vx_wcscpyn(one, p, MAX_PATH);
-        }
-        HeapFree(GetProcessHeap(), 0, list);
+    if (!list) return FALSE;
+    for (p = list; *p && !one[0]; p += vx_wcslen(p) + 1) {
+        SIZE_T n = vx_wcslen(p);
+        for (s = t; *s && !one[0]; s++) if (!vx_wcsnicmp(s, p, n)) vx_wcscpyn(one, p, MAX_PATH);
     }
+    HeapFree(GetProcessHeap(), 0, list);
     return one[0] != 0;
 }
 
