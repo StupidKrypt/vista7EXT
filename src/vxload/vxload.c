@@ -1354,17 +1354,19 @@ static void *jump_near(BYTE *base, SIZE_T size, void *target)
 #endif
 }
 
-/* point the export "name" of the DLL at "hook"; returns the real function.
- * *real is set first: once the export entry points at the hook, another
- * thread's GetProcAddress can reach it, and the hook calls *real. */
-static void *export_hook(BYTE *base, const char *name, void *hook, void **real)
+/* the export table's entry for a function of the DLL; NULL: not there, or
+ * forwarded to another DLL. Read from the table itself: while a DLL is being
+ * loaded, the loader must not be asked. LdrGetProcedureAddress runs the start
+ * code of every loaded DLL that still waits for it (ntdll of Vista SP2,
+ * disassembled), here before all they need is there: setupapi.dll was left
+ * without its heap, in programs Vista's own compatibility layer loads it into. */
+static DWORD *export_entry(BYTE *base, const char *name, DWORD *size)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
     IMAGE_DATA_DIRECTORY *dd;
     IMAGE_EXPORT_DIRECTORY *ed;
     DWORD *names, *funcs, i, rva;
     WORD *ords;
-    BYTE *j;
     if (!nh) return NULL;
     dd = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? &((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.DataDirectory[0]
                                                                   : &((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.DataDirectory[0];
@@ -1377,15 +1379,25 @@ static void *export_hook(BYTE *base, const char *name, void *hook, void **real)
         if (!seq((const char *)base + names[i], name)) continue;
         rva = funcs[ords[i]];
         if (rva >= dd->VirtualAddress && rva < dd->VirtualAddress + dd->Size) return NULL;    /* a forwarder */
-        if (!(j = jump_near(base, nh->OptionalHeader.SizeOfImage, hook))) return NULL;
-        if (!*real) *real = base + rva;
-        {
-            DWORD nr = (DWORD)((BYTE *)j - base);
-            poke(&funcs[ords[i]], &nr, sizeof(nr));
-        }
-        return base + rva;
+        *size = nh->OptionalHeader.SizeOfImage;
+        return &funcs[ords[i]];
     }
     return NULL;
+}
+
+/* point the export "name" of the DLL at "hook"; returns the real function.
+ * *real is set first: once the export entry points at the hook, another
+ * thread's GetProcAddress can reach it, and the hook calls *real. */
+static void *export_hook(BYTE *base, const char *name, void *hook, void **real)
+{
+    DWORD size, rva, nr, *entry = export_entry(base, name, &size);
+    BYTE *j;
+    if (!entry || !(j = jump_near(base, size, hook))) return NULL;
+    rva = *entry;
+    if (!*real) *real = base + rva;
+    nr = (DWORD)((BYTE *)j - base);
+    poke(entry, &nr, sizeof(nr));
+    return base + rva;
 }
 
 /* import entries of loaded DLLs that hold one of "real": now its "hook" */
@@ -1501,9 +1513,9 @@ static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
     unsigned i, n = 0;
     if (g_sec_real[0] || !base || !is_file(full, SEC_DLL) || env_set(L"VX_NO_TLS")) return;
     for (i = 0; i < SEC_COUNT; i++) {                      /* all or none */
-        ANSI_STRING fn;
-        fn.Buffer = (PCHAR)f[i].name; fn.Length = (USHORT)slen(f[i].name); fn.MaximumLength = fn.Length + 1;
-        if (LdrGetProcedureAddress((HMODULE)base, &fn, 0, &g_sec_real[i]) < 0) { g_sec_real[0] = NULL; return; }
+        DWORD size, *entry = export_entry(base, f[i].name, &size);
+        if (!entry) { trace("TLS stays Windows' own: not found:", f[i].name, NULL); g_sec_real[0] = NULL; return; }
+        g_sec_real[i] = base + *entry;
     }
     for (i = 0; i < SEC_COUNT; i++)
         if (export_hook(base, f[i].name, f[i].hook, &g_sec_real[i])) { real[n] = g_sec_real[i]; hook[n++] = f[i].hook; }

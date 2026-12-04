@@ -134,6 +134,8 @@ if exist "%VX%\vxauto.exe" (
     net stop VistaExtAuto >nul 2>&1
     if defined NOAUTO "%VX%\vxauto.exe" /uninstall >nul 2>&1
 )
+rem (asked to close first: killed, it leaves its icon in the notification area)
+taskkill /im vxtray.exe >nul 2>&1 && ping -n 3 127.0.0.1 >nul
 taskkill /f /im vxtray.exe >nul 2>&1
 rem crash windows waiting for a program (vxwatch.exe) would keep their file in use
 taskkill /f /im vxwatch.exe >nul 2>&1
