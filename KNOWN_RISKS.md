@@ -47,7 +47,13 @@ These were found by running real programs. They show the *kind* of failure to ex
   - modern touch input
 - **Vista needs Microsoft updates first.** Without KB971512/KB971644 (Direct3D 11, DirectWrite, Direct2D) Chromium and Electron cannot start. Without KB2999226/KB3118401 (Universal C Runtime), many programs, including Firefox, can't start. VistaExt does not ship these; setup only warns.
 - **No GPU in testing.** Chromium runs with `--disable-gpu` under the Chromium setting. Whether a real Direct3D 11 driver on Vista/7 works with current Chromium is unknown. Epic Games needs a D3D11 adapter and stopped there in the VM.
-- **Network security is the operating system's.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. **Vista cannot do it well enough:** Microsoft's KB4019276 (for Server 2008 SP2) installs on Vista SP2 x64 and gives SChannel TLS 1.2, but WinHTTP and WinINet don't use it, and SChannel then offers no AES-GCM, the only thing Discord's and Steam's download servers accept (measured, `tests/vm/tlstest.c`). Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
+- **Network security is the operating system's, except on Vista.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
+- **TLS 1.2 on Vista is VistaExt's own (`secvx.dll`), for the programs it runs only.** No update gives Vista's WinHTTP and WinINet TLS 1.2 with AES-GCM, the only thing many servers accept. `secvx` answers the SChannel calls of such a program with BearSSL (Thomas Pornin's library, MIT licence, `third_party/bearssl`). The server's certificate is still checked by Windows, with its certificate store and the program's own rules; expired, wrong-name, self-signed and untrusted ones are refused as before (tested).
+  - It is security code in VistaExt's hands now: when BearSSL publishes a fix, VistaExt has to be updated too. `VX_NO_TLS=1` (environment variable) leaves Windows' own TLS in place.
+  - It does TLS 1.0 to 1.2, not 1.3. It sends no client certificate (a server that insists on one refuses), keeps no sessions and offers no ALPN (so no HTTP/2).
+  - Windows' own programs (Internet Explorer, Windows Update) are not changed and still cannot open such sites.
+- **Signatures on Vista.** Vista's `wintrust` hashes program files with SHA-1 and older only, so every file signed since 2016 "did not verify", and programs that check themselves stopped (Spotify). For the programs VistaExt runs, `wintrvx` computes the SHA-256 (384, 512) file hash; who signed, and whether Windows trusts them, is still Windows' own check. Changed files are refused exactly as on Windows 7 (six ways of changing one compared).
+- **Jobs within jobs.** Before Windows 8 a process can be in one job only. A second one that restricts nothing is said to have worked (`AssignProcessToJobObject`, Vista and 7): a child then may outlive the program that started it. One that restricts (a sandbox) still fails.
 - **Watched folders only.** The VistaExt service watches:
   - `Program Files`
   - `Program Files (x86)`
@@ -356,7 +362,7 @@ Not tested: logging in, playing music or video, voice, games, real graphics driv
 - Patch the "needs Windows 10" header without changing the file, through a launcher that creates the process from a corrected image. That works, but it is the technique malware uses, and antivirus software reacts to it.
 - Per-path IFEO filtering (`UseFilter`, Windows 7 and later) would stop the verifier being switched on for other programs of the same name. It wasn't used because Vista doesn't support it.
 
-## Changes from the code audit (AUDIT.md), not yet tested on real Windows
+## Changes from the code audit (AUDIT.md)
 
 - **Programs called setup.exe can be set up now.** Vista, 7 and 8 all have
   System32\oobe\Setup.exe, which made VistaExt refuse every program of that

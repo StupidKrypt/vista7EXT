@@ -15,10 +15,10 @@
  *                         support.microsoft.com KB3140245. For programs VistaExt
  *                         runs, winhtvx (WinHTTP) and vxload (WinINet) turn it on
  * Not checked: root certificates (Windows gets missing ones itself when it
- * needs them), TLS 1.2 on Vista: KB4019276, made for
- * Server 2008 SP2, installs on Vista SP2 x64, but WinHTTP and WinINet do not
- * use it, and SChannel then offers no AES-GCM, the only thing Discord's and
- * Steam's download servers accept (tests/vm/tlstest.c). So it is not offered. */
+ * needs them), and TLS 1.2 on Vista: no update gives it to Vista's WinHTTP and
+ * WinINet (KB4019276, made for Server 2008 SP2, installs on Vista SP2 x64, but
+ * they do not use it, and SChannel then offers no AES-GCM). Programs VistaExt
+ * runs have it from secvx.dll instead. */
 #ifndef VX_PREREQ_H
 #define VX_PREREQ_H
 #include "vx.h"
