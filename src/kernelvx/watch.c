@@ -165,7 +165,7 @@ static BOOL in_vistaext(const WCHAR *w)
     SIZE_T n = 0;
     while (w[n] && w[n] != '+') n++;
     return w[n] && ((n == 10 && !vx_wcsnicmp(w, L"vxload.dll", 10)) || (n > 6 && !vx_wcsnicmp(w + n - 6, L"vx.dll", 6)) ||
-                    !vx_wcsnicmp(w, L"vxs-", 4) || !vx_wcsnicmp(w, L"vxe-", 4));
+                    (n == 9 && !vx_wcsnicmp(w, L"vxapi.dll", 9)) || (n == 7 && !vx_wcsnicmp(w, L"tbx.dll", 7)));
 }
 
 static volatile LONG g_busy;    /* one thread at a time writes the block */

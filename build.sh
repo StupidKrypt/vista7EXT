@@ -129,26 +129,13 @@ build_arch() {
             -Wl,--entry=$entry $libs
     done
 
-    # api-set forwarder DLLs. Only under names of VistaExt's own are they
-    # installed (vxs-ms-X for api-ms-X, vxe-ms-X for ext-ms-X): a file
-    # called api-ms-win-... in System32 would be found by every program,
-    # also those VistaExt does not run. Programs VistaExt runs get these
-    # names instead (vxload, vxpatch, kernelvx's LoadLibrary). The
-    # api-ms-named builds stay in out/obj (tests).
-    rm -rf "$OUT/apisets" "$OBJ/apisets-dll"
-    mkdir -p "$OUT/apisets" "$OBJ/apisets" "$OBJ/apisets-dll"
-    python3 -I tools/gen.py apisets --os $os --arch $arch --outdir "$OBJ/apisets" --bindir "$OUT"
-    clang "${CFLAGS[@]}" -c src/kernelbase/kernelbase.c -o "$OBJ/apistub.o"
-    for def in "$OBJ"/apisets/*.def; do
-        local n=$(basename "${def%.def}")
-        clang "${LDFLAGS[@]}" -shared -o "$OBJ/apisets-dll/$n.dll" "$OBJ/apistub.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$def" \
-            -Wl,--entry=$entry -lkernel32 -ladvapi32
-    done
-    for f in "$OBJ"/apisets-dll/api-*.dll; do cp "$f" "$OUT/apisets/vxs-$(basename "$f" | cut -c5-)"; done
-    for f in "$OBJ"/apisets-dll/ext-*.dll; do cp "$f" "$OUT/apisets/vxe-$(basename "$f" | cut -c5-)"; done
-    # their index, for vxload: one mapping instead of a folder listing and a
-    # file per copy (tools/apisetindex.py)
-    python3 -I tools/apisetindex.py "$OUT/apisets" "$OUT/apisets/vxapisets.idx" >/dev/null
+    # every API set in one DLL of VistaExt's own name (tools/gen.py apisets):
+    # programs VistaExt runs get it for "api-ms-..." and "ext-ms-...", others
+    # never see it
+    python3 -I tools/gen.py apisets --os $os --arch $arch --out "$OBJ/vxapi.def" --bindir "$OUT"
+    clang "${CFLAGS[@]}" -c src/vxapi/vxapi.c -o "$OBJ/vxapi.o"
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxapi.dll" "$OBJ/vxapi.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxapi.def" \
+        -Wl,--entry=$entry -lkernel32
 
     # Vista: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
     # It has the stack probe: big numbers are worked out on the stack.
@@ -174,8 +161,9 @@ build_arch() {
 
     # the in-memory mode's loader hook: a verifier provider, ntdll only
     # the in-memory loader: shared part, and each Windows' own (src/vxload/vxload_int.h)
-    vxl=("$OBJ/vxload.o")
+    vxl=("$OBJ/vxload.o" "$OBJ/vxload_apisets.o")
     clang "${CFLAGS[@]}" -c src/vxload/vxload.c -o "$OBJ/vxload.o"
+    clang "${CFLAGS[@]}" -c src/vxload/apisets.c -o "$OBJ/vxload_apisets.o"
     if [ "$os" = vista ]; then
         clang "${CFLAGS[@]}" -c src/vxload/os_vista_actctx.c -o "$OBJ/vxload_actctx.o"; vxl+=("$OBJ/vxload_actctx.o")
     fi

@@ -140,11 +140,7 @@ taskkill /f /im vxtray.exe >nul 2>&1
 rem crash windows waiting for a program (vxwatch.exe) would keep their file in use
 taskkill /f /im vxwatch.exe >nul 2>&1
 call :install_dir "%SRC%\%NATIVE%" "%windir%\System32"
-call :install_dir "%SRC%\%NATIVE%\apisets" "%windir%\System32"
-if "%NATIVE%"=="x64" (
-    call :install_dir "%SRC%\x86" "%windir%\SysWOW64"
-    call :install_dir "%SRC%\x86\apisets" "%windir%\SysWOW64"
-)
+if "%NATIVE%"=="x64" call :install_dir "%SRC%\x86" "%windir%\SysWOW64"
 rem the crash window, started by kernelvx from the program's own system folder
 call :install_file "%SRC%\%NATIVE%\vxwatch.exe" "%windir%\System32\vxwatch.exe"
 if "%NATIVE%"=="x64" call :install_file "%SRC%\x86\vxwatch.exe" "%windir%\SysWOW64\vxwatch.exe"
@@ -153,7 +149,8 @@ rem VistaExt's own files, by the marker). Since 1.3 VistaExt puts nothing with
 rem a Windows name into System32 (combase.dll, shcore.dll, d3d12.dll, Vista's
 rem kernelbase.dll and bcryptprimitives.dll, api-ms-win-*.dll): those of an
 rem earlier version are removed here, so programs VistaExt does not run see
-rem exactly what Windows has.
+rem exactly what Windows has. Since 1.5 one file, vxapi.dll, has all the API
+rem sets: the 260 of 1.3 and 1.4 (vxs-*.dll, vxe-*.dll) go as well.
 if exist "%LIST%" for /f "usebackq delims=" %%f in ("%LIST%") do (
     findstr /i /x /c:"%%f" "%NEWLIST%" >nul 2>&1 || call :remove_stale "%%f"
 )
@@ -233,7 +230,7 @@ rem ---------------------------------------------------------------------------
 rem install_dir <source folder> <system folder>
 :install_dir
 if not exist "%~1" goto :eof
-for %%f in ("%~1\*.dll" "%~1\*.idx") do call :install_file "%%~f" "%~2\%%~nxf"
+for %%f in ("%~1\*.dll") do call :install_file "%%~f" "%~2\%%~nxf"
 goto :eof
 
 rem install_file <source> <target>
@@ -261,8 +258,7 @@ rem still VistaExt's after this install, also if it cannot be replaced now
 >>"%NEWLIST%" echo %~2
 rem Copied next to the target first, then renamed into place: a rename on the
 rem same disk is all or nothing, so a full disk or a power cut never leaves a
-rem half-written DLL in the system folder (Windows' own programs can load the
-rem API-set ones). (copy's and move's own results: they do not reset
+rem half-written DLL in the system folder. (copy's and move's own results: they do not reset
 rem ERRORLEVEL on success.)
 call :put "%~1" "!DEST!" || goto :eof
 set /a ADDED+=1
@@ -287,7 +283,8 @@ goto :eof
 :remove_one
 del /f /q "%~1" >nul 2>&1
 if not exist "%~1" (
-    echo   removed, no longer part of VistaExt: %~1
+    set "OLDSET=%~n1"
+    if /i not "!OLDSET:~0,4!"=="vxs-" if /i not "!OLDSET:~0,4!"=="vxe-" echo   removed, no longer part of VistaExt: %~1
     set /a REMOVED+=1
     goto :eof
 )

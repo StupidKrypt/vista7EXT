@@ -8,9 +8,8 @@ rm -rf out/dist; mkdir -p "$D/webview2"
 for os in vista win7 win8; do
     [ -d out/$os-x86 ] || { [ $os = win8 ] && echo "note: no Windows 8 build (build.sh skipped it): not packaged" && continue; }
     for a in x86 x64; do
-        mkdir -p "$D/$os/$a/apisets"
+        mkdir -p "$D/$os/$a"
         cp out/$os-$a/*.dll out/$os-$a/*.exe "$D/$os/$a/"
-        cp out/$os-$a/apisets/*.dll "$D/$os/$a/apisets/"
     done
 done
 cp installer/install.cmd installer/uninstall.cmd installer/vx-diagnostics.cmd "$D/"

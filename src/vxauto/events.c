@@ -53,12 +53,11 @@ static vx_evt_variant *render_values(HANDLE ctx, HANDLE ev, DWORD *count)
 static BOOL vistaext_file_name(const WCHAR *n)
 {
     static const WCHAR *ours[] = { L"vxload.dll", L"vxwatch.exe", L"vxauto.exe", L"vxtray.exe", L"vxcenter.exe",
-                                   L"vxpatch.exe", L"msifix.exe" };
+                                   L"vxpatch.exe", L"msifix.exe", L"vxapi.dll", L"tbx.dll" };
     SIZE_T l = vx_wcslen(n);
     unsigned i;
     for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++) if (!vx_wcsicmp(n, ours[i])) return TRUE;
-    if (l > 6 && !vx_wcsicmp(n + l - 6, L"vx.dll")) return TRUE;           /* kernelvx, uservx, combvx, ... */
-    return !vx_wcsnicmp(n, L"vxs-", 4) || !vx_wcsnicmp(n, L"vxe-", 4);
+    return l > 6 && !vx_wcsicmp(n + l - 6, L"vx.dll");                     /* kernelvx, uservx, combvx, ... */
 }
 
 /* the registered or patched programs called <name> ("chrome.exe"), as text;
