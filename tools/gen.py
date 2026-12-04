@@ -250,10 +250,11 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'bcryptprimvx': 'bcryptprimitives', 'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32',
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
-        'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite'}
+        'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
+        'ncryvx': 'ncrypt', 'tbx': 'tbs'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build

@@ -15,8 +15,9 @@
  *
  * A companion's name is never longer than its DLL's (the in-memory mode
  * renames imports in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
- * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, bcrypt -> bcryvx, dwrite -> dwrvx, gdi32 -> gdivx (Windows 8's gdi32
- * lacks nothing VistaExt has). These keep no export numbers (no list of them is kept). */
+ * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, bcrypt -> bcryvx, dwrite -> dwrvx,
+ * ncrypt -> ncryvx, gdi32 -> gdivx, tbs -> tbx (Windows 8's gdi32 and tbs lack
+ * nothing VistaExt has). These keep no export numbers (no list of them is kept). */
 #ifndef VX_COMPANIONS_H
 #define VX_COMPANIONS_H
 
@@ -40,7 +41,7 @@
 #endif
 
 #if VX_OS < 602
-#define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0)
+#define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0) VX_COMPANION(tbs, tbx, 0)
 #else
 #define VX_COMPANION_GDI
 #endif
@@ -65,7 +66,8 @@
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \
     VX_COMPANION(userenv,    uenvvx,   0) \
-    VX_COMPANION(wintrust,   wintrvx,  0)
+    VX_COMPANION(wintrust,   wintrvx,  0) \
+    VX_COMPANION(ncrypt,     ncryvx,   0)
 
 /* DLLs Windows does not have (on this build's Windows), which VistaExt
  * provides under names of its own, so that programs VistaExt does not run

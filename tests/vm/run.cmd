@@ -1305,6 +1305,9 @@ call :expect "decisions.log says why the other one was set up" 0 !errorlevel!
 call :say "### looking again: a program an earlier version set up that runs by itself is put back"
 copy /y "%B%\probe.exe" "%T%\vxreview.exe" >nul
 reg add "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxreview.exe" /d "" /f >nul
+rem (a setup that refused this Windows until it was told a newer one)
+copy /y "%B%\probe.exe" "%T%\vxrefused.exe" >nul
+reg add "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxrefused.exe" /d "setup" /f >nul
 mkdir "%T%\vxuserdir" 2>nul
 copy /y "%B%\probe.exe" "%T%\vxuserdir\vxuser.exe" >nul
 rem (a version setting makes vxpatch register it although nothing is missing)
@@ -1315,6 +1318,10 @@ reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxreview.exe" >nul 2>&1
 call :expect "an automatic registration of a program that runs by itself is taken back" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxuserdir\vxuser.exe" 2>nul | find "user" >nul
 call :expect "one the user chose (vxpatch, right-click) stays" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%T%\vxrefused.exe" 2>nul | find "setup" >nul
+call :expect "a setup that is told a newer Windows stays one" 0 !errorlevel!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%T%\vxrefused.exe"
+del /f /q "%T%\vxrefused.exe" >nul 2>&1
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%T%\vxuserdir\vxuser.exe"
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%NN%\vxneeds.exe" >nul 2>&1
 call :expect "one that cannot run by itself stays" 0 !errorlevel!

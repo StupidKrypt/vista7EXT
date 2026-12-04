@@ -94,11 +94,13 @@ build_arch() {
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
+        "ncryvx:src/ncryvx/ncryvx.c::-lkernel32 -ladvapi32"
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase, and a gdi32 that lacks nothing VistaExt has
     [ "$os" != win8 ] && comps+=("gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32" "combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c::-lole32 -lkernel32 -ladvapi32 -luuid" \
+        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
         "dcomp:src/dcomp/dcomp.c::-lkernel32 -ladvapi32")        # (DirectComposition: Windows 8 and later)
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as

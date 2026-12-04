@@ -1357,6 +1357,19 @@ static void behaviour_checks(void)
         CHECK(hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && !sid, L"DeriveAppContainerSidFromAppContainerName: no AppContainers here");
     }
 
+    /* Chrome's setup: key attestation (Windows 10), the TPM's version (8) */
+    if ((f = impl(L"ncryvx.dll", "NCryptCreateClaim"))) {
+        DWORD need = 1;
+        LONG st = ((LONG (WINAPI *)(ULONG_PTR, ULONG_PTR, DWORD, PVOID, PBYTE, DWORD, DWORD *, DWORD))f)(0, 0, 0, NULL, NULL, 0, &need, 0);
+        CHECK(st < 0, L"NCryptCreateClaim without a key fails");
+    }
+    if ((f = impl(L"tbx.dll", "Tbsi_GetDeviceInfo"))) {
+        UINT32 info[4] = { 9, 9, 9, 9 }, r = ((UINT32 (WINAPI *)(UINT32, PVOID))f)(sizeof(info), info);
+        CHECK(r ? (r & 0xFFFF0000u) == 0x80280000u && info[0] == 9 : info[0] == 1 && info[1] == 1,
+              L"Tbsi_GetDeviceInfo: TPM 1.2, or Windows' reason why there is none");
+        CHECK(((UINT32 (WINAPI *)(UINT32, PVOID))f)(4, info) == 0x80284002u, L"Tbsi_GetDeviceInfo: too little room is TBS_E_BAD_PARAMETER");
+    }
+
     /* the API set Edge imports RoFailFastWithErrorContext through */
     CHECK(any(L"api-ms-win-core-winrt-error-l1-1-0.dll", "RoFailFastWithErrorContext") != NULL,
           L"api-ms-win-core-winrt-error-l1-1-0 has RoFailFastWithErrorContext");
