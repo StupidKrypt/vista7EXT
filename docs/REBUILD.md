@@ -134,14 +134,29 @@ Each step ends with all suites passing on Vista, 7 and 8.
 `vxrunc` against a plain start of the same program (`out/night/given.c`: command
 line, folder, environment, shortcut title, window state, C runtime data, pipes,
 priority, console or none, exit code), seven kinds of start, 64- and 32-bit:
-Vista SP2 x64 and 8 x64, no difference, at most about 15 ms more. Not yet tried:
-7, programs with windows, services, administrator rights, Ctrl+C.
+Vista SP2 x64 and 8 x64, no difference, at most about 15 ms more.
+
+Also right on both: a service (start, state, stop, nothing left running), a program
+with a window (focus, arguments, exit code, `WaitForInputIdle`; by `ShellExecuteEx`
+and by Explorer), Ctrl+Break with and without a handler, and, for an account without
+full rights, a normal program and one that needs administrator rights (UAC set to
+agree by itself; the prompt itself was not looked at). One difference stays:
+`CreateProcess` of a program that needs administrator rights shows the UAC prompt
+where Windows gives the caller error 740, because the caller has `vxrun` by then.
+Not yet tried: 7, taskbar grouping, programs that start themselves again.
 
 How to leave the `Debugger` entry alone differs: Vista and 7 have a field of two
 bits in the start flags (value 0x200), 8 one bit (4), which Vista ignores. The
 first try had only the latter: on Vista `vxrun` started itself without end until
 the VM had no memory left. So a second "use the Debugger entry" from Windows is now
 turned into an ordinary error, and `vxrun` starts nothing without its hook.
+
+Asking again needs the caller's whole structure back, not just the flags: the
+registry key's handle also lies over the file access that `CreateProcess` asks for.
+Without it every start failed with "access denied" for an account without full
+rights, and only for such an account. The test VMs sign in as the built-in
+Administrator, who is never filtered, so nothing had shown it. (To try it in a VM:
+`FilterAdministratorToken` = 1, `ConsentPromptBehaviorAdmin` = 0, restart.)
 
 ## Found on the way
 
