@@ -357,6 +357,39 @@ Not tested: logging in, playing music or video, voice, games, real graphics driv
 
 **Uninstalling while those setups were still open** left VistaExt's DLLs in System32: a running program had them loaded. Fixed after this run: the uninstaller now has Windows delete such files at the next restart and says so (Windows' own mechanism for files in use).
 
+### Night of 2026-12-04 (current setups, branch `overnight-2026-12-04`)
+
+Live VMs, 64-bit, with network. "Offered" means that the setup or program refused this Windows or could not start, and VistaExt set it up and showed "Start it again". Every row is what was seen on the screen, up to the first page; nobody logged in. Most of these ran on builds from earlier that night; the last build ran the test suites, not all of these programs again.
+
+| Program | Vista SP2 | 7 SP1 | 8 |
+|---|---|---|---|
+| Spotify | login page | login page | login page |
+| Discord | login page | login page | installed, page not looked at |
+| Steam | sign-in | sign-in | sign-in |
+| Slack 4.53 | sign-in | sign-in | sign-in |
+| Signal 8.36 | offered, installed, starts; **"Failed to connect to server"** | linking page | linking page |
+| Obsidian 1.15.1 | not tested properly | start page | start page |
+| VS Code (copied to C:\Apps) | offered, welcome page | offered, welcome page | **refused**; Windows 8's box names no path, so nothing is offered |
+| Zoom 7.2 | not tested | **hangs at start, every time** (below) | start page, after one failed start |
+| Telegram (portable) | not tested | start page | start page |
+| GIMP 3.0.6 | **setup ends with code 1** | offered, installed; GIMP itself not started | setup needs KB2999226 |
+| Battle.net | setup's language page | same | same |
+| EA app | setup opens, **ends with INST-3-0** | setup opens | setup opens |
+| Epic Games | not tested | installs; **launcher ends with code 3** | installs, updates itself, **crashes** |
+| Chrome 158 (.msi) | **its updater stops itself** | **failed**; the two missing functions were added afterwards, not tried again | **failed**, cause not known |
+| Firefox 161 | not tested | refers to Mozilla's requirements page | installs, **does not start** |
+| LocalSend | not tested | **no window** | **no window** |
+| Ubisoft Connect | not tested | not tested | **refuses this Windows** |
+| OBS, Brave | refused from C:\Apps before "offered" existed; not tried again | same | same |
+
+- **Zoom on Windows 7** checks the signature of each DLL from a loader notification. Windows 7's `bcrypt.dll` calls `GetProcAddress` under its own lock whenever an algorithm is opened, so two threads wait for each other. Only changing Windows' DLL in memory or switching off Zoom's check would avoid it; neither was done.
+- **Epic Games on Windows 8**: its HTTPS requests failed because SChannel does not know `SCH_CREDENTIALS`. That is fixed, and the launcher still crashes at the same place. These VMs have no 3D graphics, which may be the reason; it was not proven.
+- **"Start it again" has limits.** It needs error reports and the tray icon switched on. It recognises refusals by their English text or by an exit code. On Windows 8 a program in a folder VistaExt does not watch is not noticed.
+
+### TLS for programs told Windows 10, on 7 and 8
+
+Such programs may describe the TLS they want with `SCH_CREDENTIALS` (Windows 10 1809). SChannel of 7 and 8 answers `SEC_E_UNKNOWN_CREDENTIALS`, and none of their connections work. `secvx.dll` there rewrites it as `SCHANNEL_CRED`, leaves out the ALPN offer (Windows 8.1 and later have it) and answers "none agreed on" when asked. The encryption stays Windows' own. What the new structure can say and the old cannot is lost: which cipher suites to switch off. A program that asks for TLS 1.3 only is refused, as before. `VX_NO_TLS=1` turns it off.
+
 ## 9. Further design ideas
 
 - Patch the "needs Windows 10" header without changing the file, through a launcher that creates the process from a corrected image. That works, but it is the technique malware uses, and antivirus software reacts to it.

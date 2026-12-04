@@ -16,6 +16,7 @@ done
 cp installer/install.cmd installer/uninstall.cmd installer/vx-diagnostics.cmd "$D/"
 cp webview2/vx-webview2-setup.cmd "$D/webview2/"
 cp README.txt LICENSE.txt KNOWN_RISKS.md "$D/" 2>/dev/null || true
+cp third_party/bearssl/LICENSE.txt "$D/LICENSE-BearSSL.txt"          # (its licence: the notice goes with every copy)
 # Windows batch files and text files need CRLF line endings
 for f in "$D"/*.cmd "$D"/webview2/*.cmd "$D"/*.txt; do [ -f "$f" ] && sed -i 's/\r*$/\r/' "$f"; done
 (cd out/dist && rm -f VistaExt.zip && python3 -I -m zipfile -c VistaExt.zip VistaExt)
