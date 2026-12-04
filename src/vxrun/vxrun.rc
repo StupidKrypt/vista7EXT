@@ -1,0 +1,9 @@
+#include <winver.h>
+#define VX_DESC "VistaExt: starts a program made for a newer Windows"
+#ifdef VX_CONSOLE
+#define VX_NAME "vxrunc"
+#else
+#define VX_NAME "vxrun"
+#endif
+1 24 "../common/asInvoker.manifest"
+#include "../common/version.rci"
