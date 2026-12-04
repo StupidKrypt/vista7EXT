@@ -1225,6 +1225,13 @@ static void behaviour_checks(void)
         else CHECK(fb && GetProcAddress(fb, "FlsGetValue2"), L"api-ms-win-core-fibers-l1-1-2 has FlsGetValue2");
     }
 
+    /* dcomp.dll on Vista and 7: no DirectComposition, said cleanly */
+    if ((f = impl(L"dcomp.dll", "DCompositionCreateDevice"))) {
+        static const GUID dev = { 0xc37ea93a, 0xe7aa, 0x450d, { 0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3 } };
+        void *o = &o;
+        CHECK(FAILED(((HRESULT (WINAPI *)(void *, REFIID, void **))f)(NULL, &dev, &o)) && !o, L"dcomp.dll: no device, and it says so");
+    }
+
     /* d3d12.dll: no Direct3D 12 here, said cleanly; Windows' export numbers */
     if ((f = impl(L"d3d12.dll", "D3D12CreateDevice"))) {
         HMODULE d = GetModuleHandleW(L"d3d12.dll");
