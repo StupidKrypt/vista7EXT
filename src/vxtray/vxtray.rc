@@ -30,11 +30,6 @@
 1 ICON "../icons/app-aero.ico"
 2 ICON "../icons/off-aero.ico"
 #endif
-/* in the notification area: white on 7 and 8, as Windows' own */
-#if VX_OS >= 601
-3 ICON "../icons/tray-on.ico"
-4 ICON "../icons/tray-off.ico"
-#endif
 
 IDD_VERSION DIALOGEX 0, 0, 252, 96
 STYLE DS_MODALFRAME | DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU

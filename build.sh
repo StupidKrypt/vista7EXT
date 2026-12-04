@@ -41,22 +41,25 @@ build_arch() {
     rm -f "$OUT"/*.dll        # no DLL an earlier build made under another name
     local CFLAGS=(--target=$arch-w64-windows-gnu -O2 -Wall -Wno-unused-parameter -Wno-unused-variable
         -Wno-missing-braces -Wno-unused-function -fno-builtin -ffreestanding -fno-stack-protector
-        -mno-stack-arg-probe -ffunction-sections -fdata-sections
+        -ffunction-sections -fdata-sections
         -I"$WINEINC/windows" -I"$WINEINC/msvcrt" -D_ACRTIMP= -D_ACRTIMP_ALT= -DVX_OS=$vxos)
     # x64 Windows finds exception handlers by unwinding, with each function's
     # unwind data (-ffreestanding leaves it out): without it, an exception that
     # passes through a function of VistaExt's (a callback of the program's that
     # throws) ends the program, and nothing sees a crash in one of its threads
     [ "$arch" = x86_64 ] && CFLAGS+=(-fasynchronous-unwind-tables)
-    # programs: commit 256 KB of stack up front (no stack probes are compiled
-    # in, so a function with a frame over 4 KB must not skip the guard page)
-    local EXEFLAGS=(-Xlinker --stack -Xlinker 0x100000,0x40000)
     local LDFLAGS=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L"$LIB"
         -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0
         -Wl,--major-os-version,6 -Wl,--minor-os-version,0 -Wl,--dynamicbase,--nxcompat
         -Wl,--gc-sections)    # only the code a DLL uses (the API-set stubs: forwarders, and DllMain)
     [ "$arch" = x86_64 ] && LDFLAGS+=(-Wl,--high-entropy-va)
 
+    # only programs get the stack probe: a DLL runs on its host program's
+    # threads, whose stack may be small, so a function of a DLL with 4 KB or
+    # more of local variables does not link ("undefined symbol ___chkstk_ms" or
+    # "__alloca": use the heap there)
+    clang --target=$arch-w64-windows-gnu -c src/common/chkstk.S -o "$OBJ/chkstk.o"
+    local EXEFLAGS=("$OBJ/chkstk.o")
     clang "${CFLAGS[@]}" -c src/common/common.c -o "$OBJ/common.o"
     clang "${CFLAGS[@]}" -c src/common/pin.c -o "$OBJ/pin.o"
     clang "${CFLAGS[@]}" -c src/common/notifywnd.c -o "$OBJ/notifywnd.o"
@@ -64,9 +67,10 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/common/pipeclient.c -o "$OBJ/pipeclient.o"
     clang "${CFLAGS[@]}" -c src/common/change.c -o "$OBJ/change.o"
     clang "${CFLAGS[@]}" -c src/common/delayload.c -o "$OBJ/delayload.o"
+    clang "${CFLAGS[@]}" -c src/common/format.c -o "$OBJ/format.o"
     # the shared code as a library: each program or DLL takes only the parts it uses
     rm -f "$OBJ/libvxcommon.a"
-    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o" "$OBJ/change.o" "$OBJ/delayload.o"
+    llvm-ar rcs "$OBJ/libvxcommon.a" "$OBJ/common.o" "$OBJ/pin.o" "$OBJ/notifywnd.o" "$OBJ/diag.o" "$OBJ/pipeclient.o" "$OBJ/change.o" "$OBJ/delayload.o" "$OBJ/format.o"
     # version info + ownership marker for every DLL (see src/common/dll.rc)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/common/dll.rc -o "$OBJ/dll.res.o"
 
@@ -160,6 +164,8 @@ build_arch() {
 
     # tools
     local main=mainCRTStartup wmainw=WinMainCRTStartup
+    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 \
+        crypt32 wintrust version
     clang "${CFLAGS[@]}" -c src/vxpatch/patchlib.c -o "$OBJ/patchlib.o"
     clang "${CFLAGS[@]}" -c src/common/console.c -o "$OBJ/console.o"
     for t in vxpatch msifix vxauto; do
@@ -183,10 +189,10 @@ build_arch() {
         clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"
         svc+=("$OBJ/vxauto_$f.o")
     done
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
+    # (the certificate and version DLLs only when a program is looked at)
+    clang $(delay crypt32 wintrust version) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/patchlib.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv \
         -lcrypt32 -lwintrust -lversion -lole32 -luuid -lntdll
-    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32
     # the setup program: one for all four builds (32-bit, so it runs on every
     # Vista/7); it picks the build to install (src/setup/vxsetup.c)
     if [ "$arch" = i686 ] && [ "$os" = vista ]; then
@@ -235,15 +241,7 @@ for os in $OSES; do
     build_arch $os x86_64 x86_64 x64
 done
 
-# DLLs run on their host program's threads, whose stack VistaExt doesn't
-# control. Without stack probes a frame of 4 KB or more can skip the guard
-# page and crash the program: refuse to build such a DLL.
 big=0
-for f in $(for os in $OSES; do echo out/$os-{x86,x64}/*.dll; done); do
-    for h in $(llvm-objdump -d --no-show-raw-insn "$f" | grep -oE 'sub[lq][[:space:]]+\$0x[0-9a-f]+, %(r|e)sp' | grep -oE '0x[0-9a-f]+'); do
-        if [ $((h)) -ge 4096 ]; then echo "error: $f has a $h-byte stack frame (limit 4 KB; use the heap)"; big=1; fi
-    done
-done
 for f in $(for os in $OSES; do echo out/$os-x64/*.dll out/$os-x64/*.exe; done); do      # (see CFLAGS)
     llvm-readobj --sections "$f" | grep -q 'Name: .pdata' && continue
     llvm-objdump -d --no-show-raw-insn "$f" | grep -qE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' || continue        # nothing to unwind
