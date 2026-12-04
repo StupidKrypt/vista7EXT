@@ -79,6 +79,8 @@ HANDLE vxp_unimpersonate(void);
 BOOL  vxp_memory_available(void);
 DWORD vxp_default_mode(void);
 BOOL  vxp_memory_registered(const WCHAR *path);
+BOOL  vxp_expected(const WCHAR *path);
+void  vxp_expect_squirrel(const WCHAR *local_appdata);
 BOOL  vxp_folder_needs(const WCHAR *file);
 /* Can this program start on this Windows without VistaExt? Its header, and
  * every function it and the DLLs it loads at start (from its own folder)

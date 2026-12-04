@@ -992,6 +992,8 @@ static void add_profile(const WCHAR *prof, HANDLE token)
         if (kp) CoTaskMemFree(kp);
         if (!p[0]) { vx_wcscpyn(p, prof, MAX_PATH); vx_wcscatn(p, f[i].sub, MAX_PATH); }
         add_root(p, prof, f[i].loose);
+        if (!i && auto_on() && vxp_default_mode() == VXP_MEMORY && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
+            vxp_expect_squirrel(p);
     }
 }
 
@@ -2377,10 +2379,17 @@ static int review(void)
     if ((list = list_entries(VX_REG_PATCHED_LIST))) {
         for (p = list; *p; p += vx_wcslen(p) + 1) {
             BOOL native, user;
+            DWORD mode;
             WCHAR layer[600];
             vxp_stats st = { 0 };
             if (stopping()) { busy++; break; }
             if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+            /* redirected in memory: only its header was changed on disk, which
+             * names no DLL. Nothing to renew (and the list above was asked
+             * whether it needs VistaExt at all). Up to 1.4 such a program was
+             * patched on disk here instead: without its DLLs, which only the
+             * in-memory mode covers, it did not start any more. */
+            if (vxp_memory_registered(p)) continue;
             /* the user's own choice is never taken back, only renewed */
             user = vxp_user_registered(p);              /* (restoring removes the entry) */
             native = !user && (is_exe_path(p) ? vxp_runs_natively(p, why, 400) : dir_programs_native(p));
@@ -2394,7 +2403,9 @@ static int review(void)
              * settings saved for it: nothing more than before) */
             layer[0] = 0;
             vx_lookup_layer(p, layer, 600);
-            if (vxp_process_file(p, vxp_flags_for_layer(layer) | VXP_QUIET | (user ? VXP_USER : 0), log_cb, NULL, &st) < 0)
+            /* (a program goes to the mode used now: that also repairs what 1.4 did) */
+            mode = is_exe_path(p) && (vxp_mode_for(p) & VXP_MEMORY) ? VXP_MEMORY | VXP_REGALL : 0;
+            if (vxp_process_file(p, vxp_flags_for_layer(layer) | VXP_QUIET | mode | (user ? VXP_USER : 0), log_cb, NULL, &st) < 0)
                 busy++;
             else refreshed++;
         }

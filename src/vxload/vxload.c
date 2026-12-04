@@ -1666,8 +1666,10 @@ static void tell_child(HANDLE process, const WCHAR *cmd, SIZE_T n)
     ntpipe_tell(req, k + 1, 200, 2000, FALSE);
 }
 
-/* already registered for VistaExt (its exact path)? then there is nothing to ask */
-static BOOL child_registered(const WCHAR *path, SIZE_T n)
+/* already registered for VistaExt (its exact path)? then there is nothing to
+ * ask. ask: one that is only watched is asked about again: it may be registered
+ * by its path alone (vxp_expect_squirrel), and need more than watching. */
+static BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask)
 {
     static const WCHAR keyname[] = L"\\Registry\\Machine\\SOFTWARE\\VistaExt\\Memory";
     UNICODE_STRING kn, vn;
@@ -1693,6 +1695,7 @@ static BOOL child_registered(const WCHAR *path, SIZE_T n)
         RtlReleaseSRWLockExclusive(&lock);
     }
     NtClose(k);
+    if (ask && st >= 0 && data_is((KEY_VALUE_PARTIAL_INFORMATION *)buf, "watch")) return FALSE;
     return st >= 0 || st == STATUS_BUFFER_OVERFLOW;
 }
 
@@ -1724,10 +1727,10 @@ static NTSTATUS NTAPI watch_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_M
         img.Length = img.MaximumLength = (USHORT)(n * sizeof(WCHAR));
         if (n > 7 && b[1] == ':') {
             if (in_windows(&img)) tell = g_setup;                   /* a setup's msiexec, regsvr32, cmd ... */
-            else if (!child_registered(b, n)) {
+            else if (!child_registered(b, n, TRUE)) {
                 trace_w("a program about to start:", b, n);
                 ask_service(b, n);
-                tell = !child_registered(b, n);                     /* (a registered one says so itself) */
+                tell = !child_registered(b, n, FALSE);                     /* (a registered one says so itself) */
             }
         }
     }

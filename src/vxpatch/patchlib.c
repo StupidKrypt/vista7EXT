@@ -1420,6 +1420,30 @@ static void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     vxp_reimpersonate(imp);
 }
 
+/* Squirrel's installers (Discord, Slack, GitHub Desktop and many more) unpack
+ * their Update.exe to AppData\Local\SquirrelTemp, start it at once, and it
+ * starts the program it unpacks at once. From a watched folder the setup
+ * itself is watched, and everything it starts is looked at first. From a USB
+ * stick nothing is, and Windows refuses a program whose header asks for
+ * Windows 10 ("Installation has failed"). The path is always the same, so it
+ * is registered to be watched before the file exists, and stays registered
+ * when Squirrel deletes it. */
+static const WCHAR g_squirrel[] = L"\\SquirrelTemp\\Update.exe";
+
+BOOL vxp_expected(const WCHAR *path)
+{
+    SIZE_T n = vx_wcslen(path), m = sizeof(g_squirrel) / sizeof(WCHAR) - 1;
+    return n > m && !vx_wcsicmp(path + n - m, g_squirrel);
+}
+
+void vxp_expect_squirrel(const WCHAR *local_appdata)
+{
+    WCHAR p[MAX_PATH + 40];
+    vx_wcscpyn(p, local_appdata, MAX_PATH);
+    vx_wcscatn(p, g_squirrel, MAX_PATH + 40);
+    if (vx_wcslen(p) < MAX_PATH && !vxp_memory_registered(p)) mem_register_as(p, TRUE, L"watch");
+}
+
 /* the on/off switch: Image File Execution Options for every registered
  * program (the list itself stays). Returns the number of programs. */
 int vxp_memory_switch(BOOL on, vxp_log_fn fn, void *ctx)
@@ -2644,7 +2668,7 @@ int vxp_forget(const WCHAR *path, vxp_log_fn fn, void *ctx)
     WCHAR b[MAX_PATH + 8];
     int n = 0;
     HANDLE imp;
-    if (file_exists(path)) return 0;
+    if (file_exists(path) || vxp_expected(path)) return 0;
     n += mem_unregister_under(path, FALSE, fn, ctx, NULL);
     backup_name(path, b);
     if (file_exists(b)) { unprotect(b); if (DeleteFileW(b)) n++; }
