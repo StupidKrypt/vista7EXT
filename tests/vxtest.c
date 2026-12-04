@@ -4,6 +4,10 @@
 #include "../src/common/vx.h"
 #include "../src/common/console.h"
 #include <objbase.h>
+#ifndef JOB_OBJECT_UILIMIT_HANDLES                    /* (Wine's headers have not) */
+#define JOB_OBJECT_UILIMIT_HANDLES 0x01
+#define JOB_OBJECT_UILIMIT_DESKTOP 0x40
+#endif
 #include <oleauto.h>
 #include <wbemcli.h>
 #include <shlobj.h>
@@ -490,6 +494,17 @@ static void test_program_imports(void)
         CHECK(m && GetProcAddress(m, "CommandLineToArgvW"), L"api-ms-win-shcore-obsolete-l1-1-0 has CommandLineToArgvW");
         m = LoadLibraryW(L"api-ms-win-core-winrt-error-l1-1-1.dll");
         CHECK(m && GetProcAddress(m, "RoOriginateLanguageException"), L"api-ms-win-core-winrt-error-l1-1-1 has RoOriginateLanguageException");
+        /* a program asks for a set to learn what Windows can do: one that is in
+         * no list of VistaExt's must not be found, whatever its name begins with */
+        CHECK(!LoadLibraryW(L"api-ms-win-core-nosuchset-l1-1-0.dll") && GetLastError() == ERROR_MOD_NOT_FOUND, L"an API set nobody has is not found");
+        CHECK(!GetModuleHandleW(L"ext-ms-win-nosuchset-l1-1-0.dll"), L"... and has no module");
+        m = LoadLibraryW(L"api-ms-win-service-winsvc-l1-1-0.dll");
+        {
+            SC_HANDLE (WINAPI *open)(LPCSTR, LPCSTR, DWORD) = m ? (void *)GetProcAddress(m, "OpenSCManagerA") : NULL;
+            SC_HANDLE sc = open ? open(NULL, NULL, SC_MANAGER_CONNECT) : NULL;
+            CHECK(sc != NULL, L"api-ms-win-service-winsvc-l1-1-0: OpenSCManagerA opens the service manager");
+            if (sc) CloseServiceHandle(sc);
+        }
     }
 }
 
@@ -1366,12 +1381,14 @@ static void behaviour_checks(void)
     if ((f = impl(L"winhtvx.dll", "WinHttpOpen"))) {
         HMODULE wh = LoadLibraryW(L"winhttp.dll");
         BOOL (WINAPI *cl)(void *) = (BOOL (WINAPI *)(void *))GetProcAddress(wh, "WinHttpCloseHandle");
+        DWORD n;
         void *h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 4, NULL, NULL, 0x10000000);
         CHECK(h != NULL, L"WinHttpOpen: the automatic proxy");
         if (h && cl) CHECK(cl(h), L"... and the session can be closed");
         SetLastError(0);
         h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 77, NULL, NULL, 0);
-        CHECK(!h && GetLastError() == ERROR_INVALID_PARAMETER, L"... an unknown type is refused");
+        n = GetLastError();
+        if (!on_wine()) CHECK(!h && n == ERROR_INVALID_PARAMETER, L"... an unknown type is refused");      /* (Wine takes any) */
     }
     /* Google's updater: COM told not to handle exceptions (Vista refuses that) */
     if ((f = impl(L"olevx.dll", "CoCreateInstance"))) {
@@ -1391,7 +1408,8 @@ static void behaviour_checks(void)
         if (SUCCEEDED(ci)) CoUninitialize();
     }
     /* Chrome's setup: key attestation (Windows 10), the TPM's version (8) */
-    if ((f = impl(L"ncryvx.dll", "NCryptCreateClaim"))) {
+    /* (Wine's own is a stub that ends the program: there only VistaExt's code) */
+    if ((!on_wine() || GetEnvironmentVariableW(L"VX_NO_NATIVE", NULL, 0)) && (f = impl(L"ncryvx.dll", "NCryptCreateClaim"))) {
         DWORD need = 1;
         LONG st = ((LONG (WINAPI *)(ULONG_PTR, ULONG_PTR, DWORD, PVOID, PBYTE, DWORD, DWORD *, DWORD))f)(0, 0, 0, NULL, NULL, 0, &need, 0);
         CHECK(st < 0, L"NCryptCreateClaim without a key fails");

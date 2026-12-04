@@ -18,10 +18,9 @@
  *
  * For the program and every DLL it loads from outside the Windows folder, the
  * import names are rewritten in memory, the same way vxpatch rewrites them
- * on disk: kernel32.dll -> kernelvx.dll, user32.dll -> uservx.dll, ... and an
- * API-set name api-ms-win-X -> vxs-ms-win-X (VistaExt's own copy of that API
- * set, which Windows' API-set table does not intercept), when that copy
- * exports every function imported from it. A DLL Windows does not have at
+ * on disk: kernel32.dll -> kernelvx.dll, user32.dll -> uservx.dll, ... and any
+ * API set (api-ms-win-..., ext-ms-...) -> vxapi.dll, when that has every
+ * function imported from it. A DLL Windows does not have at
  * all (shcore.dll, d3d12.dll, combase.dll on Vista and 7, Vista's
  * bcryptprimitives.dll) is VistaExt's under a name of its own
  * (companions.h, VX_NEWDLLS), so that programs VistaExt does not run never
@@ -286,233 +285,10 @@ static BOOL registered(void)
     return r;
 }
 
-/* ---- VistaExt's API-set copies --------------------------------------------
- * Programs import from dozens of API sets, and every DLL they load imports
- * from the same ones again, so each copy is opened and mapped (as data) only
- * once per process and kept: whether it exists, and its sorted export names
- * for a binary search, as Windows' loader does it. All of this runs under the
- * loader's lock, one thread at a time. */
-typedef struct { const BYTE *d; SIZE_T size; const IMAGE_SECTION_HEADER *sec; WORD nsec; } file_pe;
-
-static DWORD f_off(const file_pe *f, DWORD rva)
-{
-    WORD i;
-    for (i = 0; i < f->nsec; i++)
-        if (rva >= f->sec[i].VirtualAddress && rva < f->sec[i].VirtualAddress + f->sec[i].SizeOfRawData)
-            return rva - f->sec[i].VirtualAddress + f->sec[i].PointerToRawData;
-    return 0;
-}
-
-typedef struct {
-    char name[96];          /* "vxs-ms-win-core-synch-l1-2-0.dll", lower case */
-    BOOL ok;                /* the copy exists and is readable */
-    file_pe f;
-    const DWORD *names;     /* file offsets of the export names, sorted */
-    DWORD nnames;
-} apiset_copy;
-
-/* every copy VistaExt has (265 now) fits; found through a hash table */
-#define NCOPIES 512
-#define NHASH 1024
-static apiset_copy g_copies[NCOPIES];
-static unsigned g_ncopies;
-static USHORT g_chash[NHASH];           /* index + 1 into g_copies, 0: free */
-
-static unsigned name_hash(const char *s)
-{
-    unsigned h = 2166136261u;
-    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
-    return h;
-}
-
-/* ---- the index of the copies (tools/apisetindex.py) ------------------------- */
-static const BYTE *g_idx;
-static SIZE_T g_idxsize;
-static ULONG g_idxn;
-static int g_idxstate;                  /* 0 not tried, 1 there, 2 none */
-
-typedef struct { ULONG name_off, name_len, nexp, exp_off; } idx_entry;
-
-BOOL idx_open(void)
-{
-    static WCHAR path[320];
-    UNICODE_STRING us;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK io;
-    HANDLE f = NULL, sec = NULL;
-    void *view = NULL;
-    SIZE_T vsize = 0, n = 0, i;
-    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
-    static const WCHAR tail[] = L"\\System32\\vxapisets.idx";
-    if (g_idxstate) return g_idxstate == 1;
-    g_idxstate = 2;
-    for (i = 0; "\\??\\"[i]; i++) path[n++] = "\\??\\"[i];
-    for (i = 0; root[i] && n < 270; i++) path[n++] = root[i];
-    for (i = 0; tail[i]; i++) path[n++] = tail[i];          /* SysWOW64's in a 32-bit process (redirected) */
-    path[n] = 0;
-    us.Buffer = path; us.Length = (USHORT)(n * sizeof(WCHAR)); us.MaximumLength = us.Length + sizeof(WCHAR);
-    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE) < 0) return FALSE;
-    if (NtCreateSection(&sec, SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_COMMIT, f) >= 0)
-        NtMapViewOfSection(sec, NtCurrentProcess(), &view, 0, 0, NULL, &vsize, ViewUnmap, 0, PAGE_READONLY);
-    if (sec) NtClose(sec);
-    NtClose(f);
-    if (!view) return FALSE;
-    {   /* checked once: magic, version, and every entry inside the file */
-        const BYTE *d = view;
-        ULONG cnt, k;
-        BOOL ok = vsize >= 40 && d[0] == 'V' && d[1] == 'X' && d[2] == 'A' && d[3] == 'P' && d[4] == 'I' && d[5] == 'I' &&
-                  d[6] == 'D' && d[7] == 'X' && *(const ULONG *)(d + 8) == 1;
-        cnt = ok ? *(const ULONG *)(d + 12) : 0;
-        if (ok && (cnt > NCOPIES || 40 + (SIZE_T)cnt * sizeof(idx_entry) > vsize)) ok = FALSE;
-        for (k = 0; ok && k < cnt; k++) {
-            const idx_entry *e = (const idx_entry *)(d + 40) + k;
-            if (e->name_off >= vsize || e->name_len > 90 || e->name_off + e->name_len >= vsize ||
-                (SIZE_T)e->exp_off + (SIZE_T)e->nexp * 4 > vsize) ok = FALSE;
-        }
-        if (!ok) { NtUnmapViewOfSection(NtCurrentProcess(), view); return FALSE; }
-        g_idx = d; g_idxsize = vsize; g_idxn = cnt;
-    }
-    g_idxstate = 1;
-    trace_hex("API-set copies from their index:", g_idxn);
-    return TRUE;
-}
-
-ULONG idx_count(void) { return g_idxn; }
-const char *idx_name(ULONG i) { return (const char *)g_idx + ((const idx_entry *)(g_idx + 40))[i].name_off; }
-
-static const char *idx_str(ULONG off) { return off < g_idxsize ? (const char *)g_idx + off : ""; }
-
-/* the copy's entry (binary search), or NULL */
-static const idx_entry *idx_find(const char *name)
-{
-    const idx_entry *t = (const idx_entry *)(g_idx + 40);
-    ULONG lo = 0, hi = g_idxn;
-    while (lo < hi) {
-        ULONG mid = lo + (hi - lo) / 2;
-        const char *a = name, *b = idx_str(t[mid].name_off);
-        while (*a && *a == *b) a++, b++;
-        if (*a == *b) return &t[mid];
-        if ((unsigned char)*a < (unsigned char)*b) hi = mid; else lo = mid + 1;
-    }
-    return NULL;
-}
-
-static BOOL idx_exports(const idx_entry *e, const char *name)
-{
-    const ULONG *offs = (const ULONG *)(g_idx + e->exp_off);
-    ULONG lo = 0, hi = e->nexp;
-    while (lo < hi) {
-        ULONG mid = lo + (hi - lo) / 2;
-        const char *a = name, *b = idx_str(offs[mid]);
-        while (*a && *a == *b) a++, b++;
-        if (*a == *b) return TRUE;
-        if ((unsigned char)*a < (unsigned char)*b) hi = mid; else lo = mid + 1;
-    }
-    return FALSE;
-}
-
-static int scmp(const char *a, const char *b)
+static BOOL seq(const char *a, const char *b)
 {
     while (*a && *a == *b) a++, b++;
-    return (unsigned char)*a - (unsigned char)*b;
-}
-
-static BOOL seq(const char *a, const char *b) { return !scmp(a, b); }
-
-static void open_copy(apiset_copy *c)
-{
-    static WCHAR path[600];
-    UNICODE_STRING us;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK io;
-    HANDLE f = NULL, sec = NULL;
-    void *view = NULL;
-    SIZE_T vsize = 0, n = 0, i;
-    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
-    const IMAGE_DOS_HEADER *dh;
-    const IMAGE_NT_HEADERS *nh;
-    const IMAGE_EXPORT_DIRECTORY *ed;
-    DWORD expdir, o, no;
-    for (i = 0; "\\??\\"[i]; i++) path[n++] = "\\??\\"[i];
-    for (i = 0; root[i] && n < 400; i++) path[n++] = root[i];
-    for (i = 0; "\\System32\\"[i]; i++) path[n++] = "\\System32\\"[i];
-    for (i = 0; c->name[i]; i++) path[n++] = (unsigned char)c->name[i];
-    path[n] = 0;
-    us.Buffer = path;
-    us.Length = (USHORT)(n * sizeof(WCHAR));
-    us.MaximumLength = us.Length + sizeof(WCHAR);
-    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                   FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE) < 0) return;
-    if (NtCreateSection(&sec, SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_COMMIT, f) >= 0)
-        NtMapViewOfSection(sec, NtCurrentProcess(), &view, 0, 0, NULL, &vsize, ViewUnmap, 0, PAGE_READONLY);
-    if (sec) NtClose(sec);
-    NtClose(f);
-    if (!view) return;
-    dh = view;
-    if (vsize < 0x200 || dh->e_magic != IMAGE_DOS_SIGNATURE || (SIZE_T)dh->e_lfanew + 0x200 > vsize) goto bad;
-    nh = (const void *)((const BYTE *)view + dh->e_lfanew);
-    if (nh->Signature != IMAGE_NT_SIGNATURE) goto bad;
-    c->f.d = view; c->f.size = vsize;
-    c->f.nsec = nh->FileHeader.NumberOfSections;
-    c->f.sec = (const void *)((const BYTE *)&nh->OptionalHeader + nh->FileHeader.SizeOfOptionalHeader);
-    if ((const BYTE *)(c->f.sec + c->f.nsec) > (const BYTE *)view + vsize) goto bad;
-    if (nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
-        expdir = ((const IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.DataDirectory[0].VirtualAddress;
-    else
-        expdir = ((const IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.DataDirectory[0].VirtualAddress;
-    o = f_off(&c->f, expdir);
-    if (!o || o + sizeof(*ed) > vsize) goto bad;
-    ed = (const void *)((const BYTE *)view + o);
-    no = f_off(&c->f, ed->AddressOfNames);
-    if (!no || no + 4 * (SIZE_T)ed->NumberOfNames > vsize) goto bad;
-    c->names = (const void *)((const BYTE *)view + no);
-    c->nnames = ed->NumberOfNames;
-    c->ok = TRUE;               /* the view stays mapped for the life of the process */
-    return;
-bad:
-    NtUnmapViewOfSection(NtCurrentProcess(), view);
-}
-
-static const char *copy_name(const apiset_copy *c, DWORD i)
-{
-    DWORD so = f_off(&c->f, c->names[i]);
-    return so && so < c->f.size ? (const char *)c->f.d + so : "";
-}
-
-/* Is name exported by the copy? The names are sorted (the loader relies on
- * that too); an unsorted file still works through the slow path. */
-static BOOL copy_exports(const apiset_copy *c, const char *name)
-{
-    DWORD lo = 0, hi = c->nnames, i;
-    while (lo < hi) {
-        DWORD mid = lo + (hi - lo) / 2;
-        int r = scmp(name, copy_name(c, mid));
-        if (!r) return TRUE;
-        if (r < 0) hi = mid; else lo = mid + 1;
-    }
-    for (i = 0; i < c->nnames; i++) if (seq(name, copy_name(c, i))) return TRUE;
-    return FALSE;
-}
-
-static apiset_copy *find_copy(const char *name)
-{
-    unsigned h = name_hash(name) % NHASH, k;
-    apiset_copy *c;
-    SIZE_T n;
-    for (k = 0; k < NHASH; k++, h = (h + 1) % NHASH) {
-        if (!g_chash[h]) break;
-        if (seq(g_copies[g_chash[h] - 1].name, name)) return &g_copies[g_chash[h] - 1];
-    }
-    if (g_ncopies >= NCOPIES || k == NHASH) return NULL;
-    c = &g_copies[g_ncopies++];
-    g_chash[h] = (USHORT)g_ncopies;
-    for (n = 0; name[n] && n < sizeof(c->name) - 1; n++) c->name[n] = name[n];
-    c->name[n] = 0;
-    open_copy(c);
-    return c;
+    return *a == *b;
 }
 
 /* the INT of an import: names imported (NULL entry = by number) */
@@ -529,48 +305,25 @@ static BOOL thunk_at(const thunks *t, DWORD i, const char **name)
     return TRUE;
 }
 
-static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name);
-
-/* Is the copy the index names really in System32? Asked once for each. (A file
- * deleted by hand or an interrupted update: an import pointed at it would keep
- * the program from starting.) */
-static BOOL copy_there(const idx_entry *e)
+/* "api-..." and "ext-...": an API set's name */
+static BOOL is_apiset(const char *dll)
 {
-    static BYTE known[NCOPIES];                          /* 0 not looked yet, 1 there, 2 not */
-    static WCHAR sys[300];
-    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
-    SIZE_T i = (SIZE_T)(e - (const idx_entry *)(g_idx + 40)), n, k;
-    if (!known[i]) {
-        for (n = 0; root[n] && n < 250; n++) sys[n] = root[n];
-        for (k = 0; L"\\System32"[k]; k++) sys[n++] = L"\\System32"[k];
-        known[i] = file_in(sys, n, idx_str(e->name_off)) ? 1 : 2;
-        if (known[i] == 2) trace("missing in System32:", idx_str(e->name_off), NULL);
-    }
-    return known[i] == 1;
+    return (lc(dll[0]) == 'a' && lc(dll[1]) == 'p' && lc(dll[2]) == 'i' && dll[3] == '-') ||
+           (lc(dll[0]) == 'e' && lc(dll[1]) == 'x' && lc(dll[2]) == 't' && dll[3] == '-');
 }
 
-/* "api-ms-win-X.dll" -> "vxs-ms-win-X.dll" ("ext-" -> "vxe-") if VistaExt's
- * copy exists and exports every function imported from it */
-static BOOL apiset_target(const char *dll, char *out, const thunks *t)
+/* Does vxapi.dll have all of it? Also asked for sets of newer Windows that
+ * VistaExt has no name for: what counts is that each function is there. The C
+ * runtime's sets (api-ms-win-crt-*) belong to Microsoft's own update. */
+static BOOL apiset_there(const char *dll, const thunks *t)
 {
-    apiset_copy *c;
+    static const char crt[] = "api-ms-win-crt-";
     const char *nm;
     DWORD k;
-    SIZE_T i;
-    if (slen(dll) > 90) return FALSE;
-    for (i = 0; dll[i]; i++) out[i] = lc(dll[i]);
-    out[i] = 0;
-    out[0] = 'v'; out[1] = 'x'; out[2] = out[2] == 'i' ? 's' : 'e';     /* api- / ext- */
-    if (idx_open()) {                                   /* the index: no file of the copy is opened */
-        const idx_entry *e = idx_find(out);
-        if (!e) return FALSE;
-        for (k = 0; thunk_at(t, k, &nm); k++)
-            if (!nm || !idx_exports(e, nm)) return FALSE;
-        return copy_there(e);
-    }
-    if (!(c = find_copy(out)) || !c->ok) return FALSE;
+    for (k = 0; crt[k] && lc(dll[k]) == crt[k]; k++) ;
+    if (!crt[k] || !api_open()) return FALSE;
     for (k = 0; thunk_at(t, k, &nm); k++)
-        if (!nm || !copy_exports(c, nm)) return FALSE;      /* by number, or missing: leave it */
+        if (!nm || !api_has(nm)) return FALSE;              /* by number, or missing: left as it is */
     return TRUE;
 }
 
@@ -645,7 +398,7 @@ static const char *newdll_target(const char *dll)
 }
 
 /* the new name for one import (NULL: leave it) */
-static const char *target(const char *dll, const thunks *t, char *buf)
+static const char *target(const char *dll, const thunks *t)
 {
     unsigned m;
     const char *nm;
@@ -657,14 +410,8 @@ static const char *target(const char *dll, const thunks *t, char *buf)
             for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
         return g_map[m].to;
     }
-    {
-        const char *nd = newdll_target(dll);
-        if (nd) return nd;
-    }
-    if ((lc(dll[0]) == 'a' && lc(dll[1]) == 'p' && lc(dll[2]) == 'i' && dll[3] == '-') ||
-        (lc(dll[0]) == 'e' && lc(dll[1]) == 'x' && lc(dll[2]) == 't' && dll[3] == '-'))
-        return apiset_target(dll, buf, t) ? buf : NULL;
-    return NULL;
+    if ((nm = newdll_target(dll))) return nm;
+    return is_apiset(dll) && apiset_there(dll, t) ? "vxapi.dll" : NULL;
 }
 
 /* rewrite() changes many small things on the same few pages: each page is
@@ -715,7 +462,6 @@ void rewrite(BYTE *base)
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
     IMAGE_DATA_DIRECTORY *dir;
     BOOL is64, changed = FALSE;
-    char buf[128];
     if (!nh) return;
     is64 = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     dir = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.DataDirectory
@@ -728,7 +474,7 @@ void rewrite(BYTE *base)
             /* bound and without a name table: its table holds addresses, not
              * names (the same rule as patchlib.c) */
             if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
-            if (!t.rva || !(to = target((const char *)base + id->Name, &t, buf))) continue;
+            if (!t.rva || !(to = target((const char *)base + id->Name, &t))) continue;
             rename_import(base, id->Name, to);
             if (id->TimeDateStamp && id->OriginalFirstThunk) {      /* bound: resolve afresh */
                 DWORD zero = 0;
@@ -743,7 +489,7 @@ void rewrite(BYTE *base)
             thunks t = { base, dd[4], is64 };
             const char *to;
             if (!(dd[0] & 1) || !t.rva) continue;   /* old VA format: leave it */
-            if ((to = target((const char *)base + dd[1], &t, buf))) rename_import(base, dd[1], to);
+            if ((to = target((const char *)base + dd[1], &t))) rename_import(base, dd[1], to);
         }
     }
     if (changed && dir[11].VirtualAddress) {          /* bound import table: drop it */

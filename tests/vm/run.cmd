@@ -122,9 +122,10 @@ call :expect "install.cmd succeeds" 0 !errorlevel!
 type "%R%\install.txt" | find "file(s) added" >> "%LOG%"
 call :exists "kernelvx.dll added to System32" "%SYS%\kernelvx.dll"
 call :exists "uservx.dll added to System32" "%SYS%\uservx.dll"
-call :exists "VistaExt's API sets added under its own names: vxs-ms-win-core-synch-l1-2-0" "%SYS%\vxs-ms-win-core-synch-l1-2-0.dll"
+call :exists "VistaExt's API sets are in one file of its own: vxapi.dll" "%SYS%\vxapi.dll"
+call :absent "... and not one file each, as before 1.5" "%SYS%\vxs-*"
 if "%OSA%"=="x64" call :exists "32-bit kernelvx.dll added to SysWOW64" "%WOW%\kernelvx.dll"
-if "%OSA%"=="x64" call :exists "32-bit API sets added to SysWOW64 (vxs-)" "%WOW%\vxs-ms-win-core-synch-l1-2-0.dll"
+if "%OSA%"=="x64" call :exists "32-bit API sets in SysWOW64" "%WOW%\vxapi.dll"
 call :say "### programs VistaExt does not run see exactly what Windows has"
 rem no file with a Windows name that is VistaExt's, in either system folder
 set "WN=0"
@@ -335,7 +336,7 @@ if exist "%SYS%\kernelvx.dll" (
 )
 call :absent "kernelvx.dll removed from System32" "%SYS%\kernelvx.dll"
 if defined OWNSYS (call :exists "Windows' own API-set DLL kept" "%SYS%\api-ms-win-core-synch-l1-2-0.dll") else (call :absent "API-set DLLs removed" "%SYS%\api-ms-win-core-synch-l1-2-0.dll")
-call :absent "VistaExt's API sets removed (vxs-)" "%SYS%\vxs-ms-win-core-synch-l1-2-0.dll"
+call :absent "VistaExt's API sets removed" "%SYS%\vxapi.dll"
 if "%OSA%"=="x64" call :absent "32-bit kernelvx.dll removed from SysWOW64" "%WOW%\kernelvx.dll"
 if "%CV%"=="6.0" call :absent "Vista: added kernelbase.dll removed" "%SYS%\kernelbase.dll"
 if "%CV%"=="6.1" call :exists "Windows 7: its own kernelbase.dll still there" "%SYS%\kernelbase.dll"
@@ -562,8 +563,8 @@ call :run 60 "%W%\memhost.exe"
 call :expect "%A% memory: a DLL loaded at start and one loaded later are redirected too" 0 !RC!
 call :run 60 "%T%\%A%\other\vxtest.exe"
 call :expect "%A% memory: a program of the same name elsewhere is left alone" -1073741511 !RC!
-rem API sets: the import goes to VistaExt's vxs- copy (no api-ms file of
-rem VistaExt's is in the system folder; Windows' API-set table ignores vxs-)
+rem API sets: the import goes to VistaExt's vxapi.dll (no api-ms file of
+rem VistaExt's is in the system folder)
 call :run 60 "%W%\apitest.exe"
 call :expect "%A% memory: API-set imports go to VistaExt's own copy" 0 !RC!
 rem TLS, both ends in one program: Windows' own, and what a program VistaExt
@@ -1234,7 +1235,7 @@ del /f /q "%SAFESTATE%" "%SystemDrive%\vxt-uninst.after" >nul 2>&1
 call :absent "kernelvx.dll is gone from System32" "%SYS%\kernelvx.dll"
 call :absent "vxload.dll is gone" "%SYS%\vxload.dll"
 if "%OSA%"=="x64" call :absent "32-bit kernelvx.dll is gone from SysWOW64" "%WOW%\kernelvx.dll"
-dir /b "%SYS%\api-ms-win-core-winrt-string-l1-1-1.dll" "%SYS%\vxs-*" > "%T%\left.txt" 2>nul
+dir /b "%SYS%\api-ms-win-core-winrt-string-l1-1-1.dll" "%SYS%\vxapi.dll" "%SYS%\vxs-*" > "%T%\left.txt" 2>nul
 for /f %%c in ('find /c /v "" ^< "%T%\left.txt"') do call :say "    VistaExt API-set files left: %%c"
 call :absent "VistaExt's folder in Program Files is gone" "%VX%"
 call :absent "the log folder is gone" "%ProgramData%\VistaExt"
@@ -1525,6 +1526,10 @@ for %%d in ("%SYS%" "%WOW%") do if exist "%%~d" (
     )
 )
 call :expect "the update removed the earlier version's files with Windows names (or set them aside for the restart)" 0 !WN!
+call :absent "... and its 260 API-set files" "%SYS%\vxs-*.dll"
+call :absent "... and their index" "%SYS%\vxapisets.idx"
+if "%OSA%"=="x64" call :absent "... in SysWOW64 too" "%WOW%\vx?-ms-*.dll"
+call :exists "the API sets are in vxapi.dll now" "%SYS%\vxapi.dll"
 "%B%\probe.exe" > "%R%\probe-upgraded.txt" 2>&1
 call :expect "a program VistaExt does not run loads none of VistaExt's DLLs by a Windows name" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%UP%\vxupnative.exe" >nul 2>&1

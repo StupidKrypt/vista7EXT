@@ -123,4 +123,25 @@ Each step ends with all suites passing on Vista, 7 and 8.
 4. Dividing the files (part 3).
 5. Whatever the reading of every file on the way turns up (below).
 
+## Done
+
+1. **`vxapi.dll`** (2026-12-04). One file of 170 KB for 262 files and their index;
+   the loader's part went from about 250 lines to 126 (`src/vxload/apisets.c`), the
+   map extension of 7 and 8 from 245 to 149. The setup is 17.0 MB (was 23.6).
+
 ## Found on the way
+
+- `OpenSCManagerA` of `api-ms-win-service-winsvc-l1-1-0` led to another function.
+- `tools/apicheck.py`, which checks every forwarder against the real Windows files,
+  no longer started (since `delay_imports` moved to `tools/peexp.py`).
+- `tests/vxtest.c` did not compile since the nested-jobs check (4a0f018): Wine's
+  headers lack two constants. The VM suites went on with the old test program, so
+  the checks of four commits never ran. Now both scripts stop: `run_wine.sh` when
+  it does not compile, `vm.sh` when the program is older than its source.
+- Windows 8: a program that *looks up* `RoGetActivationFactory` through its API set
+  got Windows' own (that set is `combase.dll` there, which had no companion), and so
+  no ApiInformation. `olevx` now stands in for `combase` as well.
+- Asking for an API set that VistaExt has but the program did not import returned no
+  module (`GetModuleHandle`); on Windows 10 a set's DLL is always there. Visual C++'s
+  `std::atomic::wait` asks this way.
+- The crash window and the reports did not know `tbx.dll` as VistaExt's own.

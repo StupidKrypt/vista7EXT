@@ -102,7 +102,7 @@ class OSView:
 
 
 def vistaext_supplies(os_, bits, dll, func):
-    """does VistaExt's build for this Windows supply it (companion or API-set copy)?"""
+    """does VistaExt's build for this Windows supply it (companion or vxapi.dll)?"""
     arch = 'x64' if bits == 64 else 'x86'
     b = os.path.join(ROOT, 'out', '%s-%s' % (os_, arch))
     if not os.path.isdir(b):
@@ -111,9 +111,7 @@ def vistaext_supplies(os_, bits, dll, func):
     cands = []
     if d in COMPANION:
         cands.append(os.path.join(b, COMPANION[d]))
-    # API-set copies have names of their own (vxs-ms-..., vxe-ms-...)
-    own = 'vxs' + d[3:] if d.startswith('api-') else 'vxe' + d[3:] if d.startswith('ext-') else d
-    cands += [os.path.join(b, d), os.path.join(b, 'apisets', own)]
+    cands.append(os.path.join(b, 'vxapi.dll' if d.startswith(('api-', 'ext-')) else d))
     for c in cands:
         if os.path.exists(c):
             try:

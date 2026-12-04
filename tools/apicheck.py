@@ -23,11 +23,12 @@ Exit 1 if a static import or a forwarder does not resolve.
 
 writes third_party/forward-fixes/<os>-<arch>.txt: each forwarder of a
 VistaExt DLL that does not resolve on that Windows (bare, without updates),
-with what tools/gen.py exports instead: for an API-set copy whose set
+with what tools/gen.py exports instead: for a function of an API set that
 Windows' own schema resolves, Windows' own host ("kernelbase.IsCharBlankW"
 - a program VistaExt runs then gets exactly what it gets without VistaExt);
-otherwise nothing ("-"): VistaExt's copy then does not claim the function,
-so vxload and vxpatch leave that import to Windows. Rebuild afterwards.
+otherwise nothing ("-"): VistaExt then does not claim the function, so vxload
+and vxpatch leave that import to Windows. Added to what is in the file.
+Rebuild afterwards.
 """
 import os
 import sys
@@ -35,7 +36,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from peexp import PE           # noqa: E402
 import apiset                  # noqa: E402
-from gapscan import delay_imports   # noqa: E402
+import gen                     # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYS = os.path.join(ROOT, 'out', 'apps', 'sys')
@@ -92,6 +93,7 @@ def resolve(view, own, dll, func, depth=0):
     return None
 
 
+ARCHS = {'x86': 'i686', 'x64': 'x86_64'}
 FIXDIR = os.path.join(ROOT, 'third_party', 'forward-fixes')
 
 
@@ -114,6 +116,7 @@ def write_fixes():
             view = View(sysnames[0], bits, os_)
             others = [View(sn, bits, os_) for sn in sysnames[1:]]
             lines = []
+            sets = gen.sets_of(ARCHS[arch])
             for p in sorted(files):
                 fn = os.path.basename(p).lower()
                 try:
@@ -131,13 +134,19 @@ def write_fixes():
                     if any(resolve(v, own, fd, ff) is None for v in others):
                         continue
                     new = '-'
-                    if fn.startswith(('vxs-', 'vxe-')) and view.schema:
-                        setname = ('api-' if fn.startswith('vxs-') else 'ext-') + fn[4:]
-                        host = apiset.lookup(view.schema, setname)
-                        if host and resolve(view, {}, setname, name) is None:
-                            new = '%s.%s' % (os.path.splitext(host)[0], name)
+                    if fn == 'vxapi.dll' and view.schema:
+                        for setname in sets.get(name, ()):
+                            host = apiset.lookup(view.schema, setname)
+                            if host and resolve(view, {}, setname, name) is None:
+                                new = '%s.%s' % (os.path.splitext(host)[0], name)
+                                break
                     lines.append('%s %s %s' % (fn, name, new))
             out = os.path.join(FIXDIR, '%s-%s.txt' % (os_, arch))
+            # what was found before stays: the build already leaves that out, so
+            # it does not show up again (delete the file to start afresh)
+            if os.path.exists(out):
+                lines += [l.strip() for l in open(out) if l.split() and l[0] != '#' and l.split()[0] in own]
+            lines = sorted(set(lines))
             with open(out, 'w') as o:
                 o.write('# tools/apicheck.py --fixes (from %s): <file> <export> <new forward target, or - to leave it out>\n'
                         % sysnames[0])
@@ -178,7 +187,7 @@ def main():
                             r = resolve(view, own, dll, n)
                             if r:
                                 static.append('%s: %s!%s (%s)' % (rel, dll, n, r))
-                    for dll, names in delay_imports(pe):
+                    for dll, names in pe.delay_imports():
                         for n in names or [None]:
                             r = resolve(view, own, dll, n)
                             if r:

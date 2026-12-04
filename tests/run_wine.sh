@@ -46,7 +46,7 @@ for B in vista:x86_64:x86_64:x64 vista:i686:i386:x86 win7:x86_64:x86_64:x64 win7
     entry=DllMainCRTStartup; [ $arch = i686 ] && entry=DllMainCRTStartup@12
 
     # --- test program, importing the newer functions from kernel32/user32
-    clang "${CF[@]}" -c tests/vxtest.c -o "$W/obj/vxtest.o"
+    clang "${CF[@]}" -c tests/vxtest.c -o "$W/obj/vxtest.o" || { echo "FAIL: tests/vxtest.c does not compile"; exit 1; }
     clang "${CF[@]}" -c src/common/console.c -o "$W/obj/console.o"
     clang "${CF[@]}" -c src/common/common.c -o "$W/obj/common.o"
     clang "${CF[@]}" -c src/common/pin.c -o "$W/obj/pin.o"
@@ -91,7 +91,7 @@ for dll, comp in (('kernel32', 'kernelvx'), ('user32', 'uservx')):
     open('%s/obj/fake_%s.def' % (W, dll), 'w').write('LIBRARY %s.dll\nEXPORTS\n%s\n' % (dll, '\n'.join('  %s = wine.%s' % (n, n) for n in names)))
     print('fake %s: %d exports (%d this build implements removed)' % (dll, len(names), len(added)))
 PY
-    clang "${CF[@]}" -c src/kernelbase/kernelbase.c -o "$W/obj/stub.o"
+    clang "${CF[@]}" -c src/vxapi/vxapi.c -o "$W/obj/stub.o"
     for d in kernel32 user32; do
         clang "${LF[@]}" -shared -o "$W/fakesys/$d.dll" "$W/obj/stub.o" "$W/obj/common.o" "$W/obj/pin.o" "$W/obj/format.o" "$W/obj/fake_$d.def" \
             -Wl,--entry=$entry -lkernel32 -ladvapi32
@@ -113,7 +113,7 @@ PY
     expect "$out vxpatch patches the program" 0 $rc
     python3 -I tools/peexp.py "$W/app/vxtest.exe" imports | grep -v '^    '
     # Wine searches the program folder first, so the companions go there
-    cp "$O"/kernelvx.dll "$O"/uservx.dll "$O"/advapivx.dll "$O"/shellvx.dll "$O"/versvx.dll "$O"/ntvx.dll "$O"/cfgmgrvx.dll "$O"/ws2vx.dll "$O"/dxvx.dll "$O"/dnsvx.dll "$O"/winhtvx.dll "$O"/uenvvx.dll "$O"/wintrvx.dll "$O"/d11vx.dll "$O"/bcryvx.dll "$O"/dwrvx.dll "$O"/gdivx.dll "$O"/ncryvx.dll "$O"/tbx.dll "$O"/d3dvx.dll "$W/app/"
+    cp "$O"/kernelvx.dll "$O"/uservx.dll "$O"/advapivx.dll "$O"/shellvx.dll "$O"/versvx.dll "$O"/ntvx.dll "$O"/cfgmgrvx.dll "$O"/ws2vx.dll "$O"/dxvx.dll "$O"/dnsvx.dll "$O"/winhtvx.dll "$O"/uenvvx.dll "$O"/wintrvx.dll "$O"/d11vx.dll "$O"/bcryvx.dll "$O"/dwrvx.dll "$O"/gdivx.dll "$O"/ncryvx.dll "$O"/tbx.dll "$O"/d3dvx.dll "$O"/vxapi.dll "$W/app/"
 
     note "$out: patched program, VistaExt's own versions also of functions an update can add (VX_NO_NATIVE=1)"
     VX_NO_NATIVE=1 wine "$W/app/vxtest.exe"; expect "$out patched program, VistaExt code" 0 $?

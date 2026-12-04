@@ -296,7 +296,10 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${LF[@]}" -o "$O/vxbench-native.exe" "$O/obj/vxbench-native.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${LF[@]}" -shared -Wl,--entry=$dentry -o "$O/benchdll.dll" "$O/obj/benchdll.o" -lkernel32 || return 1
-        # the test program from run_wine.sh, which leaves it unpatched
+        # the test program from run_wine.sh, which leaves it unpatched. Never an
+        # old one: its new checks would not run, and nobody would notice
+        [ "out/test/vista-$out/app/vxtest.exe" -nt tests/vxtest.c ] ||
+            { echo "out/test/vista-$out/app/vxtest.exe is older than tests/vxtest.c: run tests/run_wine.sh"; return 1; }
         python3 -I tools/peexp.py "out/test/vista-$out/app/vxtest.exe" imports | grep -q '^kernel32.dll' ||
             { echo "out/test/vista-$out/app/vxtest.exe missing or patched: run tests/run_wine.sh"; return 1; }
         cp "out/test/vista-$out/app/vxtest.exe" "$O/"   # the same program for both builds

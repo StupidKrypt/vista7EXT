@@ -724,20 +724,11 @@ static void list_names(job *j, const WCHAR *prefix, const char **names, DWORD n)
  * older ones built in and finds newer ones as files. When this Windows
  * cannot provide every function imported through one (for example the C
  * Runtime update's own copy lacks the Windows 8 functions), the import is
- * pointed at the VistaExt DLL that has them all. Its name is shorter, so it
- * fits in place. */
-static const char *g_apiset_hosts[] = { "kernelvx.dll", "advapivx.dll", "uservx.dll", "shellvx.dll",
-#if VX_OS < 602
-                                        "combvx.dll",       /* VistaExt's combase (Windows 8 has its own) */
-#else
-                                        "combase.dll",
-#endif
-                                        "shcrvx.dll", "olevx.dll", "ntvx.dll", "ws2vx.dll", "cfgmgrvx.dll" };
-
+ * pointed at vxapi.dll, which has every API set's functions. */
 static void do_apiset(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay, const char *dll, const WCHAR *wdll)
 {
+    static const char host[] = "vxapi.dll";
     DWORD n, ord, i, missing = 0, w = 0;
-    unsigned t;
     /* a copy shipped with the program is checked like Windows' own: older
      * redistributable copies forward to functions only newer Windows has */
     n = thunk_names(j->p, thunk_rva, g_names, MAXNAMES, &ord);
@@ -749,14 +740,11 @@ static void do_apiset(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay, const
         j->unsupported += (int)missing;
         return;
     }
-    for (t = 0; !ord && t < sizeof(g_apiset_hosts) / sizeof(g_apiset_hosts[0]); t++) {
-        const char *c = g_apiset_hosts[t];
-        if (vx_strlen(c) > vx_strlen(dll)) continue;
-        for (i = 0; i < n && resolves(j, c, g_names[i], 0); i++) ;
-        if (i < n) continue;
-        vxlog(j->log, L"  %s -> %hs (%d function(s) this Windows lacks%s)", wdll, c, (int)missing,
+    for (i = 0; !ord && i < n && resolves(j, host, g_names[i], 0); i++) ;
+    if (!ord && i == n) {
+        vxlog(j->log, L"  %s -> %hs (%d function(s) this Windows lacks%s)", wdll, host, (int)missing,
               delay ? L", loaded on demand" : L"");
-        vx_memcpy(j->p->d + rva2off(j->p, name_rva), c, vx_strlen(c) + 1);
+        vx_memcpy(j->p->d + rva2off(j->p, name_rva), host, sizeof(host));
         j->changed = TRUE;
         return;
     }

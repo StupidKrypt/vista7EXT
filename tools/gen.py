@@ -6,8 +6,8 @@ Companion DLLs (kernelvx, uservx, ...) export:
     original Vista DLL. Name lists come from the real Windows Vista and 7 DLLs
     (third_party/winexports), Wine's builds of those DLLs and the names
     One-Core-API's api-set specs reference.
-api-set DLLs forward each function to the companion or system DLL that
-provides it on Vista.
+vxapi.dll forwards every function of every API set to the companion or
+system DLL that has it on this Windows.
 """
 import argparse, glob, os, re, subprocess, sys
 
@@ -49,13 +49,6 @@ APISET_NEW['api-ms-win-security-sddl-ansi-l1-1-0'] = (None, {n: 'advapivx' for n
     'ConvertStringSecurityDescriptorToSecurityDescriptorA')})
 APISET_EXTRA['api-ms-win-core-psm-appnotify-l1-1-0'] = {'RegisterAppStateChangeNotification': 'kernelvx',
                                                         'UnregisterAppStateChangeNotification': 'kernelvx'}
-# Windows 8.0 has combase, but not yet what 8.1 added to it: olevx has that
-# (its own on 8.0, Windows' on 8.1, which runs the same build)
-APISET_WIN8 = {
-    'api-ms-win-core-winrt-l1-1-0': {'RoGetActivationFactory': 'olevx'},       # (one class more than Windows')
-    'api-ms-win-core-com-l1-1-1': {'RoGetAgileReference': 'olevx'},
-    'api-ms-win-core-winrt-error-l1-1-1': {'RoGetAgileReference': 'olevx', 'RoOriginateLanguageException': 'olevx'},
-}
 SKIP_TARGETS = {'ole'}
 COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
 
@@ -323,6 +316,9 @@ def forwards_all(comp, arch, outdir):
         dll = simple[comp]
         for n in wine_exports(dll, arch) | real_exports(dll):
             f[n] = '%s.%s' % (dll, n)
+        if comp == 'olevx' and _OS == 'win8':           # it stands in for combase too (companions.h)
+            for n in real_exports('combase', _OS):
+                f.setdefault(n, 'combase.' + n)
     elif comp == 'kernelvx':
         for n in wine_exports('kernel32', arch) | oca_refs({'kernel32', 'kernelex', 'kernelbase'}, arch) | real_exports('kernel32'):
             f[n] = 'kernel32.' + n
@@ -341,9 +337,6 @@ def forwards_all(comp, arch, outdir):
     elif comp == 'bcryptprimvx':
         for n in wine_exports('bcryptprimitives', arch) | real_exports('bcryptprimitives'):
             f[n] = 'bcryptprimitives.' + n
-    elif comp == 'kernelbase':
-        for n in PE(os.path.join(outdir, 'kernelvx.dll')).exports():
-            f[n] = 'kernelvx.' + n
     elif comp == 'combase':
         ole = wine_exports('ole32', arch)
         for n in (wine_exports('combase', arch) | oca_refs({'combase'}, arch)) & ole:
@@ -417,10 +410,7 @@ def forward_fixes(fname):
                 parts = line.split()
                 if len(parts) == 3 and not line.startswith('#'):
                     _FIXES.setdefault(parts[0], {})[parts[1]] = None if parts[2] == '-' else parts[2]
-    fname = fname.lower()
-    if fname.startswith(('api-', 'ext-')):          # API-set copies are installed as vxs-/vxe- (build.sh)
-        fname = ('vxs-' if fname.startswith('api-') else 'vxe-') + fname[4:]
-    return _FIXES.get(fname, {})
+    return _FIXES.get(fname.lower(), {})
 
 
 def write_def(path, libname, impl, fwd, ords=None, by_number=None):
@@ -438,10 +428,9 @@ def write_def(path, libname, impl, fwd, ords=None, by_number=None):
             else:
                 fwd[n] = '!' + t             # Windows' own DLL: never VistaExt's private name
     with open(path, 'w') as o:
-        base, ext = os.path.splitext(libname)
         o.write('LIBRARY %s\nEXPORTS\n' % (private(base) + ext))
         for n in sorted(impl):
-            o.write('  %s=%s%s\n' % (n, impl[n], ' @%d' % ords[n] if n in ords else ''))
+            o.write('  %s=%s%s\n' % ('"%s"' % n if '-' in n else n, impl[n], ' @%d' % ords[n] if n in ords else ''))
         for n in sorted(fwd):
             if n not in impl:
                 o.write('  %s = %s%s\n' % (n, private_fwd(fwd[n]), ' @%d' % ords[n] if n in ords else ''))
@@ -513,8 +502,6 @@ def host_exports(bindir, dll):
 
 
 def cmd_apisets(a):
-    os.makedirs(a.outdir, exist_ok=True)
-    made = 0
     outbin = a.bindir
     kvx = PE(os.path.join(outbin, 'kernelvx.dll')).exports()
     sets = {}
@@ -527,6 +514,8 @@ def cmd_apisets(a):
             if dll in SKIP_TARGETS:
                 continue
             target = TARGET_MAP.get(dll, dll)
+            if target == 'combase' and a.os == 'win8':
+                target = 'olevx'        # Windows 8 has a combase: olevx is the companion of both
             if target == 'kernelvx':
                 target = kernel_host(func, kvx, a.os)
             elif target not in COMPANIONS and kvx.get(func, 'x') is None:
@@ -534,8 +523,6 @@ def cmd_apisets(a):
             fwd[exp] = '%s.%s' % (target, func)
         for exp, dll in APISET_EXTRA.get(name, {}).items():
             fwd.setdefault(exp, '%s.%s' % (dll, exp))
-        if a.os == 'win8':
-            fwd.update({exp: '%s.%s' % (dll, exp) for exp, dll in APISET_WIN8.get(name, {}).items()})
         # A "stub" in the spec only means One-Core-API has no code for it.
         # When a DLL this contract already forwards to has the function on
         # this Windows (VistaExt implements it, or Windows' own DLL has it
@@ -559,10 +546,37 @@ def cmd_apisets(a):
         for exp, dll in extra.items():
             fwd[exp] = '%s.%s' % (dll, exp)
         sets[name] = fwd
-    for name, fwd in sorted(sets.items()):
-        write_def(os.path.join(a.outdir, name + '.def'), name + '.dll', {}, fwd)
-        made += 1
-    print('%s-%s: %d api-set .def files' % (a.os, a.arch, made))
+    # One DLL for all of them: as on Windows, where an API set is only a name
+    # for a DLL with far more in it. Each set's own name is exported as well
+    # ("api-ms-win-core-synch-l1-2-0", an empty variable): that is the list of
+    # the sets VistaExt has (vxload.c, kernelvx's LoadLibrary).
+    one = {}
+    for name, fwd in sets.items():
+        for exp, target in fwd.items():
+            one.setdefault(exp, {}).setdefault(target, set()).add(name)
+    fwd = {exp: min(t, key=lambda x: rank(exp, x, t[x])) for exp, t in one.items()}
+    write_def(a.out, 'vxapi.dll', {n: 'vx_apiset' for n in sets}, fwd)
+    print('%s-%s/vxapi: %d API sets, %d functions' % (a.os, a.arch, len(sets), len(fwd)))
+
+
+def sets_of(arch):
+    """{function: [the API sets One-Core-API lists it in]} (tools/apicheck.py)"""
+    out = {}
+    for p in sorted(glob.glob(os.path.join(SPECS, '*.spec'))):
+        name = os.path.basename(p)[:-5].lower()
+        for exp in {e[0] for e in spec_entries(p, arch)} | set(spec_stubs(p, arch)):
+            out.setdefault(exp, []).append(name + '.dll')
+    return out
+
+
+def rank(exp, target, names):
+    """Where a function goes that two sets have in two places (about 20 of
+    2,700, each time one function reached by two ways): never to one of
+    another name (a slip in One-Core-API's lists: OpenSCManagerA ->
+    NotifyServiceStatusChangeA), not by way of the "downlevel" sets (names for
+    Windows 7 of what newer Windows has elsewhere), to a DLL of VistaExt's."""
+    dll, func = target.split('.', 1)
+    return (func != exp, all('-downlevel-' in n for n in names), private(dll) == dll and not dll.endswith('vx'), target)
 
 
 if __name__ == '__main__':
@@ -577,7 +591,7 @@ if __name__ == '__main__':
     c.add_argument('objs', nargs='*')
     s = sub.add_parser('apisets')
     s.add_argument('--arch', required=True)
-    s.add_argument('--outdir', required=True)
+    s.add_argument('--out', required=True)
     s.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     s.add_argument('--bindir', required=True, help='this build\'s folder with kernelvx.dll')
     pv = sub.add_parser('private', help='print the file name VistaExt gives a DLL on this Windows (build.sh)')

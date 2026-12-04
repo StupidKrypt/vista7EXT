@@ -45,6 +45,15 @@
 #else
 #define VX_COMPANION_GDI
 #endif
+
+/* Windows 8 moved most of ole32 into combase.dll, which programs also reach
+ * through the API sets (LoadLibrary("api-ms-win-core-winrt-l1-1-0") is
+ * combase): olevx stands in for both. Vista and 7 have none (VX_NEWDLLS). */
+#if VX_OS >= 602
+#define VX_COMPANION_COMBASE VX_COMPANION(combase, olevx, 0)
+#else
+#define VX_COMPANION_COMBASE
+#endif
 #define VX_COMPANIONS \
     VX_COMPANION_SHCORE \
     VX_COMPANION(kernel32,   kernelvx, 0) \
@@ -57,6 +66,7 @@
     VX_COMPANION(ws2_32,     ws2vx,    1) \
     VX_COMPANION(cfgmgr32,   cfgmgrvx, 1) \
     VX_COMPANION(ole32,      olevx,    1) \
+    VX_COMPANION_COMBASE \
     VX_COMPANION(version,    versvx,   1) \
     VX_COMPANION(dxgi,       dxvx,     0) \
     VX_COMPANION(d3d11,      d11vx,    0) \

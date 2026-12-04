@@ -396,7 +396,7 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out);
 /* A function missing in an API set that Windows does have: the Universal C
  * Runtime update brings real files of some of these names to Vista and 7, with
  * only the functions it needs itself (api-ms-win-core-synch-l1-2-0 without
- * WaitOnAddress). VistaExt's copy of that API set has the rest. */
+ * WaitOnAddress). vxapi.dll has the rest. */
 static FARPROC from_api_set(HMODULE h, LPCSTR name)
 {
     const char *n = export_name(h, TRUE);
@@ -503,9 +503,9 @@ static BOOL has_path(LPCWSTR n)
 
 /* ---- DLLs Windows lacks ---------------------------------------------------
  * VistaExt's shcore, d3d12, (Vista and 7) combase and (Vista)
- * bcryptprimitives, and its API sets, have names of their own in System32
- * (companions.h, VX_NEWDLLS; vxs-ms-X for api-ms-X, vxe-ms-X for ext-ms-X),
- * so that programs VistaExt does not run find exactly what Windows has. A
+ * bcryptprimitives have names of their own in System32 (companions.h,
+ * VX_NEWDLLS), and all its API sets are in vxapi.dll (src/vxapi/vxapi.c), so
+ * that programs VistaExt does not run find exactly what Windows has. A
  * program VistaExt runs that asks for one by its Windows name gets it here:
  * Windows is always asked first, and only when it has no such DLL is
  * VistaExt's taken. */
@@ -559,12 +559,20 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out)
         }
     }
     if (bl > 4 && (ieq_w(base, L"api-", 4) || ieq_w(base, L"ext-", 4))) {
-        n = vx_wcslen(out);
-        out[n] = 'v'; out[n + 1] = 'x'; out[n + 2] = ieq_w(base, L"api-", 4) ? 's' : 'e';
-        out[n + 3] = 0;
-        vx_wcscatn(out, base + 3, n + bl + 1);          /* without its ".dll" */
-        vx_wcscatn(out, L".dll", MAX_PATH);
-        return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+        /* vxapi.dll exports the name of every set it has. (It needs nothing but
+         * kernel32, and stays: loading it to look is cheap. On Windows a set's
+         * DLL is there from the start, also for GetModuleHandle.) */
+        char set[72];
+        HMODULE h;
+        for (n = 0; n < bl; n++) {
+            WCHAR c = base[n];
+            if (c >= 128) return FALSE;
+            set[n] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        }
+        set[n] = 0;
+        vx_wcscatn(out, L"vxapi.dll", MAX_PATH);
+        if (!(h = GetModuleHandleW(out))) h = LoadLibraryExW(out, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        return h && GetProcAddress(h, set);
     }
     return FALSE;
 }
