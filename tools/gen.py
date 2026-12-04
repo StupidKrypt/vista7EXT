@@ -48,6 +48,7 @@ APISET_EXTRA['api-ms-win-core-psm-appnotify-l1-1-0'] = {'RegisterAppStateChangeN
 # Windows 8.0 has combase, but not yet what 8.1 added to it: olevx has that
 # (its own on 8.0, Windows' on 8.1, which runs the same build)
 APISET_WIN8 = {
+    'api-ms-win-core-winrt-l1-1-0': {'RoGetActivationFactory': 'olevx'},       # (one class more than Windows')
     'api-ms-win-core-com-l1-1-1': {'RoGetAgileReference': 'olevx'},
     'api-ms-win-core-winrt-error-l1-1-1': {'RoGetAgileReference': 'olevx', 'RoOriginateLanguageException': 'olevx'},
 }

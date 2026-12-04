@@ -66,6 +66,28 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUn
 }
 #endif
 
+#if VX_OS == 602
+/* Windows' own, and the one class of Windows 10's that programs ask for while
+ * they load (src/combase/apiinfo.c) */
+HRESULT vx_apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
+VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
+{
+    static HRESULT (WINAPI * volatile own)(void *, REFIID, void **);
+    static const WCHAR *(WINAPI * volatile text)(void *, UINT32 *);
+    UINT32 n = 0;
+    HRESULT hr;
+    if (!text) text = (const WCHAR *(WINAPI *)(void *, UINT32 *))(void *)in_combase("WindowsGetStringRawBuffer");
+    if (!own) own = (HRESULT (WINAPI *)(void *, REFIID, void **))(void *)in_combase("RoGetActivationFactory");
+    if (!own || !text) return E_NOTIMPL;
+    hr = own(cls, riid, f);
+    if (hr == REGDB_E_CLASSNOTREG && f && cls) {
+        const WCHAR *s = text(cls, &n);
+        return vx_apiinfo_factory(s, n, riid, f);
+    }
+    return hr;
+}
+#endif
+
 /* Windows 8's ole32 has these two beside combase; Windows 7's and Vista's
  * programs get combvx's under both names, so that a cookie from one works
  * with the other. Microsoft Learn: CoIncrementMTAUsage, combaseapi.h. */

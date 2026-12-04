@@ -2523,15 +2523,18 @@ static int open_with(HANDLE pipe, const WCHAR *given)
 
 /* A setup that starts by itself and was only watched, but then stopped for
  * want of a DLL or function it loads later (Spotify's on Windows 7: Windows
- * 8's api-ms-win-core-winrt): from now on it runs with VistaExt. As its user. */
-BOOL set_up_after_all(const WCHAR *path, HANDLE user)
+ * 8's api-ms-win-core-winrt), or refused this Windows (refused; Microsoft's
+ * own never: they choose by the real one what to install): from now on it
+ * runs with VistaExt. As its user. */
+BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused)
 {
-    int code;
+    int code = VXP_OPEN_FAILED;
     if (!user || !vxp_enabled() || is_off(path, FALSE) || !ImpersonateLoggedOnUser(user)) return FALSE;
-    code = vxp_open_with(path, TRUE);
+    if (!refused || !by_microsoft(path)) code = vxp_open_with(path, TRUE);
     RevertToSelf();
     vxp_cache_flush();
-    if (code == VXP_OPEN_READY) decided(L"%s: stopped because this Windows lacks something it loads; runs with VistaExt from now on", path);
+    if (code == VXP_OPEN_READY) decided(L"%s: %s; runs with VistaExt from now on", path,
+                                           refused ? L"refused this Windows" : L"stopped because this Windows lacks something it loads");
     return code == VXP_OPEN_READY;
 }
 

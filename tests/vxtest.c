@@ -927,6 +927,31 @@ static void behaviour_checks(void)
                   L"RoGetApartmentIdentifier: two threads in the MTA share one apartment");
     }
 
+    /* ApiInformation (Windows 10): add-ons ask it while they load */
+    {
+        typedef struct { HRESULT (WINAPI *qi)(void *, REFIID, void **); ULONG (WINAPI *add)(void *); ULONG (WINAPI *rel)(void *);
+                         void *insp[3]; void *m[8]; HRESULT (WINAPI *contract)(void *, void *, UINT16, BYTE *); } vt;
+        static const GUID st = { 0x997439FE, 0xF681, 0x4A11, { 0xB4, 0x16, 0xC1, 0x3A, 0x47, 0xE8, 0xBA, 0x36 } };
+        static const WCHAR cls[] = L"Windows.Foundation.Metadata.ApiInformation", con[] = L"Windows.Foundation.UniversalApiContract";
+        HMODULE api = LoadLibraryW(L"api-ms-win-core-winrt-l1-1-0.dll");
+        HRESULT (WINAPI *gaf)(void *, REFIID, void **) = api ? (void *)GetProcAddress(api, "RoGetActivationFactory") : NULL;
+        HRESULT (WINAPI *mk)(const WCHAR *, UINT32, void **) = (void *)any(L"combase.dll", "WindowsCreateString");
+        HRESULT (WINAPI *init)(int) = (void *)any(L"combase.dll", "RoInitialize");
+        void *h = NULL, *c = NULL, *o = NULL;
+        BYTE b = 7;
+        HRESULT hr;
+        if (gaf && mk && !on_wine()) {
+            if (init) init(1);
+            mk(cls, sizeof(cls) / 2 - 1, &h);
+            mk(con, sizeof(con) / 2 - 1, &c);
+            hr = gaf(h, &st, &o);
+            con_print(L"  info  ApiInformation: 0x%08x\r\n", (UINT)hr);
+            CHECK(hr == S_OK && o && (*(vt **)o)->contract(o, c, 1, &b) == S_OK && b == 0,
+                  L"ApiInformation is there, and Windows 10's contracts are not");
+            if (o) (*(vt **)o)->rel(o);
+        }
+    }
+
     /* the empty JsonObject VistaExt's combase has (src/combase/json.c), used
      * the way C++/WinRT makes one */
     {

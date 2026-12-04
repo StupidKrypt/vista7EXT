@@ -419,6 +419,28 @@ static BOOL quiet_code(DWORD c)
     return c == 0 || c == 3010 || c == 1641 || c == 1602 || c == 1223 || c == 0xC000013A || c == 0x40010004 || c == 0x4001000B;
 }
 
+/* A setup's message that refuses this Windows. "Windows 7 and above is
+ * required" (Obsidian), "... no longer works on this computer. To use ...
+ * again, update your computer's version of Windows" (Signal). Many setups are
+ * packed (NSIS), so vxp_asks_for_ten finds no such sentence in the file. In
+ * another language the version's name is all there is to go by: enough if the
+ * setup also ended with an error (sure: the words say it themselves). */
+static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
+{
+    static const WCHAR *const words[] = { L"requir", L"or later", L"or newer", L"or higher", L"or above", L"and above", L"or greater",
+                                          L"at least", L"not support", L"unsupported", L"no longer", L"newer version of Windows",
+                                          L"version of Windows" };
+    static const WCHAR *const names[] = { L"Windows 7", L"Windows 8", L"Windows 10", L"Windows 11" };
+    UINT i;
+    BOOL named = FALSE;
+    *sure = FALSE;
+    if (!contains_ci(t, L"Windows")) return FALSE;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (contains_ci(t, names[i])) named = TRUE;
+    for (i = 0; i < sizeof(words) / sizeof(words[0]) && !*sure; i++)
+        if (contains_ci(t, words[i])) *sure = named || contains_ci(t, L"version of Windows");
+    return named || *sure;
+}
+
 /* (under g_rcs) */
 static int why_report(const proc *p)
 {
@@ -432,6 +454,7 @@ static int why_report(const proc *p)
         if (p->kind == 'c' && GetWindowsDirectoryW(win, MAX_PATH) && under(p->exe, win)) return WHY_NONE;
         return crash_at_start(p->code) && !p->crashed ? WHY_NO_START : WHY_CRASH;
     }
+    if (p->refused) return WHY_SETUP;
     if (quiet_code(p->code)) return WHY_NONE;
     if (IS_SETUP(p)) return WHY_SETUP;
     if ((p->kind != 'm' && p->kind != 'p') || !p->gui || p->ended_at - p->started > 100000000ULL) return WHY_NONE;
@@ -471,6 +494,9 @@ static void judge(proc *p)
     BOOL helper, probe, setup_done = IS_SETUP(p), main_one;
     int why;
     EnterCriticalSection(&g_rcs);
+    if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
+    /* (it started something: it went on after that message) */
+    for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p) p->refused = FALSE;
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
@@ -506,9 +532,10 @@ static void judge(proc *p)
     /* (its dump is there already, or there were too many of these) */
     if (p->dir[0] || (!p->over && allowed(p->exe, p->code) && report_folder(p))) {
         events_of(p, &ev);
-        if (p->kind == 'w' && lacks_something(p->code)) p->again = set_up_after_all(p->exe, p->token);
+        if (p->kind == 'w' && (p->refused || lacks_something(p->code))) p->again = set_up_after_all(p->exe, p->token, p->refused);
         report_write(p, why, tree.p, ev.p, sentence, 400);
-        if (p->again) wsprintfW(sentence, L"%.60s needs VistaExt after all. It is set up now.", base_name(p->exe));
+        if (p->again) wsprintfW(sentence, p->refused ? L"%.60s refused this Windows. VistaExt tells it a newer one now."
+                                                     : L"%.60s needs VistaExt after all. It is set up now.", base_name(p->exe));
         logf(L"%s: ended with code %d (0x%08X); report: %s", p->exe, p->code, p->code, p->dir);
         /* said to the user, unless they know (the crash window; a setup they
          * probably cancelled) or it is only a helper of a running program */
