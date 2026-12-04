@@ -129,6 +129,17 @@ Each step ends with all suites passing on Vista, 7 and 8.
    the loader's part went from about 250 lines to 126 (`src/vxload/apisets.c`), the
    map extension of 7 and 8 from 245 to 149. The setup is 17.0 MB (was 23.6).
 
+2. **`vxrun` and the corrected answer** (2026-12-04), beside the old way. A program
+   whose header asks for a newer Windows gets the entry `Debugger` when it is
+   registered (`runner_for` in `patchlib.c`), in memory mode its file is not changed
+   any more; `vxload` starts such a program without `vxrun`. Tried on Vista SP2 x64
+   and 8 x64 with the packaged setup and nothing set by hand: programs put into
+   Downloads, 64- and 32-bit, started by `cmd`, by Explorer and by each other, files
+   byte for byte as before. The header of a DLL is not lowered any more at all:
+   Windows does not look at it (measured on both, 64- and 32-bit, by import and by
+   `LoadLibrary`). Still lowered on disk: programs in file mode, and programs called
+   like one of Windows' own, which are never registered. 7 is still to be tried.
+
 ## Part 1, results so far
 
 `vxrunc` against a plain start of the same program (`out/night/given.c`: command

@@ -157,7 +157,7 @@ if exist "%LIST%" for /f "usebackq delims=" %%f in ("%LIST%") do (
 copy /y "%NEWLIST%" "%LIST%" >nul && del /f /q "%NEWLIST%" >nul 2>&1
 
 echo Installing the tools to %VX% ...
-for %%f in (vxcenter.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
+for %%f in (vxcenter.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
 rem which build is installed (this cmd is the 64-bit one on 64-bit Windows,
 rem so this is the registry's 64-bit view, where VistaExt keeps its settings)
 reg add "HKLM\SOFTWARE\VistaExt" /v Build /d "!OSB!-%NATIVE%" /f >nul

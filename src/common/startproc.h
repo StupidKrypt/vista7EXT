@@ -34,7 +34,7 @@ typedef struct {
     union {
         ULONG flags;                          /* to begin with */
         HANDLE ifeo;                          /* state 5: the program's Image File Execution Options */
-        ULONG_PTR all[9];                     /* (to begin with, the second ULONG: the access to the file that CreateProcess needs) */
+        ULONG_PTR all[16];                    /* (to begin with, the second ULONG: the access to the file that CreateProcess needs) */
     } u;
 } vx_ps_create;
 #define VX_PS_STATE_DEBUGGER 5
@@ -71,10 +71,10 @@ static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa,
 {
     vx_ps_create *ci = info;
     vx_ps_attrs *al = attrs;
-    ULONG_PTR was[9];
+    ULONG_PTR was[16];
     SIZE_T i, n, words = ci && ci->size > FIELD_OFFSET(vx_ps_create, u) ? (ci->size - FIELD_OFFSET(vx_ps_create, u)) / sizeof(ULONG_PTR) : 0;
     NTSTATUS st;
-    if (words > 9) words = 9;
+    if (words > 16) words = 16;
     for (i = 0; i < words; i++) was[i] = ci->u.all[i];
     st = real(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
     if (fixed) *fixed = FALSE;

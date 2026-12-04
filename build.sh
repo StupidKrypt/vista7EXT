@@ -229,6 +229,14 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/vxwatch/dump.c -o "$OBJ/vxwatch_dump.o"
     clang $(delay advapi32 user32 gdi32 shell32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxwatch.exe" "$OBJ/vxwatch.o" "$OBJ/vxwatch_dump.o" "$OBJ/libvxcommon.a" "$OBJ/vxwatch.res.o" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -ladvapi32 -luser32 -lgdi32 -lshell32 -lkernel32
+    # started by Windows in place of a program made for a newer one: for windows, for the console
+    clang "${CFLAGS[@]}" -c src/vxrun/vxrun.c -o "$OBJ/vxrun.o"
+    for f in "vxrun windows WinMainCRTStartup" "vxrunc console mainCRTStartup"; do
+        set -- $f
+        llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos $([ $1 = vxrunc ] && echo -DVX_CONSOLE) -I"$WINEINC/windows" src/vxrun/vxrun.rc -o "$OBJ/$1.res.o"
+        clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/$1.exe" "$OBJ/vxrun.o" "$OBJ/$1.res.o" "$OBJ/libvxcommon.a" \
+            -Wl,--entry=$3 -Wl,--subsystem,$2:6.0 -lshell32 -lole32 -luser32 -ladvapi32 -lkernel32 -lntdll
+    done
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
     local tray=()
