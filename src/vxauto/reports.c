@@ -468,12 +468,17 @@ static void judge(proc *p)
     text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
     WCHAR sentence[400] = L"", line[400];
     const proc *child = NULL, *q;
-    BOOL helper, setup_done = IS_SETUP(p), main_one;
+    BOOL helper, probe, setup_done = IS_SETUP(p), main_one;
     int why;
     EnterCriticalSection(&g_rcs);
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
+    /* something a program tries in its first seconds, and goes on without
+     * (Steam's gldriverquery.exe lacks Steam's own SDL2.dll): the report is
+     * enough. What a launcher starts later is what the user wanted. */
+    probe = why == WHY_NO_START && p->parent && !p->parent->ended && !IS_SETUP(p->parent) &&
+            p->started - p->parent->started < 15 * 10000000ULL;
     if (why == WHY_SETUP && (child = failed_child(p))) vx_wcscpyn(p->dir, child->dir, MAX_PATH);
     if (why != WHY_NONE && !child) tree_text(root_of_tree(p), p, 1, &tree);
     if (setup_done)
@@ -507,7 +512,7 @@ static void judge(proc *p)
         logf(L"%s: ended with code %d (0x%08X); report: %s", p->exe, p->code, p->code, p->dir);
         /* said to the user, unless they know (the crash window; a setup they
          * probably cancelled) or it is only a helper of a running program */
-        if (!p->window && !helper && why != WHY_EARLY &&
+        if (!p->window && !helper && !probe && why != WHY_EARLY &&
             !(why == WHY_SETUP && !p->said[0] && (p->code == 1 || p->code == 2 || p->code == 5)))
             tell_user(p, sentence);
         report_tidy();
