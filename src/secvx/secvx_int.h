@@ -1,0 +1,58 @@
+/* secvx_int.h - shared by secvx's files:
+ *   secvx.c   the SSPI functions: what goes to VistaExt's TLS and what to Windows
+ *   tls.c     one TLS connection (the handshake, records) with BearSSL
+ *   certs.c   the server's certificates, checked by Windows (crypt32) */
+#ifndef SECVX_INT_H
+#define SECVX_INT_H
+#define SECURITY_WIN32
+#include "../common/vx.h"
+#include <sspi.h>
+#include <schannel.h>
+#include <wincrypt.h>
+#include "bearssl.h"
+
+#ifndef SCH_CRED_REVOCATION_CHECK_END_CERT       /* (Microsoft Learn, SCHANNEL_CRED, dwFlags; not in Wine's header) */
+#define SCH_CRED_REVOCATION_CHECK_END_CERT 0x100
+#endif
+
+/* the server's certificates, as BearSSL's "X.509 engine" (its first member) */
+typedef struct {
+    const br_x509_class *vtable;
+    HCERTSTORE store;               /* all of them; the server's own holds it, as SChannel's does */
+    PCCERT_CONTEXT leaf;
+    unsigned char *der;             /* the one being received */
+    uint32_t len, got;
+    br_x509_decoder_context key;    /* the server's public key */
+    BOOL first;                     /* (the server's own comes first) */
+    /* how to check them */
+    BOOL manual;                    /* the caller does it (WinINet, WinHTTP, .NET) */
+    DWORD flags;                    /* SCH_CRED_... */
+    const WCHAR *host;
+    SECURITY_STATUS status;         /* why they were refused */
+} certs;
+void certs_init(certs *c, const WCHAR *host, DWORD flags, BOOL manual);
+void certs_free(certs *c);
+
+typedef struct {
+    CRITICAL_SECTION cs;            /* a program may send and receive on two threads */
+    br_ssl_client_context cc;
+    br_x509_minimal_context mini;   /* (unused: br_ssl_client_init_full wants one) */
+    certs certs;
+    WCHAR host[260];
+    BOOL done, closing;
+    SECURITY_STATUS failed;
+    DWORD header, trailer, most;    /* SecPkgContext_StreamSizes */
+    unsigned char buf[BR_SSL_BUFSIZE_BIDI];
+} tls;
+tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual);
+void tls_free(tls *t);
+/* feeds whole records of in[0..n) to the handshake; *used: how much of it;
+ * *out, *outlen: what goes to the server (HeapFree) */
+SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen);
+SECURITY_STATUS tls_close(tls *t, unsigned char **out, DWORD *outlen);
+SECURITY_STATUS tls_encrypt(tls *t, SecBuffer *head, SecBuffer *data, SecBuffer *trail);
+/* one record; in place. *plain, *plainlen: the text in it */
+SECURITY_STATUS tls_decrypt(tls *t, unsigned char *rec, DWORD n, DWORD *reclen, unsigned char **plain, DWORD *plainlen);
+void tls_info(tls *t, SecPkgContext_ConnectionInfo *ci);
+void tls_cipher(tls *t, SecPkgContext_CipherInfo *ci);
+#endif

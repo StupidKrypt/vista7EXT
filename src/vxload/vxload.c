@@ -54,6 +54,10 @@
 #include "../common/releases.h"
 #include "../common/ntpipe.h"
 #include "vxload_int.h"
+#if VX_OS < 601
+#define SECURITY_WIN32
+#include <sspi.h>
+#endif
 
 #define DLL_PROCESS_VERIFIER 4
 #ifndef NtCurrentProcess
@@ -786,11 +790,19 @@ static void loaded(PVOID base, const UNICODE_STRING *full)
 }
 
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full);
+#if VX_OS < 601
+static void secur32_loaded(BYTE *base, const UNICODE_STRING *full);
+#endif
 static BOOL g_hooks_on;
 static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *data, void *ctx)
 {
     if (reason == 1 /* LDR_DLL_NOTIFICATION_REASON_LOADED */ && data) {
-        if (g_hooks_on) ole32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
+        if (g_hooks_on) {
+            ole32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
+#if VX_OS < 601
+            secur32_loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
+#endif
+        }
         loaded(data->Loaded.DllBase, data->Loaded.FullDllName);
     }
 }
@@ -1382,11 +1394,12 @@ static void *export_hook(BYTE *base, const char *name, void *hook, void **real)
     return NULL;
 }
 
-/* import entries of loaded DLLs that hold "real": now "hook" */
-static void import_hook(void *real, void *hook)
+/* import entries of loaded DLLs that hold one of "real": now its "hook" */
+static void import_hook(void *const *real, void *const *hook, unsigned n)
 {
     LIST_ENTRY *head = &NtCurrentTeb()->Peb->LdrData->InLoadOrderModuleList, *e;
     HMODULE self = NULL;
+    unsigned i;
     RtlPcToFileHeader((void *)import_hook, (void **)&self);
     for (e = head->Flink; e && e != head; e = e->Flink) {
         LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
@@ -1401,7 +1414,12 @@ static void import_hook(void *real, void *hook)
         for (id = (void *)(base + dir[1].VirtualAddress); id->Name; id++) {
             void **iat = (void **)(base + id->FirstThunk);
             for (; id->FirstThunk && *iat; iat++)
-                if (*iat == real) { poke(iat, &hook, sizeof(hook)); trace_w("import entry redirected in", m->BaseDllName.Buffer, m->BaseDllName.Length / 2); }
+                for (i = 0; i < n; i++)
+                    if (*iat == real[i]) {
+                        poke(iat, &hook[i], sizeof(void *));
+                        trace_w("import entry redirected in", m->BaseDllName.Buffer, m->BaseDllName.Length / 2);
+                        break;
+                    }
         }
     }
 }
@@ -1410,19 +1428,91 @@ static void redirect(BYTE *dll, const char *name, void *hook, void **real)
 {
     void *r = export_hook(dll, name, hook, real);
     if (!r) return;
-    import_hook(r, hook);
+    import_hook(&r, &hook, 1);
     trace("redirected", name, NULL);
 }
+
+static BOOL is_file(const UNICODE_STRING *full, const WCHAR *name)        /* (name: lower case) */
+{
+    SIZE_T n = full ? full->Length / sizeof(WCHAR) : 0, i, b = n;
+    while (b && full->Buffer[b - 1] != '\\') b--;
+    for (i = 0; name[i]; i++) if (b + i >= n || lcw(full->Buffer[b + i]) != name[i]) return FALSE;
+    return b + i == n;
+}
+
+#if VX_OS < 601
+/* ---- TLS for Vista -------------------------------------------------------------
+ * Vista's own ends at TLS 1.0, which hardly any server accepts. Its functions
+ * (secur32.dll; WinINet and WinHTTP get them from security.dll, which forwards
+ * there) go to secvx.dll, which does the outgoing TLS connections itself and
+ * gives everything else back to Windows. It is loaded when the first
+ * credentials are asked for. VX_NO_TLS=1 leaves Windows' own. */
+enum {
+#define SEC_FN(name, ret, params, args) SEC_##name,
+#include "../secvx/secur32.inc"
+#undef SEC_FN
+    SEC_COUNT
+};
+static void *g_sec_real[SEC_COUNT];
+static const void *const *volatile g_sec;
+
+static BOOL sec_on(int which)
+{
+    static volatile LONG failed;
+    typedef const void *const *(WINAPI *init_fn)(void *const *);
+    init_fn init;
+    UNICODE_STRING dll;
+    ANSI_STRING fn;
+    HMODULE h = NULL;
+    if (g_sec) return TRUE;
+    /* (only these start something: a handle of secvx's cannot exist before) */
+    if (failed || (which != SEC_AcquireCredentialsHandleA && which != SEC_AcquireCredentialsHandleW &&
+                   which != SEC_InitSecurityInterfaceA && which != SEC_InitSecurityInterfaceW)) return FALSE;
+    dll.Buffer = (PWSTR)L"secvx.dll"; dll.Length = 9 * sizeof(WCHAR); dll.MaximumLength = dll.Length + 2;
+    fn.Buffer = (PCHAR)"VxSecInit"; fn.Length = 9; fn.MaximumLength = 10;
+    if (LdrLoadDll(NULL, NULL, &dll, &h) < 0 || !h || LdrGetProcedureAddress(h, &fn, 0, (void **)&init) < 0) {
+        trace("secvx.dll does not load: Windows' own TLS", NULL, NULL);
+        failed = 1;
+        return FALSE;
+    }
+    g_sec = init(g_sec_real);
+    return TRUE;
+}
+
+#define SEC_FN(name, ret, params, args) \
+    static ret WINAPI sec_##name params \
+    { \
+        return ((ret (WINAPI *) params)(sec_on(SEC_##name) ? g_sec[SEC_##name] : g_sec_real[SEC_##name])) args; \
+    }
+#include "../secvx/secur32.inc"
+#undef SEC_FN
+
+static void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
+{
+    static const struct { const char *name; void *hook; } f[] = {
+#define SEC_FN(name, ret, params, args) { #name, (void *)sec_##name },
+#include "../secvx/secur32.inc"
+#undef SEC_FN
+    };
+    void *real[SEC_COUNT], *hook[SEC_COUNT];
+    unsigned i, n = 0;
+    if (g_sec_real[0] || !base || !is_file(full, L"secur32.dll") || env_set(L"VX_NO_TLS")) return;
+    for (i = 0; i < SEC_COUNT; i++) {                      /* all or none */
+        ANSI_STRING fn;
+        fn.Buffer = (PCHAR)f[i].name; fn.Length = (USHORT)slen(f[i].name); fn.MaximumLength = fn.Length + 1;
+        if (LdrGetProcedureAddress((HMODULE)base, &fn, 0, &g_sec_real[i]) < 0) { g_sec_real[0] = NULL; return; }
+    }
+    for (i = 0; i < SEC_COUNT; i++)
+        if (export_hook(base, f[i].name, f[i].hook, &g_sec_real[i])) { real[n] = g_sec_real[i]; hook[n++] = f[i].hook; }
+    import_hook(real, hook, n);
+    trace("TLS goes to secvx.dll", NULL, NULL);
+}
+#endif
 
 /* ole32 arrives later: when it is loaded, before anything is linked to it */
 static void ole32_loaded(PVOID base, const UNICODE_STRING *full)
 {
-    static const WCHAR o[] = L"ole32.dll";
-    SIZE_T n = full ? full->Length / sizeof(WCHAR) : 0, i, b = n;
-    if (g_real_cci || !base || n < 9) return;
-    while (b && full->Buffer[b - 1] != '\\') b--;
-    for (i = 0; o[i]; i++) if (b + i >= n || lcw(full->Buffer[b + i]) != o[i]) return;
-    if (b + i != n) return;
+    if (g_real_cci || !base || !is_file(full, L"ole32.dll")) return;
     redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
     redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
     redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
@@ -1790,6 +1880,9 @@ static void version_hooks(void)
     if (nt) stub_hook(nt->DllBase, "NtQueryInformationToken", (void *)hook_qit, &g_real_qit);
 #endif
     if (ole) ole32_loaded(ole->DllBase, &ole->FullDllName);
+#if VX_OS < 601
+    if ((ole = find_module(L"secur32.dll"))) secur32_loaded(ole->DllBase, &ole->FullDllName);
+#endif
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)

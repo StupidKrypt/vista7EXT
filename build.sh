@@ -147,6 +147,21 @@ build_arch() {
     # file per copy (tools/apisetindex.py)
     python3 -I tools/apisetindex.py "$OUT/apisets" "$OUT/apisets/vxapisets.idx" >/dev/null
 
+    # Vista: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
+    # It has the stack probe: big numbers are worked out on the stack.
+    if [ "$os" = vista ]; then
+        mkdir -p "$OBJ/bearssl"
+        if [ ! -f "$OBJ/libbearssl.a" ] || [ third_party/bearssl/README.vistaext -nt "$OBJ/libbearssl.a" ]; then
+            rm -f "$OBJ/libbearssl.a"
+            find third_party/bearssl/src -name '*.c' ! -name settings.c | xargs -P "$(nproc)" -I{} sh -c 'o=$1/$(basename "$2" .c).o; shift 2; clang "$@" -w -O2 -c "{}" -o "$o"' _ \
+                "$OBJ/bearssl" {} "${CFLAGS[@]}" -DBR_USE_WIN32_RAND=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_UNIX_TIME=0 -Ithird_party/bearssl/inc -Ithird_party/bearssl/src
+            llvm-ar rcs "$OBJ/libbearssl.a" "$OBJ"/bearssl/*.o
+        fi
+        for f in secvx tls certs; do clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"; done
+        printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
+        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ"/secvx_{secvx,tls,certs}.o "$OBJ/chkstk.o" "$OBJ/libbearssl.a" "$OBJ/libvxcommon.a" \
+            "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
+    fi
 
     # the in-memory mode's loader hook: a verifier provider, ntdll only
     # the in-memory loader: shared part, and each Windows' own (src/vxload/vxload_int.h)

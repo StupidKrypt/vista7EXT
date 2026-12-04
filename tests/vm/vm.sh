@@ -277,7 +277,10 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             -lws2_32 -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/tlstest.c -o "$O/obj/tlstest.o" || return 1
         clang "${LF[@]}" -o "$O/tlstest.exe" "$O/obj/tlstest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
-            -lws2_32 -lsecur32 -lbcrypt -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+            -lws2_32 -lsecur32 -lbcrypt -lcrypt32 -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
+        clang "${CF[@]}" -c tests/vm/tlslocal.c -o "$O/obj/tlslocal.o" || return 1
+        clang "${LF[@]}" -o "$O/tlslocal.exe" "$O/obj/tlslocal.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
+            -lsecur32 -lcrypt32 -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1
         clang "${CF[@]}" -c tests/vm/loadtest.c -o "$O/obj/loadtest.o" || return 1
         clang "${LF[@]}" -o "$O/loadtest.exe" "$O/obj/loadtest.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" \
             -lkernel32 -luser32 -lshell32 -ladvapi32 || return 1

@@ -1,8 +1,9 @@
 /* winhtvx.dll - winhttp companion for Windows Vista, 7 and 8.
  *
- * TLS 1.2 is on by default, as on newer Windows (7 and 8). Added (Windows 8): the asynchronous proxy resolver - WinHttpCreateProxyResolver,
- * WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpFreeProxyResult -
- * and the WebSocket functions.
+ * TLS 1.2 is on by default, as on newer Windows (7 and 8; on Vista secvx.dll
+ * sees to it). Added (Windows 8): the asynchronous proxy resolver -
+ * WinHttpCreateProxyResolver, WinHttpGetProxyForUrlEx, WinHttpGetProxyResult,
+ * WinHttpFreeProxyResult - and the WebSocket functions.
  *
  * Microsoft Learn (winhttp.h): a resolver is made from a session; the
  * session's status callback (set before) is the resolver's too.
@@ -61,6 +62,24 @@ VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR p
     return h;
 }
 #endif
+
+/* A program that asks for protocols this Windows' WinHTTP has no name for -
+ * TLS 1.3 everywhere here, 1.1 and 1.2 on Vista - gets an error, and some give
+ * up then. So those bits become the newest one there is: TLS 1.2; on Vista
+ * "TLS 1.0", because there secvx.dll makes the connection, and that always
+ * offers up to 1.2, whatever WinHTTP calls it. */
+VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data, DWORD len)
+{
+    DWORD want, known = VX_KUSER_NT_MINOR < 1 ? 0x08 | 0x20 | 0x80 : 0x08 | 0x20 | 0x80 | 0x200 | 0x800;
+    BOOL ok;
+    VX_TRACE("WinHttpSetOption");                         /* (first: it changes the last error) */
+    ok = WinHttpSetOption(h, option, data, len);
+    if (ok || option != WINHTTP_OPTION_SECURE_PROTOCOLS || len != sizeof(DWORD) || !data || GetLastError() != ERROR_INVALID_PARAMETER) return ok;
+    want = *(const DWORD *)data;
+    if (!(want & ~known & (0x200 | 0x800 | 0x2000))) return FALSE;      /* (wrong for another reason) */
+    want = (want & known) | (VX_KUSER_NT_MINOR < 1 ? 0x80 : 0x800);
+    return WinHttpSetOption(h, option, &want, sizeof(want));
+}
 
 #if VX_OS < 602   /* Windows 8 and later have it all: their .def forwards there */
 

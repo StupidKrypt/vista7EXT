@@ -566,6 +566,17 @@ rem API sets: the import goes to VistaExt's vxs- copy (no api-ms file of
 rem VistaExt's is in the system folder; Windows' API-set table ignores vxs-)
 call :run 60 "%W%\apitest.exe"
 call :expect "%A% memory: API-set imports go to VistaExt's own copy" 0 !RC!
+rem TLS, both ends in one program: Windows' own, and what a program VistaExt
+rem runs gets (on Vista secvx.dll, elsewhere Windows' own too)
+copy /y "%T%\bin\%A%\tlslocal.exe" "%T%\%A%\other\" >nul
+copy /y "%T%\bin\%A%\tlslocal.exe" "%W%\" >nul
+call :run 120 "%T%\%A%\other\tlslocal.exe"
+call :expect "%A% TLS: Windows' own, without VistaExt" 0 !RC!
+"%VX%\vxpatch.exe" /q /force /memory /winver:WIN10 "%W%\tlslocal.exe" >nul
+set "SECVX="
+if exist "%AD%\secvx.dll" set "SECVX=/secvx"
+call :run 120 "%W%\tlslocal.exe" !SECVX!
+call :expect "%A% TLS: in a program VistaExt runs !SECVX!" 0 !RC!
 rem crash window: a windowed program that stops itself after 4 s
 call :say "### %A%: crash window (picture: shots\crash-%A%.png)"
 start "" "%W%\crashtest.exe"

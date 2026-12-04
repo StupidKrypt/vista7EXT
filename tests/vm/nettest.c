@@ -1,5 +1,6 @@
 /* nettest - can this Windows fetch an HTTPS page the way programs do?
- *   nettest <url>...
+ *   nettest [/tls:<hex>] <url>...
+ * /tls: the program sets WinHTTP's protocols itself (2800: TLS 1.2 and 1.3)
  * For each URL: WinHTTP with Windows' default protocols (what Spotify's and
  * Steam's downloaders use), and WinINet (Internet Explorer's library). Prints
  * the HTTP status, or the Windows error (12175: a certificate problem,
@@ -20,6 +21,7 @@ BOOL WINAPI InternetCloseHandle(HINET);
 #define HTTP_QUERY_STATUS_CODE 19
 #define HTTP_QUERY_FLAG_NUMBER 0x20000000
 
+static DWORD g_tls;
 static int winhttp_get(const WCHAR *url, DWORD *status)
 {
     URL_COMPONENTS u;
@@ -32,6 +34,7 @@ static int winhttp_get(const WCHAR *url, DWORD *status)
     u.lpszUrlPath = path; u.dwUrlPathLength = 1024;
     if (!WinHttpCrackUrl(url, 0, 0, &u)) return (int)GetLastError();
     if (!(s = WinHttpOpen(L"VistaExt-nettest/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0)) ||
+        (g_tls && !WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &g_tls, sizeof(g_tls))) ||
         !(c = WinHttpConnect(s, host, u.nPort, 0)) ||
         !(r = WinHttpOpenRequest(c, L"GET", path, NULL, NULL, NULL, u.nScheme == 2 /* https */ ? WINHTTP_FLAG_SECURE : 0)) ||
         !WinHttpSendRequest(r, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(r, NULL) ||
@@ -61,7 +64,13 @@ int wmain(int argc, WCHAR **argv)
     int i, bad = 0;
     for (i = 1; i < argc; i++) {
         DWORD st = 0, st2 = 0;
-        int e = winhttp_get(argv[i], &st), e2 = wininet_get(argv[i], &st2);
+        const WCHAR *x;
+        int e, e2;
+        if (argv[i][0] == '/') {
+            for (g_tls = 0, x = argv[i] + 5; *x; x++) g_tls = g_tls * 16 + (*x <= '9' ? *x - '0' : (*x | 32) - 'a' + 10);
+            continue;
+        }
+        e = winhttp_get(argv[i], &st); e2 = wininet_get(argv[i], &st2);
         if (e) con_print(L"  WinHTTP  %s: FAILED, error %d\r\n", argv[i], e);
         else con_print(L"  WinHTTP  %s: ok, HTTP %u\r\n", argv[i], st);
         if (e2) con_print(L"  WinINet  %s: FAILED, error %d\r\n", argv[i], e2);
