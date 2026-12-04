@@ -49,19 +49,54 @@ static BOOL pc_has_default(void)
     return r == ERROR_SUCCESS;
 }
 
-VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWSTR bypass, DWORD flags)
+#endif
+
+/* ---- the automatic proxy (before Windows 8.1) ----------------------------------
+ * Microsoft Learn, WinHttpOpen: WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY "uses
+ * system and per-user proxy settings (including the Internet Explorer proxy
+ * configuration)", "supported in Windows 8.1 and newer". Older ones refuse it
+ * (ERROR_INVALID_PARAMETER), and Google's updater goes on without a session and
+ * crashes in WinHttpConnect. So such a session gets the proxy server set in the
+ * user's Internet Options, and without one the PC's own WinHTTP setting (netsh,
+ * or a direct connection).
+ * Not done: proxy scripts and automatic detection; those PCs connect directly. */
+#define AUTOMATIC_PROXY 4
+
+static HINTERNET open_automatic(LPCWSTR agent, DWORD flags)
 {
-    static volatile LONG own;               /* 1: the PC has a default, 2: it has none */
-    HINTERNET h = WinHttpOpen(agent, access, proxy, bypass, flags);
-    DWORD err = GetLastError(), on = 0x80 | 0x200 | 0x800;
-    VX_TRACE("WinHttpOpen");
-    if (!h) return NULL;
-    if (!own) own = pc_has_default() ? 1 : 2;
-    if (own == 2 && VX_KUSER_NT_MINOR < 3) WinHttpSetOption(h, WINHTTP_OPTION_SECURE_PROTOCOLS, &on, sizeof(on));
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie;
+    HINTERNET h = NULL;
+    DWORD err;
+    ZeroMemory(&ie, sizeof(ie));
+    if (WinHttpGetIEProxyConfigForCurrentUser(&ie) && ie.lpszProxy && ie.lpszProxy[0])
+        h = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, ie.lpszProxy,
+                        ie.lpszProxyBypass && ie.lpszProxyBypass[0] ? ie.lpszProxyBypass : NULL, flags);
+    if (!h) h = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, flags);
+    err = GetLastError();
+    if (ie.lpszProxy) GlobalFree(ie.lpszProxy);
+    if (ie.lpszProxyBypass) GlobalFree(ie.lpszProxyBypass);
+    if (ie.lpszAutoConfigUrl) GlobalFree(ie.lpszAutoConfigUrl);
     SetLastError(err);
     return h;
 }
+
+VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR proxy, LPCWSTR bypass, DWORD flags)
+{
+    HINTERNET h;
+    VX_TRACE("WinHttpOpen");                              /* (first: it changes the last error) */
+    h = WinHttpOpen(agent, access, proxy, bypass, flags);
+    if (!h && access == AUTOMATIC_PROXY && GetLastError() == ERROR_INVALID_PARAMETER) h = open_automatic(agent, flags);
+#if VX_OS >= 601
+    if (h && VX_KUSER_NT_MINOR < 3) {
+        static volatile LONG own;           /* 1: the PC has a default, 2: it has none */
+        DWORD err = GetLastError(), on = 0x80 | 0x200 | 0x800;
+        if (!own) own = pc_has_default() ? 1 : 2;
+        if (own == 2) WinHttpSetOption(h, WINHTTP_OPTION_SECURE_PROTOCOLS, &on, sizeof(on));
+        SetLastError(err);
+    }
 #endif
+    return h;
+}
 
 /* A program that asks for protocols this Windows' WinHTTP has no name for -
  * TLS 1.3 everywhere here, 1.1 and 1.2 on Vista - gets an error, and some give

@@ -1357,6 +1357,17 @@ static void behaviour_checks(void)
         CHECK(hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) && !sid, L"DeriveAppContainerSidFromAppContainerName: no AppContainers here");
     }
 
+    /* ... and its session with the automatic proxy (Windows 8.1) */
+    if ((f = impl(L"winhtvx.dll", "WinHttpOpen"))) {
+        HMODULE wh = LoadLibraryW(L"winhttp.dll");
+        BOOL (WINAPI *cl)(void *) = (BOOL (WINAPI *)(void *))GetProcAddress(wh, "WinHttpCloseHandle");
+        void *h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 4, NULL, NULL, 0x10000000);
+        CHECK(h != NULL, L"WinHttpOpen: the automatic proxy");
+        if (h && cl) CHECK(cl(h), L"... and the session can be closed");
+        SetLastError(0);
+        h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 77, NULL, NULL, 0);
+        CHECK(!h && GetLastError() == ERROR_INVALID_PARAMETER, L"... an unknown type is refused");
+    }
     /* Google's updater: COM told not to handle exceptions (Vista refuses that) */
     if ((f = impl(L"olevx.dll", "CoCreateInstance"))) {
         static const GUID cls = { 0x34B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, itf = { 0x15B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
