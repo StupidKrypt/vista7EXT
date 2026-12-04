@@ -155,7 +155,7 @@ In each VM, `tests/vm/run.cmd` checks:
 - The VistaExt window opens and shows what the program needs
 - `uninstall.cmd` stops and removes nothing while a patched program is running; once it is closed, it restores the patched programs and removes every file, setting and Explorer entry it added
 
-Results so far (Beta 1.3.1, before the changes of December 2026, which have only run under Wine): Vista SP2 x64 259/259, Vista SP2 x86 220/220, Windows 7 SP1 x64 257/257, Windows 7 SP1 x86 218/218, Windows 8 x64 252/252. Updating (`VX_VM_ONLY=upgrade`, from Beta 1.2 and Beta 1.3) and uninstalling with a restart (`VX_VM_ONLY=uninst`) pass on all five. That includes the in-memory mode, the crash window, the performance measurements, the global version through every API, the registry and WMI, setups in Downloads and their helpers, the on/off switch and Safe Mode (Windows restarts twice). The 64-bit VMs have Microsoft's C runtime update installed, as users have it.
+Results (the code of Beta 1.4, 2026-12-03): Vista SP2 x64 388/388, Vista SP2 x86 286/286, Windows 7 SP1 x64 386/386, Windows 7 SP1 x86 284/284, Windows 8 x64 381/381. Uninstalling with a restart passes on all five. Updating (`VX_VM_ONLY=upgrade`) passes from Beta 1.3 on all five and from Beta 1.1 on Vista x86 and Windows 7 x86. That includes the in-memory mode, the crash window, the performance measurements, the global version through every API, the registry and WMI, setups in Downloads and their helpers, the on/off switch and Safe Mode (Windows restarts twice). The 64-bit VMs have Microsoft's C runtime update installed, as users have it.
 
 ### Real programs
 

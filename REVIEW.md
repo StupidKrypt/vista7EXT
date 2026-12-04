@@ -620,6 +620,12 @@ be the way; not started, it needs the user's decision.
 | Uninstall leaves nothing | in the full suite | 49/0 | in the full suite | 50/0 | 54/0 |
 | Update from Beta 1.1 | | 57/0 | | 57/0 | |
 
+The release build of Beta 1.4 (only the version number changed, 2026-12-04): the
+same numbers in the full suites. Update from Beta 1.3: 7 x64 59/0, Vista x64 59/0,
+7 x86 57/0, Vista x86 57/0, 8 x64 58/1. The one failure is Beta 1.3 itself, before
+the update: its map hook reads beyond a part of an image mapped alone (fixed in
+bdad5d5), and this release's test program checks that. After the update it passes.
+
 Wine and msi tests pass. Program start and end on 7 x86, in microseconds: 2,843
 without VistaExt, 3,983 with its file changed, 6,070 and 8,164 in memory (two
 runs; before the last new companions 2,964, 3,931, 8,429 and 7,466: no
