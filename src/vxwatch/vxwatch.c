@@ -34,6 +34,15 @@ static const WCHAR *exe_name(void)
     return b;
 }
 
+/* the version a program is told, in words ("Custom" alone says nothing: its numbers) */
+static const WCHAR *version_words(const vx_layer *l, WCHAR *buf)
+{
+    if (!l->ver) return L"this PC's own version";
+    if (l->ver != &l->custom) return l->ver->label;
+    wsprintfW(buf, L"Windows %u.%u.%u", l->ver->major, l->ver->minor, l->ver->build);
+    return buf;
+}
+
 /* ---- actions --------------------------------------------------------------- */
 /* the version this program is told from now on: this user's own setting, so
  * no administrator rights are needed. Its other settings stay as they are. */
@@ -232,7 +241,7 @@ static HRESULT CALLBACK crash_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp, LONG_
 
 static void show_window(void)
 {
-    static WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60], other[400], why[200];
+    static WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60], other[400], why[200], vw[40];
     static TASKDIALOG_BUTTON b[2];
     TASKDIALOGCONFIG c;
     const WCHAR *version;
@@ -240,7 +249,7 @@ static void show_window(void)
     BOOL checked = FALSE;
     int r;
     vx_effective_layer(g_w->exe, &l);       /* the program's own version, or the global one */
-    version = l.ver ? l.ver->label : L"this PC's own version";
+    version = version_words(&l, vw);
     wsprintfW(head, L"%s has stopped working", exe_name());
     wsprintfW(quiet, L"&Don't show this again for %s", exe_name());
     wsprintfW(other, L"Restart it told &another version of Windows\nIt was told %s. Another one can help if it keeps stopping.", version);
@@ -311,7 +320,7 @@ static void log_crash(void)
 static void diag_crash(void)
 {
     static WCHAR e[7000];
-    WCHAR t[160], layer[600] = L"", path[MAX_PATH + 40];
+    WCHAR t[160], layer[600] = L"", path[MAX_PATH + 40], vw[40];
     DWORD maj = 0, min = 0, n;
     SYSTEMTIME st;
     vx_layer l;
@@ -337,7 +346,7 @@ static void diag_crash(void)
     vx_wcscatn(e, L"\r\n  settings: ", 7000);
     vx_wcscatn(e, layer[0] ? layer : L"(the global ones)", 7000);
     vx_wcscatn(e, L" (Windows version told: ", 7000);
-    vx_wcscatn(e, l.ver ? l.ver->label : L"this Windows' own", 7000);
+    vx_wcscatn(e, version_words(&l, vw), 7000);
     wsprintfW(t, L")\r\n  Windows:  %u.%u\r\n  command:  ", maj, min);
     vx_wcscatn(e, t, 7000);
     vx_wcscatn(e, g_w->cmdline, 6900);

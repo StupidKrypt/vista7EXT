@@ -200,9 +200,12 @@ static DWORD WINAPI change_thread(LPVOID p)
 
 static void change(const WCHAR *req, const WCHAR *args)
 {
-    change_req *c = HeapAlloc(GetProcessHeap(), 0, sizeof(*c));
+    change_req *c;
     HANDLE t;
-    if (!c) return;
+    /* one at a time (the custom version's dialog may have been open while
+     * the menu started another change) */
+    if (g_s.busy) { balloon(TITLE, L"Still making the last change. Try again when it is done.", NIIF_INFO); return; }
+    if (!(c = HeapAlloc(GetProcessHeap(), 0, sizeof(*c)))) return;
     vx_wcscpyn(c->req, req, 64);
     vx_wcscpyn(c->args, args, 64);
     g_s.busy = TRUE;
@@ -329,6 +332,11 @@ static void save_diagnostics(void)
 {
     WCHAR script[MAX_PATH], cmd[MAX_PATH], args[MAX_PATH + 20];
     vx_tool_path(L"vx-diagnostics.cmd", script);
+    if (GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) {
+        ui_tell(NULL, TD_WARNING_ICON, L"The diagnostics cannot be saved",
+                L"A file of VistaExt's is missing (vx-diagnostics.cmd). Install VistaExt again.");
+        return;
+    }
     GetSystemDirectoryW(cmd, MAX_PATH);
     vx_wcscatn(cmd, L"\\cmd.exe", MAX_PATH);
     wsprintfW(args, L"/c \"\"%s\"\"", script);

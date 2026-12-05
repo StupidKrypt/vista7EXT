@@ -169,7 +169,9 @@ static INT_PTR CALLBACK progress_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
     HANDLE t;
     switch (m) {
     case WM_NOTIFY:
-        if (((const NMHDR *)lp)->code == PSN_QUERYCANCEL) return answer(h, TRUE);          /* not in the middle */
+        /* not in the middle; once it is done, yes: without a restore point the
+         * user may say "don't install", and the wizard then closes itself */
+        if (((const NMHDR *)lp)->code == PSN_QUERYCANCEL) return answer(h, !g_done);
         if (((const NMHDR *)lp)->code != PSN_SETACTIVE || started) break;
         started = TRUE;
         buttons(h, 0);

@@ -138,6 +138,10 @@ PY
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /f /reg:64 >/dev/null 2>&1
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$FOLDER\\" /d 'WIN81' /f /reg:64 >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /expect:6.3.9600 | grep -E 'info  Get|chosen|FAIL'; expect "$out folder setting reports Windows 8.1" 0 ${PIPESTATUS[0]}
+    note "$out: a program's own \"nothing\" (DEFAULT) wins over its folder's setting"
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'DEFAULT' /f /reg:64 >/dev/null 2>&1
+    wine "$W/app/vxtest.exe" /expect:6.3.9600 | grep -q 'FAIL.*chosen version'; expect "$out DEFAULT ignores the folder's Windows 8.1" 0 ${PIPESTATUS[1]}
+    wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /f /reg:64 >/dev/null 2>&1
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$FOLDER\\" /f /reg:64 >/dev/null 2>&1
 
     note "$out: WebView2 runtime registration reaches patched programs"

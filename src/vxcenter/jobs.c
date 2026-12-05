@@ -26,10 +26,23 @@ static void apply(job *j, vxp_log_fn log, void *ctx)
     if (!j->isdir && vxp_folder_needs(j->path)) flags |= VXP_REGALL;
     if (j->isdir) vxp_process_dir(j->path, flags, log, ctx, &j->st);
     else vxp_process_file(j->path, flags, log, ctx, &j->st);
+    /* nothing for this program, while its folder has settings: saved as
+     * "nothing", or the folder's would count again (unticking "Chromium
+     * program" for a program in a Chromium folder would change nothing) */
+    if (!j->isdir && !j->layer[0]) {
+        WCHAR probe[MAX_PATH + 4], had[600];
+        SIZE_T n = vx_wcslen(j->path);
+        while (n && j->path[n - 1] != '\\') n--;
+        vx_wcscpyn(probe, j->path, n + 1 < MAX_PATH ? n + 1 : MAX_PATH);
+        vx_wcscatn(probe, L"x", MAX_PATH + 4);
+        if (vx_lookup_layer(probe, had, 600) && had[0]) vx_wcscpyn(j->layer, VX_LAYER_NOTHING, 600);
+    }
     if ((r = vx_choose_layer(j->key, j->layer))) {
         wsprintfW(m, L"Could not save the settings (error %d).", (int)r);
         log(ctx, m);
         j->st.failed++;
+    } else if (!vx_wcsicmp(j->layer, VX_LAYER_NOTHING)) {
+        log(ctx, L"Settings saved: none of its own (its folder's do not count for it).");
     } else if (j->layer[0]) {
         wsprintfW(m, L"Settings saved: %s", j->layer);
         log(ctx, m);

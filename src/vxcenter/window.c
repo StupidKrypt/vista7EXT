@@ -41,6 +41,7 @@ static volatile LONG g_busy;            /* a job or the switch runs on the worke
 static BOOL g_admin, g_more, g_isdir;
 static WCHAR g_path[MAX_PATH];
 static WCHAR g_custom[40];              /* the program's own version given by number ("VER:..."), if any */
+static WCHAR g_loaded[MAX_PATH];        /* the program the settings shown are of */
 
 static HWND item(int id) { return GetDlgItem(g_wnd, id); }
 static BOOL is_on(void) { return vx_setting(L"Enabled", 1) != 0; }
@@ -102,6 +103,7 @@ static void load_settings(void)
     if (g_isdir) vx_wcscatn(probe, L"x", MAX_PATH + 4);   /* lookup walks up to the folder */
     if (!vx_lookup_layer(probe, layer, 600)) vxp_recommend(g_path, layer, 600);
     vx_parse_layer(layer, &l);
+    vx_wcscpyn(g_loaded, g_path, MAX_PATH);
     /* 0: the global setting, 1: the real version, then the presets, then
      * (only if this program has one) its own version given by number */
     {
@@ -113,7 +115,7 @@ static void load_settings(void)
         if (l.ver == &l.custom) {
             WCHAR t[80];
             vx_wcscpyn(g_custom, l.customtok, 40);
-            wsprintfW(t, L"Custom: %u.%u.%u", l.custom.major, l.custom.minor, l.custom.build);
+            wsprintfW(t, L"Its own: %u.%u.%u", l.custom.major, l.custom.minor, l.custom.build);
             SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)t);
             sel = vx_osver_count + 2;
         }
@@ -225,6 +227,13 @@ static void start_job(int op)
     if (!is_on()) { status(ST_INFO, L"VistaExt is off. Turn it on to set up programs."); return; }
     if (op == OP_APPLY && vxp_off_limits(g_path)) {
         status(ST_WARN, L"VistaExt does not change Windows' own folder or a whole drive. Choose the program's own folder.");
+        return;
+    }
+    /* a path typed into the box: the settings shown are still the last
+     * program's, and would be saved for this one */
+    if (op == OP_APPLY && vx_wcsicmp(g_path, g_loaded)) {
+        load_settings();
+        status(ST_INFO, L"These are this program's settings. Change them if needed, then click Apply again.");
         return;
     }
     if (!(j = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) return;

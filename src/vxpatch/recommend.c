@@ -130,7 +130,7 @@ DWORD vxp_flags_for_layer(const WCHAR *layer)
     WCHAR gv[64];
     DWORD f = 0;
     vx_parse_layer(layer, &l);
-    if (layer && layer[0]) f |= VXP_FORCE;
+    if (layer && layer[0] && vx_wcsicmp(layer, VX_LAYER_NOTHING)) f |= VXP_FORCE;   /* ("nothing": as "") */
     if (l.ver) f |= VXP_LAYER;
     if (!l.ver && !l.real && vx_global_version(gv, 64)) {
         vx_parse_layer(gv, &g);
