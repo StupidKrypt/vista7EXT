@@ -14,6 +14,7 @@
 
 #define VX_REG_PATCHED VX_REG_ROOT L"\\Patched"       /* the files VistaExt up to 1.4 changed (putback.c) */
 #define VX_REG_MEMORY  VX_REG_ROOT L"\\Memory"        /* the programs VistaExt runs (register.c) */
+#define VX_REG_ARRIVING VX_REG_ROOT L"\\Arriving"     /* new programs in Downloads or on the Desktop, until looked at (register.c) */
 
 /* ---- pefile.c ---- */
 typedef struct { vxp_log_fn fn; void *ctx; } logger;

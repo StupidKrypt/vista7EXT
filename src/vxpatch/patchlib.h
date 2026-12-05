@@ -83,6 +83,12 @@ BOOL vxp_user_registered(const WCHAR *path);     /* ... by the user's choice (VX
 /* A registered program's file may be another one now: vxrun starts it if its
  * header needs that. TRUE: that is new. */
 BOOL vxp_renew_start(const WCHAR *path);
+/* A new program in Downloads or on the Desktop, until the service has looked
+ * at it: a start goes through vxrun, which has it looked at first (register.c) */
+void vxp_arrive(const WCHAR *path, BOOL on);
+BOOL vxp_arriving(const WCHAR *path);
+void vxp_arrivals_end(void);
+BOOL vxp_is_runner(const WCHAR *image);          /* VistaExt's vxrun.exe or vxrunc.exe */
 /* what Windows is told about every registered program, on or off */
 int  vxp_memory_switch(BOOL on, vxp_log_fn log, void *ctx);
 

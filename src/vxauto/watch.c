@@ -229,9 +229,16 @@ static void watch_handle(root *r, DWORD got)
             if (app_folder(r, inside, app) && moved_in(full, rel)) queue(app);
         }
         if (is_pe_name(rel, n)) {
-            if (removed) queue_file(full, r, TRUE);               /* uninstalled? */
-            else if (r->loose || loose_place(r, rel)) {
-                if (!vx_wcsnicmp(rel + n - 4, L".exe", 4)) queue_file(full, r, FALSE);
+            if (removed) {
+                vxp_arrive(full, FALSE);
+                queue_file(full, r, TRUE);                        /* uninstalled? */
+            } else if (r->loose || loose_place(r, rel)) {
+                if (!vx_wcsnicmp(rel + n - 4, L".exe", 4)) {
+                    /* Downloads, Desktop: it may be started before it is looked
+                     * at; vxrun then has it looked at first (register.c) */
+                    if (r->loose && auto_on()) vxp_arrive(full, TRUE);
+                    queue_file(full, r, FALSE);
+                }
             } else if (app_folder(r, rel, app))
                 queue(app);
         }
@@ -402,7 +409,10 @@ static void do_due_files(void)
         } else if (f.tries < 360 && auto_on() && !is_link(f.path) && still_written(f.path)) {      /* again in 2 s, later 5 s, for half an hour */
             f.last = GetTickCount() + (f.tries++ < 30 ? 0 : 5000 - LOOSE_MS);
             file_again(&f);
-        } else new_file(f.path, f.r);
+        } else {
+            new_file(f.path, f.r);
+            vxp_arrive(f.path, FALSE);                    /* looked at: vxrun need not come first any more */
+        }
     }
     if (forgot) { lock(); vxp_cleanup_missing(log_cb, NULL); unlock(); }
 }
