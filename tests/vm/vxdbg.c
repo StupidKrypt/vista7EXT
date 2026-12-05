@@ -9,6 +9,7 @@
  *   - C++ exceptions (64-bit: the type, its text), also those caught later:
  *     the first few of each process
  *   - the program's debug output (OutputDebugString), shortened
+ *   - with VXDBG_LOADS=1: each DLL a process loads
  *   - with VXDBG_AT=<hex>,<hex>,... (64-bit build only): the result register
  *     and the thread's last error each time the first program comes to these
  *     offsets in its own file, the places behind its calls (the first few
@@ -355,6 +356,10 @@ int wmain(int argc, WCHAR **argv)
         }
         case LOAD_DLL_DEBUG_EVENT:
             if (p) add_mod(p->pid, (ULONG_PTR)ev.u.LoadDll.lpBaseOfDll, p->h, ev.u.LoadDll.hFile);
+            if (p && ev.u.LoadDll.hFile && GetEnvironmentVariableW(L"VXDBG_LOADS", NULL, 0)) {   /* VXDBG_LOADS=1: each DLL */
+                WCHAR n[MAX_PATH];
+                if (GetFinalPathNameByHandleW(ev.u.LoadDll.hFile, n, MAX_PATH, 0)) con_print(L"  [%u %s] loads %s\r\n", p->pid, p->name, n);
+            }
             if (ev.u.LoadDll.hFile) CloseHandle(ev.u.LoadDll.hFile);
             break;
         case OUTPUT_DEBUG_STRING_EVENT:

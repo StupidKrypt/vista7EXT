@@ -55,6 +55,7 @@ set "WOW=%windir%\SysWOW64"
 set "LAYERS=HKLM\SOFTWARE\VistaExt\Layers"
 rem VistaExt's diagnostics folder (src/common/diag.h)
 set "DIAG=%ProgramData%\VistaExt Diagnostics"
+set "MSISVC=HKLM\SYSTEM\CurrentControlSet\Services\msiserver"
 set "IFEO=HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 rem the Safe Mode part restarts Windows twice; these carry the run across
 set "SAFESTATE=%SystemDrive%\vxt-safe.state"
@@ -157,6 +158,13 @@ reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun" /ve 2>nul | find "Op
 call :expect "right-click a program: 'Open with VistaExt'" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "right-click a shortcut: nothing registered (Windows shows the program's entry there)" 1 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\exefile\shellex\PropertySheetHandlers\VistaExt" /ve 2>nul | find "{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" >nul
+call :expect "Properties of a program: the tab VistaExt" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\lnkfile\shellex\PropertySheetHandlers\VistaExt" >nul 2>&1
+call :expect "... and of a shortcut" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\CLSID\{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}\InprocServer32" /ve 2>nul | find /i "vxprop.dll" >nul
+call :expect "... its DLL registered" 0 !errorlevel!
+call :exists "... and installed" "%SYS%\vxprop.dll"
 findstr /i /l /c:"System32\kernelbase.dll" "%VX%\installed.txt" >nul
 set "KB=!errorlevel!"
 if "%CV%"=="6.0" call :expect "Vista: no kernelbase.dll added (kernelvx stands in for it, for programs VistaExt runs)" 1 !KB!
@@ -359,6 +367,10 @@ reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "Explorer entries removed" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "... none on shortcuts" 1 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\exefile\shellex\PropertySheetHandlers\VistaExt" >nul 2>&1
+call :expect "the tab in Properties removed" 1 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\CLSID\{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" >nul 2>&1
+call :expect "... and its registration" 1 !errorlevel!
 fc /b "%APP%" "%T%\bin\%OSA%\vxtest.exe" >nul
 call :expect "a program that was set up is as it was" 0 !errorlevel!
 fc /b "%BUSY%\vxbusy.exe" "%B%\vxtest.exe" >nul
@@ -379,6 +391,10 @@ reg query "%IFEO%" /s /d /f vxload.dll > "%R%\uninstall-ifeo.txt" 2>&1
 reg query "%IFEO%" /s /d /f vxrun >> "%R%\uninstall-ifeo.txt" 2>&1
 findstr /i /c:"VerifierDlls" /c:"Debugger" "%R%\uninstall-ifeo.txt" >nul
 call :expect "no Image File Execution Options entry of VistaExt's is left, for any program" 1 !errorlevel!
+if not "%CV%"=="6.2" if not "%CV%"=="6.3" (
+    reg query "%MSISVC%" /v RequiredPrivileges | find "SeCreateSymbolicLinkPrivilege" >nul
+    call :expect "removed: Windows Installer's service has only its own privileges again" 1 !errorlevel!
+)
 del /f /q "%REPL%" >nul 2>&1
 call :run 60 "%B%\apitest.exe"
 call :nonzero "API-set program cannot start again once VistaExt is removed" !RC!
@@ -525,7 +541,7 @@ rem -------------------------------------------------------------------------
 set "M=%T%\msi"
 mkdir "%M%" 2>nul
 call :say "### msifix on a package that wants Windows 8.1 and Installer 5.0"
-call :run 60 "%B%\msitest.exe" create "%M%\modern.msi" "%T%\bin\%OSA%\vxtest.exe"
+call :run 60 "%B%\msitest.exe" create "%M%\modern.msi" "%T%\bin\%OSA%\vxtest10.exe"
 "%NF%" 120 "%VX%\msifix.exe" "%M%\modern.msi" "%M%\fixed.msi" > "%M%\fix.txt" 2>&1
 set "RC=!errorlevel!"
 type "%M%\fix.txt" >> "%LOG%"
@@ -557,9 +573,38 @@ rem The real test of the write-back (Wine cannot do this): the custom
 rem action taken out of the fixed package must be the patched program.
 call :say "### custom action from the fixed package"
 call :run 60 "%M%\ca.exe"
-call :expect "custom action stored in the fixed package is patched and runs" 0 !RC!
+call :expect "custom action stored in the fixed package is patched and runs (its header asked for Windows 10)" 0 !RC!
 "%NF%" 60 "%B%\msitest.exe" dump "%M%\modern.msi" "%M%\caorig.exe" > "%M%\dumporig.txt" 2>&1
 call :has "original package untouched" "%M%\dumporig.txt" "schema=500"
+rem A setup (the EA app's) hands its package to MsiInstallProduct itself: that
+rem must get the fixed copy, too (mvx.dll, msifix /prepare).
+call :say "### a setup that installs its package itself"
+set "PK=%ProgramData%\VistaExt\Packages\{11111111-2222-3333-4444-555555555555}"
+rd /s /q "%PK%" 2>nul
+"%NF%" 120 "%VX%\msifix.exe" /prepare "%M%\modern.msi" > "%M%\prep.txt" 2>&1
+call :expect "msifix /prepare: this package needs a fixed copy" 100 !errorlevel!
+type "%M%\prep.txt" >> "%LOG%"
+>>"%LOG%" echo.
+call :has "... and says where it is" "%M%\prep.txt" "Packages\\{11111111-2222-3333-4444-555555555555}\\modern.msi"
+rd /s /q "%PK%" 2>nul
+mkdir "%M%\own" 2>nul
+copy /y "%B%\msitest.exe" "%M%\own\" >nul
+call :run 120 "%VX%\vxpatch.exe" /q /force "%M%\own\msitest.exe"
+call :run 180 "%M%\own\msitest.exe" install "%M%\modern.msi"
+call :exists "a setup's MsiInstallProduct (by number) goes through a fixed copy" "%PK%\modern.msi"
+rem ... or it starts msiexec (InstallShield): vxload gives that another command line
+for %%o in ("" "-") do (
+    rd /s /q "%PK%" 2>nul
+    del "%M%\mx.log" 2>nul
+    call :run 180 "%M%\own\msitest.exe" start "%%~o%M%\modern.msi" "%M%\mx.log"
+    call :exists "a setup that starts msiexec (%%~o) goes through a fixed copy" "%PK%\modern.msi"
+    type "%M%\mx.log" 2>nul > "%M%\mxa.txt"
+    call :has "... and msiexec is given that copy, with the other arguments" "%M%\mxa.txt" "Packages\\{11111111-2222-3333-4444-555555555555}\\modern.msi"
+)
+"%NF%" 120 "%VX%\msifix.exe" /prepare "%PK%\modern.msi" > "%M%\prep2.txt" 2>&1
+call :expect "msifix /prepare: a package that needs nothing stays as it is" 0 !errorlevel!
+call :run 120 "%VX%\vxpatch.exe" /undo /q "%M%\own"
+rd /s /q "%PK%" 2>nul
 goto :eof
 
 rem -------------------------------------------------------------------------
@@ -589,6 +634,15 @@ call :run 60 "%W%\memhost.exe"
 call :expect "%A% memory: a DLL loaded at start and one loaded later are redirected too" 0 !RC!
 rem (memhost also wants comctl32 version 6 despite "loadFrom" in its manifest,
 rem and a shortcut object after SetDefaultDllDirectories: its exit codes 4, 5)
+rem The same program through a link to its folder (the EA app: "EA Desktop" is a
+rem symbolic link to the folder of its version), and through a junction
+mklink /d "%T%\%A%\mem link" "%W%" >nul
+mklink /j "%T%\%A%\mem junction" "%W%" >nul
+call :run 60 "%T%\%A%\mem link\memhost.exe"
+call :expect "%A% memory: a program started through a symbolic link is recognised" 0 !RC!
+call :run 60 "%T%\%A%\mem junction\memhost.exe"
+call :expect "%A% memory: ... and through a junction" 0 !RC!
+rd "%T%\%A%\mem link" "%T%\%A%\mem junction"
 rem The same program by its short name, right below the drive: C:\VXLONG~1\...
 set "LONGDIR=%SystemDrive%\Vx long folder %A%"
 mkdir "%LONGDIR%" 2>nul
@@ -1154,6 +1208,10 @@ reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "off: ... none on shortcuts" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\Open\command" /ve 2>nul | find /i "msifix" >nul
 call :expect "off: double-clicking an .msi is Windows' own again" 1 !errorlevel!
+if not "%CV%"=="6.2" if not "%CV%"=="6.3" (
+    reg query "%MSISVC%" /v RequiredPrivileges | find "SeCreateSymbolicLinkPrivilege" >nul
+    call :expect "off: Windows Installer's service has only its own privileges again" 1 !errorlevel!
+)
 tasklist /fi "imagename eq vxbusy2.exe" 2>nul | find /i "vxbusy2.exe" >nul
 call :expect "off: a changed program that was running keeps running" 0 !errorlevel!
 "%VX%\vxauto.exe" /pipe STATUS 2>nul | find "waiting=1" >nul
@@ -1170,6 +1228,8 @@ call :exists "on: vxload.dll is back" "%SYS%\vxload.dll"
 call :absent "on: nothing left aside" "%SYS%\VistaExt.off\kernelvx.dll"
 reg query "%IFEO%\vxtest.exe" /v VerifierDlls >nul 2>&1
 call :expect "on: the Image File Execution Options entry is back" 0 !errorlevel!
+reg query "%MSISVC%" /v RequiredPrivileges | find "SeCreateSymbolicLinkPrivilege" >nul
+call :expect "on: Windows Installer's service may make symbolic links, as on Windows 8" 0 !errorlevel!
 call :run 60 "%SW%\mem\vxtest.exe"
 call :expect "on: the program runs again" 0 !RC!
 call :run 60 "%SW%\file\vxfile.exe"
@@ -1561,9 +1621,9 @@ call :expect "the earlier release installs" 0 !errorlevel!
 set "OLDV=?"
 for /f "tokens=2*" %%a in ('reg query "%ARPK%" /v DisplayVersion 2^>nul ^| find "REG_"') do set "OLDV=%%b"
 call :say "    installed: VistaExt !OLDV!"
-copy /y "%B%\vxtest.exe" "%UP%\file\vxup.exe" >nul
-copy /y "%B%\vxtest.exe" "%UP%\mem\vxupmem.exe" >nul
-copy /y "%B%\vxtest.exe" "%UP%\busy\vxupbusy.exe" >nul
+copy /y "%B%\vxtest14.exe" "%UP%\file\vxup.exe" >nul
+copy /y "%B%\vxtest14.exe" "%UP%\mem\vxupmem.exe" >nul
+copy /y "%B%\vxtest14.exe" "%UP%\busy\vxupbusy.exe" >nul
 call :run 120 "%VX%\vxpatch.exe" /file /q "%UP%\file\vxup.exe"
 call :run 120 "%VX%\vxpatch.exe" /memory /q "%UP%\mem"
 copy /y "%B%\vxtest10.exe" "%UP%\ten\vxupten.exe" >nul
@@ -1631,7 +1691,7 @@ call :expect "VistaExt is still on" 0 !errorlevel!
 call :startmenu
 call :run 60 "%UP%\file\vxup.exe"
 call :expect "a program the earlier release changed on disk still runs" 0 !RC!
-fc /b "%UP%\file\vxup.exe" "%B%\vxtest.exe" >nul
+fc /b "%UP%\file\vxup.exe" "%B%\vxtest14.exe" >nul
 call :expect "... and its original file is back" 0 !errorlevel!
 call :absent "... without a copy beside it" "%UP%\file\vxup.exe.vxorig"
 call :run 60 "%UP%\mem\vxupmem.exe"
@@ -1656,7 +1716,7 @@ fc /b "%VX%\VistaExtSetup.exe" "%T%\VistaExtSetup.exe" >nul
 call :expect "the uninstaller is the new one" 0 !errorlevel!
 taskkill /f /im vxupbusy.exe >nul 2>&1
 for /l %%w in (1,1,30) do (if exist "%UP%\busy\vxupbusy.exe.vxorig" ping -n 2 127.0.0.1 >nul)
-fc /b "%UP%\busy\vxupbusy.exe" "%B%\vxtest.exe" >nul
+fc /b "%UP%\busy\vxupbusy.exe" "%B%\vxtest14.exe" >nul
 call :expect "the program that was running: its original is back once it is closed" 0 !errorlevel!
 call :run 60 "%UP%\busy\vxupbusy.exe"
 call :expect "... and it starts again with the new version" 0 !RC!
@@ -1696,7 +1756,7 @@ start "" /wait "%VX%\VistaExtSetup.exe" /uninstall /quiet /restorepoint
 call :wait_uninstaller
 copy /y "%ProgramData%\VistaExt\setup.log" "%R%\upgrade-uninstall.log" >nul 2>&1
 call :has "it turned VistaExt off first" "%R%\upgrade-uninstall.log" "Switching VistaExt off"
-fc /b "%UP%\file\vxup.exe" "%B%\vxtest.exe" >nul
+fc /b "%UP%\file\vxup.exe" "%B%\vxtest14.exe" >nul
 call :expect "the program's file is as it always was" 0 !errorlevel!
 call :exists "... and stays installed" "%UP%\file\vxup.exe"
 reg query "%IFEO%\vxupmem.exe" /v VistaExt >nul 2>&1
@@ -1850,6 +1910,7 @@ goto :fail
 if not exist "%~2" goto :pass
 goto :fail
 
+rem (findstr: a backslash in the text is written twice)
 :has
 findstr /l /c:"%~3" "%~2" >nul && goto :pass
 goto :fail

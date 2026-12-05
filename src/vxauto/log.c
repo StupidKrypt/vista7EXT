@@ -3,7 +3,7 @@
 #include <stdarg.h>
 
 static CRITICAL_SECTION g_logcs;
-WCHAR g_logpath[MAX_PATH];
+WCHAR g_logpath[MAX_PATH];                    /* "": no log (vxauto /remove, which deletes it): nothing is written */
 
 /* dir: VistaExt's folder in ProgramData */
 void log_init(const WCHAR *dir)
@@ -39,6 +39,7 @@ void logw(const WCHAR *line)
     int n;
     DWORD put, hi = 0;
     int tries;
+    if (!g_logpath[0]) return;
     EnterCriticalSection(&g_logcs);
     GetLocalTime(&t);
     n = wsprintfA(buf, "%04u-%02u-%02u %02u:%02u:%02u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
@@ -74,6 +75,7 @@ void logw(const WCHAR *line)
  * (Save diagnostics) while the service waits for the next */
 void log_close(void)
 {
+    if (!g_logpath[0]) return;
     EnterCriticalSection(&g_logcs);
     if (g_logh != INVALID_HANDLE_VALUE) { CloseHandle(g_logh); g_logh = INVALID_HANDLE_VALUE; }
     LeaveCriticalSection(&g_logcs);

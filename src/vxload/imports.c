@@ -106,6 +106,18 @@ static const char *newdll_target(const char *dll)
     return NULL;
 }
 
+/* does it import one of the functions that a companion with few of them adds? */
+static BOOL wants_added(const thunks *t)
+{
+    static const char *const added[] = VX_FEW_ADDED;
+    const char *nm;
+    DWORD k;
+    unsigned i;
+    for (k = 0; thunk_at(t, k, &nm); k++)
+        for (i = 0; nm && i < sizeof(added) / sizeof(added[0]); i++) if (ieq(nm, added[i])) return TRUE;
+    return FALSE;
+}
+
 /* the new name for one import (NULL: leave it) */
 static const char *target(const char *dll, const thunks *t)
 {
@@ -115,7 +127,8 @@ static const char *target(const char *dll, const thunks *t)
     for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (!ieq(dll, g_map[m].from)) continue;
         if (!vx_companion_here(g_map[m].ordinals)) return NULL;
-        if (g_map[m].ordinals != 1)
+        if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(t))) return NULL;
+        if (!(g_map[m].ordinals & VX_NUMBERS))
             for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
         return g_map[m].to;
     }

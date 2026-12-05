@@ -5,6 +5,12 @@
  *   Universal C Runtime   System32\ucrtbase.dll. KB2999226, for Vista SP2, 7 SP1, 8 and 8.1
  *                         support.microsoft.com "Update for Universal C Runtime in Windows"
  *   Platform Update       Vista's dwrite.dll and d3d11.dll. KB971644
+ *   Shader compiler       d3dcompiler_47.dll: part of 8.1 and later. KB4019990 for 7 SP1 and
+ *                         Server 2012 (it installs on 8, tried). For Vista the newest is
+ *                         d3dcompiler_43.dll of the DirectX End-User Runtimes (June 2010).
+ *                         Programs that draw through ANGLE (Flutter's, Chromium's) have a
+ *                         black window without one, unless they bring it along
+ *                         support.microsoft.com KB4019990
  *   DLL search update     kernel32 has SetDefaultDllDirectories. KB2533623, Vista and 7
  *                         Microsoft Learn, SetDefaultDllDirectories, "Remarks"
  *   .NET Framework 4.5    NDP\v4\Full "Release" >= 378389; the newest for Vista is
@@ -73,6 +79,10 @@ static int prereq_missing(WCHAR *out, SIZE_T cch)
     if (min == 0 && (!prereq_file(L"dwrite.dll") || !prereq_file(L"d3d11.dll")))
         MISSING(L"Platform Update for Windows Vista (KB971644)\nBrowsers, Discord, Spotify and the Epic Games "
                 L"Launcher cannot start without it.");
+    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
+        MISSING(L"DirectX End-User Runtimes (June 2010)\nGames and some programs stay black without its shader compiler.");
+    if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll"))
+        MISSING(L"Shader compiler (D3DCompiler_47, KB4019990)\nSome programs' windows stay black without it.");
     if (min <= 1 && !GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetDefaultDllDirectories"))
         MISSING(L"DLL search update (KB2533623)\nSome setup programs, Discord's among them, stop without it.");
     if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {

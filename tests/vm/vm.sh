@@ -309,8 +309,9 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             { echo "out/test/vista-$out/app/vxtest.exe missing or patched: run tests/run_wine.sh"; return 1; }
         cp "out/test/vista-$out/app/vxtest.exe" "$O/"   # the same program for both builds
         # ... and with a header that asks for Windows 10 (current Electron programs)
-        # the test program with a header that asks for Windows 10, and for Windows 7
-        python3 -I - "$O/vxtest.exe" "$O/vxtest10.exe" "$O/vxtest7.exe" <<'PY' || return 1
+        # the test program with a header that asks for Windows 10, and for Windows 7;
+        # and one that Beta 1.4 can run on Vista (it has nothing for dbghelp)
+        python3 -I - "$O/vxtest.exe" "$O/vxtest10.exe" "$O/vxtest7.exe" "$O/vxtest14.exe" <<'PY' || return 1
 import struct, sys
 b = bytearray(open(sys.argv[1], 'rb').read())
 o = struct.unpack_from('<I', b, 0x3c)[0] + 24
@@ -318,6 +319,9 @@ for out, v in (sys.argv[2], (10, 0)), (sys.argv[3], (6, 1)):
     struct.pack_into('<HH', b, o + 40, *v)       # MajorOperatingSystemVersion
     struct.pack_into('<HH', b, o + 48, *v)       # MajorSubsystemVersion
     open(out, 'wb').write(b)
+b = open(sys.argv[1], 'rb').read()
+assert b.count(b'\0EnumerateLoadedModulesEx\0') == 1
+open(sys.argv[4], 'wb').write(b.replace(b'\0EnumerateLoadedModulesEx\0', b'\0EnumerateLoadedModules64\0'))
 PY
     done
 }

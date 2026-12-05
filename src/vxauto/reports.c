@@ -190,7 +190,7 @@ static proc *open_proc(DWORD pid, DWORD parent)
     p->pid = pid;
     p->h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid);
     if (!p->h || (parent && parent_pid(p->h) != parent) || !QueryFullProcessImageNameW(p->h, 0, p->exe, &n)) { free_proc(p); return NULL; }
-    GetLongPathNameW(p->exe, p->exe, MAX_PATH);
+    vx_real_path(p->exe, p->exe);
     ProcessIdToSessionId(pid, &p->session);
     p->started = GetProcessTimes(p->h, &c, &e, &k, &u) ? ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime : now_ft();
     if (!OpenProcessToken(p->h, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_IMPERSONATE, &p->token)) p->token = NULL;
@@ -440,6 +440,20 @@ static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
     return named || *sure;
 }
 
+/* It opened a web page (the browser is its child, with the address). */
+static BOOL opens_page(const proc *q) { return contains_ci(q->cmd, L"http://") || contains_ci(q->cmd, L"https://"); }
+
+/* A setup can also refuse this Windows with a page about what it needs, in any
+ * language (Firefox's: its message is empty, the page is
+ * mozilla.org/firefox/system-requirements). (under g_rcs) */
+static BOOL opened_requirements(const proc *p)
+{
+    const proc *q;
+    for (q = g_procs; q; q = q->next)
+        if (q->parent == p && opens_page(q) && contains_ci(q->cmd, L"requirements")) return TRUE;
+    return FALSE;
+}
+
 /* (under g_rcs) */
 static int why_report(const proc *p)
 {
@@ -504,8 +518,9 @@ static void judge(proc *p)
     int why;
     EnterCriticalSection(&g_rcs);
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
-    /* (it started something: it went on after that message) */
-    for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p) p->refused = FALSE;
+    /* (it started something other than a web page: it went on after that message) */
+    for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p && !opens_page(q)) p->refused = FALSE;
+    if (p->kind == 'w' && !quiet_code(p->code) && opened_requirements(p)) p->refused = TRUE;
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
@@ -550,7 +565,7 @@ static void judge(proc *p)
         /* said to the user, unless they know (the crash window; a setup they
          * probably cancelled) or it is only a helper of a running program */
         if (!p->window && !helper && !probe && why != WHY_EARLY &&
-            !(why == WHY_SETUP && !p->said[0] && (p->code == 1 || p->code == 2 || p->code == 5)))
+            !(why == WHY_SETUP && !p->refused && !p->said[0] && (p->code == 1 || p->code == 2 || p->code == 5)))
             tell_user(p->dir, p->session, p->again ? first : L"", sentence);
         report_tidy();
     }
@@ -659,7 +674,7 @@ static BOOL client_of(HANDLE pipe, DWORD *pid, WCHAR *exe)
     exe[0] = 0;
     if (!GetNamedPipeClientProcessId(pipe, &id) || !(h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id))) return FALSE;
     ok = QueryFullProcessImageNameW(h, 0, exe, &n);
-    if (ok) GetLongPathNameW(exe, exe, MAX_PATH);
+    if (ok) vx_real_path(exe, exe);
     CloseHandle(h);
     *pid = id;
     return ok;

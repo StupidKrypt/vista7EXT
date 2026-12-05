@@ -30,17 +30,20 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 
 | Folder | What | Divided into |
 |---|---|---|
-| `vxauto` | the service, and its command line | `vxauto.c` the command line and the service itself · `watch.c` the folders where programs appear · `programs.c` looking at one and setting it up · `places.c` which folder is "the program" · `signer.c` is it Microsoft's own? · `switch.c` on and off · `pipe.c` requests · `state.c` settings · `earlier.c` what earlier versions left · `remove.c` uninstalling · `events.c`, `reports.c`, `reportfile.c` the error reports · `log.c` |
+| `vxauto` | the service, and its command line | `vxauto.c` the command line and the service itself · `watch.c` the folders where programs appear · `programs.c` looking at one and setting it up · `places.c` which folder is "the program" · `signer.c` is it Microsoft's own? · `switch.c` on and off · `pipe.c` requests · `msiservice.c` Vista and 7: Windows Installer may make symbolic links · `state.c` settings · `earlier.c` what earlier versions left · `remove.c` uninstalling · `events.c`, `reports.c`, `reportfile.c` the error reports · `log.c` |
 | `vxpatch` | `libvxpatch`: does a program need VistaExt? Also `vxpatch.exe`, its command line | `pefile.c` · `exports.c` what this PC's DLLs have · `imports.c` what a program needs · `native.c` does it run by itself? · `register.c` · `putback.c` undo, and files 1.4 and earlier changed · `folders.c` · `recommend.c` · `explorer.c` the right-click entries |
 | `vxload` | loaded into each program first; uses only `ntdll` | `vxload.c` · `registered.c` · `imports.c`, `apisets.c` · `redirect.c` · `version.c`, `ieversion.c` the told version · `com.c` · `tls.c` · `start.c` programs it starts · `verifier.c` · `os_*.c` for single Windows versions |
 | `vxrun` | starts a program whose header asks for a newer Windows (`vxrunc.exe`: console programs) | with `src/common/startproc.h`, which `vxload` uses too |
 | `kernelvx` | `kernel32` and `kernelbase` | `main.c` the start · `version.c` · `modules.c` loading DLLs, `GetProcAddress` · `process.c` · `watch.c` crashes; and the missing functions by subject: `absent.c`, `file.c`, `handle.c`, `locale.c`, `memory.c`, `path.c`, `pool.c`, `power.c`, `synch.c`, `sysinfo.c`, `thread.c`, `xstate.c` |
 | `uservx`, `advapivx`, `shellvx`, `ntvx`, `ws2vx`, `cfgmgrvx`, `olevx`, `versvx`, `dxvx`, `d11vx`, `bcryvx`, `dwrvx`, `gdivx`, `tbsvx`, `dnsvx`, `winhtvx`, `uenvvx`, `wintrvx`, `ncryvx` | a companion for one DLL of Windows each | `olevx/wmi.c`: the told version in WMI |
+| `mvx` | `msi`: a package that a setup installs itself goes through `msifix /prepare` | |
+| `dbghvx`, `dwmvx` | Vista: a few functions for `dbghelp` and `dwmapi`, only for DLLs that import them | |
 | `secvx` | Vista: TLS 1.2 and 1.3 (BearSSL) for programs VistaExt runs | `secvx.c`, `newcred.c`, `tls.c`, `certs.c` |
 | `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcmpvx`, `bcryptprimvx` | |
 | `vxapi` | `vxapi.dll`: all API sets in one file (made by `gen.py`) | |
 | `vxtray` | the icon in the notification area | `vxtray.c` icon and menu · `flyout.c` the small window · `version.c` the custom version · `messages.c` message boxes, for the reports · `run.c` "Open with VistaExt" |
 | `vxcenter` | VistaExt's window | `vxcenter.c` the command line · `window.c` · `jobs.c` what it does as administrator |
+| `vxprop` | its tab in a program's Properties (in Explorer: reads the settings, changes them with `vxcenter /job`) | `vxprop.c` · `vxprop.rc` the page |
 | `vxwatch` | the crash window | `vxwatch.c`, `dump.c` |
 | `msifix` | Windows Installer packages made for newer Windows | |
 | `setup` | `VistaExtSetup.exe`, one 32-bit program for all builds | `vxsetup.c`, `wizard.c` |

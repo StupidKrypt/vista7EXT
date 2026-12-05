@@ -145,7 +145,7 @@ static BOOL refuse_driver(const WCHAR *service)
     HKEY k;
     if (!version_told(ver, 40)) return FALSE;
     GetModuleFileNameW(NULL, exe, MAX_PATH);
-    GetLongPathNameW(exe, exe, MAX_PATH);
+    vx_real_path(exe, exe);
     VX_TRACE("refused: a driver that starts with Windows, from a program told another version");
     OutputDebugStringW(L"VistaExt: refused to install a driver that starts with Windows (the program is told another Windows version)\n");
     /* the next run sees the real version */

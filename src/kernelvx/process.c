@@ -228,7 +228,7 @@ static BOOL resolve_name(const WCHAR *name, LPCWSTR dir, WCHAR *out)
             if (!SearchPathW(NULL, tok, NULL, MAX_PATH, tmp, &fp)) return FALSE;
     } else if (!SearchPathW(NULL, tok, NULL, MAX_PATH, tmp, &fp)) return FALSE;
     if (GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES) return FALSE;      /* not there: the next candidate */
-    if (!GetLongPathNameW(tmp, out, MAX_PATH)) vx_wcscpyn(out, tmp, MAX_PATH);
+    vx_real_path(tmp, out);
     return TRUE;
 }
 
@@ -253,7 +253,7 @@ static BOOL i_am_setup(void)
         HKEY k;
         DWORD cb = sizeof(data) - sizeof(WCHAR), type;
         r = 0;
-        if (GetModuleFileNameW(NULL, me, MAX_PATH) && GetLongPathNameW(me, me, MAX_PATH) &&
+        if (GetModuleFileNameW(NULL, me, MAX_PATH) && (vx_real_path(me, me), TRUE) &&
             !RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\Memory", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
             if (!RegQueryValueExW(k, me, NULL, &type, (BYTE *)data, &cb) && type == REG_SZ) r = !vx_wcsicmp(data, L"setup") || !vx_wcsicmp(data, L"watch");
             RegCloseKey(k);
@@ -281,6 +281,24 @@ static void ask_about(LPCWSTR file, LPCWSTR dir, BOOL setup)
     vx_pipe_call(req, rep, 64, 30000, TRUE);
 }
 
+/* A program inside an installer package is rewritten, not registered (msifix):
+ * vxload is not in it and cannot ask about the programs it starts (Chrome's updater
+ * unpacks one made for Windows 10). Once registered, Windows starts it by vxrun. */
+static BOOL without_vxload(void)
+{
+    static int with = -1;
+    if (with < 0) with = GetModuleHandleW(L"vxload.dll") != NULL;
+    return !with;
+}
+
+static WCHAR *wide(LPCSTR s)               /* from the process heap; NULL: none */
+{
+    int n = s ? MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0) : 0;
+    WCHAR *w = n ? HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)) : NULL;
+    if (w) MultiByteToWideChar(CP_ACP, 0, s, -1, w, n);
+    return w;
+}
+
 VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir) { ask_about(file, dir, i_am_setup()); }
 
 /* A service the program registers (advapivx): Windows' service manager starts
@@ -293,6 +311,12 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIB
                                         LPPROCESS_INFORMATION pi)
 {
     BOOL ok;
+    if (without_vxload()) {
+        WCHAR *name = wide(app ? app : cmd), *d = wide(dir);
+        ask_about(name, d, TRUE);
+        if (name) HeapFree(GetProcessHeap(), 0, name);
+        if (d) HeapFree(GetProcessHeap(), 0, d);
+    }
     child_begin();
     ok = CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     child_end();
@@ -304,6 +328,7 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
                                         LPPROCESS_INFORMATION pi)
 {
     BOOL ok;
+    if (without_vxload()) ask_about(app ? app : cmd, dir, TRUE);
     child_begin();
     ok = CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     child_end();
@@ -349,6 +374,23 @@ VX_EXPORT BOOL WINAPI vx_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_
     return FALSE;
 }
 
+#if VX_OS >= 602
+/* Which protections does this Windows have? (ProcessMitigationOptionsMask; Microsoft
+ * Learn, GetProcessMitigationPolicy: one ULONG64, or an array of two.) The second
+ * is Windows 10's, and Windows 8 refuses that length. Chromium's sandbox takes it
+ * from 10 on and stops the program if the call fails (process_mitigations.cc:
+ * Firefox's did). It has nothing of the second: 0. */
+VX_EXPORT BOOL WINAPI vx_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID buf, SIZE_T len)
+{
+    BOOL WINAPI GetProcessMitigationPolicy(HANDLE, int, PVOID, SIZE_T);
+    if (GetProcessMitigationPolicy(h, policy, buf, len)) return TRUE;
+    if (policy != 5 /* ProcessMitigationOptionsMask */ || !buf || len != 2 * sizeof(ULONGLONG)) return FALSE;
+    if (!GetProcessMitigationPolicy(h, policy, buf, sizeof(ULONGLONG))) return FALSE;
+    VX_TRACE("GetProcessMitigationPolicy: the protections this Windows has, none of Windows 10's");
+    ((ULONGLONG *)buf)[1] = 0;
+    return TRUE;
+}
+#else
 /* Answers as Windows 8+ gives them for a process with no extra mitigations:
  * all off, except DEP, which is always on for 64-bit processes (and as set
  * for 32-bit ones). Programs check that DEP is on. */
@@ -373,3 +415,4 @@ VX_EXPORT BOOL WINAPI vx_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID 
     }
     return TRUE;
 }
+#endif

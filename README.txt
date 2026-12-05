@@ -33,6 +33,10 @@ USING PROGRAMS
     Right-click it, or its shortcut, and choose "Open with VistaExt".
     After that a plain double-click works too.
 
+  Its settings (the Windows version it is told, and others)?
+    Right-click it, or its shortcut, choose "Properties", then the tab
+    "VistaExt" next to "Compatibility".
+
   It still does not start?
     Hold Shift, right-click it, and choose "VistaExt settings..." (for a
     folder: without Shift). The window shows what is missing and lets you

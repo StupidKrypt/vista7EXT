@@ -295,6 +295,17 @@ BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
                 out->custom.csd = out->customcsd;
                 out->ver = &out->custom;
             } else out->ver = gl.ver;
+#if VX_OS < 602
+            /* Chromium told Windows 11 takes Windows 8's ways of drawing: its
+             * window without a redirection surface, a layered child window
+             * (uservx makes both), then DXGI 1.2's factory (IDXGIFactory2),
+             * which Vista lacks and 7 has only with its Platform Update, and
+             * stops at its own check without it. VS Code ended after 0.2 s;
+             * told Windows 10 it runs, and it gains nothing from 11. A version
+             * set for the program itself is kept. */
+            if (out->ver->major == 10 && out->ver->build >= 22000 && !vx_wcsnicmp(out->args, VX_CHROMIUM_ARGS, vx_wcslen(VX_CHROMIUM_ARGS)))
+                out->ver = vx_find_osver(L"WIN10");
+#endif
             return TRUE;
         }
     }

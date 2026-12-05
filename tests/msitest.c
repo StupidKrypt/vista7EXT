@@ -1,5 +1,7 @@
 /* msitest create <pkg.msi> <custom-action.exe> : build a "modern" test package
- * msitest dump <pkg.msi> <out-binary>           : print what msifix should change */
+ * msitest dump <pkg.msi> <out-binary>           : print what msifix should change
+ * msitest install <pkg.msi>                     : hand it to MsiInstallProduct, as setups do
+ * msitest start [-]<pkg.msi> <log>              : start msiexec /i, as other setups do ("-": /package) */
 #include "../src/common/vx.h"
 #include "../src/common/console.h"
 #include <msi.h>
@@ -116,10 +118,41 @@ static int dump(const WCHAR *path, const WCHAR *binout)
     return 0;
 }
 
+/* as a setup does it: by number, without windows */
+static int install(const WCHAR *path)
+{
+    UINT (WINAPI *go)(LPCWSTR, LPCWSTR) = (UINT (WINAPI *)(LPCWSTR, LPCWSTR))(void *)GetProcAddress(LoadLibraryW(L"msi.dll"), (LPCSTR)88);
+    UINT r;
+    if (!go) return 1;
+    MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
+    r = go(path, L"REBOOT=ReallySuppress");
+    con_print(L"MsiInstallProduct: %u\r\n", r);
+    return 0;                                   /* (the test package installs nothing) */
+}
+
+static int start(const WCHAR *path, const WCHAR *log)
+{
+    WCHAR cmd[MAX_PATH * 3];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0;
+    vx_memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (path[0] == '-') wsprintfW(cmd, L"msiexec.exe /qn /package \"%s\" REBOOT=ReallySuppress /l*v \"%s\"", path + 1, log);
+    else wsprintfW(cmd, L"msiexec.exe /i\"%s\" /qn REBOOT=ReallySuppress /l*v \"%s\"", path, log);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    con_print(L"msiexec: %u\r\n", code);
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
+    if (argc == 4 && !vx_wcsicmp(argv[1], L"start")) return start(argv[2], argv[3]);
+    if (argc == 3 && !vx_wcsicmp(argv[1], L"install")) return install(argv[2]);
     if (argc == 4 && !vx_wcsicmp(argv[1], L"create")) return create(argv[2], argv[3]);
     if (argc == 4 && !vx_wcsicmp(argv[1], L"dump")) return dump(argv[2], argv[3]);
-    con_print(L"usage: msitest create|dump <msi> <file>\r\n");
+    con_print(L"usage: msitest create|dump <msi> <file>, msitest install <msi>\r\n");
     return 2;
 }

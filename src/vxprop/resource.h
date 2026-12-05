@@ -1,0 +1,11 @@
+#define IDD_PAGE     100
+#define IDC_INTRO    101
+#define IDC_ON       102
+#define IDC_VERTEXT  103
+#define IDC_VER      104
+#define IDC_CHROMIUM 105
+#define IDC_WV2      106
+#define IDC_ARGTEXT  107
+#define IDC_ARGS     108
+#define IDC_STATUS   109
+#define IDC_WINDOW   110

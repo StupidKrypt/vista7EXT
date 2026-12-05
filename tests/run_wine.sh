@@ -73,12 +73,12 @@ PY
     for d in kernel32 user32; do llvm-dlltool -m $m -k -d "$W/obj/test_$d.def" -l "$W/obj/libtest_$d.a"; done
     clang "${LF[@]}" -o "$W/app/vxtest.exe" "$W/obj/vxtest.o" "$W/obj/console.o" "$W/obj/common.o" "$W/obj/pin.o" "$W/obj/format.o" \
         -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 "$W/obj/libtest_kernel32.a" "$W/obj/libtest_user32.a" \
-        -lkernel32 -luser32 -lshell32 -ladvapi32 -lversion -lntdll -lshlwapi -lole32 -loleaut32 -luuid -lwbemuuid
+        -lkernel32 -luser32 -lshell32 -ladvapi32 -lversion -lntdll -lshlwapi -lole32 -loleaut32 -luuid -lwbemuuid -ldbghelp
 
     # --- fake system folder for this build's Windows: Wine's DLLs (for their
     #     export lists), with kernel32/user32 stubs that lack what this
     #     build's companions implement
-    for d in shell32 advapi32 gdi32 ole32 oleaut32 shlwapi version ntdll psapi msi msvcrt; do cp "$LIB/$d.dll" "$W/fakesys/"; done
+    for d in shell32 advapi32 gdi32 ole32 oleaut32 shlwapi version ntdll psapi msi msvcrt dbghelp; do cp "$LIB/$d.dll" "$W/fakesys/"; done
     cp "$O"/*.dll "$W/fakesys/"
     python3 -I - "$W" "$O" "$LIB" <<'PY'
 import sys
@@ -115,8 +115,9 @@ PY
     wine "$O/vxpatch.exe" /rewrite "$APP"; rc=$?
     expect "$out vxpatch rewrites the program's imports" 0 $rc
     python3 -I tools/peexp.py "$W/app/vxtest.exe" imports | grep -v '^    '
-    # Wine searches the program folder first, so the companions go there
-    cp "$O"/kernelvx.dll "$O"/uservx.dll "$O"/advapivx.dll "$O"/shellvx.dll "$O"/versvx.dll "$O"/ntvx.dll "$O"/cfgmgrvx.dll "$O"/ws2vx.dll "$O"/dxvx.dll "$O"/dnsvx.dll "$O"/winhtvx.dll "$O"/uenvvx.dll "$O"/wintrvx.dll "$O"/d11vx.dll "$O"/bcryvx.dll "$O"/dwrvx.dll "$O"/gdivx.dll "$O"/ncryvx.dll "$O"/tbx.dll "$O"/d3dvx.dll "$O"/vxapi.dll "$W/app/"
+    # Wine searches the program folder first, so VistaExt's DLLs go there: all of
+    # them, as in an installation (but vxload, which the tests do without)
+    for d in "$O"/*.dll; do [ "${d##*/}" = vxload.dll ] || cp "$d" "$W/app/"; done
 
     note "$out: patched program, VistaExt's own versions also of functions an update can add (VX_NO_NATIVE=1)"
     VX_NO_NATIVE=1 wine "$W/app/vxtest.exe"; expect "$out patched program, VistaExt code" 0 $?

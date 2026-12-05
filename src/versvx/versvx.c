@@ -102,7 +102,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(inst);
         vx_pin((void *)DllMainCRTStartup);
         if (n && n < MAX_PATH) {
-            GetLongPathNameW(exe, exe, MAX_PATH);
+            vx_real_path(exe, exe);
             vx_wcscpyn(g_exe, exe, MAX_PATH);      /* the setting itself on first use (told) */
         }
     }

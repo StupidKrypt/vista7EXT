@@ -51,7 +51,7 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself, BOOL *told)
     if (!GetNamedPipeClientProcessId(pipe, &pid) || !(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)))
         return FALSE;
     if (QueryFullProcessImageNameW(p, 0, img, &n)) {
-        GetLongPathNameW(img, img, MAX_PATH);
+        vx_real_path(img, img);
         ok = vxp_memory_registered(img);
         *told = ok && vxp_memory_setup(img);                   /* a setup that is told the version */
         *itself = *told && copy && vxp_same_setup(img, copy);

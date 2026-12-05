@@ -6,7 +6,10 @@
  * export numbers too (tools/gen.py, third_party/winexports/<dll>.ords), so
  * imports by number can be switched. kernelvx can't: it stands in for both
  * kernel32 and kernelbase, whose numbers differ. VX_ON_80: no numbers, and
- * a companion only on Windows 8.0 (vx_companion_here).
+ * a companion only on Windows 8.0 (vx_companion_here). VX_FEW:
+ * only a few functions are added (VX_FEW_ADDED): a DLL is pointed at the
+ * companion only if it imports one of them and the program brings no DLL of this
+ * name itself (dbghelp); whoever asks with GetProcAddress gets Windows' answer.
  *
  * Per Windows (build.sh: -DVX_OS): Vista has no bcryptprimitives.dll at all;
  * VistaExt has one (VX_NEWDLLS). Windows 7 has one without ProcessPrng, which
@@ -29,8 +32,10 @@
 /* Windows 8.0 has a shcore.dll without the DPI functions of 8.1: shcrvx adds
  * them and forwards the rest. Windows 8.1, which runs the same build, has a
  * complete one, and Vista and 7 have none (VX_NEWDLLS). */
+#define VX_NUMBERS 1
 #define VX_ON_80 2
-#define vx_companion_here(numbers) ((numbers) != VX_ON_80 || VX_KUSER_NT_MINOR == 2)
+#define VX_FEW 4
+#define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
 #define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80)
 #define VX_NEWDLL_SHCORE
@@ -53,7 +58,16 @@
 #else
 #define VX_COMPANION_COMBASE
 #endif
+#if VX_OS < 601
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(dwmapi, dwmvx, VX_FEW | VX_NUMBERS)
+#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+                       "DwmInvalidateIconicBitmaps", "DwmSetIconicThumbnail", "DwmSetIconicLivePreviewBitmap" }
+#else
+#define VX_COMPANIONS_FEW
+#define VX_FEW_ADDED { "" }
+#endif
 #define VX_COMPANIONS \
+    VX_COMPANIONS_FEW \
     VX_COMPANION_SHCORE \
     VX_COMPANION(kernel32,   kernelvx, 0) \
     VX_COMPANION(kernelbase, kernelvx, 0) \
@@ -67,6 +81,7 @@
     VX_COMPANION(ole32,      olevx,    1) \
     VX_COMPANION_COMBASE \
     VX_COMPANION(version,    versvx,   1) \
+    VX_COMPANION(msi,        mvx,      1) \
     VX_COMPANION(dxgi,       dxvx,     0) \
     VX_COMPANION(d3d11,      d11vx,    0) \
     VX_COMPANION(bcrypt,     bcryvx,   0) \

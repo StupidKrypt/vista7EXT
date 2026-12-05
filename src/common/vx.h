@@ -81,8 +81,14 @@ void vx_cat_num(WCHAR *out, SIZE_T cch, ULONG_PTR v);
 /* "RestartNeeded": 1 asked for since Windows started, -1 asked for before
  * (Windows has restarted since: done), 0 never */
 int vx_restart_state(void);
+/* The Chromium setting: start-up options Chromium and Electron programs get
+ * (src/vxpatch/patchlib.h says why each) */
+#define VX_CHROMIUM_ARGS L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
 /* The program's own setting, with the global version filled in when it has
- * none (and is not "REAL"). FALSE if neither applies. */
+ * none (and is not "REAL"); on Vista and 7 a program with the Chromium setting
+ * is told Windows 10 when the global version is 11 (common.c says why). FALSE if
+ * neither applies. */
+void vx_real_path(const WCHAR *path, WCHAR *out /* MAX_PATH */);    /* realpath.c: no short names, no links */
 BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out);
 /* copy a parsed layer (ver may point into the source's own custom field) */
 void vx_copy_layer(vx_layer *to, const vx_layer *from);

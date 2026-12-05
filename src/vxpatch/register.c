@@ -272,12 +272,26 @@ BOOL vxp_is_program(const WCHAR *path)
     return !vx_wcsnicmp(d, L"is-", 3);
 }
 
-/* the same file name, .exe or .tmp: a setup and the copy of itself, or the
- * second half, that it unpacked (WiX, Inno Setup) */
+/* directly in a folder 7-Zip's self-extractor made: ...\7zS<hex digits>\ (with
+ * .tmp after it in old ones) */
+static BOOL in_7zs_folder(const WCHAR *path)
+{
+    const WCHAR *f = file_part(path), *d = f, *c;
+    if (f - path < 8) return FALSE;
+    for (d = f - 1; d > path && d[-1] != '\\'; d--) ;
+    if (d == path || vx_wcsnicmp(d, L"7zS", 3)) return FALSE;
+    for (c = d + 3; (*c >= '0' && *c <= '9') || ((*c | 32) >= 'a' && (*c | 32) <= 'f'); c++) ;
+    return c > d + 3 && (*c == '\\' || !vx_wcsnicmp(c, L".tmp\\", 5));
+}
+
+/* Two halves of one setup: the same file name, .exe or .tmp (the copy of itself
+ * WiX's unpack, Inno Setup's second half), or a, a self-extracting archive, and
+ * the setup b it unpacked (7-Zip's: Firefox's) */
 BOOL vxp_same_setup(const WCHAR *a, const WCHAR *b)
 {
     SIZE_T n;
     if (!vxp_is_program(a) || !vxp_is_program(b)) return FALSE;
+    if (in_7zs_folder(b) && !in_7zs_folder(a)) return TRUE;
     a = file_part(a);
     b = file_part(b);
     n = vx_wcslen(a);

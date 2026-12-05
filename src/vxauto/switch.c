@@ -195,10 +195,12 @@ BOOL do_switch(BOOL on, BOOL quiet_if_done)
         set_dword(L"Enabled", 0);                   /* first: nothing new gets VistaExt from here on */
         progs = vxp_memory_switch(FALSE, quiet_if_done ? NULL : log_cb, NULL);
         vxp_shell_entries(FALSE, dir);
+        installer_links(FALSE);
         move_system_files(FALSE, &fs);
     } else {
         move_system_files(TRUE, &fs);
         vxp_shell_entries(TRUE, dir);
+        installer_links(TRUE);
         set_dword(L"Enabled", 1);                   /* first: the entries are only written while it is on */
         progs = vxp_memory_switch(TRUE, quiet_if_done ? NULL : log_cb, NULL);
         set_up_put_back();
@@ -282,5 +284,6 @@ void reconcile(void)
         }
         if (l) HeapFree(GetProcessHeap(), 0, l);
         if (aside) do_switch(TRUE, TRUE);
+        else installer_links(TRUE);
     }
 }

@@ -275,8 +275,7 @@ BOOL vxp_full_path(const WCHAR *path, WCHAR *out)
     WCHAR full[MAX_PATH];
     DWORD n = GetFullPathNameW(path, MAX_PATH, full, NULL);
     if (!n || n >= MAX_PATH) return FALSE;
-    n = GetLongPathNameW(full, out, MAX_PATH);
-    if (!n || n >= MAX_PATH) vx_wcscpyn(out, full, MAX_PATH);          /* (not there any more) */
+    vx_real_path(full, out);
     return TRUE;
 }
 

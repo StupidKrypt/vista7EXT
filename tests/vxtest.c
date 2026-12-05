@@ -13,6 +13,7 @@
 #include <wbemcli.h>
 #include <shlobj.h>
 #include <propsys.h>
+#include <dbghelp.h>
 #include <wintrust.h>
 #include <softpub.h>
 
@@ -216,6 +217,7 @@ static FARPROC any(const WCHAR *dll, const char *name)
     return m ? GetProcAddress(m, name) : NULL;
 }
 
+static BOOL CALLBACK count_module(PCSTR name, DWORD64 base, ULONG size, PVOID n) { ++*(DWORD *)n; return TRUE; }
 static BOOL on_wine(void) { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL; }
 
 /* What parts of Discord (discord_utils, discord_voice), Spotify and the Epic
@@ -685,6 +687,24 @@ static void rebuild_checks(void)
         CHECK(at && at(&t, &q) != E_INVALIDARG, L"CoGetApartmentType is in its API set");
     }
 
+    /* imported from dbghelp, which has it since Windows 7 */
+    {
+        DWORD n = 0;
+        CHECK(EnumerateLoadedModulesEx(GetCurrentProcess(), count_module, &n) && n > 3, L"EnumerateLoadedModulesEx lists this program's DLLs");
+    }
+
+    /* Windows 7's folder for programs of one user (Inno Setup's "autopf") */
+    if ((f = any(L"shell32.dll", "SHGetKnownFolderPath"))) {
+        static const GUID up = { 0x5CD7AEE2, 0x2219, 0x4A67, { 0xB8, 0x5D, 0x6C, 0x9C, 0xE1, 0x56, 0x60, 0xCB } };
+        WCHAR *path = NULL;
+        HRESULT hr = ((HRESULT (WINAPI *)(const GUID *, DWORD, HANDLE, WCHAR **))(void *)f)(&up, 0x8000 /* KF_FLAG_CREATE */, NULL, &path);
+        DWORD a = hr == S_OK ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+        CHECK(a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) &&
+              lstrlenW(path) > 9 && !lstrcmpiW(path + lstrlenW(path) - 9, L"\\Programs"),
+              L"SHGetKnownFolderPath: the folder for programs of one user");
+        CoTaskMemFree(path);
+    }
+
     /* a known folder that is not on a disk */
     if ((f = any(L"shell32.dll", "SHGetKnownFolderIDList"))) {
         static const GUID computer = { 0x0AC0837C, 0xBBF8, 0x452A, { 0x85, 0x0D, 0x79, 0xD0, 0x8E, 0x66, 0x7C, 0xA7 } };
@@ -801,6 +821,17 @@ static void behaviour_checks(void)
 #ifdef _WIN64
         CHECK(spmp(0 /* ProcessDEPPolicy */, pol, 8), L"SetProcessMitigationPolicy: DEP on, as 64-bit always has it");
 #endif
+    }
+
+    /* Firefox's sandbox stops the program if this fails */
+    if ((f = any(L"kernel32.dll", "GetProcessMitigationPolicy"))) {
+        BOOL (WINAPI *gpmp)(HANDLE, int, PVOID, SIZE_T) = (BOOL (WINAPI *)(HANDLE, int, PVOID, SIZE_T))f;
+        ULONGLONG two[2] = { 77, 77 }, one = 77;
+        if (!on_wine()) {
+            CHECK(gpmp(GetCurrentProcess(), 5 /* ProcessMitigationOptionsMask */, two, sizeof(two)),
+                  L"GetProcessMitigationPolicy: Windows 10's two masks of protections");
+            CHECK(gpmp(GetCurrentProcess(), 5, &one, sizeof(one)) && one == two[0] && !two[1], L"... the first is this Windows' own, the second empty");
+        }
     }
 
     /* memory priority goes to Windows' page priority; other classes answer honestly */
@@ -981,6 +1012,23 @@ static void behaviour_checks(void)
               L"SetWindowDisplayAffinity(WDA_MONITOR) fails with ERROR_NOT_SUPPORTED");
         CHECK(w && swda(w, 0), L"SetWindowDisplayAffinity(WDA_NONE) succeeds");
         if (w) DestroyWindow(w);
+    }
+
+    /* a window in the style Chromium asks for when told Windows 11 (Windows 8's
+     * WS_EX_NOREDIRECTIONBITMAP): made all the same */
+    if ((f = impl(L"uservx.dll", "CreateWindowExW"))) {
+        HWND (WINAPI *cwx)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID) =
+            (HWND (WINAPI *)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID))f;
+        HWND w = cwx(0x00200000, L"STATIC", L"vxtest", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+        CHECK(w != NULL, L"CreateWindowExW: a window with WS_EX_NOREDIRECTIONBITMAP is made (Chromium told Windows 11)");
+        if (w) DestroyWindow(w);
+        w = CreateWindowExW(0, L"STATIC", L"vxtest", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+        if (w) {
+            HWND c = cwx(0x00280024 /* Chromium's: also layered */, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, 5, 5, w,
+                         NULL, NULL, NULL);
+            CHECK(c != NULL, L"CreateWindowExW: ... and a layered child window");
+            DestroyWindow(w);
+        }
     }
 
     /* apartments: threads in the MTA share one; a thread without COM has
@@ -1467,8 +1515,10 @@ static void behaviour_checks(void)
         CHECK(hr == S_OK && o, L"CoCreateInstance: COM's global options");
         if (hr == S_OK && o) {
             CHECK((*(gvt **)o)->set(o, 1, 1) == S_OK, L"IGlobalOptions::Set(COMGLB_EXCEPTION_HANDLING)");
-            CHECK((*(gvt **)o)->query(o, 1, &v) == S_OK && v == 1, L"... and Query gives it back");
-            CHECK(FAILED((*(gvt **)o)->set(o, 77, 1)), L"... an unknown property is refused");
+            if (!on_wine()) {                                       /* (Wine's accepts everything and keeps nothing) */
+                CHECK((*(gvt **)o)->query(o, 1, &v) == S_OK && v == 1, L"... and Query gives it back");
+                CHECK(FAILED((*(gvt **)o)->set(o, 77, 1)), L"... an unknown property is refused");
+            }
             (*(gvt **)o)->rel(o);
         }
         if (SUCCEEDED(ci)) CoUninitialize();
@@ -1637,6 +1687,16 @@ int wmain(int argc, WCHAR **argv)
     /* GetProcAddress probe for a function the system kernel32 lacks */
     p = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "AppPolicyGetProcessTerminationMethod");
     CHECK(p != NULL, L"GetProcAddress finds VistaExt additions via kernel32");
+
+    /* msi.dll is imported by number (#88 MsiInstallProductW on every Windows):
+     * number and name lead to the same function, VistaExt's */
+    {
+        HMODULE msi = LoadLibraryW(L"msi.dll"), mvx = LoadLibraryW(L"mvx.dll");
+        FARPROC own = mvx ? GetProcAddress(mvx, "MsiInstallProductW") : NULL;
+        CHECK(own && GetProcAddress(mvx, (LPCSTR)88) == own, L"mvx: MsiInstallProductW has msi's number 88");
+        CHECK(own && msi && GetProcAddress(msi, "MsiInstallProductW") == own && GetProcAddress(msi, (LPCSTR)88) == own,
+              L"GetProcAddress(msi.dll): VistaExt's MsiInstallProductW by name and by number");
+    }
 
     /* a companion keeps the export numbers of the DLL it stands in for:
        programs import shell32 by number (Edge: ILFree #155, IsUserAnAdmin

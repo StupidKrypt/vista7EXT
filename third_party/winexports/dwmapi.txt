@@ -1,0 +1,32 @@
+# dwmapi.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+DwmAttachMilContent vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmDefWindowProc vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmDetachMilContent vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmEnableBlurBehindWindow vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmEnableComposition vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmEnableMMCSS vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmExtendFrameIntoClientArea vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmFlush vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetColorizationColor vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetCompositionTimingInfo vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetGraphicsStreamClient vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetGraphicsStreamTransformHint vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetTransportAttributes vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmGetWindowAttribute vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmInvalidateIconicBitmaps win7-32,win7-64,win8-32,win8-64
+DwmIsCompositionEnabled vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmModifyPreviousDxFrameDuration vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmQueryThumbnailSourceSize vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmRegisterThumbnail vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmRenderGesture win8-32,win8-64
+DwmSetDxFrameDuration vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmSetIconicLivePreviewBitmap win7-32,win7-64,win8-32,win8-64
+DwmSetIconicThumbnail win7-32,win7-64,win8-32,win8-64
+DwmSetPresentParameters vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmSetWindowAttribute vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmShowContact win8-32,win8-64
+DwmTetherContact win8-32,win8-64
+DwmTransitionOwnedWindow win8-32,win8-64
+DwmUnregisterThumbnail vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DwmUpdateThumbnailProperties vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
