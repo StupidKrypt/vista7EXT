@@ -30,6 +30,7 @@ typedef struct proc {
     WCHAR cmd[900];
     WCHAR said[2000];               /* message boxes it showed */
     BOOL refused;                   /* one of them says that it does not want this Windows */
+    BOOL wordless;                  /* one of them had a caption and buttons, and no words */
 } proc;
 
 #define IS_SETUP(p) ((p)->kind == 's' || (p)->kind == 'w' || (p)->kind == 'i')

@@ -35,6 +35,8 @@
 #include <wtsapi32.h>
 
 #define SETTLE_MS 1500          /* after its end: the event log, the window, a last message box */
+#define CLOSING_MS 10000        /* ... and for 0xC0000142: is Windows signing the user out? (desktop_closing) */
+#define DLL_INIT_FAILED 0xC0000142
 #define KEEP_MS   60000         /* an ended program stays in the picture this long */
 #define MAX_PROCS 1024
 #define PER_HOUR  3             /* reports for the same program and code */
@@ -418,6 +420,23 @@ static BOOL quiet_code(DWORD c)
     return c == 0 || c == 3010 || c == 1641 || c == 1602 || c == 1223 || c == 0xC000013A || c == 0x40010004 || c == 0x4001000B;
 }
 
+/* Chromium's setup (Chrome, Brave, Edge, ...) ends with its InstallStatus, and
+ * many of those are not errors: 73 is CREATE_SHORTCUTS_SUCCESS, which Brave's
+ * setup gave on every install (2026-12-05). The values are fixed
+ * (chrome/installer/util/util_constants.h: "values must not change"); these
+ * are the successes and the outcomes that are no failure (already installed,
+ * a newer one there, the user cancelled an uninstall). Its mini installer
+ * unpacks it as ...\CR_xxxxx.tmp\setup.exe (Edge's: EDGEMITMP_xxxxx.tmp). */
+static BOOL chromium_setup_fine(const proc *p)
+{
+    static const BYTE fine[] = { 1, 2, 3, 4, 5, 6, 17, 18, 19, 21, 23, 26, 27, 29, 30, 55, 61, 62, 65, 67, 69, 72, 73, 75, 78, 80, 82 };
+    const WCHAR *b = base_name(p->exe);
+    UINT i;
+    if (vx_wcsicmp(b, L"setup.exe") || b - p->exe < 8 || (!contains_ci(p->exe, L"\\CR_") && !contains_ci(p->exe, L"\\EDGEMITMP_")) || vx_wcsnicmp(b - 5, L".tmp\\", 5)) return FALSE;
+    for (i = 0; i < sizeof(fine); i++) if (p->code == fine[i]) return TRUE;
+    return FALSE;
+}
+
 /* A setup's message that refuses this Windows. "Windows 7 and above is
  * required" (Obsidian), "... no longer works on this computer. To use ...
  * again, update your computer's version of Windows" (Signal). Many setups are
@@ -440,24 +459,57 @@ static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
     return named || *sure;
 }
 
-/* It opened a web page (the browser is its child, with the address). */
-static BOOL opens_page(const proc *q) { return contains_ci(q->cmd, L"http://") || contains_ci(q->cmd, L"https://"); }
-
-/* A setup can also refuse this Windows with a page about what it needs, in any
- * language (Firefox's: its message is empty, the page is
- * mozilla.org/firefox/system-requirements). (under g_rcs) */
-static BOOL opened_requirements(const proc *p)
+/* It opened a web page: the browser is its child, with the address. A browser
+ * that takes the address by DDE has none on its command line (Internet
+ * Explorer on Vista: "iexplore.exe -nohome"), so a browser started by a setup
+ * counts too, its address unknown. */
+static BOOL has_address(const proc *q) { return contains_ci(q->cmd, L"http://") || contains_ci(q->cmd, L"https://"); }
+static BOOL opens_page(const proc *q)
 {
-    const proc *q;
-    for (q = g_procs; q; q = q->next)
-        if (q->parent == p && opens_page(q) && contains_ci(q->cmd, L"requirements")) return TRUE;
+    static const WCHAR *const browsers[] = { L"iexplore.exe", L"msedge.exe", L"chrome.exe", L"firefox.exe", L"brave.exe",
+                                             L"opera.exe", L"vivaldi.exe", L"palemoon.exe", L"basilisk.exe", L"supermium.exe" };
+    const WCHAR *b = base_name(q->exe);
+    UINT i;
+    if (has_address(q)) return TRUE;
+    for (i = 0; i < sizeof(browsers) / sizeof(browsers[0]); i++) if (!vx_wcsicmp(b, browsers[i])) return TRUE;
     return FALSE;
 }
 
+/* A setup can also refuse this Windows without words: Firefox's shows a box
+ * with nothing but a caption and buttons (its text is missing), opens
+ * mozilla.org/firefox/system-requirements and ends with code 0 (measured on
+ * Vista, 7 and 8). So: it started nothing but web pages, and one of them is
+ * about requirements, in any language - or, the address unknown, its box had
+ * no words. Its exit code does not count. (under g_rcs) */
+static BOOL refused_without_words(const proc *p)
+{
+    const proc *q;
+    BOOL page = FALSE, about = FALSE;
+    for (q = g_procs; q; q = q->next) {
+        if (q->parent != p) continue;
+        if (!opens_page(q)) return FALSE;          /* it went on */
+        page = TRUE;
+        if (has_address(q) && contains_ci(q->cmd, L"requirements")) about = TRUE;
+    }
+    return about || (page && p->wordless);
+}
+
 /* (under g_rcs) */
+/* A program that could not start because Windows is signing its user out or
+ * shutting down: Windows starts no new program on a desktop that is closing
+ * (its user32 cannot start: 0xC0000142). EA's app started its helpers some
+ * 20 times in the second before every shutdown, each a report (Vista,
+ * 2026-12-05). Neither the program's fault nor VistaExt's. Such an end is
+ * judged CLOSING_MS late, when the sign-out or the service's stop is known. */
+static BOOL desktop_closing(const proc *p)
+{
+    return p->code == DLL_INIT_FAILED && (stopping() || signed_out_lately(p->session));
+}
+
 static int why_report(const proc *p)
 {
     const proc *q;
+    if (desktop_closing(p)) return WHY_NONE;
     /* its own last filter dealt with the exception (some copy protections
      * work that way): it went on, and ended well much later */
     if (p->crashed && !p->code && p->tend - p->tcrash > 10000) return WHY_NONE;
@@ -467,7 +519,7 @@ static int why_report(const proc *p)
         return crash_at_start(p->code) && !p->crashed ? WHY_NO_START : WHY_CRASH;
     }
     if (p->refused) return WHY_SETUP;
-    if (quiet_code(p->code)) return WHY_NONE;
+    if (quiet_code(p->code) || chromium_setup_fine(p)) return WHY_NONE;
     if (IS_SETUP(p)) return WHY_SETUP;
     if ((p->kind != 'm' && p->kind != 'p') || !p->gui || p->ended_at - p->started > 100000000ULL) return WHY_NONE;
     /* a second start of a program that is running hands over to the first
@@ -520,7 +572,7 @@ static void judge(proc *p)
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
     /* (it started something other than a web page: it went on after that message) */
     for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p && !opens_page(q)) p->refused = FALSE;
-    if (p->kind == 'w' && !quiet_code(p->code) && opened_requirements(p)) p->refused = TRUE;
+    if (p->kind == 'w' && refused_without_words(p)) p->refused = TRUE;
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
@@ -612,7 +664,8 @@ static DWORD WINAPI reports_thread(LPVOID unused)
             for (p = g_procs; p && !due; p = p->next) {
                 if (!p->noted && p->kind != 'c' && !(p->parent && same_program(p, p->parent))) { due = p; fresh = TRUE; }
                 else if (p->ended && !p->judged) {
-                    DWORD left = now - p->tend >= SETTLE_MS ? (p->users ? 500 : 0) : SETTLE_MS - (now - p->tend);
+                    DWORD code = 0, settle = GetExitCodeProcess(p->h, &code) && code == DLL_INIT_FAILED ? CLOSING_MS : SETTLE_MS;
+                    DWORD left = now - p->tend >= settle ? (p->users ? 500 : 0) : settle - (now - p->tend);
                     if (!left) due = p;
                     else if (left < wait) wait = left;
                 } else if (p->judged && wait > KEEP_MS) wait = KEEP_MS;      /* (prune looks again) */
@@ -793,6 +846,11 @@ BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep
             else {
                 vx_wcscpyn(rep, L"1\n", cch);
                 if (i == DIALOG && !p->judged) {
+                    /* "<caption>\n<texts><buttons>", the buttons as " [OK]" */
+                    const WCHAR *t = arg;
+                    while (*t && *t != '\n') t++;
+                    if (*t) t++;
+                    if (!*t || (t[0] == ' ' && t[1] == '[')) p->wordless = TRUE;
                     vx_wcscatn(p->said, arg, 2000);
                     vx_wcscatn(p->said, L"\n\n", 2000);
                 }

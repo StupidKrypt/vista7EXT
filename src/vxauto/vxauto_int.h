@@ -59,6 +59,8 @@ BOOL auto_on(void);                         /* new programs are set up by themse
 BOOL version_told(void);                    /* programs are told another Windows version */
 BOOL setups_on(void);                       /* ... setups that run as they are, too */
 BOOL stopping(void);
+void signed_out(DWORD session);              /* the service heard that a user signed out */
+BOOL signed_out_lately(DWORD session);       /* ... of this session, in the last minute */
 void lock(void);                            /* one at a time changes something (other processes, too) */
 void unlock(void);
 void reg_failed(LONG e, const WCHAR *key, const WCHAR *name);

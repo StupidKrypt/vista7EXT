@@ -9,6 +9,23 @@ void unlock(void) { vxp_work_end(); }
 /* the service is asked to stop: long work ends at the next program */
 BOOL stopping(void) { return g_stop && WaitForSingleObject(g_stop, 0) == WAIT_OBJECT_0; }
 
+/* a user signed out (WTS_SESSION_LOGOFF): their session, and when */
+static struct { DWORD session, tick; } g_out[8];
+static volatile LONG g_nout;
+void signed_out(DWORD session)
+{
+    LONG i = (InterlockedIncrement(&g_nout) - 1) % 8;
+    g_out[i].tick = GetTickCount() | 1;
+    g_out[i].session = session;
+}
+BOOL signed_out_lately(DWORD session)
+{
+    int i;
+    for (i = 0; i < 8; i++)
+        if (g_out[i].tick && g_out[i].session == session && GetTickCount() - g_out[i].tick < 60000) return TRUE;
+    return FALSE;
+}
+
 /* ---- setup programs ------------------------------------------------------------
  * Some setups run on this Windows as they are but refuse it ("requires
  * Windows 10"). Like Windows' own installer detection, VistaExt recognises

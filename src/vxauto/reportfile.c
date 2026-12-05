@@ -615,12 +615,13 @@ static void this_pc(text *t)
     }
 }
 
-/* the last lines of VistaExt.log that name the program */
+/* the last lines of VistaExt.log that name the program, by its full path (by
+ * its file name alone, a report about Brave's setup.exe listed Firefox's) */
 static void own_log(const proc *p, text *t)
 {
     static const DWORD most = 128 * 1024;
     HANDLE f = CreateFileW(g_logpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    const WCHAR *b = base_name(p->exe);
+    const WCHAR *b = p->exe;
     char *u8;
     WCHAR *w, *s, *e, *hit[30];
     DWORD size, got, n = 0, i;

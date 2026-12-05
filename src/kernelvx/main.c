@@ -76,6 +76,34 @@ static void setup_webview2(void)
     RegCloseKey(k);
 }
 
+/* ---- Firefox and other Gecko programs -------------------------------------
+ * Gecko runs pages, GPU, media and utility work in sandboxed child processes.
+ * Its sandbox asks Windows for protections only Windows 10 has, and Windows
+ * refuses those children (measured: ERROR_INVALID_PARAMETER on Vista,
+ * ERROR_NOT_SUPPORTED on 7): the window opens, no page loads. Gecko reads
+ * MOZ_DISABLE_<kind>_SANDBOX ("MOZ_DISABLE_CONTENT_SANDBOX ... return 0",
+ * security/sandbox/common/SandboxSettings.cpp, in release builds too; the six
+ * names below are the ones Firefox 161's xul.dll contains) and then starts
+ * them as plain processes: pages load on Vista and 7 (2026-12-05). It is
+ * what VistaExt does for Chromium (--no-sandbox), and Firefox says so in a
+ * bar. A Gecko program has xul.dll next to it; its children inherit these. */
+static void gecko_without_sandbox(const WCHAR *exe)
+{
+    static const WCHAR *const kinds[] = { L"MOZ_DISABLE_CONTENT_SANDBOX", L"MOZ_DISABLE_GPU_SANDBOX", L"MOZ_DISABLE_RDD_SANDBOX",
+                                          L"MOZ_DISABLE_UTILITY_SANDBOX", L"MOZ_DISABLE_GMP_SANDBOX", L"MOZ_DISABLE_VR_SANDBOX" };
+    WCHAR xul[MAX_PATH];
+    SIZE_T n = vx_wcslen(exe);
+    UINT i;
+    while (n && exe[n - 1] != '\\') n--;
+    if (!n || n + 8 > MAX_PATH) return;
+    vx_memcpy(xul, exe, n * sizeof(WCHAR));
+    vx_wcscpyn(xul + n, L"xul.dll", MAX_PATH - n);
+    if (GetFileAttributesW(xul) == INVALID_FILE_ATTRIBUTES) return;
+    VX_TRACE("a Gecko program: its sandbox is off");
+    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+        if (!GetEnvironmentVariableW(kinds[i], NULL, 0)) SetEnvironmentVariableW(kinds[i], L"1");
+}
+
 /* ---- start-up ----------------------------------------------------------- */
 /* Is this a program VistaExt runs? Then vxload is there. Without it (the tests
  * under Wine; a file that an earlier version changed and that is not put back yet)
@@ -134,6 +162,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
              * (the crash reporter) refuse options they do not know */
             if (g_layer.args[0] && !has_type_switch(GetCommandLineW())) build_cmdline();
         }
+        if (n && n < MAX_PATH) gecko_without_sandbox(exe);
         setup_webview2();
     }
     return TRUE;

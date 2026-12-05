@@ -210,6 +210,13 @@ static FARPROC impl(const WCHAR *dll, const char *name)
     return p;                                   /* code inside the companion: VistaExt's own */
 }
 
+static struct { LONG (WINAPI *f)(HKEY, BOOL, DWORD, HANDLE, BOOL); HKEY key; HANDLE ev; LONG r; } g_notify;
+static DWORD WINAPI notify_from_thread(LPVOID unused)
+{
+    g_notify.r = g_notify.f(g_notify.key, TRUE, REG_NOTIFY_CHANGE_LAST_SET | 0x10000000, g_notify.ev, TRUE);
+    return 0;
+}
+
 static FARPROC any(const WCHAR *dll, const char *name)
 {
     HMODULE m = GetModuleHandleW(dll);
@@ -1029,6 +1036,30 @@ static void behaviour_checks(void)
             CHECK(c != NULL, L"CreateWindowExW: ... and a layered child window");
             DestroyWindow(w);
         }
+    }
+
+    /* a registry watch that outlives the thread that asked for it (Windows 8's
+     * REG_NOTIFY_THREAD_AGNOSTIC, which Chromium always passes) */
+    if ((f = impl(L"advapivx.dll", "RegNotifyChangeKeyValue"))) {
+        HKEY k = NULL;
+        g_notify.f = (LONG (WINAPI *)(HKEY, BOOL, DWORD, HANDLE, BOOL))f;
+        g_notify.ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\VistaExtTest\\notify", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) &&
+            g_notify.ev) {
+            HANDLE t;
+            DWORD one = 1;
+            g_notify.key = k;
+            g_notify.r = -1;
+            t = CreateThread(NULL, 0, notify_from_thread, NULL, 0, NULL);
+            if (t) { WaitForSingleObject(t, 5000); CloseHandle(t); }
+            CHECK(g_notify.r == ERROR_SUCCESS, L"RegNotifyChangeKeyValue with REG_NOTIFY_THREAD_AGNOSTIC succeeds");
+            CHECK(WaitForSingleObject(g_notify.ev, 300) == WAIT_TIMEOUT, L"... its event stays unsignalled when the asking thread ends");
+            RegSetValueExW(k, L"v", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+            CHECK(WaitForSingleObject(g_notify.ev, 3000) == WAIT_OBJECT_0, L"... and is signalled by a change of the key");
+            RegCloseKey(k);
+            RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\VistaExtTest\\notify");
+        }
+        if (g_notify.ev) CloseHandle(g_notify.ev);
     }
 
     /* apartments: threads in the MTA share one; a thread without COM has
