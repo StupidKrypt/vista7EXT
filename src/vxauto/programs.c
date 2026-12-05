@@ -124,16 +124,19 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
 /* A program deeper in the folder can need settings the whole does not: Steam
  * is none, but its bin\cef\...\steamwebhelper.exe is Chromium. They are
  * saved for the folder that program is in; a version that only this program's
- * header asks for, for itself - also by the early look, because its setup may
- * start it at once. Returns the patch flags. */
-static DWORD own_folder_settings(const WCHAR *exe, BOOL early)
+ * header asks for, for itself. Both also by the early look, because its setup
+ * may start it at once: Brave's and Chrome's do, and without the Chromium
+ * settings the first start ended at once ("GPU process isn't usable", Windows
+ * 7 and 8, 2026-12-05). Chromium's files only make a folder more Chromium as
+ * more of them arrive, so the early answer stays right. Returns the patch flags. */
+static DWORD own_folder_settings(const WCHAR *exe)
 {
     WCHAR layer[600], key[MAX_PATH + 2];
     HANDLE imp;
     BOOL folder;
     if (vx_lookup_layer(exe, layer, 600)) return vxp_flags_for_layer(layer);
     folder = vxp_recommend(exe, layer, 600);
-    if (!layer[0] || (folder && early)) return 0;
+    if (!layer[0]) return 0;
     if (folder) {
         file_dir(exe, key);
         vx_wcscatn(key, L"\\", MAX_PATH + 2);
@@ -221,7 +224,7 @@ static BOOL make_compatible_as(const WCHAR *dir, HANDLE user, BOOL early, DWORD 
         DWORD flags = all_flags;
         int r;
         if (stopping()) { failed++; break; }          /* the rest at the next start */
-        if (!layer[0]) flags |= own_folder_settings(ex.p[i], early);
+        if (!layer[0]) flags |= own_folder_settings(ex.p[i]);
         else if (!own) folder_settings_count(ex.p[i], layer);
         r = change_program(ex.p[i], flags | VXP_REGALL | VXP_QUIET, &st);
         if (r < 0) failed++;

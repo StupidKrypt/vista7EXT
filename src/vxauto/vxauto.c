@@ -60,6 +60,8 @@
 #include <stdarg.h>
 #ifndef WTS_SESSION_LOGON
 #define WTS_SESSION_LOGON 5           /* winuser.h; missing from the Wine headers we build with */
+#define WTS_SESSION_LOGOFF 6
+typedef struct { DWORD cbSize, dwSessionId; } session_note;    /* winuser.h's WTSSESSION_NOTIFICATION */
 #endif
 
 SERVICE_STATUS_HANDLE g_ssh;
@@ -155,6 +157,7 @@ static DWORD WINAPI handler(DWORD ctl, DWORD type, LPVOID data, LPVOID ctx)
         SetEvent(g_stop);
     }
     if (ctl == SERVICE_CONTROL_SESSIONCHANGE && type == WTS_SESSION_LOGON && g_logon) SetEvent(g_logon);
+    if (ctl == SERVICE_CONTROL_SESSIONCHANGE && type == WTS_SESSION_LOGOFF && data) signed_out(((session_note *)data)->dwSessionId);
     if (ctl == SERVICE_CONTROL_INTERROGATE) SetServiceStatus(g_ssh, &g_ss);
     return NO_ERROR;
 }

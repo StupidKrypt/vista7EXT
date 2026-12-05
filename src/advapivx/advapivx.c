@@ -8,6 +8,60 @@ VX_EXPORT ULONG WINAPI vx_EventSetInformation(REGHANDLE h, int cls, PVOID info, 
     return ERROR_NOT_SUPPORTED;   /* provider traits etc.: callers ignore this */
 }
 
+#if VX_OS < 602
+/* RegNotifyChangeKeyValue with REG_NOTIFY_THREAD_AGNOSTIC: "the lifetime of the
+ * registration must not be tied to the lifetime of the thread issuing the
+ * call ... only supported in Windows 8 and later" (Microsoft Learn). Chromium
+ * always passes it (base/win/registry.cc, RegKey::Watcher::StartWatching), so
+ * on Vista and 7 every registry watch of a Chromium program failed ("DNS
+ * registry watch failed to start", measured). Without the flag, "if the thread
+ * that called RegNotifyChangeKeyValue exits, the event is signaled": so the
+ * call is made from a thread of VistaExt's that never ends, which is what the
+ * flag promises. That thread does nothing but wait for these calls (APCs). */
+#define THREAD_AGNOSTIC 0x10000000
+typedef struct { HKEY key; BOOL sub; DWORD filter; HANDLE ev, done; LONG r; } notify_call;
+static INIT_ONCE g_notifier_once = INIT_ONCE_STATIC_INIT;
+static HANDLE g_notifier;
+
+static DWORD WINAPI notifier(LPVOID unused) { for (;;) SleepEx(INFINITE, TRUE); }
+static void CALLBACK notify_there(ULONG_PTR p)
+{
+    notify_call *c = (notify_call *)p;
+    c->r = RegNotifyChangeKeyValue(c->key, c->sub, c->filter, c->ev, TRUE);
+    SetEvent(c->done);
+}
+
+static BOOL CALLBACK make_notifier(PINIT_ONCE once, PVOID unused, PVOID *ctx)
+{
+    g_notifier = CreateThread(NULL, 64 * 1024, notifier, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    return TRUE;                        /* (no thread: the calls are made directly, without the flag) */
+}
+static HANDLE notifier_thread(void)
+{
+    InitOnceExecuteOnce(&g_notifier_once, make_notifier, NULL, NULL);
+    return g_notifier;
+}
+
+VX_EXPORT LONG WINAPI vx_RegNotifyChangeKeyValue(HKEY key, BOOL sub, DWORD filter, HANDLE ev, BOOL async)
+{
+    notify_call c;
+    HANDLE t;
+    if (!(filter & THREAD_AGNOSTIC)) return RegNotifyChangeKeyValue(key, sub, filter, ev, async);
+    filter &= ~THREAD_AGNOSTIC;
+    VX_TRACE("RegNotifyChangeKeyValue: thread-agnostic, from VistaExt's own thread");
+    if (!async || !(t = notifier_thread()) || !(c.done = CreateEventW(NULL, FALSE, FALSE, NULL)))
+        return RegNotifyChangeKeyValue(key, sub, filter, ev, async);
+    c.key = key; c.sub = sub; c.filter = filter; c.ev = ev; c.r = ERROR_SUCCESS;
+    if (!QueueUserAPC(notify_there, t, (ULONG_PTR)&c)) {
+        CloseHandle(c.done);
+        return RegNotifyChangeKeyValue(key, sub, filter, ev, async);
+    }
+    WaitForSingleObject(c.done, INFINITE);
+    CloseHandle(c.done);
+    return c.r;
+}
+#endif
+
 #if VX_OS < 601   /* Windows 7 and later have them, and need no help: their .def forwards there */
 /* AddConditionalAce (Windows 7): an access right with a condition. Vista's access
  * check knows none, so the list is left as it is and the program is told so.
