@@ -196,6 +196,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     review_if_due();                                /* after an update: this version's rules */
     lock();
     vxp_cleanup_missing(log_cb, NULL);              /* programs removed while it was not running */
+    vxp_arrivals_end();                             /* new programs it was looking at when it stopped (scanned again) */
     unlock();
     reports_start();
     if ((th[nth] = CreateThread(NULL, 0, pipe_server, NULL, 0, NULL))) nth++;
@@ -213,6 +214,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
      * takes; everything else stops at once */
     for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
         report(SERVICE_STOP_PENDING);
+    vxp_arrivals_end();                             /* (vxrun would ask a service that is not there) */
     logw(L"service stopped");
     report(SERVICE_STOPPED);
 }

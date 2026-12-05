@@ -117,7 +117,9 @@ static int restore_listed(vxp_log_fn fn, void *ctx, int *failed)
 
 int vxp_restore_all(vxp_log_fn fn, void *ctx, int *failed)
 {
-    int bad, left = 0, count = restore_listed(fn, ctx, &bad);
+    int bad, left = 0, count;
+    vxp_arrivals_end();                                /* (their entries name vxrun, which goes too) */
+    count = restore_listed(fn, ctx, &bad);
     /* programs redirected in memory: their Image File Execution Options name
      * vxload.dll, which the uninstaller deletes next */
     if (!bad) count += mem_unregister_under(NULL, FALSE, fn, ctx, &left);

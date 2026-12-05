@@ -106,10 +106,32 @@ BOOL too_new(const pe *p)
  * program gets an entry "Debugger", so that Windows starts vxrun (src/vxrun)
  * in its place, and that starts the program; its file stays as it is.
  * out: the entry's text for this program; FALSE: it needs none. */
+/* vxrun's path: the installed one (a vxpatch run from some other folder may
+ * be gone tomorrow). vxrunc.exe for console programs. */
+static BOOL runner_exe(BOOL console, WCHAR *exe /* MAX_PATH + 40 */)
+{
+    DWORD n;
+    if (!(n = GetEnvironmentVariableW(L"ProgramFiles", exe, MAX_PATH)) || n >= MAX_PATH) return FALSE;
+    vx_wcscatn(exe, console ? L"\\VistaExt\\vxrunc.exe" : L"\\VistaExt\\vxrun.exe", MAX_PATH + 40);
+    return file_exists(exe);
+}
+
+/* the entry "Debugger" that has vxrun start a program of this name */
+static BOOL runner_line(BOOL console, const WCHAR *name, WCHAR *out, SIZE_T cch)
+{
+    WCHAR exe[MAX_PATH + 40];
+    if (!runner_exe(console, exe)) return FALSE;
+    vx_wcscpyn(out, L"\"", cch);
+    vx_wcscatn(out, exe, cch);
+    vx_wcscatn(out, L"\" \"", cch);
+    vx_wcscatn(out, name, cch);
+    vx_wcscatn(out, L"\"", cch);
+    return TRUE;
+}
+
 static BOOL runner_for(const WCHAR *path, WCHAR *out, SIZE_T cch)
 {
-    WCHAR dir[MAX_PATH], exe[MAX_PATH + 40];
-    DWORD size, n;
+    DWORD size;
     BYTE *d;
     pe p;
     BOOL r = FALSE, console = FALSE;
@@ -119,18 +141,7 @@ static BOOL runner_for(const WCHAR *path, WCHAR *out, SIZE_T cch)
         console = *(WORD *)(d + p.opt + 68) == IMAGE_SUBSYSTEM_WINDOWS_CUI;
     }
     release_file(d);
-    if (!r) return FALSE;
-    /* the installed one: a vxpatch run from some other folder may be gone tomorrow */
-    if (!(n = GetEnvironmentVariableW(L"ProgramFiles", dir, MAX_PATH)) || n >= MAX_PATH) return FALSE;
-    vx_wcscpyn(exe, dir, MAX_PATH + 40);
-    vx_wcscatn(exe, console ? L"\\VistaExt\\vxrunc.exe" : L"\\VistaExt\\vxrun.exe", MAX_PATH + 40);
-    if (!file_exists(exe)) return FALSE;
-    vx_wcscpyn(out, L"\"", cch);
-    vx_wcscatn(out, exe, cch);
-    vx_wcscatn(out, L"\" \"", cch);
-    vx_wcscatn(out, file_part(path), cch);
-    vx_wcscatn(out, L"\"", cch);
-    return TRUE;
+    return r && runner_line(console, file_part(path), out, cch);
 }
 #define RUNNER_MAX (MAX_PATH * 2 + 60)
 
@@ -469,6 +480,7 @@ int vxp_memory_switch(BOOL on, vxp_log_fn fn, void *ctx)
     WCHAR name[MAX_PATH + 8];
     DWORD n, idx;
     HANDLE imp = vxp_unimpersonate();
+    if (!on) vxp_arrivals_end();                       /* (switched off: vxrun no longer comes first) */
     if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
         for (idx = 0; ; idx++) {
             n = MAX_PATH + 8;
@@ -546,4 +558,204 @@ int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *
     }
     RegCloseKey(k);
     return count;
+}
+
+/* ---- programs arriving in Downloads or on the Desktop ------------------------------
+ * A program there can be started the moment it is complete: a browser's "Open"
+ * when the download is done, a double-click right after copying. The service
+ * looks at a new file only once nobody has written to it for 2 s (vxauto/watch.c),
+ * and a start before that ran without VistaExt: Vista refused one that needs it
+ * (STATUS_ENTRYPOINT_NOT_FOUND, 0xC0000139; reproduced 2026-12-05). So from the
+ * first sight of it, its name gets the entry "Debugger" that has vxrun start it,
+ * as a program does whose header asks for a newer Windows: a start then goes to
+ * vxrun, which asks the service first ("PREPARE", taken from vxrun for a listed
+ * path) and starts the program after. The service's look ends the arrival.
+ * HKLM\SOFTWARE\VistaExt\Arriving lists the paths; the data says how vxrun was
+ * chosen: "w" windows, "c" console (from the header), "?" not readable yet. The
+ * key's own marks: "VistaExtArriving" (2: the key was made for it), and the
+ * Debugger has "VistaExtSetDebugger", as registration's own has, so that a
+ * registration that needs vxrun meanwhile keeps it. */
+
+/* the header's kind: 'c' console, 'w' windows, 0 not readable (yet) */
+static WCHAR header_kind(const WCHAR *path)
+{
+    BYTE b[1024];
+    DWORD got = 0, pe;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!ReadFile(h, b, sizeof(b), &got, NULL)) got = 0;
+    CloseHandle(h);
+    if (got < 0x40 || b[0] != 'M' || b[1] != 'Z') return 0;
+    pe = *(DWORD *)(b + 0x3C);
+    if (pe > sizeof(b) || pe + 24 + 70 > got || memcmp(b + pe, "PE\0\0", 4)) return 0;
+    return *(WORD *)(b + pe + 24 + 68) == IMAGE_SUBSYSTEM_WINDOWS_CUI ? 'c' : 'w';
+}
+
+/* a registered program of this name needs vxrun (then its entry stays) */
+static BOOL runner_needed(const WCHAR *exe)
+{
+    HKEY k;
+    WCHAR name[MAX_PATH + 8], runner[RUNNER_MAX];
+    DWORD i, n;
+    BOOL need = FALSE;
+    if (!vxp_enabled() || RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    for (i = 0; !need; i++) {
+        n = MAX_PATH + 8;
+        if (RegEnumValueW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
+        if (!vx_wcsicmp(file_part(name), exe) && runner_for(name, runner, RUNNER_MAX)) need = TRUE;
+    }
+    RegCloseKey(k);
+    return need;
+}
+
+static void arrive_ifeo(const WCHAR *exe, REGSAM view, const WCHAR *runner)
+{
+    WCHAR key[MAX_PATH + 100], now[RUNNER_MAX];
+    HKEY k;
+    DWORD v, how = 0, type, cb = sizeof(now) - sizeof(WCHAR);
+    vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
+    vx_wcscatn(key, exe, MAX_PATH + 100);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, &how)) return;
+    vx_memset(now, 0, sizeof(now));
+    if (!qdword(k, L"VistaExtArriving", &v)) {
+        /* a Debugger already: a registered program's of this name that needs
+         * vxrun (it serves this one too), or another tool's (left alone) */
+        if (!RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb)) { RegCloseKey(k); return; }
+        sdword(k, L"VistaExtArriving", how == REG_CREATED_NEW_KEY ? 2 : 1);
+    }
+    sdword(k, L"VistaExtSetDebugger", 1);
+    RegSetValueExW(k, L"Debugger", 0, REG_SZ, (const BYTE *)runner, (DWORD)((vx_wcslen(runner) + 1) * sizeof(WCHAR)));
+    RegCloseKey(k);
+}
+
+static void leave_ifeo(const WCHAR *exe, REGSAM view)
+{
+    WCHAR key[MAX_PATH + 100], now[RUNNER_MAX];
+    HKEY k;
+    DWORD mark, v, type, cb = sizeof(now) - sizeof(WCHAR), nk = 1, nv = 1;
+    vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
+    vx_wcscatn(key, exe, MAX_PATH + 100);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
+    if (!qdword(k, L"VistaExtArriving", &mark)) { RegCloseKey(k); return; }
+    RegDeleteValueW(k, L"VistaExtArriving");
+    vx_memset(now, 0, sizeof(now));
+    if (!runner_needed(exe) && qdword(k, L"VistaExtSetDebugger", &v) &&
+        !RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now)) {
+        RegDeleteValueW(k, L"Debugger");
+        RegDeleteValueW(k, L"VistaExtSetDebugger");
+    }
+    if (mark == 2 && !RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk && !nv) {
+        HKEY parent;
+        RegCloseKey(k);
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+                           0, KEY_ALL_ACCESS | view, &parent)) {
+            RegDeleteKeyW(parent, exe);
+            RegCloseKey(parent);
+        }
+        return;
+    }
+    RegCloseKey(k);
+}
+
+/* the path's entry in the list: its data ("w", "c", "?"); FALSE: not listed */
+static BOOL arriving_as(const WCHAR *path, WCHAR *kind)
+{
+    WCHAR d[4];
+    HKEY k;
+    DWORD type = 0, cb = sizeof(d) - sizeof(WCHAR);
+    LONG e;
+    *kind = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    vx_memset(d, 0, sizeof(d));
+    e = RegQueryValueExW(k, path, NULL, &type, (BYTE *)d, &cb);
+    RegCloseKey(k);
+    if (e) return FALSE;
+    *kind = type == REG_SZ ? d[0] : 0;
+    return TRUE;
+}
+
+BOOL vxp_arriving(const WCHAR *path)
+{
+    WCHAR kind;
+    return arriving_as(path, &kind);
+}
+
+/* another listed path of the same file name (IFEO is shared) */
+static BOOL name_arriving(const WCHAR *exe, const WCHAR *but)
+{
+    HKEY k;
+    WCHAR name[MAX_PATH + 8];
+    DWORD i, n;
+    BOOL used = FALSE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    for (i = 0; !used; i++) {
+        n = MAX_PATH + 8;
+        if (RegEnumValueW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
+        if (vx_wcsicmp(name, but) && !vx_wcsicmp(file_part(name), exe)) used = TRUE;
+    }
+    RegCloseKey(k);
+    return used;
+}
+
+void vxp_arrive(const WCHAR *path, BOOL on)
+{
+    REGSAM v[2];
+    int nv = reg_views(v), i;
+    const WCHAR *exe = file_part(path);
+    WCHAR was, kind, runner[RUNNER_MAX];
+    HANDLE imp;
+    HKEY k;
+    BOOL listed = arriving_as(path, &was);
+    if (on) {
+        if (!vxp_enabled() || !ends_with(path, L".exe") || vxp_windows_name(exe) || vxp_memory_registered(path)) return;
+        if (listed && was != '?') return;                         /* (every write to it says so again) */
+        kind = header_kind(path);
+        if (listed && !kind) return;
+        if (!runner_line(kind == 'c', exe, runner, RUNNER_MAX)) return;
+        imp = vxp_unimpersonate();
+        if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+            WCHAR d[2] = { kind ? kind : '?', 0 };
+            RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)d, sizeof(d));
+            RegCloseKey(k);
+            for (i = 0; i < nv; i++) arrive_ifeo(exe, v[i], runner);
+        }
+        vxp_reimpersonate(imp);
+        return;
+    }
+    if (!listed) return;
+    imp = vxp_unimpersonate();
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegDeleteValueW(k, path);
+        RegCloseKey(k);
+    }
+    if (!name_arriving(exe, path))
+        for (i = 0; i < nv; i++) leave_ifeo(exe, v[i]);
+    vxp_reimpersonate(imp);
+}
+
+/* all of them (the service's start, switching off, removing VistaExt) */
+void vxp_arrivals_end(void)
+{
+    HKEY k;
+    WCHAR name[MAX_PATH + 8];
+    DWORD n;
+    for (;;) {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return;
+        n = MAX_PATH + 8;
+        if (RegEnumValueW(k, 0, name, &n, NULL, NULL, NULL, NULL)) { RegCloseKey(k); break; }
+        RegCloseKey(k);
+        vxp_arrive(name, FALSE);
+        if (vxp_arriving(name)) break;                          /* (could not be removed: no endless loop) */
+    }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_ALL_ACCESS | VX_REG_VIEW, &k)) {
+        RegDeleteKeyW(k, L"Arriving");
+        RegCloseKey(k);
+    }
+}
+
+/* VistaExt's own vxrun (or vxrunc): asked to, it may have an arriving program looked at */
+BOOL vxp_is_runner(const WCHAR *image)
+{
+    WCHAR exe[MAX_PATH + 40];
+    return (runner_exe(FALSE, exe) && !vx_wcsicmp(exe, image)) || (runner_exe(TRUE, exe) && !vx_wcsicmp(exe, image));
 }

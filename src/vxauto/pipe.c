@@ -60,6 +60,26 @@ static BOOL client_is(HANDLE pipe, const WCHAR *copy, BOOL *itself, BOOL *told)
     return ok;
 }
 
+/* VistaExt's own vxrun, which Windows started in place of a program arriving
+ * in Downloads or on the Desktop (vxp_arrive): it may ask about that program,
+ * which the service looks at anyway a moment later. Nothing else is let in. */
+static BOOL client_is_runner(HANDLE pipe)
+{
+    ULONG pid = 0;
+    HANDLE p;
+    WCHAR img[MAX_PATH];
+    DWORD n = MAX_PATH;
+    BOOL ok = FALSE;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || !(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)))
+        return FALSE;
+    if (QueryFullProcessImageNameW(p, 0, img, &n)) {
+        vx_real_path(img, img);
+        ok = vxp_is_runner(img);
+    }
+    CloseHandle(p);
+    return ok;
+}
+
 BOOL client_runs_with_vistaext(HANDLE pipe)
 {
     BOOL itself = FALSE, told = FALSE;
@@ -76,20 +96,22 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         /* "PREPARE [setup ]<path>": "setup" when the program asking was
          * registered as a setup program */
         int r = 0;
-        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), itself = FALSE, told = FALSE, ours;
+        BOOL from_setup = !vx_wcsnicmp(arg, L"setup ", 6), itself = FALSE, told = FALSE, ours, arriving;
         if (from_setup) arg += 6;
         ours = client_is(pipe, arg, &itself, &told);
-        if (!ours && !client_is_admin(pipe)) {
+        arriving = vxp_arriving(arg);
+        if (!ours && !client_is_admin(pipe) && !(arriving && client_is_runner(pipe))) {
             logf(L"%s: asked about by a program VistaExt does not run; not looked at", arg);
             wsprintfW(rep, L"0\n");
             return;
         }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
             itself = itself || (told && nsis_uninstaller(arg));     /* (its file is opened as who asks) */
-            r = handle_single(arg, from_setup ? L"started by a setup" : L"about to start",
+            r = handle_single(arg, from_setup ? L"started by a setup" : arriving ? L"new file, started at once" : L"about to start",
                               itself ? FROM_ITSELF : from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
             RevertToSelf();
         }
+        if (arriving) vxp_arrive(arg, FALSE);           /* looked at now */
         wsprintfW(rep, L"%d\n", r);
         return;
     }
