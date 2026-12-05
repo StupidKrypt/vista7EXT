@@ -721,3 +721,25 @@ Not pushed. `main` and Beta 1.4 are as they were.
 - ApiInformation.IsApiContractPresent
 - Electron `electron_api_app.cc`; Chromium's DirectWrite font proxy and `sandbox_win.cc`; Skia's `SkFontMgr_win_dw.cpp`
 - From measurements or disassembly, no page read: nested jobs, `FindFirstFileExW` levels on Vista, DirectComposition's functions, Delphi's AVX check, Windows 7's `bcrypt.dll`
+
+## 2026-12-05: Windows 11 retest and UI audit, branch overnight-2026-12-04
+
+Beta 1.5 released from `main` (02c9c13) in the morning; what follows is on the branch, not pushed.
+
+### Windows 11 chosen for the whole PC (f3e7955)
+- Firefox's pages load on Vista, 7 and 8: its own sandbox switches are set for it (a security trade-off, KNOWN_RISKS.md "Windows 11 retest").
+- Brave's first start, Chromium's `REG_NOTIFY_THREAD_AGNOSTIC`, Firefox's wordless setup refusal on Vista, Chromium setup success codes, sign-out `0xC0000142` and report logs matched by name: see the same section.
+
+### UI audit (995c95e)
+Read again: vxprop, vxcenter, vxtray, vxwatch, setup. Found and fixed (M unless noted):
+- Window: Apply with a typed path saved the previous program's settings for the new one.
+- Window and Properties tab: unticking a setting the program's folder also has did nothing (the program's empty value was deleted, the folder's counted again). A program's own "nothing" is now saved as `DEFAULT`; older versions skip the unknown word, which means the same. Wine test.
+- Setup: when the restore point failed and the user chose not to install, the wizard could not be closed.
+- Properties tab (L): a declined administrator question left no word; a settings-only change that did not save counted as done.
+- Tray (L): a second change could start while one ran; Save diagnostics asked for administrator rights with its script missing.
+- Crash window (nit): a custom version showed as "Custom".
+
+### Mistakes worth remembering
+- `pkill -f apprun2.sh` inside a command line that contains "apprun2.sh" ends that command's own shell. Use `pgrep -f 'apprun2[.]sh'`.
+- Test VMs' live disks grow by 10 GB and more with each round of app installs; the disk filled up. Watch the free space during app rounds.
+- A test `cmd | grep -q` under `pipefail` reports the first command's exit code: use `${PIPESTATUS[1]}`.
