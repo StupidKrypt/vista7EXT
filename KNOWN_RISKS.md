@@ -151,7 +151,7 @@ Windows 7 SP1 x64 and Vista SP2 x64. Fresh installs plus Microsoft's C runtime u
 |---|---|---|---|
 | **Brave** (Chromium) | auto: **runs**, new-tab page shown. Plain: stops at the Windows-version check. | auto: **runs**, new-tab page shown. Plain: same as 7. | Runs with `--no-sandbox --disable-gpu`; no sandbox means less security. Browsing, sign-in, video and extensions were not tested. |
 | **Discord** (Electron) | see section 11: the full app, installed by its own setup | see section 11 | Earlier runs copied only the app folder. |
-| **Firefox** | window opens, **no page loads** | window opens, **no page loads** | Its sandboxed child processes can't start (§8b). The earlier "runs" only checked the process. |
+| **Firefox** | window opens, **no page loads** | window opens, **no page loads** | Its sandboxed child processes can't start (§8b). The earlier "runs" only checked the process. **Since 2026-12-05 pages load, with Firefox's sandbox off** (see "Windows 11 retest"). |
 | **Epic Games Launcher** | installs from the msifix package; the service patches 99 files; the launcher doesn't stay running | installs; patched; crashes at start | Earlier diagnosis: no Direct3D 11 adapter in the VM (no GPU). Not re-diagnosed with the final build. |
 | **Steam** | see section 11 | see section 11 | |
 | **Setup / uninstall** | `/quiet` install, Programs and Features entry, service, `/uninstall /quiet` removes everything | same | The interactive dialogs were not tested. |
@@ -173,7 +173,7 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 
 **Real programs in memory mode (Windows 7 x64 and Vista x64, final build):**
 - Brave runs (7–8 processes, no crashes), and Discord's Electron shell runs.
-- Firefox's window opens, but it loads no page (its child processes can't start; found by the video test, see §8b).
+- Firefox's window opens, but it loads no page (its child processes can't start; found by the video test, see §8b). **Since 2026-12-05 pages load, with Firefox's sandbox off** (see "Windows 11 retest").
 - Steam's bootstrapper runs. Epic still stops for lack of a GPU, as it did in file mode.
 - All of these were made to work by the VistaExt service alone, without rewriting the files' imports.
 - Uninstalling first stops any waiting crash windows. Otherwise their open file kept the VistaExt folder from being removed, which the suite caught.
@@ -235,7 +235,7 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 
 "Speed" is video seconds per wall-clock second. YouTube chose 2160p itself (the player is laid out at 3840×2160) after starting at 1080p, and never stepped down. No crashes. The page can't see dropped frames inside YouTube's player (it's another site); stalls, speed and the page's own frame rate are what any page can measure.
 
-**Firefox does not work under VistaExt yet; this corrects my earlier "Firefox runs".** Its window opens, but it never loads a page. Firefox runs every page, and its GPU, network and utility work, in sandboxed child processes, and none of them start. Its own error output (now captured by the test) says why. Told it runs on Windows 10, Firefox asks for Windows 10-only protections for its children, and Windows rejects the child process: `ERROR_INVALID_PARAMETER` on Vista, `ERROR_NOT_SUPPORTED` on Windows 7. Earlier tests only checked that a `firefox.exe` process was running, which it is.
+**Firefox does not work under VistaExt yet; this corrects my earlier "Firefox runs".** **Since 2026-12-05 pages load, with Firefox's sandbox off** (see "Windows 11 retest"). Its window opens, but it never loads a page. Firefox runs every page, and its GPU, network and utility work, in sandboxed child processes, and none of them start. Its own error output (now captured by the test) says why. Told it runs on Windows 10, Firefox asks for Windows 10-only protections for its children, and Windows rejects the child process: `ERROR_INVALID_PARAMETER` on Vista, `ERROR_NOT_SUPPORTED` on Windows 7. Earlier tests only checked that a `firefox.exe` process was running, which it is.
 - With `VX_LENIENT_CHILDREN=1` (VistaExt leaves out the protections this Windows lacks, as it does for `--no-sandbox` programs), Windows 7 starts the children (3–8 processes), but they then end abnormally ("IPC close with reason=AbnormalShutdown"). Firefox's crash reporter doesn't work there, so no reason was recorded. On Vista the children still fail to start, at a later step of the same launch.
 - On Windows 7, Firefox in file mode also crashed twice at the same place, `ole32.dll+0xa936`. That is Windows' COM code starting an outgoing call on a thread without a COM context. Firefox imports `CoIncrementMTAUsage` and `RoGetAgileReference` from VistaExt's `combase.dll`, so VistaExt's versions are suspects, but this isn't confirmed.
 - Not tried yet: telling Firefox the real Windows version (it may then choose Windows 7-compatible protections, if its code still has them), and finding why the children end on Windows 7.
@@ -372,7 +372,7 @@ Live VMs, 64-bit, with network. "Offered" means that the setup or program refuse
 | EA app | setup opens, **ends with INST-3-0** | setup opens | setup opens |
 | Epic Games | not tested | installs; **launcher ends with code 3** | installs, updates itself, **crashes** |
 | Chrome 158 (.msi) | **its updater stops itself** | **failed**; the two missing functions were added afterwards, not tried again | **failed**, cause not known |
-| Firefox 161 | not tested | refers to Mozilla's requirements page | installs, **does not start** |
+| Firefox 161 | not tested | refers to Mozilla's requirements page | installs, **does not start** (2026-12-05 with Windows 11 chosen: installs on Vista too, and loads pages on all three) |
 | LocalSend | not tested | **no window** | **no window** |
 | Ubisoft Connect | not tested | not tested | **refuses this Windows** |
 | OBS, Brave | refused from C:\Apps before "offered" existed; not tried again | same | same |
@@ -414,6 +414,22 @@ VS Code then runs on Vista and 7 with Windows 11 chosen (pictures `w11-vista-vsc
 
 **Dropping a program into VistaExt's window:** the tray icon the installer starts runs as administrator, and so did the window it opened; Windows does not pass a drop from Explorer (which runs without) to it. The window now lets the three messages of a drop in (`ChangeWindowMessageFilterEx`, on Vista `ChangeWindowMessageFilter`; Microsoft Learn). Not tested with UAC on: the test VMs sign in as the built-in Administrator, where nothing is blocked.
 
+### Windows 11 retest (2026-12-05, branch `overnight-2026-12-04`)
+
+Asked for: Windows 11 chosen for the whole PC, then programs installed and started on Vista, 7 and 8 (Brave and Firefox had broken). Found and fixed:
+
+| What | Seen | Now |
+|---|---|---|
+| **Firefox's pages** | its tab, GPU and media processes are sandboxed with protections Vista, 7 and 8 lack, and never started (above) | `kernelvx` sets Firefox's own switches `MOZ_DISABLE_CONTENT_SANDBOX`, `MOZ_DISABLE_GPU_SANDBOX` and those of its RDD, utility, GMP and VR processes (read by release builds too, `SandboxSettings.cpp`) for a program with `xul.dll` beside it, unless they are set already. Pages load on Vista, 7 and 8; Firefox shows a bar about it. **A security trade-off**: Firefox's pages then run with the user's rights, as in a browser without a sandbox. The crash of Windows 7 at `ole32.dll+0xa936` was not seen again, but that is not proof it is gone. |
+| **Firefox's setup on Vista** | refuses with an empty message box and opens Mozilla's page through Internet Explorer (DDE), so no address was seen | a watched setup whose message box has no words and that then opens only a browser counts as a refusal; "Start it again" installs it |
+| **Brave's first start** | crashed in its GPU process: the early look at a new program skipped the Chromium setting of its folder | the early look saves it as the full look does; Brave's own setup installs it and it runs on all three |
+| **Chromium's registry watch** | `RegNotifyChangeKeyValue` with `REG_NOTIFY_THREAD_AGNOSTIC` (Windows 8 and later, Microsoft Learn) fails on Vista and 7; EA's app logged its DNS watch failing | `advapivx` makes the call on a thread of its own that lasts, which is what the flag asks for. Wine test added. |
+| **Error reports that were none** | Chromium setups ending with codes that mean success (e.g. 73) were reported; so were programs ending `0xC0000142` while Windows signed out or shut down; a report could include another program's log of the same name | the success codes count as success; sign-out and shutdown ends are ignored; logs are matched by full path |
+
+Also found by reading VistaExt's windows again (the UI audit): in VistaExt's window, Apply with a path typed into the box saved the previous program's settings for it; unticking a setting a program's folder also has changed nothing (now saved as `DEFAULT`, "nothing of its own"); the Properties tab said nothing when the administrator question was declined; the setup wizard could not be closed when the restore point failed and the user chose not to install; the tray could start a second change while one ran.
+
+**Not solved:** a program started less than a second after its file arrives can run before VistaExt has registered it (seen once with Firefox in the test, started by the test right after copying). A browser's "Open" right after a download might do the same. Not checked yet.
+
 ### Windows 8 again, the night of 2026-12-04 (branch `overnight-2026-12-04`)
 
 The live Windows 8 x64 VM with the rebuilt VistaExt. These rows take the place of the Windows 8 column above where they differ.
@@ -422,12 +438,12 @@ The live Windows 8 x64 VM with the rebuilt VistaExt. These rows take the place o
 |---|---|
 | Chrome 158 (.msi) | installs and runs (three causes fixed: the header of 10.0 was no longer lowered, the rewritten updater got no told version, and its `updater.exe` could not be started) |
 | LocalSend | needs two Microsoft updates this VM lacked, and VistaExt now names both: the Universal C Runtime (KB2999226: "could not start") and the shader compiler `d3dcompiler_47.dll` (KB4019990: its window stayed **black**, because its renderer could not compile its shaders). With both: its window, drawn. |
-| Firefox 161 | its setup refuses Windows 8 with an **empty** message box and opens Mozilla's requirements page. VistaExt now takes that page as a refusal, offers "Start it again", and the setup installs. Firefox's window opens; **pages do not load** (below). |
+| Firefox 161 | its setup refuses Windows 8 with an **empty** message box and opens Mozilla's requirements page. VistaExt now takes that page as a refusal, offers "Start it again", and the setup installs. Firefox's window opens; **pages do not load** (below). **Since 2026-12-05 pages load, with Firefox's sandbox off** (see "Windows 11 retest"). |
 
 - **A setup that refuses this Windows without words.** Firefox's message box is empty, so the words VistaExt looks for are not there. A watched setup that opens a web page with "requirements" in its address and then ends with an error now counts as a refusal, in any language. Opening a web page no longer counts as "it went on after its message".
 - **Self-extracting setups.** Firefox's `FirefoxSetup.exe` is a 7-Zip archive that unpacks `setup.exe` into `Temp\7zS<number>\` and starts it. That one refused, but setting up the unpacked copy is useless (a new folder every time), and a told setup passed the version only to a copy of the same name. A setup started straight from such a folder is now taken for the second half of the archive that unpacked it, as WiX's and Inno Setup's copies already were.
 - **Firefox's own check on Windows 8.** Told Windows 10, Firefox asks which protections Windows has, in Windows 10's form of two numbers. Windows 8 refuses that form, and Firefox stopped itself at once (`process_mitigations.cc`). VistaExt now gives Windows 8's own answer and "none" for the second number, so Firefox starts and opens its window.
-- **Firefox's pages, not solved.** Its tabs, GPU and media work run in sandboxed processes, and on Windows 8 none of them start. Told Windows 10, its sandbox asks for process attributes and protections that only 8.1 and 10 have (its log: code 17, error 50). As an experiment only, I left them out and reported them as set. The processes then started, but crashed at once: Firefox's parent patches the child's `ntdll` before the child runs, and VistaExt's loader in the child then finds unknown code where it must hook on Windows 8 (`NtMapViewOfSection`). The experiment was taken out again. Making it work would mean weakening Firefox's sandbox and teaching two code patchers to share one function. Not done: Firefox loads no pages on Windows 8, as before on Vista and 7.
+- **Firefox's pages, not solved.** Its tabs, GPU and media work run in sandboxed processes, and on Windows 8 none of them start. Told Windows 10, its sandbox asks for process attributes and protections that only 8.1 and 10 have (its log: code 17, error 50). As an experiment only, I left them out and reported them as set. The processes then started, but crashed at once: Firefox's parent patches the child's `ntdll` before the child runs, and VistaExt's loader in the child then finds unknown code where it must hook on Windows 8 (`NtMapViewOfSection`). The experiment was taken out again. Making it work would mean weakening Firefox's sandbox and teaching two code patchers to share one function. Not done: Firefox loads no pages on Windows 8, as before on Vista and 7. **Since 2026-12-05 pages load, with Firefox's sandbox off** (see "Windows 11 retest").
 - With LocalSend running, the VM's SSH answered very slowly; closing LocalSend fixed that at once. Possibly its search for other devices floods the VM's simple virtual network. Not checked.
 
 ### TLS for programs told Windows 10, on 7 and 8
