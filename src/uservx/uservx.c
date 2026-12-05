@@ -187,6 +187,41 @@ typedef struct { int deviceType; int originId; } VX_INPUT_MESSAGE_SOURCE;
 VX_EXPORT BOOL WINAPI vx_GetCurrentInputMessageSource(VX_INPUT_MESSAGE_SOURCE *s) { VX_TRACE("GetCurrentInputMessageSource"); if (!s) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } s->deviceType = 0; s->originId = 0; return TRUE; }
 VX_EXPORT BOOL WINAPI vx_GetCIMSSM(VX_INPUT_MESSAGE_SOURCE *s) { VX_TRACE("GetCIMSSM"); if (!s) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } s->deviceType = 0; s->originId = 0; return TRUE; }
 
+/* ---- making a window ---------------------------------------------------------
+ * Two extended styles of Windows 8 make Vista's CreateWindowEx fail with error 87
+ * (measured), and Chromium asks for both when it is told Windows 11:
+ *   WS_EX_NOREDIRECTIONBITMAP (0x00200000, "no redirection surface"): its main
+ *     window;
+ *   WS_EX_LAYERED on a child window ("Windows 8: ... supported for top-level
+ *     windows and child windows. Previous Windows versions support WS_EX_LAYERED
+ *     only for top-level windows": Microsoft Learn, "Extended Window Styles"):
+ *     the window its GPU process puts into the main one.
+ * Chromium stops at its own check when a window is not made: VS Code ended after
+ * 0.2 s, told Windows 10 it ran. Without them the window is one as every window
+ * on this Windows is. */
+#if VX_OS < 602
+#define NO_REDIRECTION 0x00200000
+
+static DWORD old_ex_style(DWORD ex, DWORD style)
+{
+    if (ex & NO_REDIRECTION) { VX_TRACE("CreateWindowEx: without WS_EX_NOREDIRECTIONBITMAP"); ex &= ~NO_REDIRECTION; }
+    if ((ex & WS_EX_LAYERED) && (style & WS_CHILD)) { VX_TRACE("CreateWindowEx: a child window, not layered"); ex &= ~WS_EX_LAYERED; }
+    return ex;
+}
+
+VX_EXPORT HWND WINAPI vx_CreateWindowExW(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD style, int x, int y, int w, int h,
+                                         HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    return CreateWindowExW(old_ex_style(ex, style), cls, name, style, x, y, w, h, parent, menu, inst, param);
+}
+
+VX_EXPORT HWND WINAPI vx_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
+                                         HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    return CreateWindowExA(old_ex_style(ex, style), cls, name, style, x, y, w, h, parent, menu, inst, param);
+}
+#endif
+
 /* ---- display / window ------------------------------------------------------ */
 VX_EXPORT BOOL WINAPI vx_SetDisplayAutoRotationPreferences(int o) { VX_TRACE("SetDisplayAutoRotationPreferences"); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_GetDisplayAutoRotationPreferences(int *o) { VX_TRACE("GetDisplayAutoRotationPreferences"); if (!o) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; } *o = 0; return TRUE; }

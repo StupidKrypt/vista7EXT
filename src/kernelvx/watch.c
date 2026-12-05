@@ -383,7 +383,7 @@ static BOOL started_by_itself(const WCHAR *exe)
         return FALSE;
     if (!(h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, FALSE, (DWORD)pbi.ParentPid))) return FALSE;
     if (QueryFullProcessImageNameW(h, 0, parent, &n)) {
-        GetLongPathNameW(parent, parent, MAX_PATH);
+        vx_real_path(parent, parent);
         same = !vx_wcsicmp(parent, exe);
     }
     CloseHandle(h);

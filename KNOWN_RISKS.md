@@ -10,7 +10,7 @@ This document says where VistaExt rests on assumptions that have not been proven
 
 | Claim | Evidence | Not covered |
 |---|---|---|
-| The DLLs, vxpatch, version settings, WebView2 folder, msifix and uninstall work on Vista SP2, 7 SP1 (x86 and x64) and 8 (x64) | Test suite in VMs (the code of Beta 1.4, 2026-12-03): Vista x64 388/388, Vista x86 286/286, 7 x64 386/386, 7 x86 284/284, 8 x64 381/381; uninstalling with a restart passes on all five, updating from Beta 1.1 on Vista x86 and 7 x86 (file mode, in-memory mode, crash window). Also Wine (file mode only: Wine has no Application Verifier). | Only freshly installed Windows without later updates. Windows 8 x86 and 8.1 not tested. Not tested on real hardware, with antivirus, or on non-English Windows. |
+| The DLLs, vxpatch, version settings, WebView2 folder, msifix and uninstall work on Vista SP2, 7 SP1 (x86 and x64) and 8 (x64) | Test suite in VMs (branch `overnight-2026-12-04`, 2026-12-05): Vista x64 448/448, Vista x86 327/327, 7 x64 446/446, 7 x86 325/325, 8 x64 439/439 (Beta 1.4: 388, 286, 386, 284, 381); uninstalling with a restart passes on all five, updating from Beta 1.1 on Vista x86 and 7 x86 (file mode, in-memory mode, crash window). Also Wine (file mode only: Wine has no Application Verifier). | Only freshly installed Windows without later updates. Windows 8 x86 and 8.1 not tested. Not tested on real hardware, with antivirus, or on non-English Windows. |
 | `VistaExtSetup.exe /quiet`, its Programs and Features entry, the automatic-mode service and `/uninstall` | VM program run (see section 7) | The interactive (non-quiet) dialogs were not tested; neither was uninstalling from the Control Panel. |
 | Automatic mode makes a program copied into Program Files work with no user step | VM program run (see section 7) | Real installers (MSI, Inno, NSIS, Squirrel), updates, several users, and logged-off users |
 | Chromium/Electron programs (Brave, Discord) | VM program run (see section 7) | GPU drivers (the VM has none for Direct3D 11), sign-in, video, sandbox |
@@ -380,6 +380,55 @@ Live VMs, 64-bit, with network. "Offered" means that the setup or program refuse
 - **Zoom on Windows 7** checks the signature of each DLL from a loader notification. Windows 7's `bcrypt.dll` calls `GetProcAddress` under its own lock whenever an algorithm is opened, so two threads wait for each other. Only changing Windows' DLL in memory or switching off Zoom's check would avoid it; neither was done.
 - **Epic Games on Windows 8**: its HTTPS requests failed because SChannel does not know `SCH_CREDENTIALS`. That is fixed, and the launcher still crashes at the same place. These VMs have no 3D graphics, which may be the reason; it was not proven.
 - **"Start it again" has limits.** It needs error reports and the tray icon switched on. It recognises refusals by their English text or by an exit code. On Windows 8 a program in a folder VistaExt does not watch is not noticed.
+
+### Vista again, 2026-12-04 in the evening (branch `overnight-2026-12-04`, after the rebuild)
+
+The same live VM (Vista SP2 x64) with the rebuilt VistaExt. These rows take the place of the Vista column above.
+
+| Program | Seen on Vista SP2 x64 |
+|---|---|
+| Chrome 158 | installs and runs, opens a web page (VistaExt starts it without its sandbox, and Chrome says so) |
+| Telegram | its setup installs it; start page |
+| LocalSend | its window; Windows Firewall asks as usual |
+| GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt cannot help there. |
+| EA app | installs and starts; its window was **not seen**: it draws with OpenGL 2.0 only, which the VM's graphics do not have (its own message says so). To be tried on a real PC. |
+| Signal 8.36 | the cause of "Failed to connect to server" was fixed (a flag of `WSASocket`) |
+
+Not tried again on Vista: Obsidian, Zoom, Epic Games, OBS, Brave, Firefox, Ubisoft Connect, Battle.net beyond its language page.
+
+On Vista and 7 VistaExt adds one privilege, "create symbolic links", to the list of Windows Installer's own service while it is switched on (the EA app's package makes links; Windows 8's list has it). It is taken away again when VistaExt is switched off or removed.
+
+### "Windows 11 breaks most apps", and the Properties tab (2026-12-05)
+
+**What broke:** with Windows 11 chosen in the tray menu, Chromium and Electron programs stopped at once on Vista and 7 (VS Code after 0.2 s, no crash window: Chromium's own checks). Told Windows 10 they ran. Telegram (Qt 6), LocalSend (Flutter), Firefox and GIMP ran the same with 10 and 11 on Vista, 7 and 8; GIMP's crash on Vista (`gimp-3.exe+0xa8283`) is the same with 10. Chromium told Windows 11 takes three of Windows 8's ways of drawing, one after the other (found under the debugger, with a temporary log in `uservx`):
+
+| Step | What Chromium asks for | On Vista | Now |
+|---|---|---|---|
+| its main window | `WS_EX_NOREDIRECTIONBITMAP` (0x00200000) | `CreateWindowEx` fails, error 87 | `uservx` leaves the style out (Vista and 7) |
+| the GPU process's window inside it | a **layered child** window (`WS_EX_LAYERED` with `WS_CHILD`; Microsoft Learn, "Extended Window Styles": before Windows 8 only top-level windows) | fails, error 87 | `uservx` leaves `WS_EX_LAYERED` out on child windows |
+| drawing | DXGI 1.2's factory (`IDXGIFactory2`) | Vista has none (7 only with its Platform Update); Chromium stops at its check | **programs with the Chromium setting are told Windows 10 when the global choice is 11** (Vista and 7; `vx_effective_layer`). A version set for the program itself is kept. |
+
+VS Code then runs on Vista and 7 with Windows 11 chosen (pictures `w11-vista-vscode-fixed.png`, `w11-win7-vscode-fixed.png`). Not done: Windows 8's DXGI 1.2 on Vista (too large for what it gains). Programs other than Chromium's that draw the Windows 11 way are not known yet.
+
+**Properties → VistaExt (new):** a tab beside Windows' Compatibility tab, for programs and their shortcuts (`src/vxprop`, a property sheet handler: Microsoft Learn, "How to Register and Implement a Property Sheet Handler for a File Type"). Windows' own Compatibility tab has no documented way to add to it. The tab shows whether VistaExt runs the program, the version it is told and the other settings; OK/Apply runs `vxcenter /job` as administrator (Windows asks), as VistaExt's window does. It loads nothing of VistaExt into Explorer. Tested on 8 (change the version, untick, tick again) and Vista (programs, shortcuts). **A test artefact, not a fault:** Explorer processes started by the test helper `pcdesk run` never load the tab; Explorer started at sign-in or from `cmd` does (checked with a logging copy of the DLL). 64-bit Windows registers the 64-bit tab only, so 32-bit programs' Open dialogs do not show it.
+
+**Dropping a program into VistaExt's window:** the tray icon the installer starts runs as administrator, and so did the window it opened; Windows does not pass a drop from Explorer (which runs without) to it. The window now lets the three messages of a drop in (`ChangeWindowMessageFilterEx`, on Vista `ChangeWindowMessageFilter`; Microsoft Learn). Not tested with UAC on: the test VMs sign in as the built-in Administrator, where nothing is blocked.
+
+### Windows 8 again, the night of 2026-12-04 (branch `overnight-2026-12-04`)
+
+The live Windows 8 x64 VM with the rebuilt VistaExt. These rows take the place of the Windows 8 column above where they differ.
+
+| Program | Seen on Windows 8 x64 |
+|---|---|
+| Chrome 158 (.msi) | installs and runs (three causes fixed: the header of 10.0 was no longer lowered, the rewritten updater got no told version, and its `updater.exe` could not be started) |
+| LocalSend | needs two Microsoft updates this VM lacked, and VistaExt now names both: the Universal C Runtime (KB2999226: "could not start") and the shader compiler `d3dcompiler_47.dll` (KB4019990: its window stayed **black**, because its renderer could not compile its shaders). With both: its window, drawn. |
+| Firefox 161 | its setup refuses Windows 8 with an **empty** message box and opens Mozilla's requirements page. VistaExt now takes that page as a refusal, offers "Start it again", and the setup installs. Firefox's window opens; **pages do not load** (below). |
+
+- **A setup that refuses this Windows without words.** Firefox's message box is empty, so the words VistaExt looks for are not there. A watched setup that opens a web page with "requirements" in its address and then ends with an error now counts as a refusal, in any language. Opening a web page no longer counts as "it went on after its message".
+- **Self-extracting setups.** Firefox's `FirefoxSetup.exe` is a 7-Zip archive that unpacks `setup.exe` into `Temp\7zS<number>\` and starts it. That one refused, but setting up the unpacked copy is useless (a new folder every time), and a told setup passed the version only to a copy of the same name. A setup started straight from such a folder is now taken for the second half of the archive that unpacked it, as WiX's and Inno Setup's copies already were.
+- **Firefox's own check on Windows 8.** Told Windows 10, Firefox asks which protections Windows has, in Windows 10's form of two numbers. Windows 8 refuses that form, and Firefox stopped itself at once (`process_mitigations.cc`). VistaExt now gives Windows 8's own answer and "none" for the second number, so Firefox starts and opens its window.
+- **Firefox's pages, not solved.** Its tabs, GPU and media work run in sandboxed processes, and on Windows 8 none of them start. Told Windows 10, its sandbox asks for process attributes and protections that only 8.1 and 10 have (its log: code 17, error 50). As an experiment only, I left them out and reported them as set. The processes then started, but crashed at once: Firefox's parent patches the child's `ntdll` before the child runs, and VistaExt's loader in the child then finds unknown code where it must hook on Windows 8 (`NtMapViewOfSection`). The experiment was taken out again. Making it work would mean weakening Firefox's sandbox and teaching two code patchers to share one function. Not done: Firefox loads no pages on Windows 8, as before on Vista and 7.
+- With LocalSend running, the VM's SSH answered very slowly; closing LocalSend fixed that at once. Possibly its search for other devices floods the VM's simple virtual network. Not checked.
 
 ### TLS for programs told Windows 10, on 7 and 8
 

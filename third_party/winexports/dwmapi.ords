@@ -1,0 +1,66 @@
+# dwmapi.dll export ordinals: vista-32, vista-64, win7-32, win7-64, win8-32, win8-64.
+# Each line: ordinal, then <windows>:<name> ("-" = exported by number only).
+100 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+101 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+102 vista-32:DwmEnableComposition vista-64:DwmEnableComposition win7-32:DwmEnableComposition win7-64:DwmEnableComposition win8-32:DwmEnableComposition win8-64:DwmEnableComposition
+103 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+104 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+105 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+106 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+107 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+108 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+109 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+110 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+111 vista-32:DwmAttachMilContent vista-64:DwmAttachMilContent win7-32:DwmAttachMilContent win7-64:DwmAttachMilContent win8-32:DwmAttachMilContent win8-64:DwmAttachMilContent
+112 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+113 vista-32:DwmDefWindowProc vista-64:DwmDefWindowProc win7-32:- win7-64:- win8-32:- win8-64:-
+114 vista-32:DwmDetachMilContent vista-64:DwmDetachMilContent win7-32:- win7-64:- win8-32:- win8-64:-
+115 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:DwmDefWindowProc win8-64:DwmDefWindowProc
+116 vista-32:DwmEnableBlurBehindWindow vista-64:DwmEnableBlurBehindWindow win7-32:DwmDefWindowProc win7-64:DwmDefWindowProc win8-32:DwmDetachMilContent win8-64:DwmDetachMilContent
+117 vista-32:DwmEnableMMCSS vista-64:DwmEnableMMCSS win7-32:DwmDetachMilContent win7-64:DwmDetachMilContent win8-32:DwmEnableBlurBehindWindow win8-64:DwmEnableBlurBehindWindow
+118 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:DwmEnableMMCSS win8-64:DwmEnableMMCSS
+119 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:DwmExtendFrameIntoClientArea win8-64:DwmExtendFrameIntoClientArea
+120 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:DwmFlush win8-64:DwmFlush
+121 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:DwmGetColorizationColor win8-64:DwmGetColorizationColor
+122 vista-32:DwmExtendFrameIntoClientArea vista-64:DwmExtendFrameIntoClientArea win7-32:DwmEnableBlurBehindWindow win7-64:DwmEnableBlurBehindWindow win8-32:DwmGetCompositionTimingInfo win8-64:DwmGetCompositionTimingInfo
+123 vista-32:DwmFlush vista-64:DwmFlush win7-32:DwmEnableMMCSS win7-64:DwmEnableMMCSS win8-32:DwmGetGraphicsStreamClient win8-64:DwmGetGraphicsStreamClient
+124 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+125 vista-32:DwmGetColorizationColor vista-64:DwmGetColorizationColor win7-32:- win7-64:- win8-32:- win8-64:-
+126 vista-32:DwmGetCompositionTimingInfo vista-64:DwmGetCompositionTimingInfo win7-32:- win7-64:- win8-32:- win8-64:-
+127 vista-32:DwmGetGraphicsStreamClient vista-64:DwmGetGraphicsStreamClient win7-32:- win7-64:- win8-32:- win8-64:-
+128 vista-32:DwmGetGraphicsStreamTransformHint vista-64:DwmGetGraphicsStreamTransformHint win7-32:- win7-64:- win8-32:- win8-64:-
+129 vista-32:DwmGetTransportAttributes vista-64:DwmGetTransportAttributes win7-32:- win7-64:- win8-32:DwmGetGraphicsStreamTransformHint win8-64:DwmGetGraphicsStreamTransformHint
+130 vista-32:DwmGetWindowAttribute vista-64:DwmGetWindowAttribute win7-32:- win7-64:- win8-32:DwmGetTransportAttributes win8-64:DwmGetTransportAttributes
+131 vista-32:DwmIsCompositionEnabled vista-64:DwmIsCompositionEnabled win7-32:- win7-64:- win8-32:- win8-64:-
+132 vista-32:DwmModifyPreviousDxFrameDuration vista-64:DwmModifyPreviousDxFrameDuration win7-32:- win7-64:- win8-32:- win8-64:-
+133 vista-32:DwmQueryThumbnailSourceSize vista-64:DwmQueryThumbnailSourceSize win7-32:- win7-64:- win8-32:- win8-64:-
+134 vista-32:DwmRegisterThumbnail vista-64:DwmRegisterThumbnail win7-32:- win7-64:- win8-32:- win8-64:-
+135 vista-32:DwmSetDxFrameDuration vista-64:DwmSetDxFrameDuration win7-32:DwmExtendFrameIntoClientArea win7-64:DwmExtendFrameIntoClientArea win8-32:- win8-64:-
+136 vista-32:DwmSetPresentParameters vista-64:DwmSetPresentParameters win7-32:DwmFlush win7-64:DwmFlush win8-32:- win8-64:-
+137 vista-32:DwmSetWindowAttribute vista-64:DwmSetWindowAttribute win7-32:DwmGetColorizationColor win7-64:DwmGetColorizationColor win8-32:- win8-64:-
+138 vista-32:DwmUnregisterThumbnail vista-64:DwmUnregisterThumbnail win7-32:DwmGetCompositionTimingInfo win7-64:DwmGetCompositionTimingInfo win8-32:- win8-64:-
+139 vista-32:DwmUpdateThumbnailProperties vista-64:DwmUpdateThumbnailProperties win7-32:DwmGetGraphicsStreamClient win7-64:DwmGetGraphicsStreamClient win8-32:- win8-64:-
+140 win7-32:DwmGetGraphicsStreamTransformHint win7-64:DwmGetGraphicsStreamTransformHint win8-32:- win8-64:-
+141 win7-32:DwmGetTransportAttributes win7-64:DwmGetTransportAttributes win8-32:- win8-64:-
+142 win7-32:DwmGetWindowAttribute win7-64:DwmGetWindowAttribute win8-32:- win8-64:-
+143 win7-32:DwmInvalidateIconicBitmaps win7-64:DwmInvalidateIconicBitmaps win8-32:- win8-64:-
+144 win7-32:DwmIsCompositionEnabled win7-64:DwmIsCompositionEnabled win8-32:- win8-64:-
+145 win7-32:DwmModifyPreviousDxFrameDuration win7-64:DwmModifyPreviousDxFrameDuration win8-32:- win8-64:-
+146 win7-32:DwmQueryThumbnailSourceSize win7-64:DwmQueryThumbnailSourceSize win8-32:- win8-64:-
+147 win7-32:DwmRegisterThumbnail win7-64:DwmRegisterThumbnail win8-32:DwmGetWindowAttribute win8-64:DwmGetWindowAttribute
+148 win7-32:DwmSetDxFrameDuration win7-64:DwmSetDxFrameDuration win8-32:DwmInvalidateIconicBitmaps win8-64:DwmInvalidateIconicBitmaps
+149 win7-32:DwmSetIconicLivePreviewBitmap win7-64:DwmSetIconicLivePreviewBitmap win8-32:DwmIsCompositionEnabled win8-64:DwmIsCompositionEnabled
+150 win7-32:DwmSetIconicThumbnail win7-64:DwmSetIconicThumbnail win8-32:DwmModifyPreviousDxFrameDuration win8-64:DwmModifyPreviousDxFrameDuration
+151 win7-32:DwmSetPresentParameters win7-64:DwmSetPresentParameters win8-32:DwmQueryThumbnailSourceSize win8-64:DwmQueryThumbnailSourceSize
+152 win7-32:DwmSetWindowAttribute win7-64:DwmSetWindowAttribute win8-32:DwmRegisterThumbnail win8-64:DwmRegisterThumbnail
+153 win7-32:DwmUnregisterThumbnail win7-64:DwmUnregisterThumbnail win8-32:DwmRenderGesture win8-64:DwmRenderGesture
+154 win7-32:DwmUpdateThumbnailProperties win7-64:DwmUpdateThumbnailProperties win8-32:DwmSetDxFrameDuration win8-64:DwmSetDxFrameDuration
+155 win8-32:DwmSetIconicLivePreviewBitmap win8-64:DwmSetIconicLivePreviewBitmap
+156 win8-32:DwmSetIconicThumbnail win8-64:DwmSetIconicThumbnail
+157 win8-32:DwmSetPresentParameters win8-64:DwmSetPresentParameters
+158 win8-32:DwmSetWindowAttribute win8-64:DwmSetWindowAttribute
+159 win8-32:DwmShowContact win8-64:DwmShowContact
+160 win8-32:DwmTetherContact win8-64:DwmTetherContact
+161 win8-32:DwmTransitionOwnedWindow win8-64:DwmTransitionOwnedWindow
+162 win8-32:DwmUnregisterThumbnail win8-64:DwmUnregisterThumbnail
+163 win8-32:DwmUpdateThumbnailProperties win8-64:DwmUpdateThumbnailProperties

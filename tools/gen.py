@@ -249,10 +249,10 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
-        'ncryvx': 'ncrypt', 'tbx': 'tbs'}
+        'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -260,8 +260,10 @@ OLDEST = 'vista'
 
 
 # newer than the oldest Windows, and wrapped all the same (bcryvx: they take a
-# pseudo-handle, which none of these Windows knows)
-WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'}}
+# pseudo-handle, which none of these Windows knows; kernelvx: Windows 10's
+# longer list of protections, which 8 refuses)
+WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'},
+           'kernelvx': {'GetProcessMitigationPolicy'}}
 
 
 def has_os_data(os_):
@@ -374,7 +376,7 @@ def fixed_ordinals(dll):
 # companion -> the DLL whose export numbers it keeps (kernelvx stands in for
 # both kernel32 and kernelbase, whose numbers differ; ws2vx has its own list)
 ORDINAL_DLL = {'uservx': 'user32', 'shellvx': 'shell32', 'advapivx': 'advapi32', 'olevx': 'ole32',
-               'versvx': 'version', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll', 'bcryptprimvx': 'bcryptprimitives'}
+               'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll', 'bcryptprimvx': 'bcryptprimitives'}
 
 
 def system_ordinals(dll, arch, os_=None):
@@ -445,16 +447,17 @@ def write_def(path, libname, impl, fwd, ords=None, by_number=None, sure=()):
 
 
 def keep_ordinals(comp, arch, impl, fwd, os_=None):
-    """Every ordinal of the original DLL: a name that is the same on Vista
-    and 7 and that the companion only forwards keeps its number; any other
-    number is forwarded by number, so it means what it means on the running
-    Windows. Returns (ords, by_number)."""
+    """Every ordinal of the original DLL: what it means on this build's Windows.
+    A function the companion implements or forwards by name keeps its number
+    there, so that a program gets the same one by name and by number (every
+    program imports msi.dll by number); any other number is forwarded by
+    number. Returns (ords, by_number)."""
     dll = ORDINAL_DLL.get(comp)
     if not dll:
         return {}, {}
     ords, by_number = {}, {}
     for num, name in system_ordinals(dll, arch, os_).items():
-        if name and name in fwd and name not in impl and fwd[name] == '%s.%s' % (dll, name):
+        if name and (name in impl or fwd.get(name) == '%s.%s' % (dll, name)):
             ords[name] = num
         else:
             by_number[num] = '%s.#%d' % (dll, num)

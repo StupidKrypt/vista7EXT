@@ -1,5 +1,6 @@
 /* shellvx.dll - shell32 companion: programs started through ShellExecute, and for
- * Vista what Windows 7 added (taskbar app IDs, SHGetKnownFolderItem). */
+ * Vista what Windows 7 added (taskbar app IDs, SHGetKnownFolderItem, the folder
+ * for programs of one user). */
 #include "../common/vx.h"
 #include <objbase.h>
 #include <shlobj.h>
@@ -98,11 +99,51 @@ VX_EXPORT HRESULT WINAPI vx_SHGetPropertyStoreForWindow(HWND h, REFIID riid, voi
 
 VX_EXPORT HRESULT WINAPI vx_Shell_NotifyIconGetRect(const void *id, RECT *rc) { VX_TRACE("Shell_NotifyIconGetRect"); return E_NOTIMPL; }
 
+/* Where programs go that are installed for one user only: a known folder since
+ * Windows 7 (Microsoft Learn, KNOWNFOLDERID: %LOCALAPPDATA%\Programs, and Common in
+ * it). Inno Setup's setups end without it ("Failed to expand shell folder
+ * constant "autopf"": GIMP's, VS Code's for one user). */
+static const GUID g_user_programs = { 0x5CD7AEE2, 0x2219, 0x4A67, { 0xB8, 0x5D, 0x6C, 0x9C, 0xE1, 0x56, 0x60, 0xCB } };
+static const GUID g_user_common = { 0xBCBD3057, 0xCA5C, 0x4622, { 0xB4, 0x2D, 0xBC, 0x56, 0xDB, 0x0A, 0xE5, 0x16 } };
+static const GUID g_local_appdata = { 0xF1B32785, 0x6FBA, 0x4FCF, { 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91 } };
+
+VX_EXPORT HRESULT WINAPI vx_SHGetKnownFolderPath(REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, PWSTR *out)
+{
+    BOOL common = id && IsEqualGUID(id, &g_user_common);
+    PWSTR base = NULL;
+    WCHAR path[MAX_PATH];
+    HRESULT hr;
+    SIZE_T n;
+    DWORD a;
+    int e;
+    if (!out || !(common || (id && IsEqualGUID(id, &g_user_programs)))) return SHGetKnownFolderPath(id, flags, tok, out);
+    VX_TRACE("SHGetKnownFolderPath: the folder for programs of one user");
+    *out = NULL;
+    hr = SHGetKnownFolderPath(&g_local_appdata, flags & (KF_FLAG_CREATE | KF_FLAG_DONT_VERIFY | KF_FLAG_DEFAULT_PATH), tok, &base);
+    if (FAILED(hr)) return hr;
+    n = vx_wcslen(base);
+    vx_wcscpyn(path, base, MAX_PATH);
+    CoTaskMemFree(base);
+    if (n + 17 > MAX_PATH) return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+    vx_wcscatn(path, common ? L"\\Programs\\Common" : L"\\Programs", MAX_PATH);
+    if (flags & KF_FLAG_CREATE) {
+        e = SHCreateDirectoryExW(NULL, path, NULL);
+        if (e && e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS) return HRESULT_FROM_WIN32(e);
+    } else if (!(flags & KF_FLAG_DONT_VERIFY)) {
+        a = GetFileAttributesW(path);
+        if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    }
+    n = (vx_wcslen(path) + 1) * sizeof(WCHAR);
+    if (!(*out = CoTaskMemAlloc(n))) return E_OUTOFMEMORY;
+    vx_memcpy(*out, path, n);
+    return S_OK;
+}
+
 VX_EXPORT HRESULT WINAPI vx_SHGetKnownFolderItem(REFKNOWNFOLDERID id, DWORD flags, HANDLE tok, REFIID riid, void **ppv)
 {
     VX_TRACE("SHGetKnownFolderItem");
     PWSTR path = NULL;
-    HRESULT hr = SHGetKnownFolderPath(id, flags, tok, &path);
+    HRESULT hr = vx_SHGetKnownFolderPath(id, flags, tok, &path);
     *ppv = NULL;
     if (SUCCEEDED(hr)) hr = SHCreateItemFromParsingName(path, NULL, riid, ppv);
     CoTaskMemFree(path);

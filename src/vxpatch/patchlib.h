@@ -58,7 +58,7 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
  * app.enableSandbox(), which Slack and others call, takes the plain form away
  * again (RemoveNoSandboxSwitch, electron_api_app.cc) when Chromium has already
  * started without the sandbox's desktop, and the program crashes; this one stays. */
-#define VXP_CHROMIUM_ARGS L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
+#define VXP_CHROMIUM_ARGS VX_CHROMIUM_ARGS                  /* (vx.h) */
 /* The setting (layer string) for a program or a folder; "": none needed.
  * TRUE: it is a Chromium or Electron program. */
 BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch);

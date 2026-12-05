@@ -15,6 +15,7 @@ Run **`VistaExtSetup.exe`**. It picks the right files for this Windows, offers a
 Nothing has to be done per program. Download a setup or install a program as usual and open it: if it needs something this Windows lacks, it has been set up by then. A program that runs by itself is left alone.
 
 - **A program does not start:** right-click it (or its shortcut) and choose **Open with VistaExt**.
+- **A program's settings:** right-click it (or its shortcut), choose **Properties** and the tab **VistaExt**, next to **Compatibility**: whether VistaExt runs it, the Windows version it is told, and its other settings.
 - **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, the log, "Show this icon when Windows starts".
 - **VistaExt in the Start menu:** the same switch (also in Safe Mode), and the settings of a single program or folder.
 - **Turning it off** takes it out of Windows without a restart. Programs that are running keep it until they are closed.
@@ -115,7 +116,7 @@ In each VM, `tests/vm/run.cmd` checks, for 64- and 32-bit programs:
 - `msifix` with Windows Installer itself
 - uninstalling, with programs running and with a restart
 
-Results (the code of Beta 1.4, 2026-12-03): Vista SP2 x64 388/388, Vista SP2 x86 286/286, Windows 7 SP1 x64 386/386, Windows 7 SP1 x86 284/284, Windows 8 x64 381/381. Uninstalling with a restart passes on all five. Updating (`VX_VM_ONLY=upgrade`) passes from Beta 1.3 on all five and from Beta 1.1 on Vista x86 and Windows 7 x86. That includes the in-memory mode, the crash window, the performance measurements, the global version through every API, the registry and WMI, setups in Downloads and their helpers, the on/off switch and Safe Mode (Windows restarts twice). The 64-bit VMs have Microsoft's C runtime update installed, as users have it.
+Results (branch `overnight-2026-12-04`, 2026-12-05): Vista SP2 x64 448/448, Vista SP2 x86 327/327, Windows 7 SP1 x64 446/446, Windows 7 SP1 x86 325/325, Windows 8 x64 439/439; uninstalling with a restart and updating from Beta 1.4 pass on Vista x64 (2026-12-04 night build; Windows 7 x64 also). Beta 1.4 (2026-12-03): Vista x64 388/388, Vista x86 286/286, 7 x64 386/386, 7 x86 284/284, 8 x64 381/381, uninstalling on all five, updating from Beta 1.3 on all five and from Beta 1.1 on Vista x86 and 7 x86. That includes the in-memory mode, the crash window, the performance measurements, the global version through every API, the registry and WMI, setups in Downloads and their helpers, the on/off switch and Safe Mode (Windows restarts twice). The 64-bit VMs have Microsoft's C runtime update installed, as users have it.
 
 ### Real programs
 

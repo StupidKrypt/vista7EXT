@@ -1,0 +1,29 @@
+/* The page: laid out like Windows' own Compatibility page beside it (227 x 215
+ * dialog units, group boxes, 7 units from the edges). */
+#include <winver.h>
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+#define VX_DESC "VistaExt's page in a program's Properties"
+#define VX_NAME "vxprop"
+2 24 "vxprop.manifest"
+#include "../common/version.rci"
+
+IDD_PAGE DIALOGEX 0, 0, 227, 215
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "VistaExt"
+FONT 8, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    LTEXT           "If this program was made for a newer version of Windows, VistaExt can run it on this one.", IDC_INTRO, 7, 7, 213, 18
+    GROUPBOX        "Newer Windows", -1, 7, 29, 213, 64
+    AUTOCHECKBOX    "&Run this program with VistaExt", IDC_ON, 14, 42, 199, 10
+    LTEXT           "&Tell the program it runs on:", IDC_VERTEXT, 14, 58, 199, 8
+    COMBOBOX        IDC_VER, 14, 70, 199, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Settings", -1, 7, 99, 213, 72
+    AUTOCHECKBOX    "&Chromium program: no sandbox, no graphics acceleration", IDC_CHROMIUM, 14, 112, 199, 10
+    AUTOCHECKBOX    "Uses Microsoft &WebView2", IDC_WV2, 14, 126, 199, 10
+    LTEXT           "&Start-up options:", IDC_ARGTEXT, 14, 141, 199, 8
+    EDITTEXT        IDC_ARGS, 14, 152, 199, 13, ES_AUTOHSCROLL
+    LTEXT           "", IDC_STATUS, 7, 175, 213, 17
+    PUSHBUTTON      "VistaExt &window...", IDC_WINDOW, 7, 196, 80, 14
+END

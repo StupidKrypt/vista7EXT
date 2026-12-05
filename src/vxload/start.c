@@ -73,13 +73,74 @@ static const WCHAR *params_text(const RTL_USER_PROCESS_PARAMETERS *pp, const UNI
     return pp->Flags & 1 ? t->Buffer : (const WCHAR *)((const BYTE *)pp + (ULONG_PTR)t->Buffer);
 }
 
+/* ---- "msiexec /i <package>" ---------------------------------------------------------
+ * Windows Installer checks a package against the real Windows, whatever the program
+ * that starts it was told. mvx.dll has msifix look at the package first; one that
+ * needs a change is installed from VistaExt's copy, so msiexec gets another command
+ * line. NULL: none of this; else the parameters to start it with (to be destroyed). */
+static WCHAR *text_copy(const RTL_USER_PROCESS_PARAMETERS *pp, const UNICODE_STRING *t)
+{
+    SIZE_T n = t->Length / sizeof(WCHAR), i;
+    const WCHAR *s = params_text(pp, t);
+    WCHAR *c = RtlAllocateHeap(NtCurrentTeb()->Peb->ProcessHeap, 0, (n + 1) * sizeof(WCHAR));
+    if (!c) return NULL;
+    for (i = 0; i < n; i++) c[i] = s[i];
+    c[n] = 0;
+    return c;
+}
+
+static RTL_USER_PROCESS_PARAMETERS *package_params(const RTL_USER_PROCESS_PARAMETERS *pp)
+{
+    typedef WCHAR *(WINAPI *ask_fn)(const WCHAR *, const WCHAR *);
+    HANDLE heap = NtCurrentTeb()->Peb->ProcessHeap;
+    RTL_USER_PROCESS_PARAMETERS *np = NULL;
+    WCHAR *cmd, *dir, *fixed = NULL;
+    UNICODE_STRING us;
+    ask_fn ask;
+    if (!(pp->Flags & 1)) return NULL;                       /* (CreateProcess makes them with pointers) */
+    cmd = text_copy(pp, &pp->CommandLine);
+    dir = text_copy(pp, &pp->CurrentDirectory.DosPath);
+    if (cmd && dir && (ask = (ask_fn)own_function(L"mvx.dll", "VxPackageCommand"))) fixed = ask(cmd, dir);
+    if (fixed) {
+        ustr(&us, fixed, wlen(fixed));
+        us.MaximumLength += sizeof(WCHAR);
+        /* as kernel32 makes them, then what it sets afterwards */
+        if (RtlCreateProcessParametersEx(&np, &pp->ImagePathName, &pp->DllPath, &pp->CurrentDirectory.DosPath, &us,
+                                         pp->Environment, &pp->WindowTitle, &pp->Desktop, &pp->ShellInfo, &pp->RuntimeInfo, 1) < 0) np = NULL;
+        else {
+            np->Flags = pp->Flags;
+            np->DebugFlags = pp->DebugFlags;
+            np->ConsoleHandle = pp->ConsoleHandle;
+            np->ConsoleFlags = pp->ConsoleFlags;
+            np->hStdInput = pp->hStdInput;
+            np->hStdOutput = pp->hStdOutput;
+            np->hStdError = pp->hStdError;
+            np->CurrentDirectory.Handle = pp->CurrentDirectory.Handle;
+            np->dwX = pp->dwX;
+            np->dwY = pp->dwY;
+            np->dwXSize = pp->dwXSize;
+            np->dwYSize = pp->dwYSize;
+            np->dwXCountChars = pp->dwXCountChars;
+            np->dwYCountChars = pp->dwYCountChars;
+            np->dwFillAttribute = pp->dwFillAttribute;
+            np->dwFlags = pp->dwFlags;
+            np->wShowWindow = pp->wShowWindow;
+            trace_w("msiexec gets a fixed package:", fixed, wlen(fixed));
+        }
+        RtlFreeHeap(heap, 0, fixed);
+    }
+    if (cmd) RtlFreeHeap(heap, 0, cmd);
+    if (dir) RtlFreeHeap(heap, 0, dir);
+    return np;
+}
+
 /* Windows' own programs and programs already registered are not asked about. (An
  * elevated start through ShellExecute "runas" is made by Windows' AppInfo
  * service, not here: shellvx asks for it.) */
 static NTSTATUS NTAPI hook_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MASK ta, PVOID poa, PVOID toa, ULONG pf,
                                ULONG tf, PVOID params, PVOID info, PVOID attrs)
 {
-    RTL_USER_PROCESS_PARAMETERS *pp = params;
+    RTL_USER_PROCESS_PARAMETERS *pp = params, *np = NULL;
     BOOL tell = FALSE, ours = FALSE;
     NTSTATUS st;
     if (pp && pp->ImagePathName.Length) {
@@ -88,7 +149,12 @@ static NTSTATUS NTAPI hook_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MA
         b += pre;
         n -= pre;
         if (n <= 7 || b[1] != ':') ;                         /* (not on a drive) */
-        else if (vx_in_windows(b, n)) tell = g_setup;        /* a setup's msiexec, regsvr32, cmd ... */
+        else if (vx_in_windows(b, n)) {
+            UNICODE_STRING us;
+            ustr(&us, b, n);
+            tell = g_setup;                                  /* a setup's msiexec, regsvr32, cmd ... */
+            if (is_file(&us, L"msiexec.exe") && (np = package_params(pp))) params = pp = np;
+        }
         else if (child_registered(b, n, TRUE)) ours = TRUE;
         else {
             trace_w("a program about to start:", b, n);
@@ -102,6 +168,7 @@ static NTSTATUS NTAPI hook_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MA
     /* its first thread does not run yet (Windows starts it afterwards) */
     if (st >= 0 && tell && g_reports)
         tell_child(*ph, params_text(pp, &pp->CommandLine), pp->CommandLine.Length / sizeof(WCHAR));
+    if (np) RtlDestroyProcessParameters(np);
     return st;
 }
 

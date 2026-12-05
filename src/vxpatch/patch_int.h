@@ -87,6 +87,7 @@ typedef struct {
     BOOL header_done;
     const WCHAR *path;
     BOOL survey;        /* first pass: only find out which DLLs need a companion */
+    BOOL all;           /* last pass of a rewritten program: every DLL that has one */
     DWORD need;         /* bit per g_map entry: some import table of it needs one */
     BOOL windows_only;  /* "does it run without VistaExt?": VistaExt's own files count as absent */
 } job;

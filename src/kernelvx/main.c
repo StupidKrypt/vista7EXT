@@ -118,9 +118,9 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         init_errmode();
         if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
         DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-        /* Settings are saved under the long path; a program started through
-         * a short 8.3 path (C:\PROGRA~1\...) must still find them. */
-        if (n && n < MAX_PATH) GetLongPathNameW(exe, exe, MAX_PATH);
+        /* Settings are saved under the real path; a program started through a
+         * short one (C:\PROGRA~1\...) or a link must still find them. */
+        if (n && n < MAX_PATH) vx_real_path(exe, exe);
         /* Only in a program VistaExt runs: one that ended up with kernelvx
          * some other way (a DLL of VistaExt's it loaded by hand) keeps its
          * real Windows version, its own command line and no crash window -

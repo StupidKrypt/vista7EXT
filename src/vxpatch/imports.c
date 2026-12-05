@@ -233,6 +233,10 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
     if (!dll || !thunk_rva) return;
     for (k = 0; k < NMAP; k++)
         if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) m = (int)k;
+    if (m >= 0 && (g_map[m].ordinals & VX_FEW)) {
+        join(path, j->appdir, dll);
+        if (file_exists(path)) m = -1;                       /* ships with the program */
+    }
     for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
     wdll[i] = 0;
 
@@ -303,7 +307,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         return;
     }
 
-    if (!missing && !(j->need & (1u << m)) && !((j->flags & VXP_FORCE) && !vx_stricmp(dll, "kernel32.dll")) &&
+    if (!missing && !j->all && !(j->need & (1u << m)) && !((j->flags & VXP_FORCE) && !vx_stricmp(dll, "kernel32.dll")) &&
         !((j->flags & VXP_LAYER) && !vx_stricmp(dll, "version.dll"))) return;
 
     {
@@ -336,7 +340,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             list_names(j, L"  still missing: ", bad, w);
             j->unsupported += (int)uncovered;
         }
-        if (ord && !(g_map[m].ordinals == 1 && ordinals_ok(j, thunk_rva, real, comp))) {
+        if (ord && !((g_map[m].ordinals & VX_NUMBERS) && ordinals_ok(j, thunk_rva, real, comp))) {
             vxlog(j->log, L"  %s: imports %d functions by number; left unchanged", wdll, (int)ord);
             return;
         }
@@ -423,11 +427,21 @@ static int set_up(job *j, DWORD flags, BOOL newer)
     return newer && vxp_renew_start(j->path);
 }
 
-/* the switched imports written into the file: for a file that nobody starts
- * (msifix: a copy of a DLL inside an installer; the tests under Wine) */
-static BOOL rewrite(job *j, BYTE **d, DWORD size)
+/* The switched imports written into the file: for a file that has no place of its
+ * own where it could be registered (msifix: a DLL or a program inside an installer;
+ * the tests under Wine). For the same reason a program's header gets this Windows'
+ * version if it asks for a newer one: Windows Installer starts it as it is. */
+static BOOL rewrite(job *j, BYTE **d, DWORD size, BOOL newer)
 {
     pe *p = j->p;
+    if (newer) {
+        WORD *ss = (WORD *)(*d + p->opt + 48);                 /* Major/MinorSubsystemVersion */
+        DWORD maj = 0, min = 0;
+        vx_real_version(&maj, &min);
+        if (!maj) { maj = VX_OS / 100; min = VX_OS % 100; }
+        ss[0] = (WORD)maj;
+        ss[1] = (WORD)min;
+    }
     /* bound imports point at the old DLLs' addresses: drop them so the loader
      * resolves everything fresh */
     if (p->ndir > 11 && p->dir[11].VirtualAddress) {
@@ -479,6 +493,13 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
     walk_imports(&j);          /* which DLLs need a companion */
     j.survey = FALSE;
     walk_imports(&j);          /* switch them */
+    if ((flags & VXP_REWRITE) && !is_dll && (j.changed || newer)) {
+        /* a program that gets VistaExt gets all of it, as vxload does for a registered
+         * one: Chrome's updater crashed on 8 without the told version, although that
+         * lacks nothing it imports from kernel32, and had no network without winhtvx */
+        j.all = TRUE;
+        walk_imports(&j);
+    }
 
     if (newer) {
         const WORD *ss = (const WORD *)(d + p.opt + 48);
@@ -487,7 +508,7 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
     }
     if (st) st->unsupported += j.unsupported;
     if (flags & VXP_DRYRUN) ret = j.changed || newer;
-    else if (flags & VXP_REWRITE) ret = !j.changed ? 0 : rewrite(&j, &d, size) ? 1 : -1;
+    else if (flags & VXP_REWRITE) ret = !j.changed && !newer ? 0 : rewrite(&j, &d, size, newer) ? 1 : -1;
     else if (!is_dll && (j.changed || newer || (flags & (VXP_FORCE | VXP_REGALL)))) ret = set_up(&j, flags, newer);
     if (!ret && !(flags & VXP_QUIET) && !j.unsupported) vxlog(&lg, L"  nothing to change");
     if (st && ret) { if (ret < 0) st->failed++; else st->patched++; }

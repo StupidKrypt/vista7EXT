@@ -331,7 +331,7 @@ VX_EXPORT HRESULT WINAPI vx_DWriteCreateFactory(int type, REFIID iid, IUnknown *
     if (FAILED(f->lpVtbl->QueryInterface(f, &g_factory3, (void **)&f3))) {
         void **slot = (void **)&f->lpVtbl->QueryInterface;
         DWORD old;
-        if (VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) {
+        if (VirtualProtect(slot, sizeof(*slot), PAGE_EXECUTE_READWRITE, &old)) {   /* (the page may hold code, too) */
             g_query = (query_fn)*slot;
             InterlockedExchangePointer(slot, (void *)query);
             VirtualProtect(slot, sizeof(*slot), old, &old);

@@ -307,6 +307,24 @@ static void browse(BOOL folder)
     d->lpVtbl->Release(d);
 }
 
+/* Run as administrator (the tray icon the installer started opens it so), the
+ * window gets no messages from Explorer, which runs without: a file dropped on it
+ * is not let in. These three carry it (WM_COPYGLOBALDATA is 0x49). Microsoft
+ * Learn, ChangeWindowMessageFilterEx (7: this window only) and
+ * ChangeWindowMessageFilter (Vista: the whole process). */
+static void let_drops_in(HWND w)
+{
+    static const UINT msgs[] = { WM_DROPFILES, WM_COPYDATA, 0x0049 };
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    BOOL (WINAPI *ex)(HWND, UINT, DWORD, void *) = (BOOL (WINAPI *)(HWND, UINT, DWORD, void *))(void *)GetProcAddress(u, "ChangeWindowMessageFilterEx");
+    BOOL (WINAPI *all)(UINT, DWORD) = (BOOL (WINAPI *)(UINT, DWORD))(void *)GetProcAddress(u, "ChangeWindowMessageFilter");
+    unsigned i;
+    for (i = 0; i < sizeof(msgs) / sizeof(msgs[0]); i++) {
+        if (ex) ex(w, msgs[i], 1 /* MSGFLT_ALLOW */, NULL);
+        else if (all) all(msgs[i], 1 /* MSGFLT_ADD */);
+    }
+}
+
 /* a program, a folder or a shortcut dropped into the window */
 static void dropped(HDROP h)
 {
@@ -693,6 +711,7 @@ int center_window(const WCHAR *path, int show)
     g_wnd = CreateWindowExW(WS_EX_CONTROLPARENT | WS_EX_ACCEPTFILES, wc.lpszClassName, L"VistaExt",
                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!g_wnd) return 1;
+    if (g_admin) let_drops_in(g_wnd);
     ui_look_load(g_wnd, &g_look);
     build_ui();
     ui_fit_and_center(g_wnd, WIN_W, g_short + BAR_H);

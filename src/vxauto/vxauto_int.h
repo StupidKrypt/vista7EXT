@@ -6,6 +6,7 @@
  *   signer.c       is a program Microsoft's own?
  *   state.c        settings and lists in the registry
  *   switch.c       VistaExt on and off, its files in Windows' folders
+ *   msiservice.c   Windows Installer may make symbolic links
  *   earlier.c      putting right what earlier versions left behind
  *   pipe.c         requests of the tray icon and of programs VistaExt runs
  *   remove.c       removing VistaExt
@@ -134,6 +135,9 @@ BOOL program_waits(const WCHAR *name);
 /* ---- switch.c ---- */
 BOOL do_switch(BOOL on, BOOL quiet_if_done); /* TRUE: a restart finishes it */
 void reconcile(void);                        /* at start: finish a switch that was interrupted */
+
+/* ---- msiservice.c ---- */
+void installer_links(BOOL on);               /* Vista, 7: Windows Installer may make symbolic links */
 int tidy(void);
 WCHAR *installed_list(void);                 /* the files in Windows' folders, as "a\0b\0\0" */
 BOOL has_marker(const WCHAR *path);          /* the file is VistaExt's */

@@ -62,7 +62,7 @@ build_arch() {
     local EXEFLAGS=("$OBJ/chkstk.o")
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common pin dllmain notifywnd diag pipeclient change delayload format; do
+    for f in common realpath pin dllmain notifywnd diag pipeclient change delayload format; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -83,6 +83,7 @@ build_arch() {
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
         "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c")::-lole32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
+        "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
         "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
         "dwrvx:src/dwrvx/dwrvx.c::-ldwrite -lkernel32 -ladvapi32"
@@ -104,6 +105,7 @@ build_arch() {
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
+        comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32" "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
@@ -197,7 +199,7 @@ build_arch() {
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
     local svc=()
-    for f in log state places signer programs watch switch earlier pipe remove events reports reportfile; do
+    for f in log state places signer programs watch switch msiservice earlier pipe remove events reports reportfile; do
         clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"
         svc+=("$OBJ/vxauto_$f.o")
     done
@@ -239,6 +241,13 @@ build_arch() {
     done
     clang $(delay comctl32 uxtheme ole32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "${tray[@]}" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
         -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -luser32 -lgdi32 -ladvapi32 -lkernel32
+    # its page in a program's Properties (in Explorer; with the stack probe, as
+    # secvx: a few of its functions keep more than 4 KB on the stack)
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxprop/vxprop.rc -o "$OBJ/vxprop.res.o"
+    clang "${CFLAGS[@]}" -c src/vxprop/vxprop.c -o "$OBJ/vxprop.o"
+    printf 'LIBRARY vxprop.dll\nEXPORTS\n  DllGetClassObject PRIVATE\n  DllCanUnloadNow PRIVATE\n' > "$OBJ/vxprop.def"
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxprop.dll" "$OBJ/vxprop.o" "$OBJ/vxprop.res.o" "$OBJ/chkstk.o" "$OBJ/libvxcommon.a" "$OBJ/vxprop.def" \
+        -Wl,--entry=$entry -lcomctl32 -lshell32 -lole32 -luser32 -ladvapi32 -lkernel32 -luuid
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxcenter.exe" "${ctr[@]}" "$OBJ/vxcenter.res.o" "$OBJ/libvxpatch.a" \
         "$OBJ/libvxcommon.a" "$OBJ/userrun.o" -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 \
         -luser32 -lgdi32 -ladvapi32 -lkernel32 -loleaut32 -luuid -lversion

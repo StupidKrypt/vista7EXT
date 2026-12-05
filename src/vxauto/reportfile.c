@@ -672,11 +672,37 @@ static void needs(const proc *p, WCHAR *miss, SIZE_T cch, text *t)
     vxp_cache_flush();
 }
 
+/* What a program that VistaExt runs lacked when it could not start: not what it
+ * would lack without VistaExt (most of that is there), but what Windows named in its
+ * event log: "dwmapi.dll!DwmInvalidateIconicBitmaps" as the faulting module, or the
+ * sentence of its message box, in the user's language (after the last " : "). */
+static void windows_named(const WCHAR *events, WCHAR *out, SIZE_T cch)
+{
+    static const WCHAR mod[] = L"faulting module: ", box[] = L"  Application Popup, event ";
+    const WCHAR *s, *e, *from;
+    out[0] = 0;
+    for (s = events; s && *s; s++)
+        if (!vx_wcsnicmp(s, mod, 17)) {
+            BOOL function = FALSE;
+            for (from = e = s + 17; *e && *e != '\r' && *e != ' '; e++) if (*e == '!') function = TRUE;
+            if (function) { vx_wcscpyn(out, from, (SIZE_T)(e - from) + 1 < cch ? (SIZE_T)(e - from) + 1 : cch); return; }
+        }
+    for (s = events; s && *s; s++)
+        if (!vx_wcsnicmp(s, box, 27)) {
+            while (*s && *s != '\n') s++;
+            if (!*s) return;
+            for (from = e = s + 1; *e && *e != '\r'; e++) if (e[0] == ' ' && e[1] == ':' && e[2] == ' ') from = e + 3;
+            while (e > from && (e[-1] == ' ' || e[-1] == '.')) e--;
+            vx_wcscpyn(out, from, (SIZE_T)(e - from) + 1 < cch ? (SIZE_T)(e - from) + 1 : cch);
+            return;
+        }
+}
+
 void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHAR *sentence, SIZE_T cch)
 {
     text t = { NULL, 0, 0 }, need = { NULL, 0, 0 };
     const WCHAR *b = base_name(p->exe), *words = crash_words(p->code);
-    WCHAR when[24], end[24], s[600], ver[64] = L"", layer[600] = L"", miss[400] = L"";
+    WCHAR when[24], end[24], s[600], ver[64] = L"", layer[600] = L"", miss[400] = L"", alone[400] = L"";
     vx_watch *n = notes_of(p);
     DWORD ran = (DWORD)((p->ended_at - p->started) / 10000), code = p->code, i;
     BOOL has[CPU_N], package = p->kind == 'i';
@@ -693,6 +719,8 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
         RevertToSelf();
     }
     if (!package && (why == WHY_NO_START || why == WHY_EARLY || code == 0xC06D007E || code == 0xC06D007F)) needs(p, miss, 400, &need);
+    vx_wcscpyn(alone, miss, 400);
+    if (miss[0] && (p->kind == 'm' || p->kind == 's') && has_i(miss, L"!") && !needs_ucrt(miss)) windows_named(events, miss, 400);
 
     /* what happened, in a sentence */
     switch (why) {
@@ -753,7 +781,7 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
     }
     if (need.p) {
         title(&t, L"What it needs at start, and what VistaExt does about it");
-        item(&t, L"  Without VistaExt: ", miss[0] ? miss : L"nothing it needs at start is missing");
+        item(&t, L"  Without VistaExt: ", alone[0] ? alone : L"nothing it needs at start is missing");
         t_add(&t, need.p);
     }
     if (tree) { title(&t, L"What ran (the one this report is about has a >)"); t_add(&t, tree); }

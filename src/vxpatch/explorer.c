@@ -1,6 +1,7 @@
 /* explorer.c - VistaExt in Explorer: its right-click entries, double-clicking an .msi,
  * and "Open with VistaExt". */
 #include "patch_int.h"
+#include <shlobj.h>
 
 /* ---- Explorer entries and .msi double-click --------------------------------
  * One entry in a right-click menu, never more:
@@ -11,6 +12,7 @@
  *                 Learn, IContextMenu::QueryContextMenu, CMF_VERBSONLY). Up to
  *                 1.3.1 there was one for shortcuts too, so it was there twice.
  *   a folder      "VistaExt settings..."
+ *   (Properties  a page "VistaExt" for programs and their shortcuts: src/vxprop)
  *   an .msi file  nothing: its own "Install" (and a double-click) goes through
  *                 msifix; a package that needs no change is installed as it is.
  * The .msi command found before is kept (MsiOpenCommand) and put back when the
@@ -65,6 +67,47 @@ static void add_entry(const WCHAR *key, const WCHAR *text, const WCHAR *dir, con
     set_sz(sub, NULL, v);
 }
 
+/* VistaExt's page in a program's Properties (src/vxprop): a property sheet handler
+ * for programs and shortcuts (Microsoft Learn, "How to Register and Implement a
+ * Property Sheet Handler for a File Type"), and on the list of approved ones, which
+ * Windows checks where a policy asks it to. 64-bit Windows: Explorer is 64-bit,
+ * and the page is there (not in 32-bit programs' "Open" boxes). */
+#define PROP_CLSID L"{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}"
+#define APPROVED L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved"
+
+static void property_page(BOOL on, const WCHAR *dir)
+{
+    static const WCHAR *const handlers[] = {
+        L"SOFTWARE\\Classes\\exefile\\shellex\\PropertySheetHandlers\\VistaExt",
+        L"SOFTWARE\\Classes\\lnkfile\\shellex\\PropertySheetHandlers\\VistaExt",
+    };
+    WCHAR dll[MAX_PATH];
+    HKEY k;
+    unsigned i, n;
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID L"\\InprocServer32");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID);
+    for (i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) RegDeleteKeyW(HKEY_LOCAL_MACHINE, handlers[i]);
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPROVED, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegDeleteValueW(k, PROP_CLSID);
+        RegCloseKey(k);
+    }
+    if (on) {
+        /* (installed with the other DLLs, into the system folder: of this
+         * program's bits, which are Windows' own) */
+        n = GetSystemDirectoryW(dll, MAX_PATH - 12);
+        vx_wcscpyn(dll + n, L"\\vxprop.dll", 12);
+        if (n && n < MAX_PATH - 12 && GetFileAttributesW(dll) != INVALID_FILE_ATTRIBUTES) {
+            set_sz(L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID, NULL, L"VistaExt");
+            set_sz(L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID, L"Tools", dir);      /* (the page starts vxcenter from there) */
+            set_sz(L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID L"\\InprocServer32", NULL, dll);
+            set_sz(L"SOFTWARE\\Classes\\CLSID\\" PROP_CLSID L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+            for (i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) set_sz(handlers[i], NULL, PROP_CLSID);
+            set_sz(APPROVED, PROP_CLSID, L"VistaExt");
+        }
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);   /* (Microsoft Learn, "Registering Shell Extension Handlers") */
+}
+
 void vxp_shell_entries(BOOL on, const WCHAR *dir)
 {
 #define CLASSES L"SOFTWARE\\Classes\\"
@@ -96,6 +139,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
     } else if (get_sz(VX_REG_ROOT, L"MsiOpenCommand", prev, MAX_PATH * 2) && prev[0] &&
                get_sz(MSI_OPEN, NULL, cmd, MAX_PATH * 2) && contains_i(cmd, L"msifix.exe"))
         set_sz(MSI_OPEN, NULL, prev);                   /* .msi double-click: its own command again */
+    property_page(on, dir);
 }
 
 /* ---- "Open with VistaExt" ---------------------------------------------------- */

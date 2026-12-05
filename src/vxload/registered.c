@@ -3,6 +3,10 @@
  * this program, and for each one it starts. */
 #include "vxload_int.h"
 
+#ifndef SYMBOLIC_LINK_QUERY
+#define SYMBOLIC_LINK_QUERY 1
+#endif
+
 BOOL g_watch, g_setup;
 
 /* A program is registered under its long path; Windows may start it under
@@ -59,6 +63,60 @@ static SIZE_T long_path(const WCHAR *path, SIZE_T n, WCHAR *out)
     return o;
 }
 
+/* The file's real path, when a folder in it is a link (the EA app's is): the
+ * file system knows it once the file is open. (What
+ * GetFinalPathNameByHandle does.) out: MAX_PATH + 4; its length, 0: none. */
+static SIZE_T linked_path(const WCHAR *path, SIZE_T n, WCHAR *out)
+{
+    static const WCHAR pre[] = L"\\??\\";
+    static BYTE buf[sizeof(OBJECT_NAME_INFORMATION) + (MAX_PATH + 60) * sizeof(WCHAR)];
+    static WCHAR t[MAX_PATH + 8], dev[80];
+    const UNICODE_STRING *name = &((OBJECT_NAME_INFORMATION *)buf)->Name;
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    HANDLE h;
+    ULONG got;
+    SIZE_T k, len;
+    NTSTATUS st;
+    WCHAR c;
+    if (n < 4 || n > MAX_PATH || path[1] != ':' || path[2] != '\\') return 0;
+    for (k = 0; k < 4; k++) t[k] = pre[k];
+    for (k = 0; k < n; k++) t[4 + k] = path[k];
+    ustr(&us, t, 4 + n);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NtOpenFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                   FILE_SYNCHRONOUS_IO_NONALERT) < 0) return 0;
+    st = NtQueryObject(h, ObjectNameInformation, buf, sizeof(buf), &got);
+    NtClose(h);
+    if (st < 0) return 0;
+    /* "\Device\HarddiskVolume1\..." -> the drive with that device */
+    for (c = 'A'; c <= 'Z'; c++) {
+        t[4] = c;
+        t[5] = ':';
+        ustr(&us, t, 6);
+        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+        if (NtOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &oa) < 0) continue;
+        us.Buffer = dev;
+        us.Length = 0;
+        us.MaximumLength = sizeof(dev);
+        st = NtQuerySymbolicLinkObject(h, &us, NULL);
+        NtClose(h);
+        len = us.Length / sizeof(WCHAR);
+        if (st < 0 || !len || name->Length / sizeof(WCHAR) <= len || name->Buffer[len] != '\\') continue;
+        for (k = 0; k < len && vx_low(dev[k]) == vx_low(name->Buffer[k]); k++) ;
+        if (k < len) continue;
+        n = name->Length / sizeof(WCHAR) - len;
+        if (n + 2 > MAX_PATH) return 0;
+        out[0] = c;
+        out[1] = ':';
+        for (k = 0; k < n; k++) out[2 + k] = name->Buffer[len + k];
+        trace_w("real path", out, n + 2);
+        return n + 2;
+    }
+    return 0;
+}
+
 /* how a program is registered: not at all, to be run with VistaExt, as a setup
  * that runs with VistaExt, to be watched only */
 enum { NOT_LISTED, RUN, SETUP, WATCH };
@@ -89,13 +147,17 @@ static int value(HANDLE k, const WCHAR *path, SIZE_T n)
 static int look_up(const WCHAR *path, SIZE_T n)
 {
     static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
-    static WCHAR lp[MAX_PATH + 4];
+    static WCHAR lp[MAX_PATH + 4], rp[MAX_PATH + 4];
+    SIZE_T m;
     HANDLE k = key_open(L"\\Registry\\Machine\\SOFTWARE\\VistaExt\\Memory");
     int r;
     if (!k) return NOT_LISTED;
     if ((r = value(k, path, n)) == NOT_LISTED) {
         RtlAcquireSRWLockExclusive(&lock);
-        if ((n = long_path(path, n, lp))) r = value(k, lp, n);
+        if ((m = long_path(path, n, lp))) r = value(k, lp, m);
+        /* (the real path of one with short names can have them, too) */
+        if (r == NOT_LISTED && (m = linked_path(path, n, rp)) && (r = value(k, rp, m)) == NOT_LISTED &&
+            (m = long_path(rp, m, lp))) r = value(k, lp, m);
         RtlReleaseSRWLockExclusive(&lock);
     }
     NtClose(k);

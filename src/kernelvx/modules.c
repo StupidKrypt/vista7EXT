@@ -158,7 +158,7 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
     cached = recent_get(h, name);
     if (cached == -1) return FALSE;
     for (m = cached >= 0 ? (unsigned)cached : 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
-        if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers))) continue;
+        if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers) || (g_map[m].numbers & VX_FEW))) continue;
         if (cached < 0) recent_put(h, name, (LONG)m);
         if (g_comp[m].state != 2) {
             HMODULE c = GetModuleHandleW(g_map[m].comp);
@@ -241,6 +241,13 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     if (!h) return p;
     if (!((ULONG_PTR)name >> 16)) {                        /* by number */
         if (p && dark_mode_number((ULONG_PTR)name) && told_ten() && is_uxtheme(h)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
+        /* a number means the same in the companion, where it keeps numbers */
+        if (p) {
+            err = GetLastError();
+            if (companion_of(h, TRUE, &comp, &lo, &hi, &m) && (g_map[m].numbers & VX_NUMBERS) &&
+                (c = GetProcAddress(comp, name)) && (BYTE *)c >= lo && (BYTE *)c < hi) p = c;
+            SetLastError(err);
+        }
         return p;
     }
     err = GetLastError();

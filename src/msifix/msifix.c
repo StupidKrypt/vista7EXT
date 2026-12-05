@@ -19,6 +19,7 @@
 #include <shlobj.h>
 #include <sddl.h>
 #include <aclapi.h>
+#include <stdarg.h>
 
 #ifndef PID_TEMPLATE
 #define PID_TEMPLATE  7
@@ -37,6 +38,7 @@
  * RegLocator on "Windows NT\CurrentVersion" CurrentBuild[Number]), such as
  * Epic Games' WINDOWSBUILDNUM: compared like WindowsBuild. */
 #define MAXPROPS 16
+#define PREPARED 100        /* /prepare: a fixed copy was made (src/mvx/mvx.c) */
 static WCHAR g_buildprops[MAXPROPS][72];
 static int g_nbuildprops;
 
@@ -45,6 +47,19 @@ static DWORD g_build;     /* WindowsBuild, e.g. 6002 or 7601 */
 static BOOL  g_vista;
 static BOOL  g_gui;       /* no console: report problems in a message box */
 static BOOL  g_look;      /* only count what needs fixing (the package is open read-only) */
+
+static BOOL  g_quiet;     /* /prepare: only the path of the copy is written */
+
+static void say(const WCHAR *fmt, ...)
+{
+    WCHAR buf[1100];
+    va_list ap;
+    if (g_quiet) return;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    con_write(buf);
+}
 
 static int fail(int code, const WCHAR *what)
 {
@@ -203,7 +218,7 @@ static void find_build_props(MSIHANDLE db)
                 ends_with_i(key, L"Windows NT\\CurrentVersion") &&
                 (!vx_wcsicmp(name, L"CurrentBuild") || !vx_wcsicmp(name, L"CurrentBuildNumber"))) {
                 vx_wcscpyn(g_buildprops[g_nbuildprops++], prop, 72);
-                if (!g_look) con_print(L"  %s holds the Windows build number: its checks are lowered too\r\n", prop);
+                if (!g_look) say(L"  %s holds the Windows build number: its checks are lowered too\r\n", prop);
             }
             MsiCloseHandle(rec);
         }
@@ -241,7 +256,7 @@ static int fix_launch_conditions(MSIHANDLE db)
             MsiRecordSetStringW(p, 1, rows[i].neu);
             MsiRecordSetStringW(p, 2, rows[i].desc);
             if (!exec(db, L"INSERT INTO `LaunchCondition` (`Condition`, `Description`) VALUES (?, ?)", p)) {
-                con_print(L"  install check: \"%s\"\r\n            now: \"%s\"\r\n", rows[i].old, rows[i].neu);
+                say(L"  install check: \"%s\"\r\n            now: \"%s\"\r\n", rows[i].old, rows[i].neu);
                 total++;
             }
         }
@@ -274,7 +289,7 @@ static int fix_conditions_in(MSIHANDLE db, const WCHAR *table)
     if (old) HeapFree(GetProcessHeap(), 0, old);
     MsiViewClose(v);
     MsiCloseHandle(v);
-    if (total && !g_look) con_print(L"  %s: %d condition(s) lowered to this Windows version\r\n", table, total);
+    if (total && !g_look) say(L"  %s: %d condition(s) lowered to this Windows version\r\n", table, total);
     return total;
 }
 
@@ -294,7 +309,7 @@ static int drop_msi5(MSIHANDLE db)
         if (g_look) { n++; continue; }
         wsprintfW(sql, L"DROP TABLE `%s`", t5[i].table);
         if (!exec(db, sql, 0)) {
-            con_print(L"  removed %s (Windows Installer 5.0 only): %s\r\n", t5[i].table, t5[i].what);
+            say(L"  removed %s (Windows Installer 5.0 only): %s\r\n", t5[i].table, t5[i].what);
             n++;
         }
     }
@@ -327,7 +342,7 @@ static int fix_summary(MSIHANDLE db, BOOL *arm)
     MsiCloseHandle(si);
     if (g_look) return lower;
     if (!lower || MsiGetSummaryInformationW(db, NULL, 1, &si)) return 0;
-    con_print(L"  package asks for Windows Installer %d.%d; Vista has 4.5, marked as 4.5\r\n", ival / 100, ival % 100 / 10);
+    say(L"  package asks for Windows Installer %d.%d; Vista has 4.5, marked as 4.5\r\n", ival / 100, ival % 100 / 10);
     MsiSummaryInfoSetPropertyW(si, PID_PAGECOUNT, VT_I4, 405, NULL, NULL);
     MsiSummaryInfoPersist(si);
     MsiCloseHandle(si);
@@ -405,8 +420,8 @@ static int fix_binaries(MSIHANDLE db)
             if (!r) r = MsiRecordSetStreamW(p, 2, files[i]);
             if (!r) r = exec(db, L"INSERT INTO `Binary` (`Name`, `Data`) VALUES (?, ?)", p);
         }
-        if (!r) { con_print(L"  custom action %s: patched to use VistaExt\r\n", names[i]); total++; }
-        else con_print(L"  custom action %s: could not update it (error %u)\r\n", names[i], r);
+        if (!r) { say(L"  custom action %s: patched to use VistaExt\r\n", names[i]); total++; }
+        else say(L"  custom action %s: could not update it (error %u)\r\n", names[i], r);
         MsiCloseHandle(p);
     }
     return total;
@@ -428,7 +443,7 @@ static int fix_package(MSIHANDLE db, BOOL all, BOOL bins, BOOL chainer, BOOL *ar
      * the program itself installs. */
     if (!g_look && lowered && chainer && has_table(db, L"MsiEmbeddedChainer") &&
         !exec(db, L"DROP TABLE `MsiEmbeddedChainer`", 0)) {
-        con_print(L"  removed the embedded chainer (it installs extra packages made for newer Windows;\r\n"
+        say(L"  removed the embedded chainer (it installs extra packages made for newer Windows;\r\n"
                   L"  use /keepchainer to keep it)\r\n");
         changes++;
     }
@@ -552,6 +567,8 @@ L"\r\n"
 L"  /install     fix a copy and install it straight away (the copy is\r\n"
 L"               kept in ProgramData\\VistaExt\\Packages for repairs, or\r\n"
 L"               next to the package if that has files beside it)\r\n"
+L"  /prepare     the same without installing: prints the copy's path and ends\r\n"
+L"               with 100, or with 0 if the package needs no change\r\n"
 L"  /all         also lower version checks inside the install steps,\r\n"
 L"               components and features (not just the up-front check)\r\n"
 L"  /nobinaries  leave custom action DLLs unchanged\r\n"
@@ -581,7 +598,7 @@ static void tell_failed(DWORD code, const WCHAR *log, const WCHAR *package)
 
 int wmain(int argc, WCHAR **argv)
 {
-    BOOL install = FALSE, all = FALSE, bins = TRUE, arm = FALSE, chainer = TRUE, outside;
+    BOOL install = FALSE, prepare = FALSE, all = FALSE, bins = TRUE, arm = FALSE, chainer = TRUE, outside;
     const WCHAR *in = NULL, *outarg = NULL;
     WCHAR src[MAX_PATH], out[MAX_PATH + 16];
 
@@ -593,6 +610,7 @@ int wmain(int argc, WCHAR **argv)
     BOOL console = (o && o != INVALID_HANDLE_VALUE) || AttachConsole(ATTACH_PARENT_PROCESS);
     for (i = 1; i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/install")) install = TRUE;
+        else if (!vx_wcsicmp(argv[i], L"/prepare")) prepare = g_quiet = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/all")) all = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/nobinaries")) bins = FALSE;
         else if (!vx_wcsicmp(argv[i], L"/keepchainer")) chainer = FALSE;
@@ -619,13 +637,13 @@ int wmain(int argc, WCHAR **argv)
         g_build = a == 6 && (build & 0xFFFF) ? (build & 0xFFFF) : (VX_OS == 600) ? 6002 : (VX_OS == 601) ? 7601 : 9200;
     }
 
-    if (!GetFullPathNameW(in, MAX_PATH, src, NULL)) { con_print(L"%s: bad path\r\n", in); return 2; }
-    con_print(L"Looking at %s\r\n  for %s (VersionNT %u)\r\n", src,
+    if (!GetFullPathNameW(in, MAX_PATH, src, NULL)) { say(L"%s: bad path\r\n", in); return 2; }
+    say(L"Looking at %s\r\n  for %s (VersionNT %u)\r\n", src,
               g_nt == 600 ? L"Windows Vista" : g_nt == 601 ? L"Windows 7" : g_nt == 602 ? L"Windows 8" : L"Windows 8.1", g_nt);
 
     /* look first, without changing or copying anything */
     if ((r = MsiOpenDatabaseW(src, MSIDBOPEN_READONLY, &db))) {
-        con_print(L"Not a Windows Installer package, or it is damaged or in use (error %u)\r\n", r);
+        say(L"Not a Windows Installer package, or it is damaged or in use (error %u)\r\n", r);
         return fail(2, L"This package could not be opened. It is damaged, or another program is using it.\n\n"
                        L"Close other installations and try again. If it still cannot be opened, download it again.");
     }
@@ -634,21 +652,25 @@ int wmain(int argc, WCHAR **argv)
     g_look = FALSE;
     if (arm) {
         MsiCloseHandle(db);
-        con_print(L"This package is for ARM processors and cannot run on this PC.\r\n");
+        say(L"This package is for ARM processors and cannot run on this PC.\r\n");
         return fail(2, L"This package is for PCs with an ARM processor, so it cannot be installed here.\n\n"
                        L"Look for the version for x64 (64-bit) or x86 (32-bit) Windows.");
     }
     outside = has_outside_files(db);
+    if (prepare && !changes) {
+        MsiCloseHandle(db);
+        return 0;
+    }
     if (install && !changes) {
         /* nothing to fix: the original is installed (this is also what a
          * double-click on any .msi does once VistaExt is set up, so ordinary
          * packages behave exactly as before) */
         MsiCloseHandle(db);
-        con_print(L"Nothing to fix.\r\n");
+        say(L"Nothing to fix.\r\n");
         vx_wcscpyn(out, src, MAX_PATH);
     } else {
         const WCHAR *base = src + vx_wcslen(src);
-        BOOL beside = !install || outside;       /* files next to the package are found only from there */
+        BOOL beside = !(install || prepare) || outside;       /* files next to the package are found only from there */
         while (base > src && base[-1] != '\\') base--;
         if (outarg) GetFullPathNameW(outarg, MAX_PATH, out, NULL);
         else if (!beside && package_folder(db, out)) {
@@ -665,9 +687,9 @@ int wmain(int argc, WCHAR **argv)
             vx_wcscatn(out, L".fixed.msi", MAX_PATH + 16);
         }
         MsiCloseHandle(db);
-        if (!vx_wcsicmp(src, out)) { con_print(L"Choose another name for the fixed package.\r\n"); return 2; }
+        if (!vx_wcsicmp(src, out)) { say(L"Choose another name for the fixed package.\r\n"); return 2; }
         if (!CopyFileW(src, out, FALSE)) {
-            con_print(L"Cannot create %s (error %d)\r\n", out, (int)GetLastError());
+            say(L"Cannot create %s (error %d)\r\n", out, (int)GetLastError());
             return fail(2, install && outside
                 ? L"VistaExt has to make a fixed copy of this package next to it, and cannot write there.\n\n"
                   L"Copy the whole folder of the package to this PC (for example to your Desktop), and install from there."
@@ -675,7 +697,7 @@ int wmain(int argc, WCHAR **argv)
         }
         SetFileAttributesW(out, FILE_ATTRIBUTE_NORMAL);
         if ((r = MsiOpenDatabaseW(out, (LPCWSTR)MSIDBOPEN_TRANSACT, &db))) {
-            con_print(L"The copy could not be opened (error %u)\r\n", r);
+            say(L"The copy could not be opened (error %u)\r\n", r);
             DeleteFileW(out);
             return fail(2, L"VistaExt could not open its copy of this package. A virus scanner may be checking it: try again "
                            L"in a minute.");
@@ -685,13 +707,17 @@ int wmain(int argc, WCHAR **argv)
         MsiCloseHandle(db);
         cleanup_binaries();
         if (r) {
-            con_print(L"Could not save the fixed package (error %u)\r\n", r);
+            say(L"Could not save the fixed package (error %u)\r\n", r);
             DeleteFileW(out);
             return fail(2, L"VistaExt could not save the fixed copy of this package.\n\nCheck that the Windows disk has free space.");
         }
-        con_print(changes ? L"%d change(s). Fixed package: %s\r\n" : L"%d changes needed. Copy: %s\r\n", changes, out);
+        say(changes ? L"%d change(s). Fixed package: %s\r\n" : L"%d changes needed. Copy: %s\r\n", changes, out);
     }
 
+    if (prepare) {
+        con_write(out);
+        return PREPARED;
+    }
     if (install) {
         WCHAR cmd[MAX_PATH * 3 + 40], exe[MAX_PATH], log[MAX_PATH];
         STARTUPINFOW si;
@@ -706,9 +732,9 @@ int wmain(int argc, WCHAR **argv)
         wsprintfW(cmd, L"\"%s\" /i \"%s\"", exe, out);
         log_name(log);
         if (log[0]) wsprintfW(cmd + vx_wcslen(cmd), L" /l*v \"%s\"", log);
-        con_print(L"Starting the installer...\r\n");
+        say(L"Starting the installer...\r\n");
         if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-            con_print(L"Could not start msiexec (error %d)\r\n", (int)GetLastError());
+            say(L"Could not start msiexec (error %d)\r\n", (int)GetLastError());
             return fail(2, L"Windows Installer could not be started. Restart Windows and try again.");
         }
         WaitForSingleObject(pi.hProcess, INFINITE);
@@ -720,9 +746,9 @@ int wmain(int argc, WCHAR **argv)
             DeleteFileW(log);
         }
         if (code == 0 || code == 3010)
-            con_print(L"Installed. If the program does not start, right-click it and choose\r\n"
+            say(L"Installed. If the program does not start, right-click it and choose\r\n"
                       L"\"Open with VistaExt\" (or run vxpatch on its folder).\r\n");
-        else con_print(L"msiexec finished with code %u\r\n", code);
+        else say(L"msiexec finished with code %u\r\n", code);
         if (g_gui) {
             /* msiexec showed its own messages; 1602 = cancelled by the user */
             if (code && code != 3010 && code != 1602 && code != 1641) {
@@ -736,7 +762,7 @@ int wmain(int argc, WCHAR **argv)
             DWORD list[2], n;
             if (GetConsoleProcessList(list, 2) == 1) {
                 WCHAR c[4];
-                con_print(L"\r\nPress Enter to close.");
+                say(L"\r\nPress Enter to close.");
                 ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), c, 4, &n, NULL);
             }
         }

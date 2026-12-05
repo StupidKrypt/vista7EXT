@@ -118,6 +118,7 @@ static void remove_settings(void)
     WCHAR sid[200];
     HKEY k;
     DWORD i, n;
+    installer_links(FALSE);                                /* (needs VistaExt's key) */
     if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
         RegDeleteValueW(k, L"VistaExt");
         RegCloseKey(k);

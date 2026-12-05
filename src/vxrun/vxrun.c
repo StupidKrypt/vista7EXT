@@ -56,7 +56,9 @@ static void hook_import(const WCHAR *dll)
             void *hook = (void *)start_hook;
             if (IMAGE_SNAP_BY_ORDINAL(n->u1.Ordinal) ||
                 vx_stricmp((const char *)((IMAGE_IMPORT_BY_NAME *)(base + n->u1.AddressOfData))->Name, "NtCreateUserProcess")) continue;
-            if (!VirtualProtect(f, sizeof(*f), PAGE_READWRITE, &old)) return;
+            /* (a 32-bit kernel32 has its imports in the same pages as code, also
+             * that of VirtualProtect: it must stay executable) */
+            if (!VirtualProtect(f, sizeof(*f), PAGE_EXECUTE_READWRITE, &old)) return;
             if (*f != hook) g_real = (vx_cup_fn)*f;
             *f = hook;
             VirtualProtect(f, sizeof(*f), old, &old);
@@ -104,9 +106,8 @@ static BOOL registered(const WCHAR *path, const WCHAR *name, WCHAR *out)
     BOOL found = FALSE;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\Memory", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
     if (path) {
-        n = GetLongPathNameW(path, lp, MAX_PATH);
-        found = !RegQueryValueExW(k, path, NULL, NULL, NULL, NULL) ||
-                (n && n < MAX_PATH && !RegQueryValueExW(k, lp, NULL, NULL, NULL, NULL));
+        vx_real_path(path, lp);
+        found = !RegQueryValueExW(k, path, NULL, NULL, NULL, NULL) || !RegQueryValueExW(k, lp, NULL, NULL, NULL, NULL);
     } else {
         for (i = 0; !found; i++) {
             LONG e;

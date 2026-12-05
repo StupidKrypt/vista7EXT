@@ -52,7 +52,8 @@ static HRESULT STDMETHODCALLTYPE commit(IPropertyStore *ps)
 BOOL point_at(void *const *slot, void *to, void *volatile *was)
 {
     DWORD old;
-    if (!VirtualProtect((void *)slot, sizeof(*slot), PAGE_READWRITE, &old)) return FALSE;
+    /* (32-bit Windows DLLs have such tables in the same pages as code) */
+    if (!VirtualProtect((void *)slot, sizeof(*slot), PAGE_EXECUTE_READWRITE, &old)) return FALSE;
     *was = *slot;
     InterlockedExchangePointer((void *volatile *)slot, to);
     VirtualProtect((void *)slot, sizeof(*slot), old, &old);

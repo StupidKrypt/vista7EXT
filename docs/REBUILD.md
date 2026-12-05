@@ -227,7 +227,6 @@ Found while every file was read again for step 4:
   `CM_Get_Device_Interface_PropertyW` (game controllers: SDL, hidapi).
 - `GetAddrInfoExW` with a time limit failed on Vista, which takes none (error 10022).
 - `GetSystemTimePreciseAsFileTime` could mix readings of two clock ticks.
-- `NtOpenKeyEx` ignored "open the link itself".
 - WMI: for a moment after the start, a second thread could get the version unfinished.
 - Windows 8 was thought to have no `ProcessPrng`: a mistake in a list.
 
@@ -240,3 +239,31 @@ Found while every file was read again for step 4:
   ("Downloads") among the programs that need VistaExt.
 - `tools/gapscan.py` knew neither VistaExt's `shcore`, `combase`, `d3d12` and
   `dcomp`, nor any later change of the list.
+
+Found with the suites and programs after step 4 (4 December 2026):
+
+- `vxrun` crashed on a 32-bit Vista: a 32-bit `kernel32.dll` has its imports in the same
+  pages as code, and the page was made writable without staying executable. The same
+  slip was in the two places that change a method table (`olevx`, `dwrvx`).
+- The numbers of functions VistaExt implements led to Windows' own function, in every
+  companion that keeps numbers, and `GetProcAddress` by number did not know VistaExt
+  at all. Every program imports `msi.dll` by number.
+- Setups that install their package themselves (`MsiInstallProduct`: WiX) never
+  reached `msifix`, so the package was checked against the real Windows. `mvx.dll`.
+- A program started through a symbolic link or a junction was not recognised, and its
+  settings were not found. Paths are now compared as real paths (`common/realpath.c`).
+- Windows Installer's service may not make symbolic links before Windows 8 (its list of
+  privileges). On Vista and 7 it may while VistaExt is on.
+- A list of forwarders measured for older code (`third_party/forward-fixes`) dropped
+  `CoGetApartmentType` although VistaExt has it now: its own code wins over the list.
+- An error report named what a program would lack *without* VistaExt. Now it names what
+  Windows said was missing.
+- `NtOpenKeyEx`: Windows 8's own ignores `REG_OPTION_OPEN_LINK`, only `OBJ_OPENLINK` in the
+  attributes opens a link (measured); REVIEW.md K-8 had assumed both.
+- Files inside a package are rewritten, not registered. Step 3 had taken away that a
+  program's header is lowered there, too, and such a program got neither the told version
+  nor anyone who looks at the programs it starts. Chrome's .msi installs on Windows 8 since.
+- Setups that start `msiexec /i <package>` themselves (InstallShield and others) went past
+  `msifix`. `vxload` gives msiexec the fixed copy (`mvx.dll` makes the command line).
+- `uninstall.cmd` crashed after taking back the installer service's privilege: it wrote to
+  a log that only the service has. (Uninstalling from Programs and Features did not.)
