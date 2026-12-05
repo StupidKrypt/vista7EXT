@@ -96,6 +96,11 @@ void vx_copy_layer(vx_layer *to, const vx_layer *from);
 /* Tools: store a layer for an exe path or a folder path ending in '\'.
  * An empty layer deletes the setting. Returns a Win32 error code. */
 LONG vx_set_layer(const WCHAR *path, const WCHAR *layer);
+/* A program's own setting that says "nothing": no version of its own, no
+ * options, whatever its folder has (saving "" would delete the program's own
+ * value, and its folder's would count again). Older versions skip it as a
+ * word they do not know: the same meaning. */
+#define VX_LAYER_NOTHING L"DEFAULT"
 void vx_make_layer(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, const WCHAR *args);
 const vx_osver *vx_find_osver(const WCHAR *token);
 /* "VER:a.b.c[.sp]" -> custom version; FALSE if malformed or out of range

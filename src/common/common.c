@@ -219,6 +219,7 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
         tok[n] = 0;
         s += n;
         while (*s && *s != ' ') s++;
+        if (!vx_wcsicmp(tok, VX_LAYER_NOTHING)) continue;
         if (!vx_wcsicmp(tok, L"WEBVIEW2")) { out->webview2 = TRUE; continue; }
         if (!vx_wcsicmp(tok, L"OFF")) { out->off = TRUE; continue; }
         if (!vx_wcsicmp(tok, L"REAL")) { out->real = TRUE; out->ver = NULL; continue; }

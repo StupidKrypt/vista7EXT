@@ -192,18 +192,35 @@ static BOOL run_as_admin(HWND owner, const WCHAR *args)
     return TRUE;
 }
 
+/* the same settings, however written ("DEFAULT" is "") */
+static BOOL same_layer(const WCHAR *a, const WCHAR *b)
+{
+    WCHAR x[600], y[600];
+    vx_layer la, lb;
+    vx_parse_layer(a, &la);
+    vx_parse_layer(b, &lb);
+    vx_make_layer(x, 600, la.real ? &vx_osver_real : la.ver, la.webview2, la.args);
+    vx_make_layer(y, 600, lb.real ? &vx_osver_real : lb.ver, lb.webview2, lb.args);
+    return !vx_wcsicmp(x, y);
+}
+
 /* OK or Apply: VistaExt's window does it, as administrator. FALSE: not done. */
 static BOOL apply(HWND d, page *p)
 {
     WCHAR layer[600], args[MAX_PATH + 700];
     BOOL on = IsDlgButtonChecked(d, IDC_ON) == BST_CHECKED;
     read_controls(d, p, layer, 600);
-    if (on == p->was_on && (!on || !vx_wcsicmp(layer, p->was))) return TRUE;      /* nothing changed */
+    if (on == p->was_on && (!on || same_layer(layer, p->was))) return TRUE;      /* nothing changed */
     wsprintfW(args, L"/job 0 %d \"%s\" ", on ? OP_APPLY : OP_UNDO, p->path);
     if (on) vx_wcscatn(args, layer, MAX_PATH + 700);
-    if (!run_as_admin(GetParent(d), args)) return FALSE;
+    if (!run_as_admin(GetParent(d), args)) {
+        /* (the user said no to Windows' question, or VistaExt's window is missing) */
+        SetDlgItemTextW(d, IDC_STATUS, L"Nothing was changed: that needs administrator rights. Click Apply to try again.");
+        return FALSE;
+    }
     load(d, p);
-    if (on != p->was_on) {
+    /* what is saved now is what was asked for */
+    if (on != p->was_on || (on && !same_layer(layer, p->was))) {
         SetDlgItemTextW(d, IDC_STATUS, on ? L"VistaExt could not set this program up. Its window says why: click VistaExt window."
                                           : L"VistaExt could not undo this. Its window says why: click VistaExt window.");
         return FALSE;
