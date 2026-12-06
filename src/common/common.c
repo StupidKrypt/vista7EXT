@@ -85,24 +85,33 @@ void vx_wcscatn(WCHAR *d, const WCHAR *s, SIZE_T cch)
 
 int vx_tracing = -1;
 
+/* (a trace never changes the caller's last error: traces sit between a
+ * failed call and the return that hands its error on) */
 void vx_trace(const char *what)
 {
     char b[200] = "vx: ";
     SIZE_T n = 4;
+    DWORD e = GetLastError();
     if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
-    if (!vx_tracing) return;
-    while (*what && n < sizeof(b) - 2) b[n++] = *what++;     /* no wsprintf: not every DLL has user32 */
-    b[n++] = '\n';
-    b[n] = 0;
-    OutputDebugStringA(b);
+    if (vx_tracing) {
+        while (*what && n < sizeof(b) - 2) b[n++] = *what++;     /* no wsprintf: not every DLL has user32 */
+        b[n++] = '\n';
+        b[n] = 0;
+        OutputDebugStringA(b);
+    }
+    SetLastError(e);
 }
 
 FARPROC vx_native(const WCHAR *module, const char *name)
 {
     static int off = -1;     /* VX_NO_NATIVE=1: always use VistaExt's versions (testing) */
     HMODULE h;
-    if (off < 0) off = GetEnvironmentVariableW(L"VX_NO_NATIVE", NULL, 0) != 0;
-    if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
+    if (off < 0 || vx_tracing < 0) {
+        DWORD e = GetLastError();
+        if (off < 0) off = GetEnvironmentVariableW(L"VX_NO_NATIVE", NULL, 0) != 0;
+        if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
+        SetLastError(e);
+    }
     if (off) return NULL;
     h = GetModuleHandleW(module);
     if (!h) h = LoadLibraryW(module);
@@ -284,6 +293,21 @@ BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
     WCHAR layer[600], g[64];
     BOOL own = vx_lookup_layer(exepath, layer, 600);
     vx_parse_layer(own ? layer : L"", out);
+    if (!own) {
+        /* No setting of its own: the one of the program that started it
+         * (kernelvx sets VX_PARENT_LAYER for its children), so a launcher's
+         * helpers and what it starts are told the same Windows. Its version
+         * and WebView2 choice only: extra arguments are the parent's own
+         * (Chromium's switches would break a child that is not Chromium). */
+        WCHAR parent[600];
+        DWORD n = GetEnvironmentVariableW(L"VX_PARENT_LAYER", parent, 600);
+        if (n && n < 600) {
+            vx_parse_layer(parent, out);
+            out->args[0] = 0;
+            if (out->off || out->real) vx_parse_layer(L"", out);
+            else if (out->ver || out->webview2) return TRUE;
+        }
+    }
     if (!out->ver && !out->real && vx_global_version(g, 64)) {
         vx_layer gl;
         vx_parse_layer(g, &gl);

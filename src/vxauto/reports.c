@@ -426,13 +426,20 @@ static BOOL quiet_code(DWORD c)
  * (chrome/installer/util/util_constants.h: "values must not change"); these
  * are the successes and the outcomes that are no failure (already installed,
  * a newer one there, the user cancelled an uninstall). Its mini installer
- * unpacks it as ...\CR_xxxxx.tmp\setup.exe (Edge's: EDGEMITMP_xxxxx.tmp). */
+ * unpacks it as ...\CR_xxxxx.tmp\setup.exe (Edge's: EDGEMITMP_xxxxx.tmp);
+ * the installed copy, ...\Application\<version>\Installer\setup.exe, then
+ * clears old versions (--delete-old-versions: 62, DELETE_OLD_VERSIONS_SUCCESS,
+ * reported as an error on 7, 2026-12-05). */
 static BOOL chromium_setup_fine(const proc *p)
 {
     static const BYTE fine[] = { 1, 2, 3, 4, 5, 6, 17, 18, 19, 21, 23, 26, 27, 29, 30, 55, 61, 62, 65, 67, 69, 72, 73, 75, 78, 80, 82 };
     const WCHAR *b = base_name(p->exe);
     UINT i;
-    if (vx_wcsicmp(b, L"setup.exe") || b - p->exe < 8 || (!contains_ci(p->exe, L"\\CR_") && !contains_ci(p->exe, L"\\EDGEMITMP_")) || vx_wcsnicmp(b - 5, L".tmp\\", 5)) return FALSE;
+    BOOL unpacked, installed;
+    if (vx_wcsicmp(b, L"setup.exe") || b - p->exe < 11) return FALSE;
+    unpacked = (contains_ci(p->exe, L"\\CR_") || contains_ci(p->exe, L"\\EDGEMITMP_")) && !vx_wcsnicmp(b - 5, L".tmp\\", 5);
+    installed = contains_ci(p->exe, L"\\Application\\") && !vx_wcsnicmp(b - 11, L"\\Installer\\", 11);
+    if (!unpacked && !installed) return FALSE;
     for (i = 0; i < sizeof(fine); i++) if (p->code == fine[i]) return TRUE;
     return FALSE;
 }
@@ -480,7 +487,10 @@ static BOOL opens_page(const proc *q)
  * mozilla.org/firefox/system-requirements and ends with code 0 (measured on
  * Vista, 7 and 8). So: it started nothing but web pages, and one of them is
  * about requirements, in any language - or, the address unknown, its box had
- * no words. Its exit code does not count. (under g_rcs) */
+ * no words. Its exit code does not count then. The box's Cancel opens no page
+ * and ends the setup with code 2 (Windows 7, 2026-12-05): a box without
+ * words, nothing started and an error at the end is the same refusal.
+ * (under g_rcs) */
 static BOOL refused_without_words(const proc *p)
 {
     const proc *q;
@@ -491,7 +501,7 @@ static BOOL refused_without_words(const proc *p)
         page = TRUE;
         if (has_address(q) && contains_ci(q->cmd, L"requirements")) about = TRUE;
     }
-    return about || (page && p->wordless);
+    return about || (p->wordless && (page || (p->ended && p->code && !quiet_code(p->code))));
 }
 
 /* (under g_rcs) */

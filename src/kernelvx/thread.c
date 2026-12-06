@@ -67,6 +67,11 @@ static BOOL page_priority(HANDLE h, BOOL thread, BOOL set, LPVOID info, DWORD si
 VX_EXPORT BOOL WINAPI vx_SetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     VX_TRACE("SetThreadInformation");
+#if VX_OS >= 602
+    {   /* Windows 8 has the function, with ThreadMemoryPriority only */
+        if (SetThreadInformation(h, (THREAD_INFORMATION_CLASS)cls, info, size)) return TRUE;
+    }
+#endif
     switch (cls) {
     case 0: /* ThreadMemoryPriority */
         return page_priority(h, TRUE, TRUE, info, size);
