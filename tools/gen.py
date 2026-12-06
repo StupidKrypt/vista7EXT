@@ -261,9 +261,10 @@ OLDEST = 'vista'
 
 # newer than the oldest Windows, and wrapped all the same (bcryvx: they take a
 # pseudo-handle, which none of these Windows knows; kernelvx: Windows 10's
-# longer list of protections, which 8 refuses)
+# longer list of protections and their thread form, which 8 refuses and
+# Chromium's sandbox must not see refused, process.c)
 WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'},
-           'kernelvx': {'GetProcessMitigationPolicy'}}
+           'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation'}}
 
 
 def has_os_data(os_):

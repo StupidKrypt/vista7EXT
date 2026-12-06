@@ -79,12 +79,19 @@ static BOOL exists_in(const WCHAR *dir, const WCHAR *name)
     return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* Roblox's anti-cheat (Hyperion, the ".byfron" section of RobloxPlayerBeta.exe)
+ * is inside the game's own program, so no folder of its own marks it: the
+ * game's files do (%LOCALAPPDATA%\Roblox\Versions\version-...\). VistaExt's
+ * DLLs in its process would be what Hyperion looks for. (2026-12-05) */
 BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
 {
-    static const WCHAR *names[] = { L"steamapps", L"SteamLibrary", L"EasyAntiCheat", L"BattlEye", L"EasyAntiCheat_EOS" };
+    static const WCHAR *names[] = { L"steamapps", L"SteamLibrary", L"EasyAntiCheat", L"BattlEye", L"EasyAntiCheat_EOS",
+        L"GameGuard", L"XIGNCODE" };
     static const WCHAR *marks[] = { L"EasyAntiCheat", L"BattlEye", L"EasyAntiCheat_x64.dll", L"EasyAntiCheat_x86.dll",
         L"BEClient_x64.dll", L"BEClient.dll", L"EasyAntiCheat_EOS_Setup.exe", L"start_protected_game.exe",
-        L".egstore" /* a game installed by Epic Games */ };
+        L".egstore" /* a game installed by Epic Games */, L"GameGuard", L"XIGNCODE",
+        L"EAAntiCheat.GameServiceLauncher.exe" /* EA's own anti-cheat */,
+        L"RobloxPlayerBeta.exe", L"RobloxPlayerBeta.dll", L"RobloxStudioBeta.exe" };
     int i;
     for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) if (name && !vx_wcsicmp(name, names[i])) return TRUE;
     for (i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])); i++) if (exists_in(dir, marks[i])) return TRUE;

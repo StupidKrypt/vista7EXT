@@ -250,6 +250,24 @@ static void prepare_service_a(DWORD type, LPCSTR path)
     if (path && MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH * 2)) prepare_service(type, w);
 }
 
+/* Chromium's sandbox starts each sandboxed child with CreateProcessAsUserW and
+ * a job list, which only Windows 10 knows: kernelvx keeps the list and puts
+ * the child into its jobs (src/kernelvx/process.c, start_with_jobs). */
+VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                              LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
+                                              LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
+{
+    typedef BOOL (WINAPI *fn)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID,
+                              LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
+    static fn volatile p;
+    if (!p) {
+        HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+        fn f = k ? (fn)(void *)GetProcAddress(k, "VxCreateProcessAsUser") : NULL;
+        p = f ? f : CreateProcessAsUserW;
+    }
+    return p(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+}
+
 VX_EXPORT SC_HANDLE WINAPI vx_CreateServiceW(SC_HANDLE m, LPCWSTR name, LPCWSTR disp, DWORD access, DWORD type, DWORD start,
                                              DWORD err, LPCWSTR path, LPCWSTR group, LPDWORD tag, LPCWSTR deps,
                                              LPCWSTR user, LPCWSTR pw)

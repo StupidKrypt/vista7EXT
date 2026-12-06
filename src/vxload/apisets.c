@@ -3,9 +3,15 @@
  * and each set's own name ("api-ms-win-core-synch-l1-2-0").
  *
  * Every DLL of a program imports from the same sets again, so the file is
- * mapped once per process, as data, and kept; the names are sorted, so each
- * question is a binary search, as in Windows' own loader. First used before
- * the program has a second thread, then under the loader's lock. ntdll only. */
+ * read once per process and kept; the names are sorted, so each question is
+ * a binary search, as in Windows' own loader. First used before the program
+ * has a second thread, then under the loader's lock. ntdll only.
+ *
+ * Read, not mapped: Chromium's sandbox hooks NtMapViewOfSection in its
+ * sandboxed processes and takes any view made before kernel32.dll is there
+ * for a DLL being loaded. It read this data view's export directory as if
+ * it were a loaded image, got a wrong name pointer, and every sandboxed
+ * process (Chrome's GPU process on Windows 7, 2026-12-05) crashed at start. */
 #include "vxload_int.h"
 #include "../common/ntinternals.h"
 
@@ -66,7 +72,8 @@ BOOL api_open(void)
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK io;
-    HANDLE f = NULL, sec = NULL;
+    HANDLE f = NULL;
+    FILE_STANDARD_INFORMATION fsi;
     void *view = NULL;
     SIZE_T size = 0, n = 0, i;
     if (tried) return g_d != NULL;
@@ -78,14 +85,35 @@ BOOL api_open(void)
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE) >= 0) {
-        if (NtCreateSection(&sec, SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_COMMIT, f) >= 0)
-            NtMapViewOfSection(sec, NtCurrentProcess(), &view, 0, 0, NULL, &size, ViewUnmap, 0, PAGE_READONLY);
-        if (sec) NtClose(sec);
+        if (NtQueryInformationFile(f, &io, &fsi, sizeof(fsi), FileStandardInformation) >= 0 &&
+            fsi.EndOfFile.QuadPart >= 0x400 && fsi.EndOfFile.QuadPart < 0x1000000) {
+            SIZE_T want = (SIZE_T)fsi.EndOfFile.QuadPart, got = 0;
+            size = want;
+            if (NtAllocateVirtualMemory(NtCurrentProcess(), &view, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0) view = NULL;
+            while (view && got < want) {
+                LARGE_INTEGER at;
+                at.QuadPart = (LONGLONG)got;
+                if (NtReadFile(f, NULL, NULL, NULL, &io, (BYTE *)view + got, (ULONG)(want - got), &at, NULL) < 0 || !io.Information) break;
+                got += io.Information;
+            }
+            if (view && got == want) {
+                void *p = view;
+                SIZE_T sz = size;
+                ULONG old;
+                size = want;
+                NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_READONLY, &old);
+            } else if (view) {
+                size = 0;
+                NtFreeVirtualMemory(NtCurrentProcess(), &view, &size, MEM_RELEASE);
+                view = NULL;
+            }
+        }
         NtClose(f);
     }
     if (view && !readable(view, size)) {
+        SIZE_T zero = 0;
         g_d = NULL;
-        NtUnmapViewOfSection(NtCurrentProcess(), view);
+        NtFreeVirtualMemory(NtCurrentProcess(), &view, &zero, MEM_RELEASE);
     }
     if (!g_d) trace("vxapi.dll is missing or damaged: API sets stay Windows' own", NULL, NULL);
     return g_d != NULL;

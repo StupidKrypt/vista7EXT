@@ -39,10 +39,29 @@ VX_EXPORT BOOL WINAPI vx_AssignProcessToJobObject(HANDLE job, HANDLE process)
  * only Windows 8/10 know (job lists, child-process policy, desktop-app policy,
  * the 64-bit mitigation-policy mask, ...). Vista/7 refuse them, the child is
  * never started, and programs like Chromium give up ("GPU process isn't
- * usable"). Such attributes are left out instead: the child starts without
- * those extra restrictions, as it would on this Windows anyway. With
- * VX_TRACE=1 each change is reported. */
-#define VX_ATTR_MITIGATION 0x00020007
+ * usable"). With VX_TRACE=1 each change below is reported.
+ *
+ * A sandbox (Chromium's, which Firefox and Electron programs use too) asks
+ * for three of them; each is given what this Windows has, so the sandbox
+ * can stay on (Chromium source, sandbox/win/src, startup_information_helper.cc
+ * and broker_services.cc, 2026-12-05):
+ *  - the job list (PROC_THREAD_ATTRIBUTE_JOB_LIST, Windows 10) is the only way
+ *    Chromium puts a sandboxed child into its job, the limits that keep it
+ *    from starting processes and from touching the desktop. VistaExt keeps
+ *    the list and puts the child, still suspended, into those jobs itself
+ *    right after CreateProcess; if that fails, the child is ended and the
+ *    start fails, so a sandboxed child never runs outside its job;
+ *  - the child-process policy (Windows 10) only repeats what the job's
+ *    limit of one process already does: left out;
+ *  - the mitigation mask is cut to the protections this Windows has
+ *    (Chromium asks for those it is told Windows has, GetSupportedMitigations;
+ *    others ask for more): Windows 10's own protections are not there, as in
+ *    Chrome 109 on Windows 7, the last made for it.
+ * AppContainer (security capabilities, Windows 8) cannot be made on Vista or
+ * 7 and stays refused. */
+#define VX_ATTR_MITIGATION   0x00020007
+#define VX_ATTR_JOB_LIST     0x0002000D
+#define VX_ATTR_CHILD_POLICY 0x0002000E
 
 static void trace_hex(const char *what, DWORD v)
 {
@@ -89,10 +108,12 @@ static BOOL lenient_attributes(void)
 {
     static int on = -1;
     if (on < 0) {
+        DWORD e = GetLastError();             /* (asked after a failure: Windows' error is the answer) */
         const WCHAR *c = vx_GetCommandLineW();
         /* VX_LENIENT_CHILDREN=1 asks for it for any program (and its children) */
         on = GetEnvironmentVariableW(L"VX_LENIENT_CHILDREN", NULL, 0) != 0;
         for (; !on && c && *c; c++) if (!vx_wcsnicmp(c, L"--no-sandbox", 12)) { on = 1; break; }
+        SetLastError(e);
     }
     return on;
 }
@@ -114,9 +135,84 @@ static void *mask_slot(ULONGLONG v)
 }
 #endif
 
+/* The job lists given to attribute lists, until CreateProcess takes them. A
+ * program has few lists at a time (Chromium: one per child it starts). */
+#define VX_MAX_JOBS 4
+static struct joblist { LPPROC_THREAD_ATTRIBUTE_LIST list; DWORD n; HANDLE jobs[VX_MAX_JOBS]; } g_joblists[16];
+static SRWLOCK g_joblists_lock = SRWLOCK_INIT;
+
+static BOOL keep_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, const HANDLE *jobs, SIZE_T size)
+{
+    DWORD n = (DWORD)(size / sizeof(HANDLE)), i, free_slot = 16;
+    BOOL ok = FALSE;
+    if (!list || !jobs || !n || n > VX_MAX_JOBS || size % sizeof(HANDLE)) return FALSE;
+    AcquireSRWLockExclusive(&g_joblists_lock);
+    for (i = 0; i < 16; i++) {
+        if (g_joblists[i].list == list) { free_slot = i; break; }
+        if (!g_joblists[i].list && free_slot == 16) free_slot = i;
+    }
+    if (free_slot < 16) {
+        g_joblists[free_slot].list = list;
+        g_joblists[free_slot].n = n;
+        vx_memcpy(g_joblists[free_slot].jobs, jobs, n * sizeof(HANDLE));
+        ok = TRUE;
+    }
+    ReleaseSRWLockExclusive(&g_joblists_lock);
+    return ok;
+}
+
+/* the jobs kept for this list (and forgets them); 0: none */
+static DWORD take_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, HANDLE *jobs)
+{
+    DWORD i, n = 0;
+    if (!list) return 0;
+    AcquireSRWLockExclusive(&g_joblists_lock);
+    for (i = 0; i < 16; i++)
+        if (g_joblists[i].list == list) {
+            n = g_joblists[i].n;
+            vx_memcpy(jobs, g_joblists[i].jobs, n * sizeof(HANDLE));
+            g_joblists[i].list = NULL;
+            break;
+        }
+    ReleaseSRWLockExclusive(&g_joblists_lock);
+    return n;
+}
+
+/* A list made anew at the address of one never used: what was kept for the
+ * old one does not belong to it. */
+VX_EXPORT BOOL WINAPI vx_InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list, DWORD count, DWORD flags,
+                                                           PSIZE_T size)
+{
+    HANDLE none[VX_MAX_JOBS];
+    take_jobs(list, none);
+    return InitializeProcThreadAttributeList(list, count, flags, size);
+}
+
+VX_EXPORT void WINAPI vx_DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list)
+{
+    HANDLE none[VX_MAX_JOBS];
+    take_jobs(list, none);
+    DeleteProcThreadAttributeList(list);
+}
+
 VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST list, DWORD flags, DWORD_PTR attr,
                                                    PVOID value, SIZE_T size, PVOID prev, PSIZE_T retsize)
 {
+    /* the job list: kept, and the child put into the jobs after
+     * CreateProcess (start_with_jobs) */
+    if (attr == VX_ATTR_JOB_LIST && keep_jobs(list, value, size)) {
+        trace_hex("UpdateProcThreadAttribute: job list kept, the child is put into its jobs after it is made; jobs:",
+                  (DWORD)(size / sizeof(HANDLE)));
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    /* the child-process policy (PROCESS_CREATION_CHILD_PROCESS_*, one DWORD):
+     * Chromium asks for it only with a job that allows one process */
+    if (attr == VX_ATTR_CHILD_POLICY && value && size == sizeof(DWORD)) {
+        trace_hex("UpdateProcThreadAttribute: child-process policy left out (Windows 10's), was", *(DWORD *)value);
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
 #if VX_OS >= 602
     /* Windows 8 takes any 8-byte mitigation mask here and checks it only in
      * CreateProcess, which then fails with ERROR_INVALID_PARAMETER for a
@@ -125,13 +221,12 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
      * and the 2-bit fields at bits 8 to 32 (forced relocation, heap
      * termination, bottom-up and high-entropy ASLR, strict handle checks,
      * win32k calls, extension points) are accepted; every field from bit 36
-     * on (8.1's dynamic code and CFG, Windows 10's) is refused. So for a
-     * program with the lenient handling, the policies Windows 8 knows are
-     * given to Windows - from a copy, since the list keeps a pointer to the
-     * value until CreateProcess - and the others are left out. (8.1 accepts
-     * all of Windows 8's too.) Windows 10's 16-byte form keeps its first
-     * mask. A sandboxed program gets Windows' own answer, as below. */
-    if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG) && lenient_attributes()) {
+     * on (8.1's dynamic code and CFG, Windows 10's) is refused. So the
+     * policies Windows 8 knows are given to Windows - from a copy, since the
+     * list keeps a pointer to the value until CreateProcess - and the others
+     * are left out. (8.1 accepts all of Windows 8's too.) Windows 10's 16-byte
+     * form keeps its first mask. */
+    if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG)) {
         ULONGLONG m = *(ULONGLONG *)value & 0x333333307ULL, *keep;
         if (m != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
             trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 8's, was", (DWORD)*(ULONGLONG *)value);
@@ -141,14 +236,11 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
     }
 #endif
     if (UpdateProcThreadAttribute(list, flags, attr, value, size, prev, retsize)) return TRUE;
-    if (!lenient_attributes()) return FALSE;
 #if VX_OS == 601
     /* Windows 7 refuses any mask that is not 4 bytes here (error 24, also
      * measured with mitigtest) and knows DEP, ATL thunks and SEHOP only. */
     if (attr == VX_ATTR_MITIGATION && value && size > sizeof(DWORD)) {
-        /* Windows 7 takes a 32-bit mask with DEP / ATL thunk / SEHOP only. The
-         * list keeps a pointer to the value, so it must live on: lists are
-         * few and small. */
+        /* The list keeps a pointer to the value, so it must live on. */
         ULONGLONG m = *(ULONGLONG *)value & 0x7;
         void *keep;
         trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 7's, was", (DWORD)*(ULONGLONG *)value);
@@ -158,12 +250,79 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
             return TRUE;
     }
 #endif
+#if VX_OS < 601
+    /* Vista has no mitigation attribute at all: nothing of it can be given */
+    if (attr == VX_ATTR_MITIGATION && value) {
+        trace_hex("UpdateProcThreadAttribute: mitigation mask left out (Vista has none), was", (DWORD)*(BYTE *)value);
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+#endif
+    if (!lenient_attributes()) return FALSE;
     if (!attr_known_here(attr) || attr == VX_ATTR_MITIGATION) {
         trace_hex("UpdateProcThreadAttribute: left out attribute this Windows lacks:", (DWORD)attr);
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
     return FALSE;
+}
+
+/* Is this process in a job that lets its children leave it? (Vista and 7 have
+ * no nested jobs: a child that stays in this process's job cannot be put into
+ * its sandbox's job. Chromium asked for CREATE_BREAKAWAY_FROM_JOB itself on
+ * Windows 7.) */
+static DWORD breakaway(void)
+{
+#if VX_OS < 602
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+    BOOL in = FALSE;
+    if (IsProcessInJob(GetCurrentProcess(), NULL, &in) && in &&
+        QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &x, sizeof(x), NULL) &&
+        (x.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) ==
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        return CREATE_BREAKAWAY_FROM_JOB;
+#endif
+    return 0;
+}
+
+typedef BOOL (WINAPI *create_fn)(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi);
+
+/* CreateProcess for a list with jobs kept: the child is made suspended, put
+ * into each job, then let run if the caller did not ask for it suspended. A
+ * job it cannot join: for a sandboxed program the child is ended and the start
+ * fails (as Windows 10 fails it), for one without a sandbox it runs outside. */
+static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void *si, LPPROCESS_INFORMATION pi)
+{
+    HANDLE jobs[VX_MAX_JOBS];
+    DWORD n = 0, i, extra, e;
+    BOOL ok;
+    if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW))
+        n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs);
+    if (!n) return create(ctx, flags, pi);
+    extra = CREATE_SUSPENDED | breakaway();
+    ok = create(ctx, flags | extra, pi);
+    if (!ok && (extra & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED)
+        ok = create(ctx, flags | CREATE_SUSPENDED, pi);
+    if (!ok) return FALSE;
+    for (i = 0; i < n; i++) {
+#if VX_OS < 602
+        if (vx_AssignProcessToJobObject(jobs[i], pi->hProcess)) continue;
+#else
+        if (AssignProcessToJobObject(jobs[i], pi->hProcess)) continue;
+#endif
+        e = GetLastError();
+        trace_hex("CreateProcess: the child could not be put into a job of its list, error", e);
+        if (!lenient_attributes()) {
+            TerminateProcess(pi->hProcess, e);
+            CloseHandle(pi->hThread);
+            CloseHandle(pi->hProcess);
+            vx_memset(pi, 0, sizeof(*pi));
+            SetLastError(e);
+            return FALSE;
+        }
+    }
+    if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+    return TRUE;
 }
 
 /* ---- programs that Windows' services start for this one --------------------------
@@ -299,6 +458,27 @@ static WCHAR *wide(LPCSTR s)               /* from the process heap; NULL: none 
     return w;
 }
 
+/* the calls start_with_jobs makes, with their arguments */
+typedef BOOL (WINAPI *create_as_user_fn)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD,
+                                         LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
+static create_as_user_fn g_create_as_user;
+struct cp_a { LPCSTR app; LPSTR cmd; LPSECURITY_ATTRIBUTES pa, ta; BOOL inherit; LPVOID env; LPCSTR dir; LPSTARTUPINFOA si; };
+struct cp_w { HANDLE token; LPCWSTR app; LPWSTR cmd; LPSECURITY_ATTRIBUTES pa, ta; BOOL inherit; LPVOID env; LPCWSTR dir;
+              LPSTARTUPINFOW si; };
+
+static BOOL WINAPI create_a(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi)
+{
+    struct cp_a *c = ctx;
+    return CreateProcessA(c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
+}
+
+static BOOL WINAPI create_w(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi)
+{
+    struct cp_w *c = ctx;
+    if (c->token) return g_create_as_user(c->token, c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
+    return CreateProcessW(c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
+}
+
 VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir) { ask_about(file, dir, i_am_setup()); }
 
 /* A service the program registers (advapivx): Windows' service manager starts
@@ -317,9 +497,12 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIB
         if (name) HeapFree(GetProcessHeap(), 0, name);
         if (d) HeapFree(GetProcessHeap(), 0, d);
     }
-    child_begin();
-    ok = CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
-    child_end();
+    {
+        struct cp_a c = { app, cmd, pa, ta, inherit, env, dir, si };
+        child_begin();
+        ok = start_with_jobs(create_a, &c, flags, si, pi);
+        child_end();
+    }
     return ok;
 }
 
@@ -329,9 +512,12 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
 {
     BOOL ok;
     if (without_vxload()) ask_about(app ? app : cmd, dir, TRUE);
-    child_begin();
-    ok = CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
-    child_end();
+    {
+        struct cp_w c = { NULL, app, cmd, pa, ta, inherit, env, dir, si };
+        child_begin();
+        ok = start_with_jobs(create_w, &c, flags, si, pi);
+        child_end();
+    }
     if (!ok) {
         DWORD e = GetLastError();
         trace_hex("CreateProcessW failed, error", e);
@@ -340,20 +526,64 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
     return ok;
 }
 
+/* CreateProcessAsUserW is advapi32's on Vista and kernel32's since 7 (advapi32
+ * forwards there); Chromium's sandbox starts every sandboxed child with it.
+ * advapivx's CreateProcessAsUserW comes here, for the job list. */
+VX_EXPORT BOOL WINAPI vx_VxCreateProcessAsUser(HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                               LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
+                                               LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
+{
+    static create_as_user_fn real;
+    struct cp_w c = { token, app, cmd, pa, ta, inherit, env, dir, si };
+    BOOL ok;
+    if (!real) {
+        HMODULE a = LoadLibraryW(L"advapi32.dll");
+        real = a ? (create_as_user_fn)(void *)GetProcAddress(a, "CreateProcessAsUserW") : NULL;
+        if (!real) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    }
+    g_create_as_user = real;
+    child_begin();
+    ok = start_with_jobs(create_w, &c, flags, si, pi);
+    child_end();
+    if (!ok) {
+        DWORD e = GetLastError();
+        trace_hex("CreateProcessAsUserW failed, error", e);
+        SetLastError(e);
+    }
+    return ok;
+}
+
 /* Process mitigation policies (Windows 8). Vista and 7 can enforce only DEP
- * (SetProcessDEPPolicy, for 32-bit processes; 64-bit ones always have it).
- * Every other policy is a protection this Windows cannot give, so asking to
- * turn one on fails with ERROR_NOT_SUPPORTED: a program must not believe it
- * is protected when it is not (a sandbox that thinks dynamic code or
- * unsigned DLLs are blocked). Asking for nothing (all flags 0) is already
- * true here and succeeds. Programs that ran on Windows 7 before it had this
- * function cope with its absence, so failing is what they expect. */
+ * (SetProcessDEPPolicy, for 32-bit processes; 64-bit ones always have it),
+ * Windows 8 its own list; Windows 10's are newer still.
+ *
+ * Chromium's sandbox (Firefox's and Electron's too) turns these on in each
+ * sandboxed child once it has started, and a refusal ends the child on
+ * purpose: "PCHECK(::SetProcessMitigationPolicy(...))" (process_mitigations.cc,
+ * SetProcessMitigationPolicyInternal, 2026-12-05). Told Windows 10, it asks
+ * for Windows 10's. So a protection this Windows cannot give is answered
+ * "done" and left out (VX_TRACE=1 reports each): the child then runs in its
+ * sandbox - its restricted token, low integrity, its own desktop and its job,
+ * which these Windows have - without Windows 10's extra protections, as
+ * Chrome 109 ran on Windows 7. The alternative, which VistaExt used until
+ * then, was no sandbox at all (--no-sandbox, MOZ_DISABLE_*_SANDBOX).
+ * Turning DEP off on 64-bit stays refused: it cannot be. */
 VX_EXPORT BOOL WINAPI vx_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len)
 {
     VX_TRACE("SetProcessMitigationPolicy");
     DWORD flags;
-    if (!buf || len < sizeof(DWORD) || policy < 0 || policy > 20) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!buf || len < sizeof(DWORD) || policy < 0 || policy > 40) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     flags = *(DWORD *)buf;
+#if VX_OS >= 602
+    {
+        BOOL WINAPI SetProcessMitigationPolicy(int, PVOID, SIZE_T);
+        if (SetProcessMitigationPolicy(policy, buf, len)) return TRUE;
+        if (policy == 0 || !flags) return FALSE;            /* DEP, or nothing asked: Windows' answer */
+        trace_hex("SetProcessMitigationPolicy: Windows 8 cannot give this protection; left out, policy", (DWORD)policy);
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+#else
     if (policy == 0 /* ProcessDEPPolicy: DWORD Flags (1 Enable, 2 DisableAtlThunkEmulation); BOOLEAN Permanent */) {
         if (len < 8) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 #ifdef _WIN64
@@ -368,10 +598,9 @@ VX_EXPORT BOOL WINAPI vx_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_
         }
 #endif
     }
-    if (!flags) return TRUE;
-    VX_TRACE("SetProcessMitigationPolicy: a protection this Windows lacks was asked for");
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    if (flags) trace_hex("SetProcessMitigationPolicy: this Windows cannot give this protection; left out, policy", (DWORD)policy);
+    return TRUE;
+#endif
 }
 
 #if VX_OS >= 602

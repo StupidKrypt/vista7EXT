@@ -99,6 +99,11 @@ static void gecko_without_sandbox(const WCHAR *exe)
     vx_memcpy(xul, exe, n * sizeof(WCHAR));
     vx_wcscpyn(xul + n, L"xul.dll", MAX_PATH - n);
     if (GetFileAttributesW(xul) == INVALID_FILE_ATTRIBUTES) return;
+    {   /* VX_SANDBOX=1: its sandbox stays on (process.c gives it what this
+         * Windows has; being tried, 2026-12-05) */
+        WCHAR v[4];
+        if (GetEnvironmentVariableW(L"VX_SANDBOX", v, 4) == 1 && v[0] == '1') { VX_TRACE("a Gecko program: its sandbox stays on"); return; }
+    }
     VX_TRACE("a Gecko program: its sandbox is off");
     for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
         if (!GetEnvironmentVariableW(kinds[i], NULL, 0)) SetEnvironmentVariableW(kinds[i], L"1");
@@ -161,6 +166,14 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
              * get their switches from the main process, and some of them
              * (the crash reporter) refuse options they do not know */
             if (g_layer.args[0] && !has_type_switch(GetCommandLineW())) build_cmdline();
+        }
+        {   /* what this program's children inherit when they have no setting
+             * of their own (vx_effective_layer): never one from further up */
+            WCHAR parent[600];
+            parent[0] = 0;
+            if (g_layer_ready && !g_layer.off && !g_layer.real && (g_layer.ver || g_layer.webview2))
+                vx_make_layer(parent, 600, g_layer.ver, g_layer.webview2, NULL);
+            SetEnvironmentVariableW(L"VX_PARENT_LAYER", parent[0] ? parent : NULL);
         }
         if (n && n < MAX_PATH) gecko_without_sandbox(exe);
         setup_webview2();

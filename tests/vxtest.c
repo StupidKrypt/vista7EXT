@@ -820,14 +820,62 @@ static void behaviour_checks(void)
     if ((f = impl(L"kernelvx.dll", "SetProcessMitigationPolicy"))) {
         BOOL (WINAPI *spmp)(int, PVOID, SIZE_T) = (BOOL (WINAPI *)(int, PVOID, SIZE_T))f;
         DWORD pol[2] = { 1, 0 }, none = 0;
-        SetLastError(0);
-        CHECK(!spmp(6 /* ProcessExtensionPointDisablePolicy */, &pol[0], sizeof(DWORD)) && GetLastError() == ERROR_NOT_SUPPORTED,
-              L"SetProcessMitigationPolicy: a protection Vista/7 lack fails with ERROR_NOT_SUPPORTED");
+        /* Chromium's sandbox ends a child whose protection is refused
+         * (PCHECK): one this Windows lacks is left out and reported done */
+        CHECK(spmp(6 /* ProcessExtensionPointDisablePolicy */, &pol[0], sizeof(DWORD)),
+              L"SetProcessMitigationPolicy: a protection Vista/7 lack is left out, not refused");
         CHECK(spmp(6, &none, sizeof(none)), L"SetProcessMitigationPolicy: asking for nothing succeeds");
         CHECK(!spmp(6, NULL, 4) && GetLastError() == ERROR_INVALID_PARAMETER, L"SetProcessMitigationPolicy: no buffer is refused");
 #ifdef _WIN64
         CHECK(spmp(0 /* ProcessDEPPolicy */, pol, 8), L"SetProcessMitigationPolicy: DEP on, as 64-bit always has it");
 #endif
+    }
+
+    /* Chromium's sandbox puts each sandboxed child into its job with the job
+     * list (Windows 10): VistaExt puts it there itself after CreateProcess */
+    {
+        LPPROC_THREAD_ATTRIBUTE_LIST list;
+        SIZE_T size = 0;
+        HANDLE job = CreateJobObjectW(NULL, NULL);
+        BOOL (WINAPI *upta)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T) =
+            (BOOL (WINAPI *)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T))
+                impl(L"kernelvx.dll", "UpdateProcThreadAttribute");
+        BOOL (WINAPI *cpw)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR,
+                           LPSTARTUPINFOW, LPPROCESS_INFORMATION) =
+            (BOOL (WINAPI *)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR,
+                             LPSTARTUPINFOW, LPPROCESS_INFORMATION))impl(L"kernelvx.dll", "CreateProcessW");
+        InitializeProcThreadAttributeList(NULL, 2, 0, &size);
+        list = size ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+        if (upta && cpw && job && list && InitializeProcThreadAttributeList(list, 2, 0, &size)) {
+            STARTUPINFOEXW si;
+            PROCESS_INFORMATION pi;
+            WCHAR cmd[MAX_PATH + 32], sys[MAX_PATH];
+            DWORD policy = 1 /* PROCESS_CREATION_CHILD_PROCESS_RESTRICTED */;
+            BOOL in = FALSE;
+            GetSystemDirectoryW(sys, MAX_PATH);
+            vx_wcscpyn(cmd, L"\"", MAX_PATH + 32);
+            vx_wcscatn(cmd, sys, MAX_PATH + 32);
+            vx_wcscatn(cmd, L"\\cmd.exe\" /c exit 7", MAX_PATH + 32);
+            CHECK(upta(list, 0, 0x0002000D /* JOB_LIST */, &job, sizeof(job), NULL, NULL), L"UpdateProcThreadAttribute: a job list is taken");
+            CHECK(upta(list, 0, 0x0002000E /* CHILD_PROCESS_POLICY */, &policy, sizeof(policy), NULL, NULL),
+                  L"UpdateProcThreadAttribute: the child-process policy is taken (the job limits that)");
+            vx_memset(&si, 0, sizeof(si));
+            si.StartupInfo.cb = sizeof(si);
+            si.lpAttributeList = list;
+            if (cpw(NULL, cmd, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL,
+                    &si.StartupInfo, &pi)) {
+                DWORD code = 0;
+                CHECK(IsProcessInJob(pi.hProcess, job, &in) && in, L"CreateProcessW: the child is in the job of its list");
+                ResumeThread(pi.hThread);
+                WaitForSingleObject(pi.hProcess, 10000);
+                CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 7, L"... and runs when let go");
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            } else CHECK(FALSE, L"CreateProcessW with a job list starts the child");
+            DeleteProcThreadAttributeList(list);
+        } else con_print(L"  info  job list test not run\r\n");
+        if (list) HeapFree(GetProcessHeap(), 0, list);
+        if (job) CloseHandle(job);
     }
 
     /* Firefox's sandbox stops the program if this fails */

@@ -1,4 +1,4 @@
-/* vxdbg <seconds> <program> [arguments]
+/* vxdbg <seconds> <program> [arguments]   or   vxdbg <seconds> -p <pid> (attach)
  * Runs a program (and every process it starts) under a minimal debugger for
  * at most <seconds>, then stops them all. Prints, for diagnosing programs
  * that do not run:
@@ -35,6 +35,7 @@ static int g_np;
 static mod g_m[MAXM];
 static int g_nm;
 static int g_lines;
+static BOOL g_attached;                 /* -p: print every thread's place on attaching */
 
 static proc *find_proc(DWORD pid)
 {
@@ -303,7 +304,7 @@ int wmain(int argc, WCHAR **argv)
     WCHAR *cmd = GetCommandLineW(), buf[200];
     DWORD secs = 0, i, t0, first = 0, firstcode = WAIT_TIMEOUT, crashes = 0;
     BOOL q = FALSE;
-    if (argc < 3) { con_print(L"usage: vxdbg <seconds> <program> [arguments]\r\n"); return 2; }
+    if (argc < 3) { con_print(L"usage: vxdbg <seconds> <program> [arguments]  or  vxdbg <seconds> -p <pid>\r\n"); return 2; }
     for (i = 0; argv[1][i] >= '0' && argv[1][i] <= '9'; i++) secs = secs * 10 + (argv[1][i] - '0');
     /* skip our name and the seconds */
     for (i = 0; i < 2; i++) {
@@ -313,11 +314,19 @@ int wmain(int argc, WCHAR **argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     vx_memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, DEBUG_PROCESS, NULL, NULL, &si, &pi)) {
+    if (!vx_wcsicmp(argv[2], L"-p") && argc > 3) {
+        /* -p <pid>: attach to a running process (one that waits for a
+         * debugger, e.g. Chromium's --wait-for-debugger-children=gpu-process) */
+        for (i = 0; argv[3][i] >= '0' && argv[3][i] <= '9'; i++) first = first * 10 + (argv[3][i] - '0');
+        g_attached = TRUE;
+        if (!DebugActiveProcess(first)) {
+            con_print(L"[vxdbg: could not attach to %u, error %u]\r\n", first, GetLastError());
+            return 9009;
+        }
+    } else if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, DEBUG_PROCESS, NULL, NULL, &si, &pi)) {
         con_print(L"[vxdbg: could not start, error %u]\r\n", GetLastError());
         return 9009;
-    }
-    first = pi.dwProcessId;
+    } else first = pi.dwProcessId;
     t0 = GetTickCount();
     for (;;) {
         DWORD cont = DBG_CONTINUE, left;
@@ -368,7 +377,17 @@ int wmain(int argc, WCHAR **argv)
         case EXCEPTION_DEBUG_EVENT: {
             EXCEPTION_RECORD *r = &ev.u.Exception.ExceptionRecord;
             BOOL bp = r->ExceptionCode == EXCEPTION_BREAKPOINT || r->ExceptionCode == 0x4000001F;  /* WOW64 breakpoint */
-            if (bp && p && !p->first_bp) { p->first_bp = TRUE; break; }       /* the loader's breakpoint */
+            if (bp && p && !p->first_bp) {                                     /* the loader's breakpoint */
+                p->first_bp = TRUE;
+                if (g_attached) {               /* (attaching: where each thread waits) */
+                    int k;
+                    for (k = 0; k < g_nt; k++) {
+                        con_print(L"  thread %u:\r\n", g_t[k].tid);
+                        stack_scan(p, g_t[k].tid);
+                    }
+                }
+                break;
+            }
             if (at_place(p, &ev)) break;
             if (r->ExceptionCode == 0x406D1388) break;                         /* thread naming */
             cont = DBG_EXCEPTION_NOT_HANDLED;

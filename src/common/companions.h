@@ -104,8 +104,11 @@
  *     VX_NEWDLL(dll, private)                                              */
 #if VX_OS < 601
 /* (Vista has no kernelbase: kernelvx answers for it, also to LoadLibrary
- * and GetModuleHandle - Chromium looks functions up there by name) */
-#define VX_NEWDLL_VISTA VX_NEWDLL(bcryptprimitives, bcryptprimvx) VX_NEWDLL(kernelbase, kernelvx)
+ * and GetModuleHandle - Chromium looks functions up there by name. Nor
+ * sspicli: Windows 7 moved secur32's functions there and left forwarders;
+ * on Vista secur32 has them itself. Claude's Office 365 sign-in helper,
+ * msalruntime.dll, imports GetUserNameExW from sspicli, 2026-12-05.) */
+#define VX_NEWDLL_VISTA VX_NEWDLL(bcryptprimitives, bcryptprimvx) VX_NEWDLL(kernelbase, kernelvx) VX_NEWDLL(sspicli, secur32)
 #else
 #define VX_NEWDLL_VISTA
 #endif
