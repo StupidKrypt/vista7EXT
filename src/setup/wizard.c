@@ -58,7 +58,7 @@ static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 /* ---- the wizard ------------------------------------------------------------------- */
 static install_job g_job;
 static BOOL g_done, g_remove;
-static WCHAR g_missing[1600];               /* the Microsoft updates this Windows lacks */
+static WCHAR g_missing[6000];               /* the Microsoft updates this Windows lacks */
 
 static void buttons(HWND page, DWORD which) { SendMessageW(GetParent(page), PSM_SETWIZBUTTONS, 0, (LPARAM)which); }
 static void show_buttons(HWND page, DWORD which, DWORD of) { PostMessageW(GetParent(page), PSM_SHOWWIZBUTTONS, which, (LPARAM)of); }
@@ -81,6 +81,35 @@ static void open_backup(HWND wnd)
         ui_tell(wnd, TD_INFORMATION_ICON, L"Windows Backup could not be opened", L"Look for \"Backup\" or \"File History\" in Control Panel.");
 }
 
+static void show_missing(HWND wnd)
+{
+    static WCHAR t[6400];
+    vx_wcscpyn(t, g_missing, 6400);
+    vx_wcscatn(t, L"\n\n" PREREQ_WHERE L"\n\nVistaExt's window shows this list again (More options).", 6400);
+    ui_tell_links(wnd, TD_INFORMATION_ICON, L"What this PC lacks from Microsoft", t);
+}
+
+/* The line with the link to the list, on the first page (so the updates can
+ * be installed before VistaExt: its setup can stay open meanwhile) and on
+ * the last one. before: what the line says there. */
+static void fill_updates(HWND h, BOOL before)
+{
+    WCHAR t[300];
+    int n = prereq_list(g_missing, 6000, TRUE);
+    if (n) {
+        if (before)
+            wsprintfW(t, n == 1 ? L"This PC lacks something from Microsoft that many programs need. It is best set right first. "
+                                  L"<a>Show it</a>"
+                                : L"This PC lacks %d updates from Microsoft that many programs need. They are best installed "
+                                  L"first. <a>Show them</a>", n);
+        else
+            wsprintfW(t, n == 1 ? L"Many programs also need an update from Microsoft that this PC lacks. <a>Show it</a>"
+                                : L"Many programs also need %d updates from Microsoft that this PC lacks. <a>Show them</a>", n);
+        SetDlgItemTextW(h, IDC_UPDATES, t);
+    }
+    ShowWindow(GetDlgItem(h, IDC_UPDATES), n ? SW_SHOW : SW_HIDE);
+}
+
 static void set_start_buttons(HWND page)
 {
     buttons(page, IsDlgButtonChecked(page, IDC_AGREE) == BST_CHECKED ? PSWIZB_NEXT : 0);
@@ -90,7 +119,7 @@ static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     const NMHDR *n = (const NMHDR *)lp;
     switch (m) {
-    case WM_INITDIALOG: CheckDlgButton(h, IDC_RP, BST_CHECKED); return TRUE;
+    case WM_INITDIALOG: CheckDlgButton(h, IDC_RP, BST_CHECKED); fill_updates(h, TRUE); return TRUE;
     case WM_COMMAND: if (LOWORD(wp) == IDC_AGREE) set_start_buttons(h); return TRUE;
     case WM_NOTIFY:
         if (n->code == PSN_SETACTIVE) {
@@ -99,6 +128,9 @@ static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
         } else if (n->code == PSN_WIZNEXT) {
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
             return answer(h, IDD_PROGRESS);
+        } else if (n->idFrom == IDC_UPDATES && (n->code == NM_CLICK || n->code == NM_RETURN)) {
+            show_missing(h);
+            fill_updates(h, TRUE);          /* (one may have been installed meanwhile) */
         } else if (n->idFrom == IDC_BACKUP && (n->code == NM_CLICK || n->code == NM_RETURN)) open_backup(h);
         break;
     }
@@ -133,7 +165,7 @@ static void fill_existing(HWND h)
 static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
-    case WM_INITDIALOG: fill_existing(h); return TRUE;
+    case WM_INITDIALOG: fill_existing(h); fill_updates(h, TRUE); return TRUE;
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_UPDATE) {
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
@@ -147,6 +179,10 @@ static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (((const NMHDR *)lp)->code == PSN_SETACTIVE) {
             buttons(h, 0);
             show_buttons(h, 0, PSWIZB_NEXT);          /* the two links lead on */
+        } else if (((const NMHDR *)lp)->idFrom == IDC_UPDATES &&
+                   (((const NMHDR *)lp)->code == NM_CLICK || ((const NMHDR *)lp)->code == NM_RETURN)) {
+            show_missing(h);
+            fill_updates(h, TRUE);
         }
         break;
     }
@@ -227,27 +263,14 @@ static const WCHAR *installed_text(WCHAR *t, SIZE_T cch)
     return g_existing ? L"VistaExt is updated" : L"VistaExt is installed";
 }
 
-static void show_missing(HWND wnd)
-{
-    static WCHAR t[2000];
-    vx_wcscpyn(t, g_missing, 2000);
-    vx_wcscatn(t, L"\n\n" PREREQ_WHERE L"\n\nVistaExt's window shows this list again (More options).", 2000);
-    ui_tell(wnd, TD_INFORMATION_ICON, L"Updates from Microsoft this PC lacks", t);
-}
-
 static void fill_done(HWND h)
 {
     static WCHAR t[1400];
     BOOL ok = !g_job.code;
-    int n = ok ? prereq_missing(g_missing, 1600) : 0;
     title(h, ok ? installed_text(t, 1400) : failed_text(t, 1400));
     SetDlgItemTextW(h, IDC_TEXT, t);
-    if (n) {
-        wsprintfW(t, n == 1 ? L"Many programs also need an update from Microsoft that this PC lacks. <a>Show it</a>"
-                            : L"Many programs also need %d updates from Microsoft that this PC lacks. <a>Show them</a>", n);
-        SetDlgItemTextW(h, IDC_UPDATES, t);
-    }
-    ShowWindow(GetDlgItem(h, IDC_UPDATES), n ? SW_SHOW : SW_HIDE);
+    if (ok) fill_updates(h, FALSE);
+    else ShowWindow(GetDlgItem(h, IDC_UPDATES), SW_HIDE);
     ShowWindow(GetDlgItem(h, IDC_TRAY), ok ? SW_SHOW : SW_HIDE);
     CheckDlgButton(h, IDC_TRAY, ok ? BST_CHECKED : BST_UNCHECKED);
 }

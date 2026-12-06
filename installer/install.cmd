@@ -251,6 +251,8 @@ if defined ISOFF if not exist "%~2" (
 )
 if not exist "!DEST!" set "OURS=1"
 if exist "!DEST!" findstr /m /l /c:"VistaExt-owned-file" "!DEST!" >nul 2>&1 && set "OURS=1"
+rem an empty file of that name is no Windows file: what a broken install left
+if exist "!DEST!" for %%s in ("!DEST!") do if "%%~zs"=="0" set "OURS=1"
 if "!OURS!"=="0" (
     set /a KEPT+=1
     goto :eof
@@ -325,6 +327,19 @@ copy /y "%~1" "%~2.vxnew" >nul 2>&1 || (
     echo   could not copy !NAME! ^(disk full?^)
     set /a FAILED+=1
     exit /b 1
+)
+rem The copy is compared with the packed file, byte for byte, before it takes
+rem the place (fc /b; a bad disk or memory, a copy that broke off): one that
+rem differs is copied once more, and never installed if it differs again.
+fc /b "%~1" "%~2.vxnew" >nul 2>&1 || (
+    echo   copy of !NAME! differed from the original: copied again
+    copy /y "%~1" "%~2.vxnew" >nul 2>&1
+    fc /b "%~1" "%~2.vxnew" >nul 2>&1 || (
+        del /f /q "%~2.vxnew" >nul 2>&1
+        echo   could not copy !NAME! correctly ^(damaged on the way: check the disk^)
+        set /a FAILED+=1
+        exit /b 1
+    )
 )
 move /y "%~2.vxnew" "%~2" >nul 2>&1 && exit /b 0
 call :aside "%~2"

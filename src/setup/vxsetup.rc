@@ -30,7 +30,8 @@ BEGIN
     LTEXT "VistaExt is experimental. Programs may go wrong or lose data, and in the worst case Windows has to be repaired or installed again. Back up your files first. It is free software without any warranty (GNU General Public License, version 2).", IDC_WARNING, 0, 25, 290, 36
     CONTROL "I &understand this and want to install VistaExt", IDC_AGREE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 68, 290, 10
     CONTROL "Create a System &Restore point first (recommended)", IDC_RP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 82, 290, 10
-    CONTROL "<a>Back up your files with Windows Backup</a>", IDC_BACKUP, "SysLink", WS_TABSTOP, 0, 103, 290, 10
+    CONTROL "<a>Back up your files with Windows Backup</a>", IDC_BACKUP, "SysLink", WS_TABSTOP, 0, 100, 290, 10
+    CONTROL "", IDC_UPDATES, "SysLink", WS_TABSTOP, 0, 117, 290, 18
 END
 
 IDD_EXISTING DIALOGEX 0, 0, 290, 138
@@ -41,7 +42,8 @@ BEGIN
     LTEXT "", IDC_TEXT, 0, 0, 290, 18
     CONTROL "", IDC_UPDATE, "Button", BS_COMMANDLINK | WS_TABSTOP, 0, 22, 290, 38
     CONTROL "", IDC_REMOVE, "Button", BS_COMMANDLINK | WS_TABSTOP, 0, 62, 290, 38
-    CONTROL "Create a System &Restore point first (recommended)", IDC_RP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 6, 112, 284, 10
+    CONTROL "Create a System &Restore point first (recommended)", IDC_RP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 6, 106, 284, 10
+    CONTROL "", IDC_UPDATES, "SysLink", WS_TABSTOP, 6, 120, 284, 18
 END
 
 IDD_PROGRESS DIALOGEX 0, 0, 290, 138
