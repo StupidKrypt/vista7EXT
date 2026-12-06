@@ -20,8 +20,14 @@
  *                         not set it itself); on 64-bit Windows in both views
  *                         support.microsoft.com KB3140245. For programs VistaExt
  *                         runs, winhtvx (WinHTTP) and vxload (WinINet) turn it on
- * Not checked: root certificates (Windows gets missing ones itself when it
- * needs them), and TLS 1.2 on Vista: no update gives it to Vista's WinHTTP and
+ *   SHA-2 signing (7)     a servicing package of KB4474419; without it no update since
+ *                         2019 installs. support.microsoft.com KB4472027
+ *   MS17-010              srv.sys version, support.microsoft.com KB4023262 (Method 2)
+ *   Root updates off      policy DisableRootAutoUpdate = 1, Microsoft Learn "Configure
+ *                         Trusted Roots and Disallowed Certificates"
+ * Each comes with Microsoft's download address for this Windows (prereq_list).
+ * Not checked: root certificates themselves (Windows gets missing ones itself
+ * when it needs them, unless that is turned off, above), and TLS 1.2 on Vista: no update gives it to Vista's WinHTTP and
  * WinINet (KB4019276, made for Server 2008 SP2, installs on Vista SP2 x64, but
  * they do not use it, and SChannel then offers no AES-GCM). Programs VistaExt
  * runs have it from secvx.dll instead. */
@@ -65,38 +71,274 @@ static BOOL prereq_tls12(void)
     return TRUE;
 }
 
-/* The missing ones, one paragraph each ("" if nothing is missing). Returns how many. */
-static int prereq_missing(WCHAR *out, SIZE_T cch)
+/* a servicing package of this update is installed (Component Based
+ * Servicing\Packages has "Package_for_KB4474419~..."); TRUE when it cannot
+ * be told, so nothing is reported that may be there */
+static BOOL prereq_package(const WCHAR *kb)
+{
+    HKEY k;
+    WCHAR name[300];
+    DWORD i, n;
+    SIZE_T kl = vx_wcslen(kb);
+    BOOL found = FALSE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages",
+                      0, KEY_ENUMERATE_SUB_KEYS | VX_REG_VIEW, &k)) return TRUE;
+    for (i = 0; !found; i++) {
+        WCHAR *c;
+        n = 300;
+        if (RegEnumKeyExW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
+        for (c = name; *c && !found; c++) if (!vx_wcsnicmp(c, kb, kl)) found = TRUE;
+    }
+    RegCloseKey(k);
+    return found || i < 20;                 /* (hardly any packages: not a normal Windows, not judged) */
+}
+
+/* the file version of a file in the real System32 (0: none) */
+static ULONGLONG prereq_version(const WCHAR *file)
+{
+    static DWORD (WINAPI *size_fn)(LPCWSTR, LPDWORD);
+    static BOOL (WINAPI *info_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
+    static BOOL (WINAPI *query_fn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+    WCHAR p[MAX_PATH];
+    BYTE buf[8192];
+    VS_FIXEDFILEINFO *f;
+    UINT n = 0;
+    DWORD h = 0, need;
+    if (!size_fn) {
+        HMODULE v = LoadLibraryW(L"version.dll");
+        if (!v) return 0;
+        query_fn = (BOOL (WINAPI *)(LPCVOID, LPCWSTR, LPVOID *, PUINT))(void *)GetProcAddress(v, "VerQueryValueW");
+        info_fn = (BOOL (WINAPI *)(LPCWSTR, DWORD, DWORD, LPVOID))(void *)GetProcAddress(v, "GetFileVersionInfoW");
+        size_fn = (DWORD (WINAPI *)(LPCWSTR, LPDWORD))(void *)GetProcAddress(v, "GetFileVersionInfoSizeW");
+        if (!size_fn || !info_fn || !query_fn) { size_fn = NULL; return 0; }
+    }
+    if (!GetWindowsDirectoryW(p, MAX_PATH - 60)) return 0;
+    vx_wcscatn(p, prereq_wow() ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
+    vx_wcscatn(p, file, MAX_PATH);
+    need = size_fn(p, &h);
+    if (!need || need > sizeof(buf) || !info_fn(p, 0, need, buf) || !query_fn(buf, L"\\", (void **)&f, &n) || n < sizeof(*f))
+        return 0;
+    return ((ULONGLONG)f->dwFileVersionMS << 32) | f->dwFileVersionLS;
+}
+#define PREREQ_V(a, b, c, d) (((ULONGLONG)(a) << 48) | ((ULONGLONG)(b) << 32) | ((ULONGLONG)(c) << 16) | (ULONGLONG)(d))
+
+/* MS17-010 (the SMB flaw WannaCry spread by): installed if srv.sys is at least
+ * the version Microsoft names, support.microsoft.com KB4023262 "How to verify
+ * that MS17-010 is installed", Method 2. Vista has two branches. No srv.sys:
+ * no file sharing server, nothing to fix. */
+static BOOL prereq_ms17_010(DWORD min)
+{
+    ULONGLONG v = prereq_version(L"drivers\\srv.sys");
+    WORD rev = (WORD)v;
+    if (!v) return TRUE;
+    switch (min) {
+    case 0: return rev >= 22000 ? v >= PREREQ_V(6, 0, 6002, 24067) : v >= PREREQ_V(6, 0, 6002, 19743);
+    case 1: return v >= PREREQ_V(6, 1, 7601, 23689);
+    case 2: return v >= PREREQ_V(6, 2, 9200, 22099);
+    default: return v >= PREREQ_V(6, 3, 9600, 18604);
+    }
+}
+
+/* Windows fetches the root certificates it lacks when a site needs one, unless
+ * that is turned off ("DisableRootAutoUpdate" = 1, Microsoft Learn "Configure
+ * Trusted Roots and Disallowed Certificates"): then sites with newer
+ * certificates are not trusted, by every program that asks Windows */
+static BOOL prereq_root_update_off(void)
+{
+    return prereq_dword(L"SOFTWARE\\Policies\\Microsoft\\SystemCertificates\\AuthRoot", L"DisableRootAutoUpdate", VX_REG_VIEW) == 1;
+}
+
+/* Download addresses: Microsoft's own servers (found in the Microsoft Update
+ * Catalog, 2026-12-05). They are written with http and given out with https
+ * on Windows 7, 8 and 8.1. Plain http stays where https cannot work: on
+ * Vista (its Internet Explorer 9 has no TLS 1.2), and where Internet Explorer
+ * is older than 11 (8 to 10 have TLS 1.2 switched off; Microsoft Learn, "TLS
+ * 1.2 support at Microsoft" lists IE 11 as the first with it on), since such
+ * a PC needs these very updates and could not open the link. The update
+ * files are signed by Microsoft and Windows checks that before it installs
+ * one, whichever way it came. */
+static BOOL prereq_https(DWORD min)
+{
+    HKEY k;
+    WCHAR v[32];
+    DWORD t = 0, n = sizeof(v) - sizeof(WCHAR);
+    BOOL ie11 = FALSE;
+    if (min == 0) return FALSE;
+    if (min == 3) return TRUE;              /* (8.1 comes with Internet Explorer 11) */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Internet Explorer", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    /* "svcVersion" since Internet Explorer 10 ("Version" says 9.x there) */
+    if (!RegQueryValueExW(k, L"svcVersion", NULL, &t, (BYTE *)v, &n) && t == REG_SZ) {
+        v[n / sizeof(WCHAR)] = 0;
+        ie11 = v[0] == '1' && v[1] >= '1' && v[1] <= '9' && v[2] == '.';
+    }
+    RegCloseKey(k);
+    return ie11;
+}
+static BOOL g_prereq_https;
+
+static void prereq_url(WCHAR *out, SIZE_T cch, const WCHAR *url)
+{
+    if (g_prereq_https && !vx_wcsnicmp(url, L"http://", 7)) {
+        vx_wcscatn(out, L"https://", cch);
+        url += 7;
+    }
+    vx_wcscatn(out, url, cch);
+}
+
+#define CAT L"http://catalog.s.download.windowsupdate.com/"
+#define DLC L"http://download.microsoft.com/download/"
+
+/* l1, l2: what the links say (NULL: "Download from Microsoft") */
+static void prereq_add2(WCHAR *out, SIZE_T cch, int *n, BOOL links, const WCHAR *text, const WCHAR *l1, const WCHAR *url,
+                        const WCHAR *l2, const WCHAR *url2)
+{
+    if ((*n)++) vx_wcscatn(out, L"\n\n", cch);
+    vx_wcscatn(out, text, cch);
+    if (url) {
+        vx_wcscatn(out, links ? L"\n<a href=\"" : L"\n  ", cch);
+        prereq_url(out, cch, url);
+        if (links) {
+            vx_wcscatn(out, L"\">", cch);
+            vx_wcscatn(out, l1 ? l1 : L"Download from Microsoft", cch);
+            vx_wcscatn(out, L"</a>", cch);
+        }
+    }
+    if (url2) {
+        vx_wcscatn(out, links ? L"\n<a href=\"" : L"\n  ", cch);
+        prereq_url(out, cch, url2);
+        if (links) {
+            vx_wcscatn(out, L"\">", cch);
+            vx_wcscatn(out, l2, cch);
+            vx_wcscatn(out, L"</a>", cch);
+        }
+    }
+}
+
+static void prereq_add(WCHAR *out, SIZE_T cch, int *n, BOOL links, const WCHAR *text, const WCHAR *url, const WCHAR *url2)
+{
+    prereq_add2(out, cch, n, links, text, NULL, url, NULL, url2);
+}
+
+/* The missing ones, one paragraph each, with where to get it ("" if nothing
+ * is missing). links: as <a href> for a task dialog (ui_tell_links), else
+ * the address on a line of its own. Returns how many. */
+static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
 {
     DWORD maj = 0, min = 0;
     int n = 0;
+    BOOL x64 = sizeof(void *) == 8 || prereq_wow();
+#define ADD(text, u86, u64) prereq_add(out, cch, &n, links, text, x64 ? (u64) : (u86), NULL)
     out[0] = 0;
     vx_real_version(&maj, &min);
     if (maj != 6 || min > 3) return 0;
-#define MISSING(text) do { vx_wcscatn(out, n++ ? L"\n\n" text : text, cch); } while (0)
-    if (!prereq_file(L"ucrtbase.dll"))
-        MISSING(L"Universal C Runtime (KB2999226)\nMost current programs need it, Firefox among them.");
-    if (min == 0 && (!prereq_file(L"dwrite.dll") || !prereq_file(L"d3d11.dll")))
-        MISSING(L"Platform Update for Windows Vista (KB971644)\nBrowsers, Discord, Spotify and the Epic Games "
-                L"Launcher cannot start without it.");
-    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
-        MISSING(L"DirectX End-User Runtimes (June 2010)\nGames and some programs stay black without its shader compiler.");
-    if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll"))
-        MISSING(L"Shader compiler (D3DCompiler_47, KB4019990)\nSome programs' windows stay black without it.");
-    if (min <= 1 && !GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetDefaultDllDirectories"))
-        MISSING(L"DLL search update (KB2533623)\nSome setup programs, Discord's among them, stop without it.");
-    if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {
-        if (min == 0)      MISSING(L".NET Framework 4.6 (the newest for Windows Vista)\nDiscord's setup and many other programs need 4.5 or later.");
-        else if (min == 2) MISSING(L".NET Framework 4.6.1 (the newest for Windows 8)\nDiscord's setup and many other programs need 4.5 or later.");
-        else               MISSING(L".NET Framework 4.8\nDiscord's setup and many other programs need 4.5 or later.");
+    g_prereq_https = prereq_https(min);
+
+    /* security first */
+    if (min == 1 && !prereq_package(L"KB4474419"))
+        prereq_add2(out, cch, &n, links, L"SHA-2 code signing support (KB4474419, with the servicing stack update KB4490628)\n"
+                   L"Without it Windows 7 cannot install any update made since 2019. Install KB4490628 first, then KB4474419, "
+                   L"then restart.", L"1. Download KB4490628 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2019/03/windows6.1-kb4490628-x64_d3de52d6987f7c8bdc2c015dca69eac96047c76e.msu"
+                       : CAT L"c/msdownload/update/software/secu/2019/03/windows6.1-kb4490628-x86_3cdb3df55b9cd7ef7fcb24fc4e237ea287ad0992.msu",
+                   L"2. Download KB4474419 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu"
+                       : CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu");
+    if (!prereq_ms17_010(min)) {
+        if (min == 0)
+            ADD(L"Security update for file sharing, MS17-010 (KB4012598)\nWithout it, malware such as WannaCry can take over this PC "
+                L"over the network.",
+                CAT L"d/msdownload/update/software/secu/2017/02/windows6.0-kb4012598-x86_13e9b3d77ba5599764c296075a796c16a85c745c.msu",
+                CAT L"d/msdownload/update/software/secu/2017/02/windows6.0-kb4012598-x64_6a186ba2b2b98b2144b50f88baf33a5fa53b5d76.msu");
+        else if (min == 1)
+            ADD(L"Security update for file sharing, MS17-010 (KB4012212)\nWithout it, malware such as WannaCry can take over this PC "
+                L"over the network.",
+                CAT L"d/msdownload/update/software/secu/2017/02/windows6.1-kb4012212-x86_6bb04d3971bb58ae4bac44219e7169812914df3f.msu",
+                CAT L"d/msdownload/update/software/secu/2017/02/windows6.1-kb4012212-x64_2decefaa02e2058dcd965702509a992d8c4e92b3.msu");
+        else if (min == 2)
+            ADD(L"Security update for file sharing, MS17-010 (KB4012598)\nWithout it, malware such as WannaCry can take over this PC "
+                L"over the network.",
+                CAT L"c/msdownload/update/software/secu/2017/05/windows8-rt-kb4012598-x86_a0f1c953a24dd042acc540c59b339f55fb18f594.msu",
+                CAT L"c/msdownload/update/software/secu/2017/05/windows8-rt-kb4012598-x64_f05841d2e94197c2dca4457f1b895e8f632b7f8e.msu");
+        else
+            ADD(L"Security update for file sharing, MS17-010 (KB4012213)\nWithout it, malware such as WannaCry can take over this PC "
+                L"over the network.",
+                CAT L"c/msdownload/update/software/secu/2017/02/windows8.1-kb4012213-x86_e118939b397bc983971c88d9c9ecc8cbec471b05.msu",
+                CAT L"c/msdownload/update/software/secu/2017/02/windows8.1-kb4012213-x64_5b24b9ca5a123a844ed793e0f2be974148520349.msu");
     }
+    if (prereq_root_update_off())
+        prereq_add2(out, cch, &n, links, L"Automatic root certificate updates are turned off\nWindows then does not trust sites "
+                   L"whose certificates are newer than this PC's list: downloads and sign-ins fail. A policy turned it off "
+                   L"(DisableRootAutoUpdate).", L"How to turn them on again (Microsoft)",
+                   L"https://learn.microsoft.com/windows-server/identity/ad-cs/configure-trusted-roots-disallowed-certificates", NULL, NULL);
     if (min == 1 && !prereq_tls12())
-        MISSING(L"TLS 1.2 for Windows' network functions (KB3140245)\nVistaExt turns TLS 1.2 on for the programs it runs. "
-                L"Others may not be able to download without it: install the update, then follow the steps on its page.");
-#undef MISSING
+        prereq_add2(out, cch, &n, links, L"TLS 1.2 for Windows' network functions (KB3140245, and Microsoft's Easy fix that turns it on)\n"
+                   L"VistaExt turns TLS 1.2 on for the programs it runs. Others may not be able to download without it: "
+                   L"install the update, then run the Easy fix.", L"1. Download KB3140245 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/updt/2016/04/windows6.1-kb3140245-x64_5b067ffb69a94a6e5f9da89ce88c658e52a0dec0.msu"
+                       : CAT L"c/msdownload/update/software/updt/2016/04/windows6.1-kb3140245-x86_cdafb409afbe28db07e2254f40047774a0654f18.msu",
+                   L"2. Download the Easy fix from Microsoft",
+                   DLC L"0/6/5/0658B1A7-6D2E-474F-BC2C-D69E5B9E9A68/MicrosoftEasyFix51044.msi");
+
+    /* what programs need */
+    if (!prereq_file(L"ucrtbase.dll")) {
+        const WCHAR *t = L"Universal C Runtime\nMost current programs need it, Firefox among them.";
+        if (min == 0)
+            ADD(t, CAT L"c/msdownload/update/software/updt/2015/09/windows6.0-kb2999226-x86_38a521378445b34bd222fa354d2d5059707285a6.msu",
+                   CAT L"c/msdownload/update/software/updt/2015/09/windows6.0-kb2999226-x64_0befbb0b78588f7c9f17ead1da3abeda2b6f4c7f.msu");
+        else if (min == 1)
+            ADD(t, CAT L"c/msdownload/update/software/updt/2016/02/windows6.1-kb3118401-x86_db0267a39805ae9e98f037a5f6ada5b34fa7bdb2.msu",
+                   CAT L"d/msdownload/update/software/updt/2016/02/windows6.1-kb3118401-x64_99153d75ee4d103a429464cdd9c63ef4e4957140.msu");
+        else if (min == 3)
+            ADD(t, CAT L"c/msdownload/update/software/updt/2016/02/windows8.1-kb3118401-x86_a746ed4d040c315daca0b5b886d832ebec7b40f5.msu",
+                   CAT L"c/msdownload/update/software/updt/2016/02/windows8.1-kb3118401-x64_2d9f2a496d7a35dc5e68b541b7218ecf00a68108.msu");
+        else       /* (Windows 8's is not in the catalog any more) */
+            ADD(t, L"https://support.microsoft.com/kb/2999226", L"https://support.microsoft.com/kb/2999226");
+    }
+    if (min == 0 && (!prereq_file(L"dwrite.dll") || !prereq_file(L"d3d11.dll")))
+        ADD(L"Platform Update for Windows Vista (KB971644, its main part KB971512)\nBrowsers, Discord, Spotify and the Epic Games "
+            L"Launcher cannot start without it.",
+            CAT L"msdownload/update/software/updt/2009/10/windows6.0-kb971512-x86_370c3e41e1c161ddce29676e9273e4b8bb7ba3eb.msu",
+            CAT L"msdownload/update/software/updt/2009/10/windows6.0-kb971512-x64_0b329b985437c6c572529e5fd0042b9d54aeaa0c.msu");
+    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
+        ADD(L"DirectX End-User Runtimes (June 2010)\nGames and some programs stay black without its shader compiler.",
+            DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
+            DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe");
+    if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll")) {
+        const WCHAR *t = L"Shader compiler (D3DCompiler_47, KB4019990)\nSome programs' windows stay black without it.";
+        if (min == 1)
+            ADD(t, CAT L"c/msdownload/update/software/updt/2017/05/windows6.1-kb4019990-x86_1365fb557d5e5917cbf59b507eac066ad89ea3f7.msu",
+                   CAT L"c/msdownload/update/software/updt/2017/05/windows6.1-kb4019990-x64_35cc310e81ef23439ba0ec1f11d7b71dd34adfe5.msu");
+        else
+            ADD(t, CAT L"c/msdownload/update/software/updt/2017/05/windows8-rt-kb4019990-x86_9ded2c63f713636270e7e911a73d8ca40076bd95.msu",
+                   CAT L"c/msdownload/update/software/updt/2017/05/windows8-rt-kb4019990-x64_a77f4e3e1f2d47205824763e7121bb11979c2716.msu");
+    }
+    if (min <= 1 && !GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetDefaultDllDirectories")) {
+        if (min == 0)
+            ADD(L"DLL search update (KB3063858, which contains KB2533623)\nSome setup programs, Discord's among them, stop without it.",
+                CAT L"d/msdownload/update/software/secu/2015/05/windows6.0-kb3063858-x86_d3bcf0d0f731d27d139614b52839ec1241b19c52.msu",
+                CAT L"d/msdownload/update/software/secu/2015/05/windows6.0-kb3063858-x64_d9cab644e28d5f34549112aabffd057f2f143f3f.msu");
+        else
+            ADD(L"DLL search update (KB2533623)\nSome setup programs, Discord's among them, stop without it.",
+                L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623",
+                L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623");
+    }
+    if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {
+        static const WCHAR ndp46[] = DLC L"6/F/9/6F9673B1-87D1-46C4-BF04-95F24C3EB9DA/enu_netfx/NDP46-KB3045557-x86-x64-AllOS-ENU_exe/"
+                                         L"NDP46-KB3045557-x86-x64-AllOS-ENU.exe";
+        static const WCHAR ndp461[] = DLC L"E/4/1/E4173890-A24A-4936-9FC9-AF930FE3FA40/NDP461-KB3102436-x86-x64-AllOS-ENU.exe";
+        static const WCHAR ndp48[] = L"https://go.microsoft.com/fwlink/?linkid=2088631";
+        if (min == 0)      ADD(L".NET Framework 4.6 (the newest for Windows Vista)\nDiscord's setup and many other programs need 4.5 or later.", ndp46, ndp46);
+        else if (min == 2) ADD(L".NET Framework 4.6.1 (the newest for Windows 8)\nDiscord's setup and many other programs need 4.5 or later.", ndp461, ndp461);
+        else               ADD(L".NET Framework 4.8\nDiscord's setup and many other programs need 4.5 or later.", ndp48, ndp48);
+    }
+#undef ADD
     return n;
 }
+#undef CAT
+#undef DLC
 
-#define PREREQ_WHERE L"Get them from Windows Update, or search for the KB number on support.microsoft.com or " \
-                     L"catalog.update.microsoft.com."
+static int prereq_missing(WCHAR *out, SIZE_T cch) { return prereq_list(out, cch, FALSE); }
+
+#define PREREQ_WHERE L"The links lead to Microsoft. Install the updates in this order, then restart Windows. " \
+                     L"Windows Update can also offer them."
 #endif

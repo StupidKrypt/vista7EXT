@@ -1,6 +1,7 @@
 """Pack a folder onto the setup program: VistaExtSetup.exe = stub + entries
 (u16 path length in UTF-16 units, UTF-16LE path, u32 size, data), an empty
-entry, then the trailer b"VXPAYLD2" + u64 offset of the first entry.
+entry, then the trailer b"VXPAYLD3" + u64 offset of the first entry + the
+SHA-256 of everything before the trailer (setup refuses a damaged file).
 A file identical to an earlier one (the four builds share most files) is
 stored as size 0xFFFFFFFF + the earlier file's path (u16 length, UTF-16LE):
 setup copies that one (src/setup/vxsetup.c).
@@ -35,5 +36,10 @@ with open(out, 'wb') as o:
                 unique += 1
             n += 1
     o.write(struct.pack('<H', 0))
-    o.write(b'VXPAYLD2' + struct.pack('<Q', start))
+with open(out, 'rb') as o:
+    whole = o.read()
+# SHA-256 of all before the trailer (the setup program itself and what is
+# packed onto it): setup checks it before it installs anything
+with open(out, 'ab') as o:
+    o.write(b'VXPAYLD3' + struct.pack('<Q', start) + hashlib.sha256(whole).digest())
 print('%s: %d files (%d stored, the rest copies), %.1f MB' % (out, n, unique, os.path.getsize(out) / 1e6))

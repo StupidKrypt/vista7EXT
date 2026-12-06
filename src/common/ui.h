@@ -268,6 +268,24 @@ static void ui_tell(HWND owner, const WCHAR *icon, const WCHAR *point, const WCH
     ui_task(&c, NULL);
 }
 
+/* the same, with <a href="..."> links in text that open in the browser */
+#include <shellapi.h>
+static HRESULT CALLBACK ui_link_cb(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    if (msg == TDN_HYPERLINK_CLICKED && lp) ShellExecuteW(h, L"open", (LPCWSTR)lp, NULL, NULL, SW_SHOWNORMAL);
+    return S_OK;
+}
+
+static void ui_tell_links(HWND owner, const WCHAR *icon, const WCHAR *point, const WCHAR *text)
+{
+    TASKDIALOGCONFIG c;
+    ui_task_init(&c, owner, icon, point, text);
+    c.dwFlags |= TDF_ENABLE_HYPERLINKS;
+    c.pfCallback = ui_link_cb;
+    c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    ui_task(&c, NULL);
+}
+
 /* <yes>: what the button does ("Turn off"); the other one is Cancel */
 static BOOL ui_ask(HWND owner, const WCHAR *icon, const WCHAR *point, const WCHAR *text, const WCHAR *yes)
 {

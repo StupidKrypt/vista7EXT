@@ -19,12 +19,16 @@
  *
  * The release folder is packed at the end of this file (tools/mkpayload.py:
  * entries "u16 path length, UTF-16 path, u32 size, data", then a trailer
- * "VXPAYLD2" + u64 offset of the first entry). Installing unpacks it to a
+ * "VXPAYLD3" + u64 offset of the first entry + the SHA-256 of all before the
+ * trailer). A file that does not match (a broken download) installs nothing:
+ * payload_whole. install.cmd compares every file it copied with the packed
+ * one and copies it again if they differ. Installing unpacks it to a
  * temporary folder and runs its install.cmd /quiet, hidden; its output is
  * kept as %ProgramData%\VistaExt\setup.log. Nothing is unpacked or changed
  * before the user has clicked Install. */
 #include "setup_int.h"
 #include "../common/diag.h"
+#include <wincrypt.h>
 #include <sddl.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -122,24 +126,64 @@ static BOOL make_dirs(WCHAR *path)          /* creates the folders of a file pat
     return TRUE;
 }
 
+#define VX_TRAILER 48                   /* "VXPAYLD3", u64 offset, SHA-256 */
+
+/* Is this setup file whole? The SHA-256 of all before the trailer, by
+ * Windows' own provider (CryptoAPI's "Microsoft Enhanced RSA and AES
+ * Cryptographic Provider" has SHA-256 since Vista: Microsoft Learn,
+ * "CryptCreateHash", CALG_SHA_256). FALSE too if it cannot be told. */
+static BOOL payload_whole(void)
+{
+    WCHAR self[MAX_PATH];
+    HANDLE f;
+    LARGE_INTEGER sz;
+    HCRYPTPROV prov = 0;
+    HCRYPTHASH hash = 0;
+    BYTE tail[VX_TRAILER], sum[32], *buf;
+    DWORD got, cb = 32;
+    LONGLONG left;
+    BOOL ok = FALSE;
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    f = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    buf = HeapAlloc(GetProcessHeap(), 0, 1 << 20);
+    if (!buf || !GetFileSizeEx(f, &sz) || sz.QuadPart <= VX_TRAILER) goto done;
+    if (!CryptAcquireContextW(&prov, NULL, NULL, 24 /* PROV_RSA_AES */, CRYPT_VERIFYCONTEXT) ||
+        !CryptCreateHash(prov, 0x800C /* CALG_SHA_256 */, 0, 0, &hash)) goto done;
+    for (left = sz.QuadPart - VX_TRAILER; left; left -= got) {
+        DWORD n = left > (1 << 20) ? (1u << 20) : (DWORD)left;
+        if (!ReadFile(f, buf, n, &got, NULL) || got != n || !CryptHashData(hash, buf, n, 0)) goto done;
+    }
+    if (!ReadFile(f, tail, VX_TRAILER, &got, NULL) || got != VX_TRAILER || memcmp(tail, "VXPAYLD3", 8)) goto done;
+    ok = CryptGetHashParam(hash, HP_HASHVAL, sum, &cb, 0) && cb == 32 && !memcmp(sum, tail + 16, 32);
+done:
+    if (hash) CryptDestroyHash(hash);
+    if (prov) CryptReleaseContext(prov, 0);
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    CloseHandle(f);
+    return ok;
+}
+
 static BOOL extract(const WCHAR *dest)
 {
     WCHAR self[MAX_PATH], path[MAX_PATH * 2];
     HANDLE f, o;
     LARGE_INTEGER sz, pos;
-    char tail[16];
+    char tail[VX_TRAILER];
     ULONGLONG off;
     DWORD got;
-    BYTE *buf = HeapAlloc(GetProcessHeap(), 0, 1 << 20);
+    BYTE *buf;
     BOOL ok = FALSE;
+    if (!payload_whole()) return FALSE;     /* (again: the file may have changed since the start) */
+    buf = HeapAlloc(GetProcessHeap(), 0, 1 << 20);
     if (!buf) return FALSE;
     GetModuleFileNameW(NULL, self, MAX_PATH);
     f = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) goto done;
     GetFileSizeEx(f, &sz);
-    pos.QuadPart = sz.QuadPart - 16;
+    pos.QuadPart = sz.QuadPart - VX_TRAILER;
     SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
-    if (!ReadFile(f, tail, 16, &got, NULL) || got != 16 || memcmp(tail, "VXPAYLD2", 8)) goto done;
+    if (!ReadFile(f, tail, VX_TRAILER, &got, NULL) || got != VX_TRAILER || memcmp(tail, "VXPAYLD3", 8)) goto done;
     off = *(ULONGLONG *)(tail + 8);
     pos.QuadPart = (LONGLONG)off;
     SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
@@ -478,6 +522,14 @@ static int do_install(BOOL noauto, BOOL rp)
     if (!service_pack_ok(&point, &why)) {
         if (!g_quiet) setup_tell(TD_WARNING_ICON, point, why);
         return 3;
+    }
+    /* before anything is asked or changed: a setup file that is not whole
+     * (a download that broke off, a bad disk) would install damaged files */
+    if (!payload_whole()) {
+        if (!g_quiet) setup_tell(TD_ERROR_ICON, L"This setup file is damaged",
+                                 L"It is not the file that was published: part of it is missing or changed, as after a download "
+                                 L"that broke off. Nothing was installed. Download VistaExtSetup.exe again.");
+        return 5;
     }
     g_existing = installed_version(g_oldver, 64);
     g_cmp = g_existing ? cmp_version(g_oldver, VX_THIS_VERSION) : -1;
