@@ -743,3 +743,16 @@ Read again: vxprop, vxcenter, vxtray, vxwatch, setup. Found and fixed (M unless 
 - `pkill -f apprun2.sh` inside a command line that contains "apprun2.sh" ends that command's own shell. Use `pgrep -f 'apprun2[.]sh'`.
 - Test VMs' live disks grow by 10 GB and more with each round of app installs; the disk filled up. Watch the free space during app rounds.
 - A test `cmd | grep -q` under `pipefail` reports the first command's exit code: use `${PIPESTATUS[1]}`.
+
+## 2026-12-10: the API companions read again; updates per Windows
+
+Asked for: bugs, stability, speed and UI in the API layer; and which Microsoft updates and runtimes each Windows should have, with the security ones for the web. The list is `docs/UPDATES.md`.
+
+Read again: `secvx` (all), `kernelvx` `synch.c`, `pool.c`, `thread.c`, `memory.c`, `bcryvx`, `bcryptprimitives`, `uservx` (DPI, input). PERF_AUDIT.md's items were checked against the code: the ones still meaningful after the rebuild are in (export cache kept for Windows' DLLs, `GetProcAddress`'s recent answers, the log handle kept open).
+
+- `SetThreadpoolWaitEx` (Vista, 7), M: a wait on a process or thread that had ended, whose handle the program then closed, could be answered "cancelled" (TRUE) when the same handle number had meanwhile been given to another process or thread still running. Callers free the callback's data on TRUE: a use-after-free. The process's or thread's id is now kept with the setting and compared. Wine test (the number is given out again there, so the case is really tested).
+- `secvx` (Vista), L: 3DES is no longer offered (Sweet32, CVE-2016-2183; Chrome 93 removed it, Firefox 93 disabled it: developer.chrome.com "Deprecations and removals in Chrome 93", Mozilla Security blog 2021-10-05).
+- `secvx` (Vista), L: a program that allowed only TLS 1.3 got TLS 1.2 without being told. Such credentials now go to Windows, which refuses them, as on 7 and 8.
+- Docs: `secvx` was described as giving TLS 1.3; BearSSL has none. LAYOUT.md corrected.
+- Still open: AUDIT O7 (custom DNS servers through `DnsQuery`'s reserved parameter: Microsoft's page says only "reserved", so it needs real Vista and 7); REVIEW K-4, K-6, K-9 as before.
+- Vista SP2 x64 suite with these changes: 446 passed, 2 failed. Both failures are "CreateProcessW: the child is in the job of its list" (job lists, ec1031c), only in the two `vxtest` runs right after the normal restart that follows Safe Mode; the same check passed in the 43 other runs. Not looked into yet; likely the test then runs inside a job already (Vista has no nested jobs).

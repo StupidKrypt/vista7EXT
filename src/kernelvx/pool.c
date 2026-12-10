@@ -38,6 +38,8 @@ typedef struct prec {
     ULONGLONG left_by;                  /* abs: the same on the interrupt clock, which nobody can set back */
     DWORD period;
     HANDLE h;                           /* a wait's object */
+    DWORD id;                           /* ... if a process or thread, its id (0: other, or not known) */
+    BOOL thread;
 } prec;
 
 static struct { SRWLOCK lock; prec *head; } g_pb[NBUCK];
@@ -151,17 +153,33 @@ VX_EXPORT void WINAPI vx_CloseThreadpoolTimer(PTP_TIMER t)
 typedef LONG (WINAPI *nqo_fn)(HANDLE, int, PVOID, ULONG, PULONG);
 LONG WINAPI NtQueryObject(HANDLE, int, PVOID, ULONG, PULONG);
 
-/* a process or thread: a signal nothing can take back */
-static BOOL permanent_signal(HANDLE h)
+/* a process or thread: a signal nothing can take back. Its id is kept with
+ * the setting: by the time the next Set asks, the program may have closed the
+ * handle and got the same number for another process that is still running,
+ * and that one's state says nothing about the old wait. (0: something else,
+ * or a handle without the right to ask for the id: not judged) */
+static DWORD permanent_signal(HANDLE h, BOOL *thread)
 {
     union { struct { USHORT len, max; WCHAR *buf; } name; BYTE raw[512]; } ti;
     static const WCHAR *k[] = { L"Process", L"Thread" };
     unsigned i;
     SIZE_T n;
-    if (NtQueryObject(h, 2 /* ObjectTypeInformation */, &ti, sizeof(ti) - sizeof(WCHAR), NULL) < 0 || !ti.name.buf) return FALSE;
+    if (NtQueryObject(h, 2 /* ObjectTypeInformation */, &ti, sizeof(ti) - sizeof(WCHAR), NULL) < 0 || !ti.name.buf) return 0;
     n = ti.name.len / sizeof(WCHAR);
-    for (i = 0; i < 2; i++) if (vx_wcslen(k[i]) == n && !vx_wcsnicmp(ti.name.buf, k[i], n)) return TRUE;
-    return FALSE;
+    for (i = 0; i < 2; i++)
+        if (vx_wcslen(k[i]) == n && !vx_wcsnicmp(ti.name.buf, k[i], n)) {
+            *thread = i == 1;
+            return i ? GetThreadId(h) : GetProcessId(h);
+        }
+    return 0;
+}
+
+/* the same process or thread as when the wait was set, still not signalled */
+static BOOL still_waiting(const prec *r)
+{
+    if (!r->id) return FALSE;
+    if ((r->thread ? GetThreadId(r->h) : GetProcessId(r->h)) != r->id) return FALSE;
+    return WaitForSingleObject(r->h, 0) == WAIT_TIMEOUT;
 }
 
 VX_EXPORT PTP_WAIT WINAPI vx_CreateThreadpoolWait(PTP_WAIT_CALLBACK cb, PVOID ctx, PTP_CALLBACK_ENVIRON env)
@@ -177,7 +195,9 @@ VX_EXPORT PTP_WAIT WINAPI vx_CreateThreadpoolWait(PTP_WAIT_CALLBACK cb, PVOID ct
 static void arm_wait(prec *r, HANDLE h, const FILETIME *timeout)
 {
     r->h = h;
+    r->id = 0;
     if (!h) { r->armed = FALSE; return; }
+    r->id = permanent_signal(h, &r->thread);
     if (timeout) { arm(r, timeout, 0); return; }
     r->armed = TRUE;                    /* no time-out: only the object ends it */
     r->never = TRUE;
@@ -205,8 +225,7 @@ VX_EXPORT BOOL WINAPI vx_SetThreadpoolWaitEx(PTP_WAIT w, HANDLE h, PFILETIME tim
     was = r && r->armed;
     if (r) old = *r;
     SetThreadpoolWait(w, h, timeout);
-    if (was && not_due_yet(&old) && permanent_signal(old.h) && WaitForSingleObject(old.h, 0) == WAIT_TIMEOUT)
-        cancelled = TRUE;
+    if (was && not_due_yet(&old) && still_waiting(&old)) cancelled = TRUE;
     if (r) arm_wait(r, h, timeout);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
     return cancelled;

@@ -38,7 +38,7 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 | `uservx`, `advapivx`, `shellvx`, `ntvx`, `ws2vx`, `cfgmgrvx`, `olevx`, `versvx`, `dxvx`, `d11vx`, `bcryvx`, `dwrvx`, `gdivx`, `tbsvx`, `dnsvx`, `winhtvx`, `uenvvx`, `wintrvx`, `ncryvx` | a companion for one DLL of Windows each | `olevx/wmi.c`: the told version in WMI |
 | `mvx` | `msi`: a package that a setup installs itself goes through `msifix /prepare` | |
 | `dbghvx`, `dwmvx` | Vista: a few functions for `dbghelp` and `dwmapi`, only for DLLs that import them | |
-| `secvx` | Vista: TLS 1.2 and 1.3 (BearSSL) for programs VistaExt runs | `secvx.c`, `newcred.c`, `tls.c`, `certs.c` |
+| `secvx` | Vista: TLS 1.2 (BearSSL; it has no TLS 1.3) for programs VistaExt runs | `secvx.c`, `newcred.c`, `tls.c`, `certs.c` |
 | `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcmpvx`, `bcryptprimvx` | |
 | `vxapi` | `vxapi.dll`: all API sets in one file (made by `gen.py`) | |
 | `vxtray` | the icon in the notification area | `vxtray.c` icon and menu · `flyout.c` the small window · `version.c` the custom version · `messages.c` message boxes, for the reports · `run.c` "Open with VistaExt" |

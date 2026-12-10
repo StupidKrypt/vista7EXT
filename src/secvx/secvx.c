@@ -93,15 +93,20 @@ static BOOL acquire(const void *package, BOOL wide, ULONG use, void *auth, PCred
     if (auth) {
         const SCHANNEL_CRED *a = auth;
         const new_cred *b = auth;
+        DWORD on = 0;
         if (a->dwVersion == SCHANNEL_CRED_VERSION) {
             if (a->cCreds) return FALSE;                  /* a client certificate: Windows has its key */
             flags = a->dwFlags;
-            low = lowest(a->grbitEnabledProtocols);
+            on = a->grbitEnabledProtocols;
         } else if (a->dwVersion == 5) {
             if (b->creds) return FALSE;
             flags = b->flags;
-            if (b->tlss && b->tls) low = lowest(~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000));
+            if (b->tlss && b->tls) on = ~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000);
         } else return FALSE;
+        /* only versions VistaExt has not (TLS 1.3 only): Windows refuses them,
+         * as it does on 7 and 8 (newcred.c), instead of a silent TLS 1.2 */
+        if (on && !(on & (0x80 | 0x200 | 0x800 | 0x20 | 0x08))) return FALSE;
+        low = lowest(on);
     }
     if (!(c = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*c)))) { *st = SEC_E_INSUFFICIENT_MEMORY; return TRUE; }
     c->flags = flags;

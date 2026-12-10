@@ -13,14 +13,16 @@ size_t strlen(const char *s) { return vx_strlen(s); }      /* (BearSSL's only ne
 
 /* ---- the cipher suites ------------------------------------------------------
  * In the order they are offered: forward secrecy and authenticated encryption
- * first; CBC, and RSA without forward secrecy, for old servers; 3DES last. Not
- * BearSSL's other ones (static ECDH, CCM): no web server asks for those. */
-enum { CHACHA, GCM128, GCM256, CBC128, CBC256, DES3 };
+ * first; CBC, and RSA without forward secrecy, for old servers. Not 3DES: its
+ * 64-bit blocks can be broken on a long connection ("Sweet32", CVE-2016-2183),
+ * and Chrome (93) and Firefox (93) dropped it. Not BearSSL's other ones
+ * (static ECDH, CCM): no web server asks for those. */
+enum { CHACHA, GCM128, GCM256, CBC128, CBC256 };
 static const struct { const WCHAR *name; DWORD bits, block, alg; } g_cipher[] = {
     { L"CHACHA20_POLY1305", 256, 0, CALG_AES_256 },       /* (there is no CALG_ number for it) */
     { L"AES", 128, 16, CALG_AES_128 }, { L"AES", 256, 16, CALG_AES_256 },
-    { L"AES", 128, 16, CALG_AES_128 }, { L"AES", 256, 16, CALG_AES_256 }, { L"3DES", 168, 8, CALG_3DES } };
-static const WCHAR *const g_label[] = { L"CHACHA20_POLY1305", L"AES_128_GCM", L"AES_256_GCM", L"AES_128_CBC", L"AES_256_CBC", L"3DES_EDE_CBC" };
+    { L"AES", 128, 16, CALG_AES_128 }, { L"AES", 256, 16, CALG_AES_256 } };
+static const WCHAR *const g_label[] = { L"CHACHA20_POLY1305", L"AES_128_GCM", L"AES_256_GCM", L"AES_128_CBC", L"AES_256_CBC" };
 enum { RSA, ECDHE_RSA, ECDHE_ECDSA };
 static const WCHAR *const g_kx[] = { L"RSA", L"ECDHE_RSA", L"ECDHE_ECDSA" };
 static const struct { USHORT id, hash; BYTE kx, cipher; } g_suite[] = {
@@ -29,7 +31,7 @@ static const struct { USHORT id, hash; BYTE kx, cipher; } g_suite[] = {
     { 0xC023, 256, ECDHE_ECDSA, CBC128 }, { 0xC027, 256, ECDHE_RSA, CBC128 }, { 0xC024, 384, ECDHE_ECDSA, CBC256 }, { 0xC028, 384, ECDHE_RSA, CBC256 },
     { 0xC009, 160, ECDHE_ECDSA, CBC128 }, { 0xC013, 160, ECDHE_RSA, CBC128 }, { 0xC00A, 160, ECDHE_ECDSA, CBC256 }, { 0xC014, 160, ECDHE_RSA, CBC256 },
     { 0x009C, 256, RSA, GCM128 }, { 0x009D, 384, RSA, GCM256 }, { 0x003C, 256, RSA, CBC128 }, { 0x003D, 256, RSA, CBC256 },
-    { 0x002F, 160, RSA, CBC128 }, { 0x0035, 160, RSA, CBC256 }, { 0x000A, 160, RSA, DES3 } };
+    { 0x002F, 160, RSA, CBC128 }, { 0x0035, 160, RSA, CBC256 } };
 #define SUITES (sizeof(g_suite) / sizeof(g_suite[0]))
 
 static unsigned suite(tls *t)

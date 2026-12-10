@@ -1372,6 +1372,29 @@ static void behaviour_checks(void)
             Sleep(300);
             CHECK(g_tp_fired == 1 && !swe(w, NULL, NULL, NULL), L"SetThreadpoolWaitEx: a wait that already ended was not cancelled (FALSE)");
             WaitForThreadpoolWaitCallbacks(w, TRUE);
+            /* the program closes the ended thread's handle, and the same number
+             * then names a new thread that is still running: the old wait
+             * still ended (Windows gives a freed number out again first) */
+            {
+                HANDLE stop2 = CreateEventW(NULL, TRUE, FALSE, NULL), t2 = CreateThread(NULL, 0, wait_on, stop2, 0, NULL), t3;
+                g_tp_fired = 0;
+                SetThreadpoolWait(w, t2, NULL);
+                SetEvent(stop2);
+                WaitForSingleObject(t2, 5000);
+                Sleep(300);
+                CloseHandle(t2);
+                ResetEvent(stop2);
+                t3 = CreateThread(NULL, 0, wait_on, stop2, 0, NULL);
+                if (t3 == t2)
+                    CHECK(g_tp_fired == 1 && !swe(w, NULL, NULL, NULL),
+                          L"SetThreadpoolWaitEx: a handle number given to another thread meanwhile is not taken for the old wait (FALSE)");
+                else
+                    con_print(L"  (skipped: the new thread got another handle number)\r\n");
+                SetEvent(stop2);
+                if (t3) { WaitForSingleObject(t3, 5000); CloseHandle(t3); }
+                CloseHandle(stop2);
+            }
+            WaitForThreadpoolWaitCallbacks(w, TRUE);
             CloseThreadpoolWait(w);
         }
         if (th) CloseHandle(th);
