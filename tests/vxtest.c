@@ -111,7 +111,12 @@ static void check_everywhere(DWORD maj, DWORD min, DWORD build)
     con_print(L"  info  registry CurrentBuildNumber %s\r\n", v);
     CHECK(!vx_wcsicmp(v, want), L"registry: CurrentBuildNumber is the chosen build");
     reg_sz(L"CurrentBuild", v, 260);
-    CHECK(!vx_wcsicmp(v, want), L"registry: CurrentBuild is the chosen build");
+    /* Server 2008 SP2's updates to 2020 make Vista build 6003 and leave
+     * CurrentBuild at 6002 (Windows' own values, read on Vista SP2 x64 with
+     * KB4534303): asked for this Windows' own version, that is what it says */
+    if (maj == 6 && !min && build == 6003 && !vx_wcsicmp(v, L"6002"))
+        con_print(L"  info  registry CurrentBuild 6002, as Windows leaves it at build 6003\r\n");
+    else CHECK(!vx_wcsicmp(v, want), L"registry: CurrentBuild is the chosen build");
     reg_sz(L"CurrentVersion", v, 260);
     con_print(L"  info  registry CurrentVersion %s\r\n", v);
     if (maj >= 10) {

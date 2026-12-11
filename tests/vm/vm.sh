@@ -555,6 +555,7 @@ cmd_perf() {
 # prepared.qcow2 into deps.qcow2; later runs start from deps.qcow2.
 # VX_DEPS_MORE=1: only the steps it does not have yet, on top of deps.qcow2,
 # into deps2.qcow2 (a run starts from it with VX_VM_BACK=deps2.qcow2).
+# VX_DEPS_OUT=<file>: into that file instead (the existing baseline kept).
 # VX_DEPS_ONLY=survey: only record the VM's state (results/survey-before.txt).
 cmd_deps() {
     local name=${1:?vm name}
@@ -587,6 +588,9 @@ cmd_deps() {
         [ -f "$D/deps.qcow2" ] || die "no $D/deps.qcow2 to add to"
         back=deps.qcow2; out=deps2.qcow2
     fi
+    # VX_DEPS_OUT=deps-new.qcow2: another file, the existing baseline kept
+    # (a test run starts from it with VX_VM_BACK=deps-new.qcow2)
+    [ -n "${VX_DEPS_OUT:-}" ] && out=$VX_DEPS_OUT
     chmod u+w "$D/$out" 2>/dev/null; rm -f "$D/$out"
     VX_VM_NET=1 VX_VM_KEEP=1 VX_VM_BACK=$back boot_cd "$name" "$D/deps.iso" 10800
     if grep -q "DEPS ok" <(tr -d '\r' < "$D/results/install.txt" 2>/dev/null); then

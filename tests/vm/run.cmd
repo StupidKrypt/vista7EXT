@@ -558,7 +558,8 @@ call :has "install-step condition untouched without /all" "%D%" "[InstallFiles] 
 call :has "custom action patched" "%M%\fix.txt" "custom action ModernCA: patched to use VistaExt"
 if "%CV%"=="6.0" (
     call :has "Vista: Windows 8.1 check lowered" "%D%" "[Installed OR VersionNT >= 600]"
-    call :has "Vista: build check lowered" "%D%" "WindowsBuild >= 6002 AND VersionNT >= 600"
+    rem (to this Windows' own build: 6003 after Server 2008 SP2's updates to 2020)
+    call :has "Vista: build check lowered" "%D%" "WindowsBuild >= !BLD! AND VersionNT >= 600"
     call :has "Vista: schema lowered to 405" "%D%" "schema=405"
     call :has "Vista: Installer 5.0 table removed" "%D%" "MsiServiceConfig table: absent"
     call :hasnot "Vista: Installer 5.0 action removed" "%D%" "[MsiConfigureServices]"
