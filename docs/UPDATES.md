@@ -9,7 +9,7 @@ VistaExt's setup and its window check the most important of these themselves
 (`src/common/prereq.h`) and link Microsoft's download. This page is the longer
 list behind that check.
 
-Written 2026-12-10. Windows 8 x64, Vista SP2 x64 and Windows 7 SP1 x64 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
+Written 2026-12-10. Windows 8 x64, Vista SP2 x86 and x64, Windows 7 SP1 x86 and x64 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
 not confirmed in a source or a test: try it before relying on it.
 
 ## The short version
@@ -70,7 +70,7 @@ Vista needs SP1 (KB936330) before SP2 (KB948465). Everything below assumes SP2.
 same Windows, but Microsoft's later updates are made for the server, and from
 mid-2019 on they need SHA-2 signing support. Free ones came until January 2020
 (after that: ESU, paid; ways around that licence are not part of this list).
-They install on Vista SP2: VistaExt's test VM, Vista SP2 x64 (English),
+They install on Vista SP2: VistaExt's test VMs, Vista SP2 x64 and x86 (English),
 2026-12-11, in this order, after the steps above (KB4019276 included):
 
 1. **Servicing stack KB4493730** (2019-04), then **SHA-2 support KB4474419**
@@ -84,9 +84,9 @@ They install on Vista SP2: VistaExt's test VM, Vista SP2 x64 (English),
 
 One report from 2019 said KB4474419 was refused on Vista x64 ("does not apply to
 your system": Born's Tech and Windows World, 2019-07-29); on the test VM, with
-KB4493730 first, it installed. *Not checked*: 32-bit Vista (it has a test VM; not
-run yet), and Server 2008's own updates between these and April 2017 one by one
-(the rollup contains them).
+KB4493730 first, it installed, on 32-bit Vista as well. *Not checked*: Server
+2008's own updates between these and April 2017 one by one (the rollup contains
+them).
 
 After these, Vista's WinHTTP reached sites that accept only TLS 1.2
 (microsoft.com, google.com, Spotify's downloads: before the updates none). Which
@@ -124,7 +124,7 @@ KNOWN_RISKS.md).
    security fix, MS17-010 included (its own update: KB4012212). It needs step 3
    first (support.microsoft.com KB4534310, "Prerequisites"). Afterwards
    `ntoskrnl.exe` and `srv.sys` are 6.1.7601.24545. Tested on Windows 7 SP1 x64
-   (English), 2026-12-11, after Internet Explorer 11 (so the rollup brings its
+   and x86 (English), 2026-12-11, after Internet Explorer 11 (so the rollup brings its
    fixes too).
 5. **Internet Explorer 11.**
 6. **TLS 1.1 and 1.2 for WinHTTP, KB3140245**, and Microsoft's "Easy fix" that
