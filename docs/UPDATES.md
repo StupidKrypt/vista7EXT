@@ -9,7 +9,7 @@ VistaExt's setup and its window check the most important of these themselves
 (`src/common/prereq.h`) and link Microsoft's download. This page is the longer
 list behind that check.
 
-Written 2026-12-10. Every entry gives its source. **Not checked** means it was
+Written 2026-12-10, Windows 8 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
 not confirmed in a source or a test: try it before relying on it.
 
 ## The short version
@@ -21,11 +21,11 @@ whichever way they came.
 
 | | Vista SP2 | 7 SP1 | 8 | 8.1 |
 |---|---|---|---|---|
-| Microsoft's updates ended | 2017-04-11 | 2020-01-14 (paid ESU until 2023-01-10) | 2016-01-12 | 2023-01-10, no ESU |
+| Microsoft's updates ended | 2017-04-11 | 2020-01-14 (paid ESU until 2023-01-10) | 2016-01-12; Embedded 8 Standard's, which install on 8: 2023-07-11 | 2023-01-10, no ESU |
 | C runtime (`ucrtbase.dll`) | KB2999226 | KB3118401 | KB2999226 | KB3118401 |
 | Newest .NET Framework | 4.6 | 4.8 | 4.6.1 | 4.8 |
 | Newest Visual C++ 2015+ runtime | 14.29.30157 (VS 2019) | 14.44.35211 (VS 2022) | 14.44.35211 | 14.44.35211 |
-| TLS 1.2 for Windows' own network functions | no update gives it; VistaExt's `secvx` does for the programs it runs | KB3140245 + Easy fix | built in | built in |
+| TLS 1.2 for Windows' own network functions | no update gives it; VistaExt's `secvx` does for the programs it runs | KB3140245 + Easy fix | KB3140245 + registry value | built in |
 | Last Chrome / Edge / WebView2 | none (Chrome 49) | 109 | 109 | 109 |
 
 Sources: .NET: Microsoft Learn, "Install .NET Framework on Windows and Windows
@@ -133,21 +133,62 @@ from a search summary of it.
 ## Windows 8
 
 Microsoft's updates for 8 ended in January 2016. Microsoft's advice was the free
-upgrade to 8.1, which has updates until 2023: do that if the PC can. On 8:
+upgrade to 8.1, which has updates until 2023: do that if the PC can. If not, 8
+can get much further than 2016, because **Windows Embedded 8 Standard**, the same
+Windows in its embedded edition, had updates until July 2023 (Microsoft
+Lifecycle, "Windows Embedded 8 Standard"; the rollup pages below name it), for
+32-bit and 64-bit. Their packages are made for that edition and Server 2012, not
+for 8, and Microsoft does not say they are for 8. But the rollup's own list of
+what it updates names 8's packages (its `update.mum` names the "ClientEdition"
+and "Client-Features" packages), and they install on 8: VistaExt's test VM,
+Windows 8 x64 (English, no updates before), 2026-12-11, everything below in this
+order. *Not checked*: 32-bit Windows 8 (no test VM).
 
-1. **MS17-010, KB4012598** (Microsoft made it for 8 as well, in May 2017).
-2. **Universal C Runtime, KB2999226.** The Windows 8 package is no longer in
-   Microsoft's catalog under that number. VistaExt links the support page.
-3. **Shader compiler D3DCompiler_47, KB4019990** (made for Server 2012, installs
-   on 8: tested by VistaExt).
-4. **.NET Framework 4.6.1** (the newest for 8). 3.5 is a Windows feature on 8:
-   "Turn Windows features on or off", or `Dism /online /enable-feature
-   /featurename:NetFX3 /All /Source:<DVD>\sources\sxs /LimitAccess` (Microsoft
-   Learn, ".NET Framework 4.5 is default and .NET Framework 3.5 is optional").
+1. **Servicing stack KB5027575** (2023-06), then **restart**. The rollup
+   refuses to install while this restart is pending (0x800F082F).
+2. **Monthly rollup KB5028232** (2023-07, the last for Embedded 8 Standard),
+   restart. It contains every earlier fix, MS17-010 among them, and brings the
+   kernel to 6.2.9200.24374 (which VistaExt checks). Microsoft's page
+   (support.microsoft.com KB5028232) asks for the newest servicing stack first.
+3. **KB3140245**, the TLS 1.1/1.2 default for WinHTTP (the Embedded 8 Standard
+   package), then the registry value `DefaultSecureProtocols` = `0xA00` (or
+   `0xA80`) as Microsoft's KB3140245 page describes, in both
+   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\WinHttp` and,
+   on 64-bit Windows, the same under `Wow6432Node`. Microsoft's Easy fix for it
+   does not run on 8 (its condition allows 7, or 8 only as a server).
+4. **TLS 1.2 in Internet Explorer 10** (and every program that uses WinINet):
+   Internet Options, Advanced, "Use TLS 1.1" and "Use TLS 1.2". Internet
+   Explorer 8 to 10 have them off (Microsoft Learn, "TLS 1.2 support at
+   Microsoft").
+5. **.NET Framework 3.5**: a Windows feature on 8. "Turn Windows features on or
+   off", or `Dism /online /enable-feature /featurename:NetFX3 /All
+   /Source:<DVD>\sources\sxs /LimitAccess` (Microsoft Learn, ".NET Framework 4.5
+   is default and .NET Framework 3.5 is optional"). Then its rollup
+   **KB5028869** (2023-07, Embedded 8 Standard).
+6. **.NET Framework 4.6.1**, the newest for 8 (Microsoft's offline installer
+   NDP461-KB3102436).
+7. **Shader compiler D3DCompiler_47, KB4019990** (the Server 2012 package).
 
-Server 2012 (the same Windows as 8) had updates until October 2026, for
-businesses that paid for the last three years. *Not checked*: whether its free
-updates of 2016 to 2023 install on Windows 8.
+What does not work on 8, tried the same way:
+
+- **Internet Explorer 11** (KB4492872, for Embedded 8 Standard and Server
+  2012): "not applicable to this Windows". 8 keeps Internet Explorer 10, so
+  its cumulative updates for 11 do not apply either.
+- **.NET Framework 4.8**: Microsoft's installer stops ("The .NET Framework 4.8
+  is not supported on this operating system", 5100). The Embedded 8 Standard
+  package of it (KB4486081) installs without an error, but changes no file:
+  `clr.dll` stays 4.0.30319.17929 (4.5), and afterwards the installer thinks
+  4.8 is there. Do not install KB4486081 on 8.
+- **Server 2012's rollups after July 2023** (KB5031442 of October 2023 is the
+  last free one): made for Server 2012 only (support.microsoft.com KB5031442).
+  *Not checked* whether they install on 8.
+
+The result, with the Visual C++ runtimes below: Windows' own HTTPS (WinHTTP,
+WinINet) reaches microsoft.com, discord.com and Spotify's downloads, which all
+failed before. Steam's store does not (WinHTTP 12175, a security error). Windows
+8's SChannel has no cipher suite with ECDHE, RSA and AES-GCM (Microsoft Learn,
+"TLS Cipher Suites in Windows 8"), which many current servers ask for: the
+likely reason, *not checked*. Browsers bring their own TLS and are not affected.
 
 ## Windows 8.1
 
@@ -219,7 +260,7 @@ Windows Update itself.
 | | Vista | 7 | 8 | 8.1 |
 |---|---|---|---|---|
 | TLS 1.2 in Schannel | KB4019276, partly (no GCM, not in WinHTTP/WinINet) | yes | yes | yes |
-| TLS 1.2 in WinHTTP by default | no | KB3140245 + Easy fix | *not checked* | yes |
+| TLS 1.2 in WinHTTP by default | no | KB3140245 + Easy fix | KB3140245 + registry value | yes |
 | TLS 1.3 | no | no | no | no |
 | Root certificates fetched when needed | yes (*not checked* in 2026) | yes | yes | yes |
 

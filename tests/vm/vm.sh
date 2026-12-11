@@ -29,6 +29,12 @@
 #       Once per VM: installs Microsoft's updates from out/apps/dl/prereq and
 #       keeps the result as prepared.qcow2. Every later run starts from it
 #       (VX_VM_CLEAN=1: from the bare base.qcow2 instead).
+#   tests/vm/vm.sh run <vm> <script.cmd> [files...]
+#       Boots the VM (from its newest layer, as a test does) with a CD whose
+#       \vxvm\run.cmd is the script (it gets the CD's drive as %1; the
+#       results disk is the drive with \vxresults.marker; it must shut Windows
+#       down); the files go into \vxvm too. For looking at something inside.
+#       VX_VM_NET=1: with network. VX_VM_TIMEOUT: seconds (default 1800).
 #   tests/vm/vm.sh shot <vm> [out.png]
 #       Screenshot of a running VM.
 #
@@ -385,7 +391,7 @@ boot_cd() {
     # VX_VM_EXTRA: files the VM's script reads from the results disk
     for f in ${VX_VM_EXTRA:-}; do mcopy -i "$R@@1M" "$f" "::$(basename "$f")"; done
 
-    rm -f "$D/run.qcow2"; rm -rf "$D/shots"
+    rm -f "$D/run.qcow2" "${VX_VM_RAMDIR:-/dev/shm}/vx-$name-run.qcow2"; rm -rf "$D/shots"
     local back="$D/base.qcow2"
     [ -f "$D/prepared.qcow2" ] && [ "${VX_VM_CLEAN:-0}" != 1 ] && back="$D/prepared.qcow2"
     # the dependency baseline (cmd_deps), unless a layer is asked for by name
@@ -394,7 +400,16 @@ boot_cd() {
     echo "VM $name starts from $(basename "$back")"
     # the backing file by name only (relative to the VM's folder): the VM
     # folders keep working when the project is moved or copied
-    qemu-img create -q -f qcow2 -b "$(basename "$back")" -F qcow2 "$D/run.qcow2" || die "qemu-img failed"
+    if [ "${VX_VM_RAM:-0}" = 1 ]; then
+        # VX_VM_RAM=1: the run's disk in memory (/dev/shm, or $VX_VM_RAMDIR),
+        # linked from run.qcow2: a run that writes gigabytes (updates) does
+        # not fill the home disk; cmd_deps keeps only the result, compressed
+        local ram="${VX_VM_RAMDIR:-/dev/shm}/vx-$name-run.qcow2"
+        qemu-img create -q -f qcow2 -b "$(realpath "$back")" -F qcow2 "$ram" || die "qemu-img failed"
+        ln -s "$ram" "$D/run.qcow2"
+    else
+        qemu-img create -q -f qcow2 -b "$(basename "$back")" -F qcow2 "$D/run.qcow2" || die "qemu-img failed"
+    fi
     # VX_VM_SLOW=1: a laptop hard disk - 20 MB/s, 100 operations per second
     local slow=""
     [ "${VX_VM_SLOW:-0}" = 1 ] && slow=",throttling.bps-total=20971520,throttling.iops-total=100"
@@ -408,7 +423,7 @@ boot_cd() {
     mcopy -s -n -i "$R@@1M" '::*' "$D/results/" 2>/dev/null
     [ -d "$D/shots" ] && mv "$D/shots" "$D/results/shots"
     for b in "$D"/results/*.bmp; do [ -f "$b" ] && magick "$b" -alpha off "${b%.bmp}.png" && rm -f "$b"; done
-    [ "${VX_VM_KEEP:-1}" = 1 ] || rm -f "$D/run.qcow2"
+    [ "${VX_VM_KEEP:-1}" = 1 ] || rm -f "$D/run.qcow2" "${VX_VM_RAMDIR:-/dev/shm}/vx-$name-run.qcow2"
     echo
     if [ -f "$D/results/results.txt" ]; then
         tr -d '\r' < "$D/results/results.txt"
@@ -536,7 +551,7 @@ cmd_perf() {
 }
 
 # deps: the runtimes and updates programs expect (tests/vm/deps.cmd), from
-# out/apps/dl/deps/<vista|win7>-<x86|x64>/ (see deps.cmd), installed on top of
+# out/apps/dl/deps/<vista|win7|win8>-<x86|x64>/ (see deps.cmd), installed on top of
 # prepared.qcow2 into deps.qcow2; later runs start from deps.qcow2.
 # VX_DEPS_MORE=1: only the steps it does not have yet, on top of deps.qcow2,
 # into deps2.qcow2 (a run starts from it with VX_VM_BACK=deps2.qcow2).
@@ -545,7 +560,7 @@ cmd_deps() {
     local name=${1:?vm name}
     local D=$VMS/$name S=$VMS/depscd arch os back
     [ -f "$D/base.qcow2" ] || die "no VM $name: run '$0 install $name ...' first"
-    arch=$(cat "$D/arch"); case $name in vista*) os=vista ;; *) os=win7 ;; esac
+    arch=$(cat "$D/arch"); case $name in vista*) os=vista ;; win8*) os=win8 ;; *) os=win7 ;; esac
     ( flock 9
       build_tools >/dev/null || exit 1
       rm -rf "$S"; mkdir -p "$S/vxvm/bin"
@@ -553,7 +568,13 @@ cmd_deps() {
       cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"; rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"
       [ "${VX_DEPS_ONLY:-}" = survey ] && echo survey > "$S/vxvm/only-survey.txt"
       if [ -d "out/apps/dl/deps/$os-$arch" ] && [ "${VX_DEPS_ONLY:-}" != survey ]; then
-          mkdir -p "$S/deps"; cp -r "out/apps/dl/deps/$os-$arch/." "$S/deps/"; fi
+          mkdir -p "$S/deps"; cp -r "out/apps/dl/deps/$os-$arch/." "$S/deps/"
+          # Windows 8 turns .NET 3.5 on from its DVD's sources\sxs (Microsoft
+          # Learn, "Install .NET Framework 3.5 on Windows 8"): taken from the
+          # VM's own installation DVD (UDF: 7z reads it, bsdtar does not)
+          if [ "$os" = win8 ] && [ -f "$(cat "$D/iso")" ]; then
+              7z x -o"$S/deps" "$(cat "$D/iso")" sources/sxs >/dev/null && mv "$S/deps/sources/sxs" "$S/deps/sxs" && rmdir "$S/deps/sources"
+          fi; fi
       genisoimage -quiet -udf -J -joliet-long -r -V VXDEPS -o "$D/deps.iso" "$S" ) 9>"$VMS/.testcd.lock" || die "could not make the CD"
     if [ "${VX_DEPS_ONLY:-}" = survey ]; then
         VX_VM_NET=1 boot_cd "$name" "$D/deps.iso" 1200
@@ -569,11 +590,35 @@ cmd_deps() {
     chmod u+w "$D/$out" 2>/dev/null; rm -f "$D/$out"
     VX_VM_NET=1 VX_VM_KEEP=1 VX_VM_BACK=$back boot_cd "$name" "$D/deps.iso" 10800
     if grep -q "DEPS ok" <(tr -d '\r' < "$D/results/install.txt" 2>/dev/null); then
-        mv "$D/run.qcow2" "$D/$out" && chmod a-w "$D/$out"
+        if [ -L "$D/run.qcow2" ]; then
+            # (VX_VM_RAM=1) only what differs from the backing file, compressed
+            ( cd "$D" && qemu-img convert -c -O qcow2 -B "$back" -F qcow2 run.qcow2 "$out" ) || return 1
+            rm -f "$(readlink "$D/run.qcow2")" "$D/run.qcow2"
+        else
+            mv "$D/run.qcow2" "$D/$out"
+        fi
+        chmod a-w "$D/$out"
         echo "baseline: $D/$out (on top of $back)"
     else
         echo "installing the dependencies on $name did not finish: see $D/results/install.txt"; return 1
     fi
+}
+
+cmd_run() {
+    local name=${1:?vm name} script=${2:?script.cmd}; shift 2
+    local D=$VMS/$name S=$VMS/runcd
+    [ -f "$D/base.qcow2" ] || die "no VM $name"
+    [ -f "$script" ] || die "no $script"
+    ( flock 9
+      build_tools >/dev/null || exit 1
+      rm -rf "$S"; mkdir -p "$S/vxvm/bin"
+      crlf "$script" "$S/vxvm/run.cmd"
+      cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"; rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"
+      for f in "$@"; do cp -r "$f" "$S/vxvm/"; done
+      genisoimage -quiet -udf -J -joliet-long -r -V VXRUN -o "$D/run.iso" "$S" ) 9>"$VMS/.testcd.lock" || die "could not make the CD"
+    rm -rf "$S"
+    boot_cd "$name" "$D/run.iso" "${VX_VM_TIMEOUT:-1800}"
+    rm -f "$D/run.iso"
 }
 
 # The video CD: the apps CD's Brave and Firefox, with video.cmd as run.cmd
@@ -631,7 +676,7 @@ lock_vm() {
 
 if [ "$SKIP_VM_TESTS" = true ]; then
     case ${1:-} in
-        install|test|apps|video|prepare|deps|perf)
+        install|test|apps|video|prepare|deps|perf|run)
             echo "SKIPPED: VM commands run only with SKIP_VM_TESTS=false (see the top of tests/vm/vm.sh). Nothing was run." >&2
             exit 0 ;;
     esac
@@ -645,6 +690,7 @@ case ${1:-} in
     video) shift; lock_vm "${1:?vm name}"; cmd_video "$@" ;;
     prepare) shift; lock_vm "${1:?vm name}"; cmd_prepare "$@" ;;
     deps) shift; lock_vm "${1:?vm name}"; cmd_deps "$@" ;;
+    run) shift; lock_vm "${1:?vm name}"; cmd_run "$@" ;;
     perf) shift; lock_vm "${1:?vm name}"; cmd_perf "$@" ;;
     shot) D=$VMS/${2:?vm name}; shot "$D" "${3:-$D/screen.png}" && echo "${3:-$D/screen.png}" ;;
     *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

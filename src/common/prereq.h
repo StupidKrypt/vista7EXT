@@ -16,10 +16,19 @@
  *   .NET Framework 4.5    NDP\v4\Full "Release" >= 378389; the newest for Vista is
  *                         4.6, for 8 4.6.1, for 7 and 8.1 4.8
  *                         Microsoft Learn ".NET Framework & Windows OS versions"
- *   TLS 1.2 on 7          WinHttp "DefaultSecureProtocols" has 0x800 (KB3140245 does
+ *   TLS 1.2 on 7 and 8    WinHttp "DefaultSecureProtocols" has 0x800 (KB3140245 does
  *                         not set it itself); on 64-bit Windows in both views
- *                         support.microsoft.com KB3140245. For programs VistaExt
- *                         runs, winhtvx (WinHTTP) and vxload (WinINet) turn it on
+ *                         support.microsoft.com KB3140245 (Windows 8: the package
+ *                         for Windows Embedded 8 Standard; Microsoft's Easy fix
+ *                         refuses 8: its condition is 7, or 8 as a server). For
+ *                         programs VistaExt runs, winhtvx (WinHTTP) and vxload
+ *                         (WinINet) turn it on
+ *   Updates to 2023 (8)   ntoskrnl.exe at least 6.2.9200.24374, the version of
+ *                         KB5028232 (2023-07), the last monthly rollup of Windows
+ *                         Embedded 8 Standard, the same Windows as 8 (its manifest
+ *                         names 8's own packages; it installs on 8, tried, after
+ *                         its servicing stack KB5027575 and a restart). It
+ *                         contains MS17-010 and every earlier fix
  *   SHA-2 signing (7)     a servicing package of KB4474419; without it no update since
  *                         2019 installs. support.microsoft.com KB4472027
  *   MS17-010              srv.sys version, support.microsoft.com KB4023262 (Method 2)
@@ -225,6 +234,7 @@ static void prereq_add(WCHAR *out, SIZE_T cch, int *n, BOOL links, const WCHAR *
 static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
 {
     DWORD maj = 0, min = 0;
+    ULONGLONG kernel;
     int n = 0;
     BOOL x64 = sizeof(void *) == 8 || prereq_wow();
 #define ADD(text, u86, u64) prereq_add(out, cch, &n, links, text, x64 ? (u64) : (u86), NULL)
@@ -243,7 +253,18 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                    L"2. Download KB4474419 from Microsoft",
                    x64 ? CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu"
                        : CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu");
-    if (!prereq_ms17_010(min)) {
+    if (min == 2 && (kernel = prereq_version(L"ntoskrnl.exe")) != 0 && kernel < PREREQ_V(6, 2, 9200, 24374))
+        prereq_add2(out, cch, &n, links, L"Security updates to July 2023 (Windows Embedded 8 Standard's last ones: servicing stack "
+                   L"KB5027575, then KB5028232)\nMicrosoft's updates for Windows 8 stopped in 2016; these, made for the same Windows "
+                   L"in its embedded edition, install on it and close seven more years of security holes, WannaCry's among them. "
+                   L"Install KB5027575, restart, then KB5028232, and restart.",
+                   L"1. Download KB5027575 from Microsoft",
+                   x64 ? CAT L"d/msdownload/update/software/secu/2023/06/windows8-rt-kb5027575-x64_03696522e0c283d9e5ab668241c706d3941f4ae8.msu"
+                       : CAT L"d/msdownload/update/software/secu/2023/06/windows8-rt-kb5027575-x86_084d10e57c2d923d0de67d33cb872c38a7d7292d.msu",
+                   L"2. Download KB5028232 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2023/07/windows8-rt-kb5028232-x64_1108b877cae52d2042554d029f7952b483d28588.msu"
+                       : CAT L"c/msdownload/update/software/secu/2023/07/windows8-rt-kb5028232-x86_f8a2f6c93816bdb2868aba5a3e12aec7516c3c45.msu");
+    else if (!prereq_ms17_010(min)) {
         if (min == 0)
             ADD(L"Security update for file sharing, MS17-010 (KB4012598)\nWithout it, malware such as WannaCry can take over this PC "
                 L"over the network.",
@@ -278,6 +299,14 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                        : CAT L"c/msdownload/update/software/updt/2016/04/windows6.1-kb3140245-x86_cdafb409afbe28db07e2254f40047774a0654f18.msu",
                    L"2. Download the Easy fix from Microsoft",
                    DLC L"0/6/5/0658B1A7-6D2E-474F-BC2C-D69E5B9E9A68/MicrosoftEasyFix51044.msi");
+    if (min == 2 && !prereq_tls12())
+        prereq_add2(out, cch, &n, links, L"TLS 1.2 for Windows' network functions (KB3140245)\n"
+                   L"VistaExt turns TLS 1.2 on for the programs it runs. Others may not be able to download without it: "
+                   L"install the update, then set DefaultSecureProtocols as Microsoft's page describes (its Easy fix does not run on "
+                   L"Windows 8).", L"1. Download KB3140245 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/updt/2016/04/windows8-rt-kb3140245-x64_b589173ad4afdb12b18606b5f84861fcf20010d0.msu"
+                       : CAT L"c/msdownload/update/software/updt/2016/04/windows8-rt-kb3140245-x86_d68690bf0bc828ea9368a6e25dc6a9b1b3adf151.msu",
+                   L"2. How to turn it on (Microsoft)", L"https://support.microsoft.com/help/3140245");
 
     /* what programs need */
     if (!prereq_file(L"ucrtbase.dll")) {

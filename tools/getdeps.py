@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Download what the test VMs need besides Windows itself, from Microsoft only.
 
-    python3 -I tools/getdeps.py [out/apps/dl/deps]
+    python3 -I tools/getdeps.py [out/apps/dl/deps [win7,vista,win8]]
 
-Writes <dir>/_files (each file once), and per system <dir>/<vista|win7>-<x86|x64>/:
+Writes <dir>/_files (each file once), and per system <dir>/<vista|win7|win8>-<x86|x64>/:
   plan.txt      the install steps, in order, for tests/vm/deps.cmd:
                 "id|kind|file|arguments|what" - kind: msu, cab (DISM), exe,
                 fallback, dx, roots, tls, netfx3, restart ("-": none)
@@ -21,26 +21,54 @@ FILES = os.path.join(OUT, '_files')
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 CTL = 'http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/'
 
-def catalog(query, pattern):
-    """the first file of a catalog search whose name matches pattern"""
-    for uid, title in mscatalog.search(query):
+def catalog(query, pattern, title=None):
+    """the first file of a catalog search whose name matches pattern (and
+    whose update's title contains title, when given)"""
+    for uid, t in mscatalog.search(query):
+        if title and title.lower() not in t.lower():
+            continue
         for u in mscatalog.files(uid):
             if re.search(pattern, u.rsplit('/', 1)[-1], re.I):
                 return u
     raise SystemExit('not found in the catalog: %s / %s' % (query, pattern))
 
 # (id, systems, kind, source, arguments, description)
-# source: ('cat', query, filename pattern with {a} = x86/x64) or ('url', url, file name)
-W7, VI = ('win7',), ('vista',)
+# source: ('cat', query, filename pattern with {a} = x86/x64[, text the title
+# must contain, {a} likewise]) or ('url', url, file name)
+W7, VI, W8 = ('win7',), ('vista',), ('win8',)
 BOTH = W7 + VI
+ALL = BOTH + W8
+# Windows 8: Microsoft's updates for it ended 2016-01-12. Windows Embedded 8
+# Standard, the same Windows, had them until 2023-07-11 (x86 and x64), as did
+# Server 2012 (x64 only): their packages are the ones below ("windows8-rt-..."),
+# not made for Windows 8 itself; they install on it (VistaExt's test VM,
+# 2026-12-11; docs/UPDATES.md).
+W8STEPS = [
+    ('kb5027575', W8, 'msu', ('cat', 'KB5027575', r'windows8-rt-kb5027575-{a}_'), '', 'Servicing stack update 2023-06 for Windows Embedded 8 Standard / Server 2012 (KB5027575)'),
+    ('restart-ssu', W8, 'restart', None, '', 'restart for the servicing stack (the rollup refuses while it is pending: 0x800F082F)'),
+    ('kb5028232', W8, 'msu', ('cat', 'KB5028232', r'windows8-rt-kb5028232-{a}_'), '', 'Monthly rollup 2023-07 for Windows Embedded 8 Standard / Server 2012 (KB5028232): every Windows fix to July 2023'),
+    ('restart-w8a', W8, 'restart', None, '', 'restart for the rollup'),
+    ('kb3140245', W8, 'msu', ('cat', 'KB3140245', r'windows8-rt-kb3140245-{a}_'), '', 'TLS 1.1/1.2 as default for WinHTTP (KB3140245)'),
+    ('tls', W8, 'tls', None, '', 'TLS 1.1/1.2 enabled: SChannel, WinHTTP, Internet Explorer, .NET'),
+    ('netfx3', W8, 'netfx3', None, '', '.NET Framework 3.5 (a Windows 8 feature, from the DVD)'),
+    ('kb4019990', W8, 'msu', ('cat', 'KB4486081', r'windows8-rt-kb4019990-{a}_'), '', 'D3DCompiler_47 (KB4019990)'),
+    # not .NET 4.8: its installer refuses Windows 8 (5100, "not supported on
+    # this operating system"), and the Embedded 8 package of it (KB4486081)
+    # installs but changes no file there. Nor Internet Explorer 11 (KB4492872):
+    # "not applicable". Both tried in VistaExt's test VM, 2026-12-11.
+    ('ndp461', W8, 'exe', ('url', 'https://download.microsoft.com/download/E/4/1/E4173890-A24A-4936-9FC9-AF930FE3FA40/NDP461-KB3102436-x86-x64-AllOS-ENU.exe', 'NDP461-KB3102436-x86-x64-AllOS-ENU.exe'), '/q /norestart', '.NET Framework 4.6.1 (the newest for Windows 8)'),
+    ('restart-w8c', W8, 'restart', None, '', 'restart for .NET'),
+    ('kb5028869', W8, 'msu', ('cat', 'KB5028869', r'windows8-rt-kb5028869-{a}_'), '', '.NET Framework 3.5 rollup 2023-07 (KB5028869)'),
+]
 STEPS = [
     # --- Step 1: servicing, SHA-2, certificates, TLS
     ('kb4490628', W7, 'msu', ('cat', 'KB4490628', r'windows6\.1-kb4490628-{a}_'), '', 'Servicing stack update 2019-03 (needed by SHA-2 support)'),
     ('kb4474419', W7, 'msu', ('cat', 'KB4474419', r'windows6\.1-kb4474419-v3-{a}_'), '', 'SHA-2 code signing support (KB4474419 v3)'),
     ('restart1', W7, 'restart', None, '', 'restart for the servicing stack and SHA-2'),
-    ('roots', BOTH, 'roots', None, '', "trusted and disallowed root certificates from Microsoft's current list"),
+    ('roots', ALL, 'roots', None, '', "trusted and disallowed root certificates from Microsoft's current list"),
     ('kb3140245', W7, 'msu', ('cat', 'KB3140245', r'windows6\.1-kb3140245-{a}_'), '', 'TLS 1.1/1.2 as default for WinHTTP (KB3140245)'),
     ('tls', W7, 'tls', None, '', 'TLS 1.1/1.2 enabled: SChannel, WinHTTP, Internet Explorer, .NET'),
+] + W8STEPS + [
     # --- Step 3 (needed early: IE11 and others build on them)
     ('kb3063858', VI, 'msu', ('cat', 'KB3063858', r'windows6\.0-kb3063858-{a}_'), '', 'DLL loading: SetDefaultDllDirectories & co. (KB3063858, replaces KB2533623)'),
     ('kb2533623', W7, 'cab', ('cat', 'KB2841134', r'wu-windows6\.1-kb2533623-{a}_'), '', 'DLL loading: SetDefaultDllDirectories & co. (KB2533623)'),
@@ -73,25 +101,25 @@ STEPS = [
     ('restart4', BOTH, 'restart', None, '', 'restart for .NET'),
     ('kb4532945', W7, 'msu', ('cat', 'KB4535102', r'windows6\.1-kb4532945-{a}_'), '', '.NET Framework 3.5.1 rollup 2020-01 (KB4532945): TLS 1.2 for .NET 2.0/3.5 programs'),
     # --- Step 3: runtimes
-    ('vc2005-x86', BOTH, 'exe', ('url', 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE', 'vc2005_x86.exe'), '/q', 'Visual C++ 2005 SP1 (8.0.61001, MFC security update) x86'),
-    ('vc2005-x64', BOTH, 'exe64', ('url', 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x64.EXE', 'vc2005_x64.exe'), '/q', 'Visual C++ 2005 SP1 (8.0.61001) x64'),
-    ('vc2008-x86', BOTH, 'exe', ('url', 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe', 'vc2008_x86.exe'), '/q', 'Visual C++ 2008 SP1 (9.0.30729.6161) x86'),
-    ('vc2008-x64', BOTH, 'exe64', ('url', 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe', 'vc2008_x64.exe'), '/q', 'Visual C++ 2008 SP1 (9.0.30729.6161) x64'),
-    ('vc2010-x86', BOTH, 'exe', ('url', 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe', 'vc2010_x86.exe'), '/q /norestart', 'Visual C++ 2010 SP1 (10.0.40219.325) x86'),
-    ('vc2010-x64', BOTH, 'exe64', ('url', 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe', 'vc2010_x64.exe'), '/q /norestart', 'Visual C++ 2010 SP1 (10.0.40219.325) x64'),
-    ('vc2012-x86', BOTH, 'exe', ('url', 'https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe', 'vc2012_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2012 Update 4 (11.0.61030) x86'),
-    ('vc2012-x64', BOTH, 'exe64', ('url', 'https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe', 'vc2012_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2012 Update 4 (11.0.61030) x64'),
-    ('vc2013-x86', BOTH, 'exe', ('url', 'https://aka.ms/highdpimfc2013x86enu', 'vc2013_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2013 (12.0.40664) x86'),
-    ('vc2013-x64', BOTH, 'exe64', ('url', 'https://aka.ms/highdpimfc2013x64enu', 'vc2013_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2013 (12.0.40664) x64'),
+    ('vc2005-x86', ALL, 'exe', ('url', 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE', 'vc2005_x86.exe'), '/q', 'Visual C++ 2005 SP1 (8.0.61001, MFC security update) x86'),
+    ('vc2005-x64', ALL, 'exe64', ('url', 'https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x64.EXE', 'vc2005_x64.exe'), '/q', 'Visual C++ 2005 SP1 (8.0.61001) x64'),
+    ('vc2008-x86', ALL, 'exe', ('url', 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe', 'vc2008_x86.exe'), '/q', 'Visual C++ 2008 SP1 (9.0.30729.6161) x86'),
+    ('vc2008-x64', ALL, 'exe64', ('url', 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe', 'vc2008_x64.exe'), '/q', 'Visual C++ 2008 SP1 (9.0.30729.6161) x64'),
+    ('vc2010-x86', ALL, 'exe', ('url', 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe', 'vc2010_x86.exe'), '/q /norestart', 'Visual C++ 2010 SP1 (10.0.40219.325) x86'),
+    ('vc2010-x64', ALL, 'exe64', ('url', 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe', 'vc2010_x64.exe'), '/q /norestart', 'Visual C++ 2010 SP1 (10.0.40219.325) x64'),
+    ('vc2012-x86', ALL, 'exe', ('url', 'https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe', 'vc2012_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2012 Update 4 (11.0.61030) x86'),
+    ('vc2012-x64', ALL, 'exe64', ('url', 'https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe', 'vc2012_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2012 Update 4 (11.0.61030) x64'),
+    ('vc2013-x86', ALL, 'exe', ('url', 'https://aka.ms/highdpimfc2013x86enu', 'vc2013_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2013 (12.0.40664) x86'),
+    ('vc2013-x64', ALL, 'exe64', ('url', 'https://aka.ms/highdpimfc2013x64enu', 'vc2013_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2013 (12.0.40664) x64'),
     # 2015-2022: the newest first; if it refuses this Windows, the newest of an older series
-    ('vc14-x86', BOTH, 'exe', ('url', 'https://aka.ms/vs/17/release/vc_redist.x86.exe', 'vc2015-2022_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2022 (newest) x86'),
-    ('vc14-x64', BOTH, 'exe64', ('url', 'https://aka.ms/vs/17/release/vc_redist.x64.exe', 'vc2015-2022_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2022 (newest) x64'),
-    ('vc14b-x86', W7, 'fallback', ('url', 'https://aka.ms/vs/16/release/vc_redist.x86.exe', 'vc2015-2019_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2019 x86 (if the newest refuses)'),
-    ('vc14b-x64', W7, 'fallback64', ('url', 'https://aka.ms/vs/16/release/vc_redist.x64.exe', 'vc2015-2019_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2019 x64 (if the newest refuses)'),
+    ('vc14-x86', ALL, 'exe', ('url', 'https://aka.ms/vs/17/release/vc_redist.x86.exe', 'vc2015-2022_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2022 (newest) x86'),
+    ('vc14-x64', ALL, 'exe64', ('url', 'https://aka.ms/vs/17/release/vc_redist.x64.exe', 'vc2015-2022_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2022 (newest) x64'),
+    ('vc14b-x86', W7 + W8, 'fallback', ('url', 'https://aka.ms/vs/16/release/vc_redist.x86.exe', 'vc2015-2019_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2019 x86 (if the newest refuses)'),
+    ('vc14b-x64', W7 + W8, 'fallback64', ('url', 'https://aka.ms/vs/16/release/vc_redist.x64.exe', 'vc2015-2019_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2019 x64 (if the newest refuses)'),
     ('vc14c-x86', VI, 'fallback', ('url', 'https://aka.ms/vs/15/release/vc_redist.x86.exe', 'vc2015-2017_x86.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2017 x86 (if the newest refuses)'),
     ('vc14c-x64', VI, 'fallback64', ('url', 'https://aka.ms/vs/15/release/vc_redist.x64.exe', 'vc2015-2017_x64.exe'), '/install /quiet /norestart', 'Visual C++ 2015-2017 x64 (if the newest refuses)'),
-    ('directx', BOTH, 'dx', ('url', 'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe', 'directx_Jun2010_redist.exe'), '', 'DirectX End-User Runtimes (June 2010)'),
-    ('restart5', BOTH, 'restart', None, '', 'final restart'),
+    ('directx', ALL, 'dx', ('url', 'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe', 'directx_Jun2010_redist.exe'), '', 'DirectX End-User Runtimes (June 2010)'),
+    ('restart5', ALL, 'restart', None, '', 'final restart'),
 ]
 
 def fetch(url, path):
@@ -163,7 +191,7 @@ def roots(target):
 def main():
     os.makedirs(FILES, exist_ok=True)
     resolved = {}
-    for osn in ('win7', 'vista'):
+    for osn in sys.argv[2].split(',') if len(sys.argv) > 2 else ('win7', 'vista', 'win8'):
         for arch in ('x86', 'x64'):
             target = os.path.join(OUT, '%s-%s' % (osn, arch))
             os.makedirs(target, exist_ok=True)
@@ -176,7 +204,7 @@ def main():
                 name = ''
                 if src:
                     if src[0] == 'cat':
-                        key = (src[1], src[2].format(a=arch))
+                        key = (src[1], src[2].format(a=arch)) + tuple(x.format(a=arch) for x in src[3:])
                         if key not in resolved:
                             resolved[key] = catalog(*key)
                         url = resolved[key]
@@ -196,6 +224,11 @@ def main():
                     manifest.append('%s  %d  %s  %s  %s' % (name, os.path.getsize(path), sha256(path), url, what))
                 # "-" for an empty field: batch's for /f merges empty fields
                 plan.append('|'.join((sid, kind.replace('64', ''), name or '-', args or '-', what)))
+            # links of files the plan no longer has (the files stay in _files)
+            keep = {m.split('  ')[0] for m in manifest} | {'plan.txt', 'MANIFEST.txt'}
+            for f in os.listdir(target):
+                if f not in keep and os.path.isfile(os.path.join(target, f)):
+                    os.remove(os.path.join(target, f))
             if any(p.split('|')[1] == 'roots' for p in plan):
                 roots(target)
             open(os.path.join(target, 'plan.txt'), 'w', newline='\r\n').write('\n'.join(plan) + '\n')

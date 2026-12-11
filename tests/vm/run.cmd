@@ -1034,9 +1034,13 @@ set "TD=%USERPROFILE%\Downloads\vx ten %A%"
 set "TX=vxten%A%.exe"
 mkdir "%TD%\other" 2>nul
 copy /y "%T%\bin\%A%\vxtest10.exe" "%TD%\%TX%" >nul
-for /l %%w in (1,1,20) do (reg query "%IFEO%\%TX%" /v Debugger >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
+rem (while the file is still being written, its entry may name vxrun.exe:
+rem its header is not readable yet; vxrunc.exe once it is)
+for /l %%w in (1,1,30) do (reg query "%IFEO%\%TX%" /v Debugger 2>nul | findstr /i /c:"VistaExt\vxrunc.exe" >nul || ping -n 2 127.0.0.1 >nul)
 reg query "%IFEO%\%TX%" /v Debugger 2>nul | findstr /i /c:"VistaExt\vxrunc.exe" >nul
-call :expect "%A% ten: the service sets it up by itself" 0 !errorlevel!
+set "TRC=!errorlevel!"
+call :expect "%A% ten: the service sets it up by itself" 0 !TRC!
+if not "!TRC!"=="0" reg query "%IFEO%\%TX%" /v Debugger >> "%LOG%" 2>&1
 call :run 90 "%TD%\%TX%"
 call :expect "%A% ten: started by a program VistaExt is not in, it runs with VistaExt" 0 !RC!
 call :run 90 "%TD%\%TX%" /expect:1.2.3

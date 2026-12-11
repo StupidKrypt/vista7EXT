@@ -824,11 +824,27 @@ static void behaviour_checks(void)
          * (PCHECK): one this Windows lacks is left out and reported done */
         CHECK(spmp(6 /* ProcessExtensionPointDisablePolicy */, &pol[0], sizeof(DWORD)),
               L"SetProcessMitigationPolicy: a protection Vista/7 lack is left out, not refused");
-        CHECK(spmp(6, &none, sizeof(none)), L"SetProcessMitigationPolicy: asking for nothing succeeds");
         CHECK(!spmp(6, NULL, 4) && GetLastError() == ERROR_INVALID_PARAMETER, L"SetProcessMitigationPolicy: no buffer is refused");
+        /* On Windows 8 these two are Windows' own answers (VistaExt passes
+         * them on), and they changed with its updates: since the rollup of
+         * 2023-07 (KB5028232) it refuses to make a protection weaker once it
+         * is on, and DEP for a 64-bit process (Microsoft Learn,
+         * SetProcessMitigationPolicy, "cannot be made less restrictive";
+         * SetProcessDEPPolicy, "supported for 32-bit processes only").
+         * The real version comes from KUSER_SHARED_DATA, which VistaExt does
+         * not change (NtMajorVersion 0x26C, NtMinorVersion 0x270). */
+        {
+            const volatile ULONG *kuser = (const volatile ULONG *)(ULONG_PTR)0x7FFE0000;
+            BOOL win8 = kuser[0x26C / 4] > 6 || (kuser[0x26C / 4] == 6 && kuser[0x270 / 4] >= 2);
+            BOOL ok = spmp(6, &none, sizeof(none));
+            if (win8) con_print(L"  info  Windows' own answer to making a protection weaker again: %s\r\n", ok ? L"done" : L"refused");
+            else CHECK(ok, L"SetProcessMitigationPolicy: asking for nothing succeeds");
 #ifdef _WIN64
-        CHECK(spmp(0 /* ProcessDEPPolicy */, pol, 8), L"SetProcessMitigationPolicy: DEP on, as 64-bit always has it");
+            ok = spmp(0 /* ProcessDEPPolicy */, pol, 8);
+            if (win8) con_print(L"  info  Windows' own answer to DEP for a 64-bit process: %s (error %u)\r\n", ok ? L"done" : L"refused", ok ? 0 : GetLastError());
+            else CHECK(ok, L"SetProcessMitigationPolicy: DEP on, as 64-bit always has it");
 #endif
+        }
     }
 
     /* Chromium's sandbox puts each sandboxed child into its job with the job
@@ -865,7 +881,23 @@ static void behaviour_checks(void)
             if (cpw(NULL, cmd, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL,
                     &si.StartupInfo, &pi)) {
                 DWORD code = 0;
-                CHECK(IsProcessInJob(pi.hProcess, job, &in) && in, L"CreateProcessW: the child is in the job of its list");
+                /* Vista and 7 have no nested jobs (Microsoft Learn, "Nested
+                 * Jobs": Windows 8 and later). When this test itself is in a
+                 * job its children may not leave - Explorer's for programs of
+                 * the Run key, the first minute after a sign-in on Vista - the
+                 * child cannot join another, and VistaExt leaves it out of
+                 * that job on purpose (vx_AssignProcessToJobObject). */
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+                const volatile ULONG *kuser = (const volatile ULONG *)(ULONG_PTR)0x7FFE0000;
+                BOOL nested = kuser[0x26C / 4] > 6 || (kuser[0x26C / 4] == 6 && kuser[0x270 / 4] >= 2), mine = FALSE;
+                BOOL stuck = !nested && IsProcessInJob(GetCurrentProcess(), NULL, &mine) && mine &&
+                    !(QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &x, sizeof(x), NULL) &&
+                      (x.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)));
+                in = FALSE;
+                if (stuck)
+                    con_print(L"  info  this test runs in a job its children cannot leave, and this Windows has no nested jobs: the child %s in the job of its list\r\n",
+                              IsProcessInJob(pi.hProcess, job, &in) && in ? L"is" : L"is not");
+                else CHECK(IsProcessInJob(pi.hProcess, job, &in) && in, L"CreateProcessW: the child is in the job of its list");
                 ResumeThread(pi.hThread);
                 WaitForSingleObject(pi.hProcess, 10000);
                 CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 7, L"... and runs when let go");
