@@ -29,17 +29,27 @@
  *                         names 8's own packages; it installs on 8, tried, after
  *                         its servicing stack KB5027575 and a restart). It
  *                         contains MS17-010 and every earlier fix
- *   SHA-2 signing (7)     a servicing package of KB4474419; without it no update since
- *                         2019 installs. support.microsoft.com KB4472027
+ *   Updates to 2020       ntoskrnl.exe at least 6.1.7601.24545 (7) or 6.0.6003.20708
+ *   (7, Vista)            (Vista), the versions of the last free monthly rollups,
+ *                         KB4534310 (7) and Server 2008 SP2's KB4534303 (2020-01),
+ *                         from their file lists (support.microsoft.com). Server 2008
+ *                         SP2's install on Vista SP2 (tried, x64, after its
+ *                         servicing stacks KB4493730 and KB4536953 and SHA-2 support
+ *                         KB4474419 v4); the build becomes 6003. Each contains
+ *                         MS17-010 and every earlier fix
+ *   SHA-2 signing (7,     a servicing package of KB4474419; without it no update since
+ *   Vista)                2019 installs. support.microsoft.com KB4472027
  *   MS17-010              srv.sys version, support.microsoft.com KB4023262 (Method 2)
  *   Root updates off      policy DisableRootAutoUpdate = 1, Microsoft Learn "Configure
  *                         Trusted Roots and Disallowed Certificates"
  * Each comes with Microsoft's download address for this Windows (prereq_list).
  * Not checked: root certificates themselves (Windows gets missing ones itself
- * when it needs them, unless that is turned off, above), and TLS 1.2 on Vista: no update gives it to Vista's WinHTTP and
- * WinINet (KB4019276, made for Server 2008 SP2, installs on Vista SP2 x64, but
- * they do not use it, and SChannel then offers no AES-GCM). Programs VistaExt
- * runs have it from secvx.dll instead. */
+ * when it needs them, unless that is turned off, above), and TLS 1.2 on Vista:
+ * with Server 2008 SP2's KB4019276, its registry values and the updates to 2020,
+ * Vista's WinHTTP reached sites that take only TLS 1.2 (tried, x64; which of them
+ * did it is not checked), Internet Explorer's WinINet did not, and SChannel still
+ * offers no AES-GCM (discord.com failed). Programs VistaExt runs have TLS 1.2
+ * with AES-GCM from secvx.dll instead. */
 #ifndef VX_PREREQ_H
 #define VX_PREREQ_H
 #include "vx.h"
@@ -244,6 +254,17 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
     g_prereq_https = prereq_https(min);
 
     /* security first */
+    kernel = prereq_version(L"ntoskrnl.exe");
+    if (min == 0 && kernel && kernel < PREREQ_V(6, 0, 6003, 20708) && !prereq_package(L"KB4474419"))
+        prereq_add2(out, cch, &n, links, L"SHA-2 code signing support (Server 2008 SP2's KB4474419, with its servicing stack update KB4493730)\n"
+                   L"Vista's own updates ended in April 2017. Server 2008 SP2, the same Windows, had free ones until January 2020 "
+                   L"(below), which need this first. Install KB4493730, then KB4474419, then restart.",
+                   L"1. Download KB4493730 from Microsoft",
+                   x64 ? CAT L"d/msdownload/update/software/secu/2019/04/windows6.0-kb4493730-x64_5cb91f4e9000383f061b80f88feffdf228c2443c.msu"
+                       : CAT L"d/msdownload/update/software/secu/2019/04/windows6.0-kb4493730-x86_ab4368f19db796680ff445a7769886c4cdc009a0.msu",
+                   L"2. Download KB4474419 from Microsoft",
+                   x64 ? CAT L"d/msdownload/update/software/secu/2019/09/windows6.0-kb4474419-v4-x64_09cb148f6ef10779d7352b7269d66a7f23019207.msu"
+                       : CAT L"d/msdownload/update/software/secu/2019/09/windows6.0-kb4474419-v4-x86_fd568cb47870cd8ed5ba10e1dd3c49061894030e.msu");
     if (min == 1 && !prereq_package(L"KB4474419"))
         prereq_add2(out, cch, &n, links, L"SHA-2 code signing support (KB4474419, with the servicing stack update KB4490628)\n"
                    L"Without it Windows 7 cannot install any update made since 2019. Install KB4490628 first, then KB4474419, "
@@ -253,7 +274,7 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                    L"2. Download KB4474419 from Microsoft",
                    x64 ? CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu"
                        : CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu");
-    if (min == 2 && (kernel = prereq_version(L"ntoskrnl.exe")) != 0 && kernel < PREREQ_V(6, 2, 9200, 24374))
+    if (min == 2 && kernel && kernel < PREREQ_V(6, 2, 9200, 24374))
         prereq_add2(out, cch, &n, links, L"Security updates to July 2023 (Windows Embedded 8 Standard's last ones: servicing stack "
                    L"KB5027575, then KB5028232)\nMicrosoft's updates for Windows 8 stopped in 2016; these, made for the same Windows "
                    L"in its embedded edition, install on it and close seven more years of security holes, WannaCry's among them. "
@@ -264,6 +285,27 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                    L"2. Download KB5028232 from Microsoft",
                    x64 ? CAT L"c/msdownload/update/software/secu/2023/07/windows8-rt-kb5028232-x64_1108b877cae52d2042554d029f7952b483d28588.msu"
                        : CAT L"c/msdownload/update/software/secu/2023/07/windows8-rt-kb5028232-x86_f8a2f6c93816bdb2868aba5a3e12aec7516c3c45.msu");
+    else if (min == 1 && kernel && kernel < PREREQ_V(6, 1, 7601, 24545))
+        prereq_add2(out, cch, &n, links, L"Security updates to January 2020 (the last free monthly rollup: servicing stack KB4536952, "
+                   L"then KB4534310)\nIt contains every Windows 7 fix to January 2020, WannaCry's among them. Install the SHA-2 "
+                   L"support first, then KB4536952, restart, then KB4534310, and restart.",
+                   L"1. Download KB4536952 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2020/01/windows6.1-kb4536952-x64_87f81056110003107fa0e0ec35a3b600ef300a14.msu"
+                       : CAT L"d/msdownload/update/software/secu/2020/01/windows6.1-kb4536952-x86_f3b49481187651f64f13a0369c86ad7caa83b190.msu",
+                   L"2. Download KB4534310 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2020/01/windows6.1-kb4534310-x64_4dc78a6eeb14e2eac1ede7381f4a93658c8e2cdc.msu"
+                       : CAT L"c/msdownload/update/software/secu/2020/01/windows6.1-kb4534310-x86_887a5caab59437e8f23aa5a4608950455bb37537.msu");
+    else if (min == 0 && kernel && kernel < PREREQ_V(6, 0, 6003, 20708))
+        prereq_add2(out, cch, &n, links, L"Security updates to January 2020 (Server 2008 SP2's last free ones: servicing stack "
+                   L"KB4536953, then KB4534303)\nMade for the same Windows as Vista, they install on it and close almost three "
+                   L"more years of security holes, WannaCry's among them. Install the SHA-2 support first, then KB4536953, "
+                   L"restart, then KB4534303, and restart. Windows then says build 6003.",
+                   L"1. Download KB4536953 from Microsoft",
+                   x64 ? CAT L"c/msdownload/update/software/secu/2020/01/windows6.0-kb4536953-x64_1beeff3b23531622e4ab5c30995d66932d0f7e24.msu"
+                       : CAT L"d/msdownload/update/software/secu/2020/01/windows6.0-kb4536953-x86_f972085948fc92e4510a0a693e189434f04260df.msu",
+                   L"2. Download KB4534303 from Microsoft",
+                   x64 ? CAT L"d/msdownload/update/software/secu/2020/01/windows6.0-kb4534303-x64_f318a56b0a7761596ad17746921949a62912d15c.msu"
+                       : CAT L"d/msdownload/update/software/secu/2020/01/windows6.0-kb4534303-x86_56cad84fe0dd3a064031cf55d94909738f0ed205.msu");
     else if (!prereq_ms17_010(min)) {
         if (min == 0)
             ADD(L"Security update for file sharing, MS17-010 (KB4012598)\nWithout it, malware such as WannaCry can take over this PC "

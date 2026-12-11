@@ -9,7 +9,7 @@ VistaExt's setup and its window check the most important of these themselves
 (`src/common/prereq.h`) and link Microsoft's download. This page is the longer
 list behind that check.
 
-Written 2026-12-10, Windows 8 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
+Written 2026-12-10. Windows 8 x64, Vista SP2 x64 and Windows 7 SP1 x64 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
 not confirmed in a source or a test: try it before relying on it.
 
 ## The short version
@@ -21,11 +21,11 @@ whichever way they came.
 
 | | Vista SP2 | 7 SP1 | 8 | 8.1 |
 |---|---|---|---|---|
-| Microsoft's updates ended | 2017-04-11 | 2020-01-14 (paid ESU until 2023-01-10) | 2016-01-12; Embedded 8 Standard's, which install on 8: 2023-07-11 | 2023-01-10, no ESU |
+| Microsoft's updates ended | 2017-04-11; Server 2008 SP2's free ones, which install on Vista: 2020-01-14 | 2020-01-14 (paid ESU until 2023-01-10) | 2016-01-12; Embedded 8 Standard's, which install on 8: 2023-07-11 | 2023-01-10, no ESU |
 | C runtime (`ucrtbase.dll`) | KB2999226 | KB3118401 | KB2999226 | KB3118401 |
 | Newest .NET Framework | 4.6 | 4.8 | 4.6.1 | 4.8 |
 | Newest Visual C++ 2015+ runtime | 14.29.30157 (VS 2019) | 14.44.35211 (VS 2022) | 14.44.35211 | 14.44.35211 |
-| TLS 1.2 for Windows' own network functions | no update gives it; VistaExt's `secvx` does for the programs it runs | KB3140245 + Easy fix | KB3140245 + registry value | built in |
+| TLS 1.2 for Windows' own network functions | WinHTTP after KB4019276 and the updates to 2020 (no AES-GCM); not WinINet; VistaExt's `secvx` for the programs it runs | KB3140245 + Easy fix | KB3140245 + registry value | built in |
 | Last Chrome / Edge / WebView2 | none (Chrome 49) | 109 | 109 | 109 |
 
 Sources: .NET: Microsoft Learn, "Install .NET Framework on Windows and Windows
@@ -57,8 +57,8 @@ Vista needs SP1 (KB936330) before SP2 (KB948465). Everything below assumes SP2.
    or later needs it, Firefox among them (support.microsoft.com, "Update for
    Universal C Runtime in Windows").
 6. **TLS 1.1 and 1.2, KB4019276.** Made for Server 2008 SP2. It installs on
-   Vista SP2 x64 (tested by VistaExt), but Vista's WinHTTP and WinINet do not
-   use it, and Schannel then offers no AES-GCM. So it helps little.
+   Vista SP2 x64 (tested by VistaExt). With the updates to 2020 (below) Vista's
+   WinHTTP uses TLS 1.2; WinINet does not, and Schannel offers no AES-GCM.
    Programs VistaExt runs get TLS 1.2 with AES-GCM and ChaCha20 from
    `secvx.dll` instead (BearSSL; it has no TLS 1.3, and no 3DES).
    Microsoft's announcement: Microsoft Security blog, 2017-07-20, "TLS 1.2
@@ -67,16 +67,32 @@ Vista needs SP1 (KB936330) before SP2 (KB948465). Everything below assumes SP2.
 7. **.NET Framework 4.6** (the newest for Vista), and 3.5 SP1 for older programs.
 
 **Updates for Server 2008 after April 2017.** Vista and Server 2008 SP2 are the
-same Windows, but Microsoft's later updates are made for the server. Microsoft's
-SHA-2 signing update for Server 2008 (KB4474419) was refused on Vista x64 in
-2019 ("does not apply to your system": Born's Tech and Windows World,
-2019-07-29). Without SHA-2 support no update signed only with SHA-2 installs,
-which is every one since mid-2019. The unofficial tool **Legacy Update**
-(legacyupdate.net) says it supports Vista SP2 and installs the prerequisites
-itself. Its release 1.13 has a separate "Prepare for Extended Security Updates"
-option for Server 2008's servicing stack. *Not checked*: which Server 2008
-updates it installs on Vista, and whether they work there. Its help pages
-refused automated reading.
+same Windows, but Microsoft's later updates are made for the server, and from
+mid-2019 on they need SHA-2 signing support. Free ones came until January 2020
+(after that: ESU, paid; ways around that licence are not part of this list).
+They install on Vista SP2: VistaExt's test VM, Vista SP2 x64 (English),
+2026-12-11, in this order, after the steps above (KB4019276 included):
+
+1. **Servicing stack KB4493730** (2019-04), then **SHA-2 support KB4474419**
+   (the "v4" package for Server 2008), then **restart**
+   (support.microsoft.com KB4534303, "Prerequisites").
+2. **Servicing stack KB4536953** (2020-01), **restart**.
+3. **Monthly rollup KB4534303** (2020-01, the last free one), **restart**.
+   It contains every earlier fix, MS17-010 among them. Afterwards `ntoskrnl.exe`
+   and `srv.sys` are 6.0.6003.20708, the versions of its file list, and Windows
+   says build **6003** instead of 6002 (it is still Vista SP2).
+
+One report from 2019 said KB4474419 was refused on Vista x64 ("does not apply to
+your system": Born's Tech and Windows World, 2019-07-29); on the test VM, with
+KB4493730 first, it installed. *Not checked*: 32-bit Vista (it has a test VM; not
+run yet), and Server 2008's own updates between these and April 2017 one by one
+(the rollup contains them).
+
+After these, Vista's WinHTTP reached sites that accept only TLS 1.2
+(microsoft.com, google.com, Spotify's downloads: before the updates none). Which
+update did it is *not checked* (KB4019276 with its registry values, or the
+rollup). Internet Explorer's WinINet still did not, and discord.com and Steam's
+store failed in both: Vista's SChannel offers no AES-GCM.
 
 **Root certificates.** Vista fetches missing root certificates from Microsoft
 when a site needs one ("automatic root update"; support.microsoft.com, "An
@@ -103,9 +119,13 @@ KNOWN_RISKS.md).
    restart. Without them no update since 2019 installs (support.microsoft.com
    KB4472027, "2019 SHA-2 Code Signing Support requirement"). Install the
    servicing stack update on its own, with nothing else pending.
-4. **The monthly rollups through January 2020**, from Windows Update or Legacy
-   Update. The last free one (January 2020) contains every earlier security
-   fix, MS17-010 included (its own update: KB4012212).
+4. **Servicing stack KB4536952** (2020-01), restart, then **the monthly rollup
+   KB4534310** (2020-01, the last free one), restart. It contains every earlier
+   security fix, MS17-010 included (its own update: KB4012212). It needs step 3
+   first (support.microsoft.com KB4534310, "Prerequisites"). Afterwards
+   `ntoskrnl.exe` and `srv.sys` are 6.1.7601.24545. Tested on Windows 7 SP1 x64
+   (English), 2026-12-11, after Internet Explorer 11 (so the rollup brings its
+   fixes too).
 5. **Internet Explorer 11.**
 6. **TLS 1.1 and 1.2 for WinHTTP, KB3140245**, and Microsoft's "Easy fix" that
    turns them on (`DefaultSecureProtocols`; KB3140245 does not set it itself).
