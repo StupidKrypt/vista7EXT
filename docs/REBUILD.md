@@ -3,6 +3,11 @@
 Asked for: how would this layer be built today, from scratch, knowing every bug
 and workaround so far? Then rewrite whatever deserves it, core functions too.
 
+**Status (2026-12-12):** parts 1 to 3 are done (below) and have been in every
+release since Beta 1.5 (2026-12-05). Beta 1.7 added Windows 8.1 and 32-bit
+Windows 8, which the steps below were not yet tested on; their suites pass
+(README, "Tests").
+
 ## What the bugs so far have in common
 
 Every entry of REVIEW.md, KNOWN_RISKS.md and the commit messages was sorted by

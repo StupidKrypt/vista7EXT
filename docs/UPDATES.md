@@ -9,7 +9,7 @@ VistaExt's setup and its window check the most important of these themselves
 (`src/common/prereq.h`) and link Microsoft's download. This page is the longer
 list behind that check.
 
-Written 2026-12-10. Windows 8 x64, Vista SP2 x86 and x64, Windows 7 SP1 x86 and x64 tested 2026-12-11. Every entry gives its source. **Not checked** means it was
+Written 2026-12-10. Tested in VistaExt's VMs on 2026-12-11: Vista SP2 x86 and x64, Windows 7 SP1 x86 and x64, Windows 8 x86 and x64 (each the whole plan below), Windows 8.1 x86 and x64 (only the Embedded 8.1 rollups, which do not stay, and the runtimes; KB5022352 not yet). Every entry gives its source. **Not checked** means it was
 not confirmed in a source or a test: try it before relying on it.
 
 ## The short version
@@ -160,9 +160,10 @@ Lifecycle, "Windows Embedded 8 Standard"; the rollup pages below name it), for
 32-bit and 64-bit. Their packages are made for that edition and Server 2012, not
 for 8, and Microsoft does not say they are for 8. But the rollup's own list of
 what it updates names 8's packages (its `update.mum` names the "ClientEdition"
-and "Client-Features" packages), and they install on 8: VistaExt's test VM,
-Windows 8 x64 (English, no updates before), 2026-12-11, everything below in this
-order. *Not checked*: 32-bit Windows 8 (no test VM).
+and "Client-Features" packages), and they install on 8: VistaExt's test VMs,
+Windows 8 x64 and x86 (English, no updates before), 2026-12-11, everything below in this
+order. On the 32-bit VM every step ended without an error; that every file was
+updated there was *not checked*.
 
 1. **Servicing stack KB5027575** (2023-06), then **restart**. The rollup
    refuses to install while this restart is pending (0x800F082F).
@@ -214,12 +215,15 @@ likely reason, *not checked*. Browsers bring their own TLS and are not affected.
 
 1. **Servicing stack KB2919442, then the "Update" KB2919355.** Microsoft: every
    later update for 8.1 needs KB2919355 (support.microsoft.com KB2919355).
+   VistaExt's list of missing updates does not check for it (Beta 1.7), so install
+   it first even if the list does not name it.
 2. **Servicing stack KB5018922, restart, then the monthly rollup KB5022352**
    (2023-01, the last for 8.1; support.microsoft.com KB5022352). It contains
    every earlier fix, MS17-010 among them. The rollups of Windows Embedded 8.1
    Industry, which went on to July 2023 (KB5028228), do not stay on 8.1 itself:
    tried in VistaExt's test VMs, x86 and x64, 2026-12-11 (the installer says
-   "restart needed"; after the restart the update is gone).
+   "restart needed"; after the restart the update is gone). KB5018922 and
+   KB5022352 themselves are *not tested yet*.
 3. **Universal C Runtime, KB3118401.**
 4. **.NET Framework 4.8.**
 
@@ -255,9 +259,11 @@ or similar.
   2019's (to 14.29) "also installs on ... Windows Vista SP2" (Visual Studio 2019
   System Requirements). On 8.1, the v14 runtime needs KB2919355 (Visual Studio
   2015 System Requirements).
-  *Not checked*: whether 14.29.30157's installer runs on Vista. Its documentation
-  says so, but some builds of that series are known to refuse; 14.16.27052 (VS
-  2017's final, also listed for Vista SP2) is the fallback. A program built with
+  Tested on Vista SP2 x86 and x64 (2026-12-11): 14.44.35211 refuses (exit
+  code 1); VS 2017's (aka.ms/vs/15/release/vc_redist.x86.exe and `.x64.exe`)
+  installs. *Not checked*: whether 14.29.30157's installer runs on Vista. Its
+  documentation says so, but some builds of that series are known to refuse;
+  VS 2017's, which installed in the test, is the safe choice. A program built with
   a newer v14 still runs on an older v14 runtime only if it does not use what the
   newer one added: VistaExt's `vxapi` has the system functions, not the C++ ones.
 - The runtimes of 2005 to 2013 are one each. They do not replace each other: a
