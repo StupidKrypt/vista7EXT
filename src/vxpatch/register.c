@@ -165,20 +165,76 @@ static BOOL runner_set(HKEY k, const WCHAR *runner)
     return !RegSetValueExW(k, L"Debugger", 0, REG_SZ, (const BYTE *)runner, (DWORD)((vx_wcslen(runner) + 1) * sizeof(WCHAR)));
 }
 
-/* runner: the program's entry "Debugger", NULL: none needed */
-static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner)
+#if VX_OS >= 601
+/* Deterministic per-path subkey name "vx_<16-hex>" for IFEO UseFilter=1
+ * (Windows 7 and later). Case-insensitive 64-bit FNV-1a hash of the path. */
+static void ifeo_subkey(const WCHAR *path, WCHAR *out /* 20 */)
 {
-    WCHAR key[MAX_PATH + 100], dl[600];
+    static const WCHAR hex[] = L"0123456789abcdef";
+    ULONGLONG h = 14695981039346656037ULL;
+    int i;
+    for (; *path; path++) {
+        WCHAR c = *path;
+        if (c >= 'A' && c <= 'Z') c = (WCHAR)(c + 32);
+        h ^= (ULONGLONG)(c & 0xFF);
+        h *= 1099511628211ULL;
+        h ^= (ULONGLONG)(c >> 8);
+        h *= 1099511628211ULL;
+    }
+    out[0] = 'v'; out[1] = 'x'; out[2] = '_';
+    for (i = 0; i < 16; i++) out[3 + i] = hex[(h >> ((15 - i) * 4)) & 15];
+    out[19] = 0;
+}
+
+/* Does IFEO\<exe> already have another tool's flat settings without UseFilter?
+ * Turning on UseFilter would hide those from Windows, so fall back to flat. */
+static BOOL ifeo_has_foreign_flat(HKEY k)
+{
+    DWORD v;
+    if (qdword(k, L"UseFilter", &v) && v) return FALSE;
+    if (qdword(k, L"VistaExt", &v) || qdword(k, L"VistaExtArriving", &v)) return FALSE;
+    return !RegQueryValueExW(k, L"GlobalFlag", NULL, NULL, NULL, NULL) ||
+           !RegQueryValueExW(k, L"VerifierDlls", NULL, NULL, NULL, NULL) ||
+           !RegQueryValueExW(k, L"Debugger", NULL, NULL, NULL, NULL);
+}
+
+static void ifeo_cleanup_parent(const WCHAR *exe, REGSAM view)
+{
+    WCHAR key[MAX_PATH + 100];
     HKEY k;
-    DWORD v, type, cb;
+    DWORD v, nk = 1, nv = 1;
     vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
     vx_wcscatn(key, exe, MAX_PATH + 100);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
+    if (!RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk) {
+        if (qdword(k, L"VistaExtSetUseFilter", &v)) {
+            RegDeleteValueW(k, L"UseFilter");
+            RegDeleteValueW(k, L"VistaExtSetUseFilter");
+            RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL);
+        }
+    }
+    RegCloseKey(k);
+    if (!nk && !nv) {
+        HKEY root;
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+                           0, KEY_ALL_ACCESS | view, &root)) {
+            RegDeleteKeyW(root, exe);
+            RegCloseKey(root);
+        }
+    }
+}
+#endif
+
+/* Apply or undo VistaExt's IFEO values on an open key (flat key on Vista, or
+ * a UseFilter subkey on 7+). For on==FALSE, returns TRUE if the key is now empty. */
+static BOOL ifeo_apply_key(HKEY k, BOOL on, const WCHAR *runner, BOOL is_filter_subkey)
+{
+    WCHAR dl[600];
+    DWORD v, type, cb;
     if (on) {
-        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, NULL)) return;
         if (qdword(k, L"VistaExt", &v)) {                                 /* already set up */
             if (runner) runner_set(k, runner);
-            RegCloseKey(k);
-            return;
+            return FALSE;
         }
         if (qdword(k, L"GlobalFlag", &v)) { sdword(k, L"VistaExtPrevGlobalFlag", v); v |= FLG_APPLICATION_VERIFIER; }
         else v = FLG_APPLICATION_VERIFIER;
@@ -196,11 +252,9 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner
         if (!qdword(k, L"VerifierFlags", &v)) { sdword(k, L"VerifierFlags", 0x80000000); sdword(k, L"VistaExtSetVerifierFlags", 1); }
         sdword(k, L"VistaExt", 1);
         if (runner) runner_set(k, runner);
-        RegCloseKey(k);
-        return;
+        return FALSE;
     }
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
-    if (!qdword(k, L"VistaExt", &v)) { RegCloseKey(k); return; }          /* not ours */
+    if (!qdword(k, L"VistaExt", &v)) return FALSE;                        /* not ours */
     if (qdword(k, L"VistaExtPrevGlobalFlag", &v)) sdword(k, L"GlobalFlag", v);
     else RegDeleteValueW(k, L"GlobalFlag");
     cb = sizeof(dl) - 2 * sizeof(WCHAR);
@@ -221,9 +275,81 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner
     RegDeleteValueW(k, L"VistaExtPrevGlobalFlag");
     RegDeleteValueW(k, L"VistaExtSetVerifierFlags");
     RegDeleteValueW(k, L"VistaExt");
+    if (is_filter_subkey && !qdword(k, L"VistaExtArriving", &v))
+        RegDeleteValueW(k, L"FilterFullPath");
     {
         DWORD nk = 1, nv = 1;
-        BOOL empty = !RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk && !nv;
+        return !RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk && !nv;
+    }
+}
+
+/* runner: the program's entry "Debugger", NULL: none needed */
+static void ifeo_set(const WCHAR *path, REGSAM view, BOOL on, const WCHAR *runner)
+{
+    const WCHAR *exe = file_part(path);
+    WCHAR key[MAX_PATH + 100];
+    HKEY k;
+    vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
+    vx_wcscatn(key, exe, MAX_PATH + 100);
+#if VX_OS >= 601
+    {
+        WCHAR sub[20];
+        DWORD v;
+        ifeo_subkey(path, sub);
+        if (on) {
+            if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | view,
+                                NULL, &k, NULL))
+                return;
+            if (!ifeo_has_foreign_flat(k)) {
+                HKEY sk;
+                if (!qdword(k, L"UseFilter", &v) || !v) {
+                    sdword(k, L"UseFilter", 1);
+                    sdword(k, L"VistaExtSetUseFilter", 1);
+                }
+                if (!RegCreateKeyExW(k, sub, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &sk, NULL)) {
+                    RegSetValueExW(sk, L"FilterFullPath", 0, REG_SZ, (const BYTE *)path,
+                                   (DWORD)((vx_wcslen(path) + 1) * sizeof(WCHAR)));
+                    ifeo_apply_key(sk, TRUE, runner, TRUE);
+                    RegCloseKey(sk);
+                }
+                RegCloseKey(k);
+                return;
+            }
+            /* foreign flat IFEO entry without UseFilter: fall back to flat key */
+            ifeo_apply_key(k, TRUE, runner, FALSE);
+            RegCloseKey(k);
+            return;
+        }
+        /* on == FALSE: remove our per-path subkey if present */
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_ALL_ACCESS | view, &k)) {
+            HKEY sk;
+            BOOL sub_empty = FALSE;
+            if (!RegOpenKeyExW(k, sub, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &sk)) {
+                sub_empty = ifeo_apply_key(sk, FALSE, NULL, TRUE);
+                RegCloseKey(sk);
+                if (sub_empty) RegDeleteKeyW(k, sub);
+            }
+            RegCloseKey(k);
+            ifeo_cleanup_parent(exe, view);
+        }
+        /* also clean up any legacy flat VistaExt entry if no other path shares this name */
+        if (!name_still_used(exe) && !RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) {
+            BOOL empty = ifeo_apply_key(k, FALSE, NULL, FALSE);
+            RegCloseKey(k);
+            if (empty) ifeo_cleanup_parent(exe, view);
+        }
+        return;
+    }
+#else
+    if (on) {
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, NULL)) return;
+        ifeo_apply_key(k, TRUE, runner, FALSE);
+        RegCloseKey(k);
+        return;
+    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
+    {
+        BOOL empty = ifeo_apply_key(k, FALSE, NULL, FALSE);
         RegCloseKey(k);
         if (empty) {                                /* the key was VistaExt's alone */
             HKEY parent;
@@ -234,6 +360,7 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner
             }
         }
     }
+#endif
 }
 
 /* the kind of registration asked for (its data in the registry) */
@@ -416,8 +543,13 @@ void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     }
     /* while VistaExt is switched off, only the list is kept: the switch
      * writes the Image File Execution Options when it is turned on again */
+#if VX_OS >= 601
+    if ((on && vxp_enabled()) || !on)
+        for (i = 0; i < nv; i++) ifeo_set(path, v[i], on, run ? runner : NULL);
+#else
     if ((on && vxp_enabled()) || (!on && !name_still_used(file_part(path))))
-        for (i = 0; i < nv; i++) ifeo_set(file_part(path), v[i], on, run ? runner : NULL);
+        for (i = 0; i < nv; i++) ifeo_set(path, v[i], on, run ? runner : NULL);
+#endif
     vxp_reimpersonate(imp);
 }
 
@@ -426,17 +558,30 @@ void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
  * now on. TRUE: that is new. */
 BOOL vxp_renew_start(const WCHAR *path)
 {
-    WCHAR runner[RUNNER_MAX], key[MAX_PATH + 100];
+    WCHAR runner[RUNNER_MAX], key[MAX_PATH + 128];
     REGSAM v[2];
     int nv = reg_views(v), i;
     HKEY k;
     HANDLE imp;
     BOOL r = FALSE;
     if (!vxp_enabled() || vxp_windows_name(file_part(path)) || !runner_for(path, runner, RUNNER_MAX)) return FALSE;
-    vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
-    vx_wcscatn(key, file_part(path), MAX_PATH + 100);
     imp = vxp_unimpersonate();
     for (i = 0; i < nv; i++) {
+#if VX_OS >= 601
+        WCHAR sub[20];
+        ifeo_subkey(path, sub);
+        vx_wcscpyn(key, VX_IFEO, MAX_PATH + 128);
+        vx_wcscatn(key, file_part(path), MAX_PATH + 128);
+        vx_wcscatn(key, L"\\", MAX_PATH + 128);
+        vx_wcscatn(key, sub, MAX_PATH + 128);
+        if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | v[i], &k)) {
+            if (runner_set(k, runner)) r = TRUE;
+            RegCloseKey(k);
+            continue;
+        }
+#endif
+        vx_wcscpyn(key, VX_IFEO, MAX_PATH + 128);
+        vx_wcscatn(key, file_part(path), MAX_PATH + 128);
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | v[i], &k)) continue;
         if (runner_set(k, runner)) r = TRUE;
         RegCloseKey(k);
@@ -489,7 +634,7 @@ int vxp_memory_switch(BOOL on, vxp_log_fn fn, void *ctx)
             {
                 WCHAR runner[RUNNER_MAX];
                 BOOL run = on && runner_for(name, runner, RUNNER_MAX);
-                for (i = 0; i < nv; i++) ifeo_set(file_part(name), v[i], on, run ? runner : NULL);
+                for (i = 0; i < nv; i++) ifeo_set(name, v[i], on, run ? runner : NULL);
             }
             count++;
         }
@@ -608,14 +753,48 @@ static BOOL runner_needed(const WCHAR *exe)
     return need;
 }
 
-static void arrive_ifeo(const WCHAR *exe, REGSAM view, const WCHAR *runner)
+static void arrive_ifeo(const WCHAR *path, REGSAM view, const WCHAR *runner)
 {
+    const WCHAR *exe = file_part(path);
     WCHAR key[MAX_PATH + 100], now[RUNNER_MAX];
     HKEY k;
     DWORD v, how = 0, type, cb = sizeof(now) - sizeof(WCHAR);
     vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
     vx_wcscatn(key, exe, MAX_PATH + 100);
+#if VX_OS >= 601
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | view,
+                        NULL, &k, &how))
+        return;
+    if (!ifeo_has_foreign_flat(k)) {
+        WCHAR sub[20];
+        HKEY sk;
+        DWORD show = 0;
+        if (!qdword(k, L"UseFilter", &v) || !v) {
+            sdword(k, L"UseFilter", 1);
+            sdword(k, L"VistaExtSetUseFilter", 1);
+        }
+        ifeo_subkey(path, sub);
+        if (!RegCreateKeyExW(k, sub, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &sk, &show)) {
+            vx_memset(now, 0, sizeof(now));
+            if (!qdword(sk, L"VistaExtArriving", &v)) {
+                if (!RegQueryValueExW(sk, L"Debugger", NULL, &type, (BYTE *)now, &cb)) {
+                    RegCloseKey(sk);
+                    RegCloseKey(k);
+                    return;
+                }
+                sdword(sk, L"VistaExtArriving", show == REG_CREATED_NEW_KEY ? 2 : 1);
+            }
+            RegSetValueExW(sk, L"FilterFullPath", 0, REG_SZ, (const BYTE *)path, (DWORD)((vx_wcslen(path) + 1) * sizeof(WCHAR)));
+            sdword(sk, L"VistaExtSetDebugger", 1);
+            RegSetValueExW(sk, L"Debugger", 0, REG_SZ, (const BYTE *)runner, (DWORD)((vx_wcslen(runner) + 1) * sizeof(WCHAR)));
+            RegCloseKey(sk);
+        }
+        RegCloseKey(k);
+        return;
+    }
+#else
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, &how)) return;
+#endif
     vx_memset(now, 0, sizeof(now));
     if (!qdword(k, L"VistaExtArriving", &v)) {
         /* a Debugger already: a registered program's of this name that needs
@@ -628,17 +807,49 @@ static void arrive_ifeo(const WCHAR *exe, REGSAM view, const WCHAR *runner)
     RegCloseKey(k);
 }
 
-static void leave_ifeo(const WCHAR *exe, REGSAM view)
+static void leave_ifeo(const WCHAR *path, REGSAM view)
 {
+    const WCHAR *exe = file_part(path);
     WCHAR key[MAX_PATH + 100], now[RUNNER_MAX];
     HKEY k;
     DWORD mark, v, type, cb = sizeof(now) - sizeof(WCHAR), nk = 1, nv = 1;
     vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
     vx_wcscatn(key, exe, MAX_PATH + 100);
+#if VX_OS >= 601
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_ALL_ACCESS | view, &k)) {
+        WCHAR sub[20];
+        HKEY sk;
+        ifeo_subkey(path, sub);
+        if (!RegOpenKeyExW(k, sub, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &sk)) {
+            if (qdword(sk, L"VistaExtArriving", &mark)) {
+                BOOL keep = vxp_memory_registered(path) && runner_for(path, now, RUNNER_MAX);
+                RegDeleteValueW(sk, L"VistaExtArriving");
+                vx_memset(now, 0, sizeof(now));
+                cb = sizeof(now) - sizeof(WCHAR);
+                if (!keep && qdword(sk, L"VistaExtSetDebugger", &v) &&
+                    !RegQueryValueExW(sk, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now)) {
+                    RegDeleteValueW(sk, L"Debugger");
+                    RegDeleteValueW(sk, L"VistaExtSetDebugger");
+                }
+                if (!qdword(sk, L"VistaExt", &v)) RegDeleteValueW(sk, L"FilterFullPath");
+                if (mark == 2 && !RegQueryInfoKeyW(sk, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk && !nv) {
+                    RegCloseKey(sk);
+                    RegDeleteKeyW(k, sub);
+                    RegCloseKey(k);
+                    ifeo_cleanup_parent(exe, view);
+                    return;
+                }
+            }
+            RegCloseKey(sk);
+        }
+        RegCloseKey(k);
+    }
+#endif
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
     if (!qdword(k, L"VistaExtArriving", &mark)) { RegCloseKey(k); return; }
     RegDeleteValueW(k, L"VistaExtArriving");
     vx_memset(now, 0, sizeof(now));
+    cb = sizeof(now) - sizeof(WCHAR);
     if (!runner_needed(exe) && qdword(k, L"VistaExtSetDebugger", &v) &&
         !RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now)) {
         RegDeleteValueW(k, L"Debugger");
@@ -717,7 +928,7 @@ void vxp_arrive(const WCHAR *path, BOOL on)
             WCHAR d[2] = { kind ? kind : '?', 0 };
             RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)d, sizeof(d));
             RegCloseKey(k);
-            for (i = 0; i < nv; i++) arrive_ifeo(exe, v[i], runner);
+            for (i = 0; i < nv; i++) arrive_ifeo(path, v[i], runner);
         }
         vxp_reimpersonate(imp);
         return;
@@ -728,8 +939,12 @@ void vxp_arrive(const WCHAR *path, BOOL on)
         RegDeleteValueW(k, path);
         RegCloseKey(k);
     }
+#if VX_OS >= 601
+    for (i = 0; i < nv; i++) leave_ifeo(path, v[i]);
+#else
     if (!name_arriving(exe, path))
-        for (i = 0; i < nv; i++) leave_ifeo(exe, v[i]);
+        for (i = 0; i < nv; i++) leave_ifeo(path, v[i]);
+#endif
     vxp_reimpersonate(imp);
 }
 

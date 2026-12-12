@@ -302,13 +302,13 @@ VX_EXPORT void WINAPI vx_UnregisterAppStateChangeNotification(PVOID registration
  * request leaves the others in force, as on Windows 7.
  * Types: 0 display, 1 system, 2 away mode, 3 execution (Windows 8; on Vista
  * the same as "system": the process keeps running because the PC stays on).
- * Closing a request's handle without clearing it keeps it in force until
- * that handle value comes back for a new request, or the process ends
- * (Windows 7 ends it at once; VistaExt cannot see the CloseHandle). */
+ * Closing a request's handle without clearing it is caught by vx_CloseHandle
+ * below (lock-free fast path when no power requests are active). */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 #define VX_PREQ_MAX 64
 static struct { HANDLE h; LONG n[4]; } g_preq[VX_PREQ_MAX];
 static LONG g_ptotal[4];
+static volatile LONG g_preq_active;
 static SRWLOCK g_plock = SRWLOCK_INIT;
 static HANDLE g_pwake;              /* tells the helper thread to apply the counts */
 
@@ -362,10 +362,15 @@ VX_EXPORT HANDLE WINAPI vx_PowerCreateRequest(PVOID ctx)
         int t;
         for (t = 0; t < 4; t++) g_ptotal[t] -= g_preq[i].n[t];
         g_preq[i].h = NULL;
+        InterlockedDecrement(&g_preq_active);
         if (g_pwake) SetEvent(g_pwake);
     }
     for (i = 0; i < VX_PREQ_MAX && g_preq[i].h; i++) ;
-    if (i < VX_PREQ_MAX) { g_preq[i].h = h; g_preq[i].n[0] = g_preq[i].n[1] = g_preq[i].n[2] = g_preq[i].n[3] = 0; }
+    if (i < VX_PREQ_MAX) {
+        g_preq[i].h = h;
+        g_preq[i].n[0] = g_preq[i].n[1] = g_preq[i].n[2] = g_preq[i].n[3] = 0;
+        InterlockedIncrement(&g_preq_active);
+    }
     ReleaseSRWLockExclusive(&g_plock);
     if (i == VX_PREQ_MAX) { CloseHandle(h); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
     return h;
@@ -397,5 +402,29 @@ VX_EXPORT BOOL WINAPI vx_PowerClearRequest(HANDLE h, int type)
 {
     VX_TRACE("PowerClearRequest");
     return power_change(h, type, FALSE);
+}
+
+static void preq_on_close(HANDLE h)
+{
+    int i, t;
+    BOOL changed = FALSE;
+    if (!h || h == INVALID_HANDLE_VALUE) return;
+    AcquireSRWLockExclusive(&g_plock);
+    if ((i = preq_find(h)) >= 0) {
+        for (t = 0; t < 4; t++) {
+            if (g_preq[i].n[t]) { g_ptotal[t] -= g_preq[i].n[t]; changed = TRUE; }
+            g_preq[i].n[t] = 0;
+        }
+        g_preq[i].h = NULL;
+        InterlockedDecrement(&g_preq_active);
+    }
+    ReleaseSRWLockExclusive(&g_plock);
+    if (changed && g_pwake) SetEvent(g_pwake);
+}
+
+VX_EXPORT BOOL WINAPI vx_CloseHandle(HANDLE h)
+{
+    if (g_preq_active) preq_on_close(h);
+    return CloseHandle(h);
 }
 #endif

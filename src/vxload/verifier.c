@@ -26,11 +26,30 @@ static BOOL inside(const void *p, const BYTE *base, SIZE_T size)
     return (const BYTE *)p >= base && (const BYTE *)p < base + size;
 }
 
+#if VX_OS >= 601
+static void ifeo_subkey(const WCHAR *p, SIZE_T len, WCHAR *out /* 20 */)
+{
+    static const WCHAR hex[] = L"0123456789abcdef";
+    ULONGLONG h = 14695981039346656037ULL;
+    SIZE_T i;
+    for (i = 0; i < len; i++) {
+        WCHAR c = vx_low(p[i]);
+        h ^= (ULONGLONG)(c & 0xFF);
+        h *= 1099511628211ULL;
+        h ^= (ULONGLONG)(c >> 8);
+        h *= 1099511628211ULL;
+    }
+    out[0] = 'v'; out[1] = 'x'; out[2] = '_';
+    for (i = 0; i < 16; i++) out[3 + i] = hex[(h >> ((15 - i) * 4)) & 15];
+    out[19] = 0;
+}
+#endif
+
 /* this program's GlobalFlag as set in its Image File Execution Options */
 static BOOL ifeo_globalflag(ULONG *out)
 {
     static const WCHAR pre[] = L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\";
-    static WCHAR path[400];
+    static WCHAR path[440];
     const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     SIZE_T n = 0, i, e = img->Length / sizeof(WCHAR), b = e;
     union { KEY_VALUE_PARTIAL_INFORMATION i; BYTE b[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 64]; } v;
@@ -44,6 +63,20 @@ static BOOL ifeo_globalflag(ULONG *out)
     for (i = b; i < e; i++) path[n++] = img->Buffer[i];
     path[n] = 0;
     if (!(k = key_open(path))) return FALSE;
+#if VX_OS >= 601
+    {
+        ULONG uf = 0;
+        if (key_dword(k, L"UseFilter", &uf) && uf) {
+            WCHAR sub[20];
+            HANDLE sk;
+            SIZE_T pre_n = vx_nt_prefix(img->Buffer, e);
+            ifeo_subkey(g_exe_len ? g_exe_path : img->Buffer + pre_n, g_exe_len ? g_exe_len : e - pre_n, sub);
+            path[n] = '\\';
+            for (i = 0; i < 20; i++) path[n + 1 + i] = sub[i];
+            if ((sk = key_open(path))) { NtClose(k); k = sk; }
+        }
+    }
+#endif
     ok = key_dword(k, L"GlobalFlag", out);
     ustr(&name, L"GlobalFlag", 10);
     if (!ok && NtQueryValueKey(k, &name, KeyValuePartialInformation, &v, sizeof(v), &got) >= 0 && v.i.Type == REG_SZ) {

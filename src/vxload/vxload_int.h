@@ -61,6 +61,8 @@ void trace_w(const char *what, const WCHAR *w, SIZE_T n);
 /* registered.c */
 extern BOOL g_watch;                      /* registered to watch only ("watch"): nothing of it is changed */
 extern BOOL g_setup;                      /* a setup ("setup" or "watch"): so are its helpers */
+extern WCHAR g_exe_path[MAX_PATH + 4];    /* resolved path of this program (if registered) */
+extern SIZE_T g_exe_len;
 BOOL registered(void);
 BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask);
 
