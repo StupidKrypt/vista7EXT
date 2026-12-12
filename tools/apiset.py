@@ -13,7 +13,8 @@ Chappell's "API Set Schema" study and used by Wine/ReactOS loaders):
   Windows 8 RTM (build 9200) uses version 2 too (checked in its
   apisetschema.dll: 356 sets, api- and ext- sets both without the prefix);
   an earlier note here said 4 - that was not checked against a real file.
-  version 4 (Windows 8.1, per Geoff Chappell; not checked here): ULONG Version, Size, Flags, Count; entries
+  version 4 (Windows 8.1, per Geoff Chappell; checked against 8.1's own file
+  on 2026-12-11: names without prefix, entry flag 2 = ext-): ULONG Version, Size, Flags, Count; entries
       {Flags, NameOffset, NameLength, AliasOffset, AliasLength, DataOffset};
       data {Flags, Count; {Flags, NameOffset, NameLength, ValueOffset,
       ValueLength}...}
@@ -61,10 +62,10 @@ def schema(path):
     elif ver == 4:
         count = struct.unpack_from('<I', d, 12)[0]
         for i in range(count):
-            _, no, nl, _, _, do = struct.unpack_from('<IIIIII', d, 16 + 24 * i)
+            fl, no, nl, _, _, do = struct.unpack_from('<IIIIII', d, 16 + 24 * i)
             name = u16(d, no, nl).lower()
             if not name.startswith(('api-', 'ext-')):
-                name = 'api-' + name
+                name = ('ext-' if fl & 2 else 'api-') + name      # flag 2: an ext- set
             vc = struct.unpack_from('<I', d, do + 4)[0]
             host = ''
             for j in range(vc):

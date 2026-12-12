@@ -110,6 +110,8 @@ def vistaext_supplies(os_, bits, dll, func):
     """does VistaExt's build for this Windows supply it (companion or vxapi.dll)?"""
     arch = 'x64' if bits == 64 else 'x86'
     b = os.path.join(ROOT, 'out', '%s-%s' % (os_, arch))
+    if not os.path.isdir(b) and os_ == 'win81':
+        b = os.path.join(ROOT, 'out', 'win8-%s' % arch)      # (8.1 runs the Windows 8 build)
     if not os.path.isdir(b):
         return False
     d = dll.lower()

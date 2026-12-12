@@ -214,8 +214,12 @@ likely reason, *not checked*. Browsers bring their own TLS and are not affected.
 
 1. **Servicing stack KB2919442, then the "Update" KB2919355.** Microsoft: every
    later update for 8.1 needs KB2919355 (support.microsoft.com KB2919355).
-2. **The monthly rollups through January 2023**, from Windows Update or Legacy
-   Update. They contain MS17-010 (its own update: KB4012213).
+2. **Servicing stack KB5018922, restart, then the monthly rollup KB5022352**
+   (2023-01, the last for 8.1; support.microsoft.com KB5022352). It contains
+   every earlier fix, MS17-010 among them. The rollups of Windows Embedded 8.1
+   Industry, which went on to July 2023 (KB5028228), do not stay on 8.1 itself:
+   tried in VistaExt's test VMs, x86 and x64, 2026-12-11 (the installer says
+   "restart needed"; after the restart the update is gone).
 3. **Universal C Runtime, KB3118401.**
 4. **.NET Framework 4.8.**
 

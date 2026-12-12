@@ -1197,6 +1197,65 @@ static void behaviour_checks(void)
         }
     }
 
+    /* UISettings with IUISettings3 (src/combase/uisettings.c), as C++/WinRT
+     * (Qt 6's window plugin) uses it: factory, ActivateInstance, then the
+     * colours. VistaExt's own entry (combvx on Vista and 7, olevx on 8), and on
+     * Windows the route programs take (Wine has a UISettings of its own). */
+    {
+        typedef HRESULT (WINAPI *qi_fn)(void *, REFIID, void **);
+        typedef struct { qi_fn qi; ULONG (WINAPI *add)(void *); ULONG (WINAPI *rel)(void *); void *insp[3];
+                         HRESULT (WINAPI *activate)(void *, void **); } fvt;
+        typedef struct { qi_fn qi; ULONG (WINAPI *add)(void *); ULONG (WINAPI *rel)(void *); void *insp[3];
+                         HRESULT (WINAPI *color)(void *, int, BYTE *); } s3vt;
+        typedef struct { qi_fn qi; ULONG (WINAPI *add)(void *); ULONG (WINAPI *rel)(void *); void *insp[3];
+                         void *m[10]; HRESULT (WINAPI *dblclick)(void *, UINT32 *); void *hover;
+                         HRESULT (WINAPI *element)(void *, int, BYTE *); } svt;
+        static const GUID af = { 0x00000035, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } },
+            s1 = { 0x85361600, 0x1C63, 0x4627, { 0xBC, 0xB1, 0x3A, 0x89, 0xE0, 0xBC, 0x9C, 0x55 } },
+            s3 = { 0x03021BE4, 0x5254, 0x4781, { 0x81, 0x94, 0x51, 0x68, 0xF7, 0xD0, 0x6D, 0x7B } };
+        static const WCHAR cls[] = L"Windows.UI.ViewManagement.UISettings";
+        HRESULT (WINAPI *gaf)(void *, REFIID, void **) = (void *)impl(L"combvx.dll", "RoGetActivationFactory");
+        HRESULT (WINAPI *mk)(const WCHAR *, UINT32, void **) = (void *)impl(L"combvx.dll", "WindowsCreateString");
+        int round;
+        if (!gaf) {
+            gaf = (void *)impl(L"olevx.dll", "RoGetActivationFactory");
+            mk = (void *)any(L"combase.dll", "WindowsCreateString");
+        }
+        CHECK(gaf && mk, L"UISettings: VistaExt's RoGetActivationFactory (combvx or olevx)");
+        for (round = 0; round < 2 && gaf && mk; round++) {
+            void *h = NULL, *fac = NULL, *ins = NULL, *set = NULL, *set3 = NULL;
+            BYTE acc[4] = { 0 }, dark[4] = { 0 }, light[4] = { 0 }, fg[4] = { 0 }, win[4] = { 0 };
+            UINT32 dc = 0;
+            COLORREF wt = GetSysColor(COLOR_WINDOWTEXT), ww = GetSysColor(COLOR_WINDOW);
+            if (round == 1) {           /* the way programs get there, on Windows */
+                HMODULE api = LoadLibraryW(L"api-ms-win-core-winrt-l1-1-0.dll");
+                if (on_wine() || !api || !(gaf = (void *)GetProcAddress(api, "RoGetActivationFactory"))) break;
+                mk = (void *)any(L"combase.dll", "WindowsCreateString");
+                if (!mk) break;
+            }
+            mk(cls, sizeof(cls) / 2 - 1, &h);
+            if (gaf(h, &af, &fac) != S_OK || !fac) { CHECK(FALSE, round ? L"UISettings: the factory, as programs ask for it" : L"UISettings: the factory"); continue; }
+            CHECK((*(fvt **)fac)->activate(fac, &ins) == S_OK && ins &&
+                  (*(fvt **)ins)->qi(ins, &s1, &set) == S_OK && set && (*(fvt **)ins)->qi(ins, &s3, &set3) == S_OK && set3,
+                  round ? L"UISettings (as programs get it): IUISettings and IUISettings3" : L"UISettings: IUISettings and IUISettings3");
+            if (set3 && set) {
+                CHECK((*(s3vt **)set3)->color(set3, 5, acc) == S_OK && acc[0] == 255 &&
+                      (*(s3vt **)set3)->color(set3, 4, dark) == S_OK && (*(s3vt **)set3)->color(set3, 6, light) == S_OK &&
+                      dark[1] + dark[2] + dark[3] <= acc[1] + acc[2] + acc[3] && light[1] + light[2] + light[3] >= acc[1] + acc[2] + acc[3] &&
+                      (*(s3vt **)set3)->color(set3, 9, fg) == E_INVALIDARG,
+                      L"UISettings: an opaque accent colour, darker and lighter shades, no Complement");
+                CHECK((*(s3vt **)set3)->color(set3, 1, fg) == S_OK && fg[1] == GetRValue(wt) && fg[2] == GetGValue(wt) && fg[3] == GetBValue(wt) &&
+                      (*(svt **)set)->element(set, 11, win) == S_OK && win[1] == GetRValue(ww) && win[3] == GetBValue(ww) &&
+                      (*(svt **)set)->dblclick(set, &dc) == S_OK && dc == GetDoubleClickTime(),
+                      L"UISettings: the system's own colours and double-click time");
+            }
+            if (set3) (*(fvt **)set3)->rel(set3);
+            if (set) (*(fvt **)set)->rel(set);
+            if (ins) (*(fvt **)ins)->rel(ins);
+            (*(fvt **)fac)->rel(fac);
+        }
+    }
+
     /* the empty JsonObject VistaExt's combase has (src/combase/json.c), used
      * the way C++/WinRT makes one */
     {
@@ -1676,6 +1735,83 @@ static void behaviour_checks(void)
         CHECK(((UINT32 (WINAPI *)(UINT32, PVOID))f)(4, info) == 0x80284002u, L"Tbsi_GetDeviceInfo: too little room is TBS_E_BAD_PARAMETER");
     }
 
+    /* Chromium's delay-loaded Windows 8 and 10 functions (netvx, uiavx, powrvx) */
+    if ((f = impl(L"netvx.dll", "NetGetAadJoinInformation"))) {
+        PVOID info = (PVOID)1;
+        CHECK(((HRESULT (WINAPI *)(LPCWSTR, PVOID *))f)(NULL, &info) == S_OK && !info,
+              L"NetGetAadJoinInformation: not joined (S_OK, no information)");
+        CHECK(impl(L"netvx.dll", "NetFreeAadJoinInformation") != NULL && any(L"netvx.dll", "NetApiBufferFree") != NULL,
+              L"netvx: NetFreeAadJoinInformation, and netapi32's own functions forwarded");
+    }
+    if ((f = impl(L"uiavx.dll", "UiaDisconnectProvider"))) {
+        CHECK(((HRESULT (WINAPI *)(IUnknown *))f)(NULL) == E_INVALIDARG && impl(L"uiavx.dll", "UiaDisconnectAllProviders") &&
+              ((HRESULT (WINAPI *)(void))impl(L"uiavx.dll", "UiaDisconnectAllProviders"))() == S_OK &&
+              any(L"uiavx.dll", "UiaReturnRawElementProvider") != NULL,
+              L"uiavx: UiaDisconnectProvider / UiaDisconnectAllProviders, the rest forwarded");
+    }
+    /* Qt 6: qwindows.dll's UI Automation notification, Qt6Core's ICU converters */
+    if ((f = impl(L"uiavx.dll", "UiaRaiseNotificationEvent"))) {
+        HRESULT (WINAPI *note)(PVOID, int, int, WCHAR *, WCHAR *) = (void *)f;
+        CHECK(note(&f, 0, 0, NULL, NULL) == S_OK && note(NULL, 0, 0, NULL, NULL) == E_INVALIDARG,
+              L"UiaRaiseNotificationEvent: succeeds (no announcement), not without a provider");
+    } else CHECK(FALSE, L"uiavx has UiaRaiseNotificationEvent");
+    if ((f = impl(L"icuvx.dll", "ucnv_open"))) {
+        void *(__cdecl *open)(const char *, int *) = (void *)f;
+        INT32 (__cdecl *count)(void) = (void *)impl(L"icuvx.dll", "ucnv_countAvailable");
+        const char *(__cdecl *stdname)(const char *, const char *, int *) = (void *)impl(L"icuvx.dll", "ucnv_getStandardName");
+        int err = 0, err2 = 0;
+        CHECK(open("Shift_JIS", &err) == NULL && err == 4 /* U_FILE_ACCESS_ERROR */ && count && count() == 0 &&
+              stdname && stdname("Shift_JIS", "MIME", &err2) == NULL && err2 == 0,
+              L"icuuc: no converters (Qt keeps to its own encodings)");
+        CHECK(impl(L"icuvx.dll", "UCNV_TO_U_CALLBACK_SUBSTITUTE") && impl(L"icuvx.dll", "ucnv_cbFromUWriteUChars") &&
+              impl(L"icuvx.dll", "ucnv_toUnicode"), L"icuuc: all 20 functions Qt 6 imports (spot check)");
+    } else CHECK(FALSE, L"icuvx.dll (icuuc) has ucnv_open");
+    if ((f = impl(L"powrvx.dll", "PowerRegisterSuspendResumeNotification"))) {
+        struct { PVOID cb, ctx; } sub = { (PVOID)power_cb, NULL };
+        PVOID h = NULL;
+        FARPROC un = impl(L"powrvx.dll", "PowerUnregisterSuspendResumeNotification");
+        DWORD r = ((DWORD (WINAPI *)(DWORD, HANDLE, PVOID *))f)(2 /* DEVICE_NOTIFY_CALLBACK */, &sub, &h);
+        CHECK(r == 0 && h && un && ((DWORD (WINAPI *)(PVOID))un)(h) == 0,
+              L"PowerRegisterSuspendResumeNotification / Unregister (callback form)");
+        CHECK(((DWORD (WINAPI *)(DWORD, HANDLE, PVOID *))f)(0, &sub, &h) == ERROR_INVALID_PARAMETER,
+              L"PowerRegisterSuspendResumeNotification: only the callback form");
+    }
+
+    /* Windows 10's API-set query (Windows App SDK, Epic's D3D12Core.dll), 8.1's
+     * ntdll form, and feature staging (CoreMessagingXP.dll): VistaExt's own
+     * versions (Wine has its own of the first two, which a lookup finds) */
+    {
+        BOOL (WINAPI *isset)(PCSTR) = (void *)impl(L"kernelvx.dll", "IsApiSetImplemented");
+        LONG (NTAPI *presence)(const UNICODE_STRING *, BOOLEAN *) = (void *)impl(L"ntvx.dll", "ApiSetQueryApiSetPresence");
+        CHECK(any(L"api-ms-win-core-apiquery-l2-1-0.dll", "IsApiSetImplemented") != NULL, L"api-ms-win-core-apiquery-l2-1-0 has IsApiSetImplemented");
+        CHECK(any(L"ntdll.dll", "ApiSetQueryApiSetPresence") != NULL, L"ApiSetQueryApiSetPresence is found through ntdll");
+        CHECK(isset != NULL, L"kernelvx has IsApiSetImplemented");
+        if (isset) {
+            CHECK(isset("api-ms-win-core-synch-l1-2-0") && isset("ext-ms-win-core-synch-l1-2-0") && isset("API-MS-WIN-CORE-SYNCH-L1-2-0.dll"),
+                  L"IsApiSetImplemented: a set that is here (the prefix, case and .dll do not count)");
+            CHECK(isset("api-ms-win-core-synch"), L"IsApiSetImplemented: a set's alias (no version)");
+            CHECK(!isset("api-ms-win-vx-no-such-set-l1-1-0") && !isset("api-ms-win-core-synch~Default") && !isset("api-ms-win-core-syn") && !isset(NULL) &&
+                  !isset("api-ms-win-core-kernel32") && !isset("api-ms-win-core") && !isset("api-ms-win-eventing"),
+                  L"IsApiSetImplemented: no such set, a named group, part of a name (also before \"-legacy-l1\"), nothing");
+        }
+        if (presence) {
+            UNICODE_STRING s;
+            BOOLEAN here = FALSE, gone = TRUE;
+            WCHAR a[] = L"api-ms-win-core-synch-l1-2-0", b[] = L"api-ms-win-vx-no-such-set-l1-1-0";
+            s.Buffer = a; s.Length = s.MaximumLength = sizeof(a) - sizeof(WCHAR);
+            CHECK(presence(&s, &here) == 0 && here, L"ApiSetQueryApiSetPresence: a set that is here");
+            s.Buffer = b; s.Length = s.MaximumLength = sizeof(b) - sizeof(WCHAR);
+            CHECK(presence(&s, &gone) == 0 && !gone, L"ApiSetQueryApiSetPresence: no such set");
+        }
+        if ((f = impl(L"kernelvx.dll", "GetFeatureVariant"))) {
+            UINT32 payload = 7;
+            BOOL note = TRUE;
+            int (WINAPI *state)(UINT32, int) = (void *)impl(L"kernelvx.dll", "GetFeatureEnabledState");
+            CHECK(((UINT32 (WINAPI *)(UINT32, int, UINT32 *, BOOL *))f)(12345, 0, &payload, &note) == 0 && !payload && !note &&
+                  state && state(12345, 0) == 0, L"feature staging: every feature in its default state, no variant");
+        } else CHECK(FALSE, L"kernelvx has GetFeatureVariant");
+    }
+
     /* the API set Edge imports RoFailFastWithErrorContext through */
     CHECK(any(L"api-ms-win-core-winrt-error-l1-1-0.dll", "RoFailFastWithErrorContext") != NULL,
           L"api-ms-win-core-winrt-error-l1-1-0 has RoFailFastWithErrorContext");
@@ -1749,6 +1885,30 @@ int wmain(int argc, WCHAR **argv)
         CHECK(g_woke == 2, L"WakeByAddressAll wakes the others");
         CloseHandle(s1); CloseHandle(s2);
         (void)one;
+    }
+    {   /* ntdll's own forms (Claude Code's claude.exe imports them from ntdll):
+         * a relative timeout ends with STATUS_TIMEOUT, a changed value returns
+         * at once, and a waiter is woken through the other form */
+        LONG (NTAPI *rwait)(const volatile void *, PVOID, SIZE_T, const LARGE_INTEGER *) = (void *)any(L"ntdll.dll", "RtlWaitOnAddress");
+        void (NTAPI *rwake)(PVOID) = (void *)any(L"ntdll.dll", "RtlWakeAddressAll");
+        CHECK(rwait && rwake && any(L"ntdll.dll", "RtlWakeAddressSingle"), L"RtlWaitOnAddress and RtlWakeAddress* are found through ntdll");
+        if (rwait && rwake) {
+            LARGE_INTEGER rel;
+            LONG v = 7, seven = 7, other = 8;
+            DWORD t;
+            rel.QuadPart = -50 * 10000;                               /* 50 ms */
+            t = GetTickCount();
+            CHECK(rwait(&v, &seven, 4, &rel) == 0x102 && GetTickCount() - t >= 30, L"RtlWaitOnAddress: STATUS_TIMEOUT after a relative time");
+            CHECK(rwait(&v, &other, 4, NULL) == 0, L"RtlWaitOnAddress returns at once when the value differs");
+            g_woke = 0;
+            {
+                HANDLE s = CreateThread(NULL, 0, sleeper, NULL, 0, NULL);
+                Sleep(300);
+                rwake((PVOID)&g_two);
+                CHECK(WaitForSingleObject(s, 4000) == WAIT_OBJECT_0 && g_woke == 1, L"RtlWakeAddressAll wakes a WaitOnAddress waiter");
+                CloseHandle(s);
+            }
+        }
     }
     {   /* precise time: finer than the 15.6 ms tick, never behind itself in
          * one thread by more than a tick, close to the normal clock */
@@ -1892,8 +2052,19 @@ int wmain(int argc, WCHAR **argv)
             while (*q >= '0' && *q <= '9') min = min * 10 + (*q++ - '0');
             if (*q == '.') q++;
             while (*q >= '0' && *q <= '9') build = build * 10 + (*q++ - '0');
-            CHECK(vi.dwMajorVersion == maj && vi.dwMinorVersion == min && vi.dwBuildNumber == build,
-                  L"GetVersionEx reports the chosen version");
+            {
+                /* Windows 8.1 itself answers 6.2.9200 to a program without its
+                 * manifest (Microsoft Learn, GetVersionEx: "applications not
+                 * manifested for Windows 8.1 ... will return the Windows 8 OS
+                 * version value (6.2)"): what a program set to this Windows'
+                 * own version sees, as without VistaExt */
+                const volatile ULONG *ku = (const volatile ULONG *)(ULONG_PTR)0x7FFE0000;
+                BOOL own81 = ku[0x26C / 4] == 6 && ku[0x270 / 4] == 3 && maj == 6 && min == 3 &&
+                             vi.dwMajorVersion == 6 && vi.dwMinorVersion == 2 && vi.dwBuildNumber == 9200;
+                if (own81) con_print(L"  info  GetVersionEx 6.2.9200: Windows 8.1's own answer to a program without its manifest\r\n");
+                else CHECK(vi.dwMajorVersion == maj && vi.dwMinorVersion == min && vi.dwBuildNumber == build,
+                           L"GetVersionEx reports the chosen version");
+            }
             CHECK(pmaj == maj && pmin == min && pbld == build, L"PEB holds the chosen version (RtlGetVersion on Windows)");
             vx_memset(&want, 0, sizeof(want));
             want.dwOSVersionInfoSize = sizeof(want);

@@ -134,7 +134,10 @@ void redirect(BYTE *dll, const char *name, void *hook, void **real)
  *                call fs:[0C0h] / add esp,4 / ret 14h
  * and Windows 8's 32-bit stub on 64-bit Windows (read from its SysWOW64\ntdll.dll):
  *   x86 (WOW64): mov eax,N / call fs:[0C0h] / ret n
- * (Windows 8's x64 stub has the x64 shape above.) */
+ * (Windows 8's x64 stub has the x64 shape above.) Windows 8.1 (32-bit, read
+ * from its System32\ntdll.dll, build 9600): its own sysenter call, reached by
+ * a relative call 3 bytes on (so the copy still works anywhere):
+ *   x86:         mov eax,N / call $+8 / ret n / mov edx,esp / sysenter / ret */
 static SIZE_T stub_length(const BYTE *p)
 {
 #ifdef _WIN64
@@ -147,6 +150,8 @@ static SIZE_T stub_length(const BYTE *p)
     if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&
         p[12] == 0xFF && p[13] == 0x15 && p[18] == 0x83 && p[19] == 0xC4 && p[20] == 0x04 && p[21] == 0xC2) return 24;
     if (p[5] == 0x64 && p[6] == 0xFF && p[7] == 0x15 && p[8] == 0xC0 && p[9] == 0 && p[10] == 0 && p[11] == 0 && p[12] == 0xC2) return 15;
+    if (p[5] == 0xE8 && p[6] == 3 && !p[7] && !p[8] && !p[9] && p[10] == 0xC2 && p[13] == 0x8B && p[14] == 0xD4 &&
+        p[15] == 0x0F && p[16] == 0x34 && p[17] == 0xC3) return 18;                                  /* native 8.1 */
     /* 32-bit programs on 64-bit Vista (WOW64): as Windows 7's, without the
      * "add esp, 4" after the call (read from Vista SP2 x64's SysWOW64\ntdll.dll:
      * b8 <n> 33 c9 | b9 <x> 8d 54 24 04 64 ff 15 c0 00 00 00 c2 <args>) */

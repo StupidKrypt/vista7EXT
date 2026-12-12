@@ -38,6 +38,8 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 | `uservx`, `advapivx`, `shellvx`, `ntvx`, `ws2vx`, `cfgmgrvx`, `olevx`, `versvx`, `dxvx`, `d11vx`, `bcryvx`, `dwrvx`, `gdivx`, `tbsvx`, `dnsvx`, `winhtvx`, `uenvvx`, `wintrvx`, `ncryvx` | a companion for one DLL of Windows each | `olevx/wmi.c`: the told version in WMI |
 | `mvx` | `msi`: a package that a setup installs itself goes through `msifix /prepare` | |
 | `dbghvx`, `dwmvx` | Vista: a few functions for `dbghelp` and `dwmapi`, only for DLLs that import them | |
+| `uiavx`, `powrvx`, `netvx` | Vista and 7: Windows 8's UI Automation disconnect calls and powrprof suspend/resume notifications; all three Windows: Windows 10's `NetGetAadJoinInformation` and `UiaRaiseNotificationEvent` (Qt 6's qwindows.dll). Only for DLLs that import them (Chromium and Electron load them on demand) | |
+| `icuuc` (as `icuvx`) | Windows 10's ICU converters, which Qt 6.11+ imports in Qt6Core.dll. No converters: Qt keeps to its own encodings, as a Qt built without ICU. Only for programs VistaExt runs that ship no icuuc.dll | |
 | `secvx` | Vista: TLS 1.2 (BearSSL; it has no TLS 1.3) for programs VistaExt runs | `secvx.c`, `newcred.c`, `tls.c`, `certs.c` |
 | `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcmpvx`, `bcryptprimvx` | |
 | `vxapi` | `vxapi.dll`: all API sets in one file (made by `gen.py`) | |
@@ -60,7 +62,7 @@ Every function a DLL adds is called `vx_<Name>` in the source; `gen.py` exports 
 | `shcore` | `shcrvx` | `shcrvx` | 8.0: `shcrvx` adds the DPI functions; 8.1: Windows' own |
 | `combase` | `combvx` | `combvx` | Windows' own, `olevx` in front |
 | TLS | `secvx` | Windows' own | Windows' own |
-| API sets | no Windows support at all: imports and `LoadLibrary` are answered by VistaExt | also in the process's own API-set map (`os_win7_win8_apisetmap.c`) | same as 7 |
+| API sets | no Windows support at all: imports and `LoadLibrary` are answered by VistaExt | also in the process's own API-set map (`os_win7_win8_apisetmap.c`) | same as 7 (8.1: the map's version 4) |
 | imports are rewritten | when Windows tells about the DLL | same | as soon as it is mapped (`os_win8_maphook.c`): 8 tells too late |
 | `msifix` | lowers packages to Windows Installer 4.5 | 5.0 | 5.0 |
 

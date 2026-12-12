@@ -25,6 +25,7 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" set "OSA=x64"
 set "OSV=6.0"
 ver | find "6.1." >nul && set "OSV=6.1"
 ver | find "6.2." >nul && set "OSV=6.2"
+ver | find "6.3." >nul && set "OSV=6.3"
 set "B=%CDR%\vxvm\bin\%OSA%"
 
 if exist "%CDR%\vxvm\only-survey.txt" (
@@ -106,7 +107,7 @@ if "!KIND!"=="dx" (
     set "RC=!errorlevel!"
 )
 if "!KIND!"=="netfx3" (
-    rem Windows 8: from the DVD's sources\sxs (vm.sh puts it on the CD as deps\sxs)
+    rem Windows 8 and 8.1: from the DVD's sources\sxs (vm.sh puts it on the CD as deps\sxs)
     if exist "%P%\sxs" (
         dism /online /enable-feature /featurename:NetFx3 /all /source:"%P%\sxs" /limitaccess /norestart > "%W%\dism.txt" 2>&1
     ) else dism /online /enable-feature /featurename:NetFx3 /norestart > "%W%\dism.txt" 2>&1

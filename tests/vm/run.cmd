@@ -140,7 +140,9 @@ call :expect "no VistaExt file with a Windows name (api-ms-win-*, combase, shcor
 call :expect "a program VistaExt does not run loads none of VistaExt's DLLs by a Windows name" 0 !errorlevel!
 "%B%\probe.exe" /ldr api-ms-win-core-url-l1-1-0.dll >nul 2>&1
 set "URLRC=!errorlevel!"
-if "%CV%"=="6.2" (call :expect "Windows 8 has api-ms-win-core-url-l1-1-0 itself" 0 !URLRC!) else (call :expect "... nor, through Windows' loader, an API set this Windows lacks (api-ms-win-core-url-l1-1-0)" 1 !URLRC!)
+if "%CV%"=="6.2" set "URLOWN=1"
+if "%CV%"=="6.3" set "URLOWN=1"
+if defined URLOWN (call :expect "Windows 8 and 8.1 have api-ms-win-core-url-l1-1-0 themselves" 0 !URLRC!) else (call :expect "... nor, through Windows' loader, an API set this Windows lacks (api-ms-win-core-url-l1-1-0)" 1 !URLRC!)
 fc "%R%\probe-before.txt" "%R%\probe-after.txt" >nul
 call :expect "... and finds exactly the DLLs it found before VistaExt was installed" 0 !errorlevel!
 if "%OSA%"=="x64" (
@@ -407,8 +409,22 @@ wevtutil qe Application "/q:*[System[(EventID=1000)]]" /f:text > "%R%\crashes.tx
 findstr /i "vxpatch.exe vxauto.exe vxcenter.exe vxtray.exe vxwatch.exe msifix.exe VistaExtSetup VistaExtUninstall" "%R%\crashes.txt" >nul
 call :expect "none of VistaExt's own programs crashed" 1 !errorlevel!
 call :say "Finished: %DATE% %TIME%"
+for /f "delims=" %%v in ('ver') do call :say "%%v %OSA%"
 call :say "RESULT: !PASS! passed, !FAIL! failed"
 echo done> "%R%\done.marker"
+rem a picture of the result (for the release notes): a window of its own,
+rem in front, with only the end of the run in it (this console may be
+rem behind another window or scrolled); the host takes it within 2 s
+> "%T%\result.txt" echo VistaExt test suite
+for /f "delims=" %%v in ('ver') do >> "%T%\result.txt" echo %%v %OSA%
+>> "%T%\result.txt" echo Finished: %DATE% %TIME%
+>> "%T%\result.txt" echo.
+>> "%T%\result.txt" echo RESULT: !PASS! passed, !FAIL! failed
+if !FAIL! gtr 0 findstr /b /c:"FAIL:" "%LOG%" >> "%T%\result.txt"
+start "VistaExt test result" cmd /k "mode con cols=80 lines=25 & color f0 & type %T%\result.txt"
+ping -n 4 127.0.0.1 >nul
+2>nul >COM1 echo SHOT result
+ping -n 5 127.0.0.1 >nul
 if defined BYHAND (
     echo.
     echo Results: %R%\results.txt
@@ -1419,7 +1435,7 @@ call :run 120 "%VX%\vxpatch.exe" /q /winver:WIN10 "%VP%\vxpprobe.exe"
 rem (Windows 10's processthreads-l1-1-3, which neither 7 nor 8 has; checked
 rem in their apisetschema.dll)
 call :run 60 "%VP%\vxpprobe.exe" /child api-ms-win-core-processthreads-l1-1-3.dll
-rem Windows 7 and 8: VistaExt adds its API sets to the program's own API-set
+rem Windows 7, 8 and 8.1: VistaExt adds its API sets to the program's own API-set
 rem map (Vista has none, and its own DLLs use no API sets)
 if "%CV%"=="6.0" (call :expect "Vista: neither (Vista has no API-set map)" 1 !RC!) else call :expect "the program loads an API set Windows lacks through Windows' loader; a program it starts does not" 11 !RC!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%VP%\vxpprobe.exe"

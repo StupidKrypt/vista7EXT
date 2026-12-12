@@ -781,3 +781,24 @@ Asked for: after the release, the other Windows versions. Vista's and 7's update
 - `prereq.h`: on Vista, SHA-2 support (Server 2008's) and the updates to 2020; on 7, the updates to 2020 (kernel versions above); the MS17-010 entry is not shown with them (they contain it).
 - Found by the suite on build 6003, M: Server 2008's later ole32 loads COM objects with `LOAD_WITH_ALTERED_SEARCH_PATH | LOAD_LIBRARY_SAFE_CURRENT_DIRS` (0x2008, read from its code; before: 8). VistaExt's Vista fix for a name without a folder after `SetDefaultDllDirectories` matched 8 only, so on updated Vista a program that asks for safe DLL folders (Inno Setup's setups) got no shortcut object again (0x80070057). The fix takes 0x2008 too and keeps 0x2000 where Vista takes it. Windows alone fails both ways on both builds (measured with a probe, no VistaExt).
 - Tests: msifix lowers an installer's build check to this Windows' build (6003 there), the test expected 6002; `CurrentBuild` 6002 at build 6003 is Windows' own.
+
+## 2026-12-12: Windows 8.1, 32-bit 8, Windows 10 APIs for Qt 6; Beta 1.7
+
+- Windows 8.1 (x86, x64) and Windows 8 x86 VMs. Fixed for them: the 32-bit
+  system-call stub shape, the version-4 API-set map, 8.1 refusing cookie-less
+  images that ask for 6.3+ (startproc.h; probe10 now has a cookie, tests/vm/loadcfg.c).
+- Windows 10 APIs added from what 60 real programs import: IsApiSetImplemented,
+  ApiSetQueryApiSetPresence (src/common/apiquery.c), feature staging,
+  UiaRaiseNotificationEvent, an icuuc stand-in, the UISettings class
+  (src/combase/uisettings.c), Qt 6 GDI fonts, and set imports resolved by
+  gen.py from third_party/apiset-imports.txt.
+- An adversarial review of that batch found 8 problems; all fixed (alias
+  match, the resolver's architecture and companion checks, unnamed sets, the
+  exact accent colour, RoActivateInstance on 8, an inherited QT_QPA_PLATFORM;
+  Qt on msvcrt.dll documented in KNOWN_RISKS).
+- Suites (2026-12-12): Vista x86 327/327, x64 448/448; 7 x86 325/325, x64
+  446/446; 8 x86 318/318, x64 439/439; 8.1 x86 316/316, x64 437/437. Wine passes.
+- tests/vm/run.cmd now shows the result in a window of its own before the
+  result picture (on 7 and 8 the console was behind or scrolled); this change
+  was made after the suites above and has not run yet.
+- Version 1.7.0, "Beta 1.7".

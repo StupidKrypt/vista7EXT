@@ -66,9 +66,13 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUn
     return own ? own(hr, msg, exception) : plain ? plain(hr, msg) : FALSE;
 }
 
-/* Windows' own, and the one class of Windows 10's that programs ask for while
- * they load (src/combase/apiinfo.c) */
+/* Windows' own, and the classes of Windows 10's that programs ask for while
+ * they load (src/combase/apiinfo.c), or that Windows 8 has without what
+ * Windows 10 added (UISettings without IUISettings3, src/combase/uisettings.c:
+ * VistaExt's comes first) */
 HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
+HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
+HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
 {
     static HRESULT (WINAPI * volatile own)(void *, REFIID, void **);
@@ -78,12 +82,36 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void 
     if (!text) text = (const WCHAR *(WINAPI *)(void *, UINT32 *))(void *)in_combase("WindowsGetStringRawBuffer");
     if (!own) own = (HRESULT (WINAPI *)(void *, REFIID, void **))(void *)in_combase("RoGetActivationFactory");
     if (!own || !text) return E_NOTIMPL;
+    if (f && cls) {
+        const WCHAR *s = text(cls, &n);
+        *f = NULL;
+        if (uisettings_factory(s, n, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+    }
     hr = own(cls, riid, f);
     if (hr == REGDB_E_CLASSNOTREG && f && cls) {
         const WCHAR *s = text(cls, &n);
         return apiinfo_factory(s, n, riid, f);
     }
     return hr;
+}
+
+/* the same class by the other road (WRL's ActivateInstance): Windows' own
+ * RoActivateInstance would make Windows 8's UISettings without going
+ * through the function above */
+VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(void *cls, void **inst)
+{
+    static HRESULT (WINAPI * volatile own)(void *, void **);
+    static const WCHAR *(WINAPI * volatile text)(void *, UINT32 *);
+    UINT32 n = 0;
+    if (!text) text = (const WCHAR *(WINAPI *)(void *, UINT32 *))(void *)in_combase("WindowsGetStringRawBuffer");
+    if (!own) own = (HRESULT (WINAPI *)(void *, void **))(void *)in_combase("RoActivateInstance");
+    if (!own || !text) return E_NOTIMPL;
+    if (inst && cls) {
+        const WCHAR *s = text(cls, &n);
+        *inst = NULL;
+        if (uisettings_make(s, n, inst) != REGDB_E_CLASSNOTREG) return *inst ? S_OK : E_NOINTERFACE;
+    }
+    return own(cls, inst);
 }
 #endif
 

@@ -270,8 +270,11 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnofn.exe" "$O/obj/errno.o" "$O/obj/libnofn.a" || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnodll.exe" "$O/obj/errno.o" "$O/obj/libnodll.a" || return 1
         # probe.exe with a header that asks for Windows 10 (as Discord.exe and
-        # Chromium's setup.exe have): Windows refuses to start it as it is
-        clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" \
+        # Chromium's setup.exe have): Windows refuses to start it as it is.
+        # With a security cookie, as real programs have (tests/vm/loadcfg.c):
+        # 8.1 refuses cookie-less ones for another reason.
+        clang "${CF[@]}" -c tests/vm/loadcfg.c -o "$O/obj/loadcfg.o" || return 1
+        clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" "$O/obj/loadcfg.o" \
             "$O/obj/console.o" "$O/obj/common.o" "$O/obj/pin.o" "$O/obj/format.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
         # the same as a setup that runs by itself (only what Vista has)
         clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/spawntest.c -o "$O/obj/spawnnative.o" || return 1
@@ -551,7 +554,7 @@ cmd_perf() {
 }
 
 # deps: the runtimes and updates programs expect (tests/vm/deps.cmd), from
-# out/apps/dl/deps/<vista|win7|win8>-<x86|x64>/ (see deps.cmd), installed on top of
+# out/apps/dl/deps/<vista|win7|win8|win81>-<x86|x64>/ (see deps.cmd), installed on top of
 # prepared.qcow2 into deps.qcow2; later runs start from deps.qcow2.
 # VX_DEPS_MORE=1: only the steps it does not have yet, on top of deps.qcow2,
 # into deps2.qcow2 (a run starts from it with VX_VM_BACK=deps2.qcow2).
@@ -561,7 +564,7 @@ cmd_deps() {
     local name=${1:?vm name}
     local D=$VMS/$name S=$VMS/depscd arch os back
     [ -f "$D/base.qcow2" ] || die "no VM $name: run '$0 install $name ...' first"
-    arch=$(cat "$D/arch"); case $name in vista*) os=vista ;; win8*) os=win8 ;; *) os=win7 ;; esac
+    arch=$(cat "$D/arch"); case $name in vista*) os=vista ;; win81*) os=win81 ;; win8*) os=win8 ;; *) os=win7 ;; esac
     ( flock 9
       build_tools >/dev/null || exit 1
       rm -rf "$S"; mkdir -p "$S/vxvm/bin"
@@ -570,10 +573,10 @@ cmd_deps() {
       [ "${VX_DEPS_ONLY:-}" = survey ] && echo survey > "$S/vxvm/only-survey.txt"
       if [ -d "out/apps/dl/deps/$os-$arch" ] && [ "${VX_DEPS_ONLY:-}" != survey ]; then
           mkdir -p "$S/deps"; cp -r "out/apps/dl/deps/$os-$arch/." "$S/deps/"
-          # Windows 8 turns .NET 3.5 on from its DVD's sources\sxs (Microsoft
+          # Windows 8 and 8.1 turn .NET 3.5 on from the DVD's sources\sxs (Microsoft
           # Learn, "Install .NET Framework 3.5 on Windows 8"): taken from the
           # VM's own installation DVD (UDF: 7z reads it, bsdtar does not)
-          if [ "$os" = win8 ] && [ -f "$(cat "$D/iso")" ]; then
+          if [ "${os#win8}" != "$os" ] && [ -f "$(cat "$D/iso")" ]; then
               7z x -o"$S/deps" "$(cat "$D/iso")" sources/sxs >/dev/null && mv "$S/deps/sources/sxs" "$S/deps/sxs" && rmdir "$S/deps/sources"
           fi; fi
       genisoimage -quiet -udf -J -joliet-long -r -V VXDEPS -o "$D/deps.iso" "$S" ) 9>"$VMS/.testcd.lock" || die "could not make the CD"

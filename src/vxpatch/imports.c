@@ -439,6 +439,18 @@ static BOOL rewrite(job *j, BYTE **d, DWORD size, BOOL newer)
         DWORD maj = 0, min = 0;
         vx_real_version(&maj, &min);
         if (!maj) { maj = VX_OS / 100; min = VX_OS % 100; }
+        /* Windows 8.1: a program that asks for 6.3 or later must have a
+         * security cookie in its load configuration, or it does not start
+         * (STATUS_INVALID_IMAGE_FORMAT; mingw-w64 bug 968, seen in VistaExt's
+         * 8.1 test VM; startproc.h). Without one it gets 6.2, which has no
+         * such rule. */
+        if (maj == 6 && min == 3) {
+            ULONGLONG cookie = 0;
+            DWORD o = p->ndir > 10 && p->dir[10].Size >= (p->is64 ? 0x60u : 0x40u) ? rva2off(p, p->dir[10].VirtualAddress) : 0;
+            if (o && o + (p->is64 ? 0x60u : 0x40u) <= size)
+                cookie = p->is64 ? *(ULONGLONG *)(*d + o + 0x58) : *(DWORD *)(*d + o + 0x3C);
+            if (!cookie) min = 2;
+        }
         ss[0] = (WORD)maj;
         ss[1] = (WORD)min;
     }

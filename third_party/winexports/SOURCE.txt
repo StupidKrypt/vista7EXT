@@ -19,3 +19,7 @@ CryptCATAdminCalcHashFromFileHandle2 for Windows 7. Only an update adds them
 there, and wintrvx has its own for a Windows 7 without it.
 dbghelp.txt, dwmapi.txt and dwmapi.ords, msi.txt and msi.ords (December 2026):
 Vista SP2, 7 SP1 and Windows 8 RTM, x86 and x64, with the same tools.
+netapi32.txt, powrprof.txt and uiautomationcore.txt (2026-12-11): Vista SP2
+(its UIAutomationCore.dll is the one of the Windows Automation API update,
+7.0.6002.18155), 7 SP1 and Windows 8 RTM, x86 and x64, with
+tools/addwinexports.py.

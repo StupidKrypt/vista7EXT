@@ -148,6 +148,8 @@ typedef struct {
  * (KB2533623: AddDllDirectory & co. on Vista and 7): VX_NATIVE_UPDATE uses Windows'
  * own when it is there. */
 FARPROC vx_native(const WCHAR *module, const char *name);
+/* apiquery.c: is this API set here (Windows' map with a host, or VistaExt's vxapi)? */
+BOOL vx_apiset_present(const WCHAR *name, SIZE_T len);
 /* The pointer is stored before the "looked up" flag (both volatile, so the
  * compiler keeps that order; x86/x64 keep it in hardware), so no thread can
  * see the flag without the pointer and mix the two implementations. */
