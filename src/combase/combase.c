@@ -178,7 +178,7 @@ VX_EXPORT HRESULT WINAPI vx_RoInitialize(int type)
 }
 VX_EXPORT void WINAPI vx_RoUninitialize(void) { CoUninitialize(); }
 
-/* the one class there is (json.c); any other: not registered */
+/* VistaExt's classes (json.c, apiinfo.c, uisettings.c); any other: not registered */
 HRESULT json_factory(HSTR cls, REFIID iid, void **out);
 HRESULT json_make(HSTR cls, void **out);
 
@@ -196,6 +196,8 @@ static void trace_class(const char *what, HSTR cls)
 }
 
 HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);        /* apiinfo.c */
+HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);     /* uisettings.c */
+HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
@@ -203,6 +205,7 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void *
     if (!f) return E_POINTER;
     *f = NULL;
     if (cls && apiinfo_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+    if (cls && uisettings_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     return json_factory(cls, riid, f);
 }
 
@@ -211,6 +214,7 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst)
     trace_class("RoActivateInstance ", cls);
     if (!inst) return E_POINTER;
     *inst = NULL;
+    if (cls && uisettings_make(cls->buf, cls->len, inst) != REGDB_E_CLASSNOTREG) return *inst ? S_OK : E_NOINTERFACE;
     return json_make(cls, inst);
 }
 

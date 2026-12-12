@@ -49,6 +49,22 @@ APISET_NEW['api-ms-win-security-sddl-ansi-l1-1-0'] = (None, {n: 'advapivx' for n
     'ConvertStringSecurityDescriptorToSecurityDescriptorA')})
 APISET_EXTRA['api-ms-win-core-psm-appnotify-l1-1-0'] = {'RegisterAppStateChangeNotification': 'kernelvx',
                                                         'UnregisterAppStateChangeNotification': 'kernelvx'}
+# functions a contract's spec sends to a DLL these Windows lack them in, which
+# VistaExt has elsewhere (feature staging: SHCore of Windows 10)
+APISET_OVERRIDE = {
+    'api-ms-win-core-featurestaging-l1-1-0': {n: 'kernelvx' for n in (
+        'GetFeatureEnabledState', 'RecordFeatureError', 'RecordFeatureUsage',
+        'SubscribeFeatureStateChangeNotification', 'UnsubscribeFeatureStateChangeNotification')},
+    'api-ms-win-core-apiquery-l1-1-0': {'ApiSetQueryApiSetPresence': 'ntvx'},
+}
+APISET_NEW['api-ms-win-core-featurestaging-l1-1-1'] = ('api-ms-win-core-featurestaging-l1-1-0', {'GetFeatureVariant': 'kernelvx'})
+APISET_NEW['api-ms-win-core-apiquery-l2-1-0'] = (None, {'IsApiSetImplemented': 'kernelvx'})
+# what only VistaExt's companion for Vista and 7 has (Windows 8's own DLL has
+# it: there the contract forwards to Windows, from the stub rule below)
+APISET_EXTRA_OLD = {
+    'api-ms-win-power-base-l1-1-0': {'PowerRegisterSuspendResumeNotification': 'powrvx',
+                                     'PowerUnregisterSuspendResumeNotification': 'powrvx'},
+}
 SKIP_TARGETS = {'ole'}
 COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
 
@@ -58,10 +74,10 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
 # them, and its own library name, uses the private name. (Vista has no
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
-    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'kernelbase': 'kernelvx',
+    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx',
               'bcryptprimitives': 'bcryptprimvx'},
-    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx'},
-    'win8': {'shcore': 'shcrvx', 'd3d12': 'd3dvx'},
+    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
+    'win8': {'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
 }
 _OS = None      # this run's Windows (set from --os)
 
@@ -210,14 +226,19 @@ def cmd_winenames():
 
 
 def impl_symbols(objs, arch):
-    """vx_ functions defined in the objects: {Name: linker symbol}."""
-    out = {}
+    """vx_ (and vxc_) functions defined in the objects: {Name: linker symbol}."""
+    out, cdecl = {}, {}
     nm = subprocess.run(['llvm-nm', '--defined-only', '-g'] + objs, capture_output=True, text=True, check=True).stdout
     for line in nm.splitlines():
         parts = line.split()
         if len(parts) < 3 or parts[1] not in ('T', 't'):
             continue
         sym = parts[2]
+        # vxc_: a function under a C library's own name, called __cdecl (ICU's ucnv_open)
+        m = re.match(r'^_?vxc_(\w+)$', sym)
+        if m:
+            cdecl[m.group(1)] = sym[1:] if arch == 'i686' else sym
+            continue
         if arch == 'i686':
             m = re.match(r'^_vx_(\w+?)@(\d+)$', sym)
             if m:
@@ -231,6 +252,7 @@ def impl_symbols(objs, arch):
     helpers = sorted(n for n in out if n[0].islower())
     if helpers:
         sys.exit('exported by mistake (a helper called vx_...): ' + ', '.join(helpers))
+    out.update(cdecl)
     return out
 
 
@@ -249,10 +271,11 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
-        'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi'}
+        'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
+        'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -523,6 +546,51 @@ def own_code(bindir):
     return out
 
 
+SEEN = os.path.join(ROOT, 'third_party', 'apiset-imports.txt')
+# where a function programs import through a set may be, after the DLLs the
+# set's spec already forwards to (Windows DLLs with an export list here)
+SEEN_HOSTS = ('kernel32', 'kernelbase', 'user32', 'ntdll', 'advapi32', 'shell32', 'shlwapi', 'shcore', 'gdi32',
+              'combase', 'ole32', 'dwmapi', 'uiautomationcore', 'powrprof', 'ws2_32', 'userenv', 'version',
+              'bcrypt', 'ncrypt', 'dnsapi', 'winhttp', 'cfgmgr32', 'setupapi', 'wintrust', 'dbghelp', 'dxgi',
+              'd3d11', 'dwrite', 'netapi32', 'tbs', 'msi')
+
+
+def seen_pairs():
+    """{set: [functions]}: what real programs import through API sets"""
+    out = {}
+    if os.path.exists(SEEN):
+        for line in open(SEEN):
+            if line.strip() and not line.startswith('#'):
+                s, f = line.split()[:2]
+                out.setdefault(s, []).append(f)
+    return out
+
+
+def seen_host(func, hosts, code, os_, bits, outbin):
+    """Where this build's Windows or VistaExt has func: 'dll.func', or None.
+    VistaExt's own code first (it is there for a reason on this Windows),
+    then the set's own DLLs, then the others in SEEN_HOSTS. Windows' DLL must
+    have it on this Windows and architecture ('win7-64'), and the companion
+    that stands for it must export it too (kernelbase lists SHGetFileInfoW
+    on 8; kernelvx does not pass it on)."""
+    if func in code:
+        return '%s.%s' % (code[func], func)
+    for real in list(hosts) + [h for h in SEEN_HOSTS if h not in hosts]:
+        real = BASE.get(real, real)
+        if func in real_exports(real, '%s-%s' % (os_, bits)):
+            target = TARGET_MAP.get(real, real)
+            if target in COMPANIONS and func not in host_exports(outbin, target):
+                continue
+            return '%s.%s' % (target, func)
+    return None
+
+
+def set_family(name):
+    """'api-ms-win-core-memory-l1-1-6' -> ('api-ms-win-core-memory', (1, 1, 6))"""
+    m = re.match(r'^(.*)-l(\d+)-(\d+)-(\d+)$', name)
+    return (m.group(1), tuple(int(x) for x in m.groups()[1:])) if m else (name, ())
+
+
 def cmd_apisets(a):
     outbin = a.bindir
     kvx = PE(os.path.join(outbin, 'kernelvx.dll')).exports()
@@ -545,6 +613,11 @@ def cmd_apisets(a):
             fwd[exp] = '%s.%s' % (target, func)
         for exp, dll in APISET_EXTRA.get(name, {}).items():
             fwd.setdefault(exp, '%s.%s' % (dll, exp))
+        for exp, dll in APISET_OVERRIDE.get(name, {}).items():
+            fwd[exp] = '%s.%s' % (dll, exp)
+        if a.os in ('vista', 'win7'):
+            for exp, dll in APISET_EXTRA_OLD.get(name, {}).items():
+                fwd.setdefault(exp, '%s.%s' % (dll, exp))
         # A "stub" in the spec only means One-Core-API has no code for it.
         # When a DLL this contract already forwards to has the function on
         # this Windows (VistaExt implements it, or Windows' own DLL has it
@@ -568,6 +641,55 @@ def cmd_apisets(a):
         for exp, dll in extra.items():
             fwd[exp] = '%s.%s' % (dll, exp)
         sets[name] = fwd
+    # What real programs import through a set (third_party/apiset-imports.txt)
+    # and the set lacks: forwarded to where this Windows or VistaExt has it.
+    # A set version with no spec starts as the newest lower version of its
+    # family that VistaExt has (a newer version only adds functions).
+    # A function another set already has keeps that set's target. A set with
+    # no spec and no lower version gets no name of its own (unnamed below):
+    # its name would tell programs that ask (IsApiSetImplemented, LoadLibrary)
+    # that all of it is there, when only what the scans saw is; vxload
+    # rewrites an import to vxapi by its functions, not by the set's name.
+    code = own_code(outbin)
+    bits = '64' if '64' in a.arch else '32'
+    have = {}
+    for fwd in sets.values():
+        for exp, t in fwd.items():
+            have.setdefault(exp, t)
+    unnamed = {}
+    added = 0
+    for name, funcs in sorted(seen_pairs().items()):
+        fwd = sets.get(name)
+        named = fwd is not None
+        if fwd is None:
+            fam, ver = set_family(name)
+            # (a newer version of the same level only adds: l1-2-0 has all of l1-1-x; l2 is another set)
+            lower = [(set_family(n)[1], n) for n in sets
+                     if set_family(n)[0] == fam and ver and set_family(n)[1][0] == ver[0] and set_family(n)[1] < ver]
+            fwd = dict(sets[max(lower)[1]]) if lower else {}
+            named = bool(lower)
+        hosts = []
+        for t in fwd.values():
+            h = t.split('.', 1)[0]
+            h = BASE.get(h, h)
+            if h not in hosts:
+                hosts.append(h)
+        new = {}
+        for f in funcs:
+            if f not in fwd:
+                t = have.get(f) or seen_host(f, hosts, code, a.os, bits, outbin)
+                if t:
+                    new[f] = t
+        if new and named:
+            fwd = dict(fwd)
+            fwd.update(new)
+            sets[name] = fwd
+        elif new:
+            unnamed.update((f, t) for f, t in new.items() if f not in unnamed)
+        for f, t in new.items():
+            have.setdefault(f, t)
+        added += len(new)
+    print('%s-%s/vxapi: %d functions programs import through sets, from where this Windows has them' % (a.os, a.arch, added))
     # One DLL for all of them: as on Windows, where an API set is only a name
     # for a DLL with far more in it. Each set's own name is exported as well
     # ("api-ms-win-core-synch-l1-2-0", an empty variable): that is the list of
@@ -577,6 +699,8 @@ def cmd_apisets(a):
         for exp, target in fwd.items():
             one.setdefault(exp, {}).setdefault(target, set()).add(name)
     fwd = {exp: min(t, key=lambda x: rank(exp, x, t[x])) for exp, t in one.items()}
+    for exp, t in unnamed.items():
+        fwd.setdefault(exp, t)
     # What Windows was measured to lack, VistaExt may have written since: its
     # own code then, whichever companion has it. (CoGetApartmentType on Vista:
     # LocalSend's and Microsoft's sign-in DLLs did not load.)

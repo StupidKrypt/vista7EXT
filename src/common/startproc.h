@@ -64,6 +64,63 @@ static BOOL vx_debugger_is_vxrun(HANDLE key)
     return FALSE;
 }
 
+/* Windows 8.1: a program whose header asks for 6.3 or later must have a
+ * security cookie in its load configuration, or its process ends while it
+ * starts, with STATUS_INVALID_IMAGE_FORMAT (mingw-w64 bug 968, "Subsystem
+ * version >= 6.3 requires IMAGE_LOAD_CONFIG_DIRECTORY::SecurityCookie != 0";
+ * seen in VistaExt's 8.1 test VM, x86 and x64: even a program that asks for
+ * exactly 6.3, with no VistaExt). Programs made with Microsoft's compiler
+ * have one; those made with other tools often not. For such a program whose
+ * header asks for a newer Windows, the new process's own copy of the version
+ * (its PEB, and its program's header in its memory: a private copy of that
+ * page, the file stays as it is) says 6.2, before its first thread runs
+ * (CreateProcess makes it suspended). A program with a cookie is left as it
+ * is. Only the process's own bitness is reached (a 32-bit process starting a
+ * 64-bit one goes through vxrun). */
+static void vx_fix_child(HANDLE proc)
+{
+    PROCESS_BASIC_INFORMATION pbi;
+    ULONG_PTR peb = 0, image = 0, cookie = 0;
+    ULONG off_ver, lfanew = 0, dir[2] = { 0, 0 };
+    USHORT magic = 0, ver[2] = { 6, 2 };
+    ULONG v[2] = { 6, 2 };
+    SIZE_T n, sz;
+    PVOID page;
+    ULONG old;
+    BOOL pe64;
+#ifdef _WIN64
+    ULONG_PTR peb32 = 0;
+    if (NtQueryInformationProcess(proc, ProcessWow64Information, &peb32, sizeof(peb32), NULL) >= 0 && peb32) {
+        ULONG b = 0;                                        /* a 32-bit program: its 32-bit PEB is what it reads */
+        peb = peb32; off_ver = 0xB8;
+        if (NtReadVirtualMemory(proc, (PVOID)(peb + 0x08), &b, sizeof(b), &n) < 0) return;
+        image = b;
+    } else
+#endif
+    {
+        if (NtQueryInformationProcess(proc, ProcessBasicInformation, &pbi, sizeof(pbi), NULL) < 0 || !pbi.PebBaseAddress) return;
+        peb = (ULONG_PTR)pbi.PebBaseAddress;
+        off_ver = sizeof(void *) == 8 ? 0x128 : 0xB8;
+        if (NtReadVirtualMemory(proc, (PVOID)(peb + (sizeof(void *) == 8 ? 0x10 : 0x08)), &image, sizeof(image), &n) < 0) return;
+    }
+    if (!image || NtReadVirtualMemory(proc, (PVOID)(image + 0x3C), &lfanew, sizeof(lfanew), &n) < 0 || !lfanew || lfanew > 0x1000 ||
+        NtReadVirtualMemory(proc, (PVOID)(image + lfanew + 24), &magic, sizeof(magic), &n) < 0)
+        return;
+    pe64 = magic == 0x20B;
+    /* the load configuration (data directory 10) and its SecurityCookie */
+    if (NtReadVirtualMemory(proc, (PVOID)(image + lfanew + 24 + (pe64 ? 112 : 96) + 10 * 8), dir, sizeof(dir), &n) >= 0 &&
+        dir[0] && dir[1] >= (pe64 ? 0x60u : 0x40u))
+        NtReadVirtualMemory(proc, (PVOID)(image + dir[0] + (pe64 ? 0x58 : 0x3C)), &cookie, pe64 ? 8 : 4, &n);
+    if (cookie) return;
+    NtWriteVirtualMemory(proc, (PVOID)(peb + off_ver), v, sizeof(v), &n);
+    /* Major/MinorSubsystemVersion: optional header + 48 (PE32 and PE32+) */
+    page = (PVOID)(image + lfanew + 24 + 48);
+    sz = sizeof(ver);
+    if (NtProtectVirtualMemory(proc, &page, &sz, PAGE_READWRITE, &old) < 0) return;
+    NtWriteVirtualMemory(proc, (PVOID)(image + lfanew + 24 + 48), ver, sizeof(ver), &n);
+    NtProtectVirtualMemory(proc, &page, &sz, old, &old);
+}
+
 /* NtCreateUserProcess. fix: the program is one VistaExt runs, so its
  * description may be corrected. *fixed (may be NULL): it was. */
 static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MASK ta, PVOID poa, PVOID toa, ULONG pf,
@@ -110,6 +167,7 @@ static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa,
                 v[1] = (USHORT)VX_KUSER_NT_MAJOR;
                 v[0] = (USHORT)VX_KUSER_NT_MINOR;
                 if (fixed) *fixed = TRUE;
+                if (VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR == 3) vx_fix_child(*ph);
             }
         }
     return st;

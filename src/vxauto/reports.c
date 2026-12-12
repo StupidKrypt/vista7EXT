@@ -37,6 +37,7 @@
 #define SETTLE_MS 1500          /* after its end: the event log, the window, a last message box */
 #define CLOSING_MS 10000        /* ... and for 0xC0000142: is Windows signing the user out? (desktop_closing) */
 #define DLL_INIT_FAILED 0xC0000142
+#define DLL_INIT_FAILED_LOGOFF 0xC000026B
 #define KEEP_MS   60000         /* an ended program stays in the picture this long */
 #define MAX_PROCS 1024
 #define PER_HOUR  3             /* reports for the same program and code */
@@ -513,7 +514,21 @@ static BOOL refused_without_words(const proc *p)
  * judged CLOSING_MS late, when the sign-out or the service's stop is known. */
 static BOOL desktop_closing(const proc *p)
 {
-    return p->code == DLL_INIT_FAILED && (stopping() || signed_out_lately(p->session));
+    /* 0xC000026B (STATUS_DLL_INIT_FAILED_LOGOFF, "the window station is
+     * shutting down") says so itself: Steam's web helper and GeForce
+     * Experience ended with it some 80 times while a real Windows 7 PC was
+     * signing out, each written down as a failure (2026-12-11) */
+    const proc *q;
+    if (p->code == DLL_INIT_FAILED_LOGOFF ||
+        (p->code == DLL_INIT_FAILED && (stopping() || signed_out_lately(p->session)))) return TRUE;
+    /* and what stopped because of that: Steam's web helper ends itself
+     * ("GPU process isn't usable. Goodbye.", 0x80000003) when its GPU helper
+     * cannot be started again for that reason, in the same second */
+    if (!p->code || p->code == STILL_ACTIVE) return FALSE;
+    for (q = g_procs; q; q = q->next)
+        if (q != p && q->ended && q->code == DLL_INIT_FAILED_LOGOFF && q->session == p->session &&
+            (LONG)(p->tend - q->tend) < 5000 && (LONG)(q->tend - p->tend) < 5000) return TRUE;
+    return FALSE;
 }
 
 static int why_report(const proc *p)

@@ -226,3 +226,81 @@ VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
     HeapFree(GetProcessHeap(), 0, dyn);
 }
 #endif
+
+/* ---- RtlWaitOnAddress, RtlWakeAddressAll, RtlWakeAddressSingle (Windows 8) -
+ * ntdll's own forms of WaitOnAddress and WakeByAddress*, which some programs
+ * import from ntdll directly (Claude Code's claude.exe; found on a real
+ * Windows 7 PC: "entry point RtlWaitOnAddress not found"). They go to
+ * kernelvx's, so that a thread waiting through one and a thread waking
+ * through the other meet in the same list. The timeout is ntdll's: NULL =
+ * none, negative = relative, positive = absolute, in 100 ns (as in Wine's
+ * ntdll); the answer STATUS_SUCCESS or STATUS_TIMEOUT. */
+#if VX_OS < 602   /* Windows 8 and later have them: their .def forwards there */
+typedef BOOL (WINAPI *woa_fn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef void (WINAPI *wba_fn)(PVOID);
+
+static FARPROC kvx(const char *name)
+{
+    HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+    if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
+        WCHAR p[MAX_PATH];
+        UINT n = GetSystemDirectoryW(p, MAX_PATH);
+        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\kernelvx.dll", MAX_PATH); k = LoadLibraryW(p); }
+    }
+    return k ? GetProcAddress(k, name) : NULL;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlWaitOnAddress(const volatile void *addr, PVOID cmp, SIZE_T size, const LARGE_INTEGER *timeout)
+{
+    VX_TRACE("RtlWaitOnAddress");
+    static woa_fn woa;
+    DWORD ms = INFINITE, err = GetLastError();
+    BOOL ok;
+    if (!woa && !(woa = (woa_fn)kvx("WaitOnAddress"))) return 0xC0000002;          /* STATUS_NOT_IMPLEMENTED */
+    if (!addr || !cmp || (size != 1 && size != 2 && size != 4 && size != 8)) return 0xC000000D;   /* STATUS_INVALID_PARAMETER */
+    if (timeout) {
+        LONGLONG t = timeout->QuadPart;
+        if (t > 0) {
+            FILETIME now;
+            GetSystemTimeAsFileTime(&now);
+            t -= ((LONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+            if (t < 0) t = 0;
+        } else t = -t;
+        t = (t + 9999) / 10000;
+        ms = t >= INFINITE ? INFINITE - 1 : (DWORD)t;
+    }
+    ok = woa((volatile VOID *)addr, cmp, size, ms);
+    SetLastError(err);                                       /* (ntdll's own leaves it alone) */
+    return ok ? 0 : 0x00000102;                             /* STATUS_TIMEOUT */
+}
+
+VX_EXPORT void NTAPI vx_RtlWakeAddressAll(PVOID addr)
+{
+    VX_TRACE("RtlWakeAddressAll");
+    static wba_fn f;
+    if (f || (f = (wba_fn)kvx("WakeByAddressAll"))) f(addr);
+}
+
+VX_EXPORT void NTAPI vx_RtlWakeAddressSingle(PVOID addr)
+{
+    VX_TRACE("RtlWakeAddressSingle");
+    static wba_fn f;
+    if (f || (f = (wba_fn)kvx("WakeByAddressSingle"))) f(addr);
+}
+#endif
+
+/* ---- ApiSetQueryApiSetPresence (Windows 8.1) -------------------------------
+ * Undocumented; ntdll of 8.1 and later. Programs look it up to learn whether
+ * an API set is there (Edge, Firefox, PowerShell asked for it in the traced
+ * runs). The answer is the one IsApiSetImplemented gives (src/common/apiquery.c);
+ * as in Wine's ntdll, the call itself succeeds and *present says it. Windows
+ * 8.1, which runs the Windows 8 build, answers with its own. */
+#if VX_OS < 603
+VX_EXPORT NTSTATUS NTAPI vx_ApiSetQueryApiSetPresence(const UNICODE_STRING *name, BOOLEAN *present)
+{
+    VX_NATIVE_UPDATE(L"ntdll.dll", ApiSetQueryApiSetPresence, NTSTATUS, (const UNICODE_STRING *, BOOLEAN *), (name, present));
+    if (!name || !present) return 0xC000000D;               /* STATUS_INVALID_PARAMETER */
+    *present = name->Buffer && vx_apiset_present(name->Buffer, name->Length / sizeof(WCHAR)) ? TRUE : FALSE;
+    return 0;
+}
+#endif

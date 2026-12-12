@@ -58,13 +58,29 @@
 #else
 #define VX_COMPANION_COMBASE
 #endif
+/* netapi32 -> netvx (all three: Windows 10's Azure AD join query),
+ * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
+ * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
+ * Vista and 7 powrprof -> powrvx (Windows 8's).
+ * Chromium and Electron programs load these on demand (delay-load), and
+ * whoever looks them up with GetProcAddress gets Windows' answer. */
+#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW)
+/* what the companions of all three add */
+#define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent"
 #if VX_OS < 601
-#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(dwmapi, dwmvx, VX_FEW | VX_NUMBERS)
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(dwmapi, dwmvx, VX_FEW | VX_NUMBERS) \
+                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
-                       "DwmInvalidateIconicBitmaps", "DwmSetIconicThumbnail", "DwmSetIconicLivePreviewBitmap" }
+                       "DwmInvalidateIconicBitmaps", "DwmSetIconicThumbnail", "DwmSetIconicLivePreviewBitmap", \
+                       "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
+                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
+#elif VX_OS == 601
+#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
+#define VX_FEW_ADDED { "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
+                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
 #else
-#define VX_COMPANIONS_FEW
-#define VX_FEW_ADDED { "" }
+#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_FEW_NET
+#define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
 #endif
 #define VX_COMPANIONS \
     VX_COMPANIONS_FEW \
@@ -121,6 +137,7 @@
     VX_NEWDLL_VISTA \
     VX_NEWDLL_COMBASE \
     VX_NEWDLL_SHCORE \
-    VX_NEWDLL(d3d12,  d3dvx)
+    VX_NEWDLL(d3d12,  d3dvx) \
+    VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

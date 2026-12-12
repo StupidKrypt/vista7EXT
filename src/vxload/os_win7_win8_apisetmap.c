@@ -19,7 +19,8 @@
  * written here from the format, see tools/apiset.py.)
  * Windows 7 and Windows 8 (RTM, build 9200) both use version 2 - checked in
  * their apisetschema.dll (7: 35 sets, 8: 356, both api- and ext- sets with
- * the prefix left out). Another version (8.1's) is left alone.
+ * the prefix left out). Windows 8.1, which runs the Windows 8 build, has
+ * version 4: see extend_map4 below.
  * Version 2 layout: ULONG Version, Count; Count entries {NameOffset,
  * NameLength, DataOffset}, names without "api-" and ".dll", sorted ignoring
  * case (the loader searches them by halves); data {Count; {NameOffset,
@@ -64,6 +65,8 @@ static const char *next_set(ULONG *a, ULONG *e)
     return (c <= 0 ? x : y) + 4;
 }
 
+static void extend_map4(BYTE *peb, BYTE *old);
+
 void extend_apiset_map(void)
 {
     static const WCHAR host[] = L"vxapi.dll";
@@ -75,6 +78,7 @@ void extend_apiset_map(void)
     void *mem = NULL;
     SIZE_T size;
     ULONG prot;
+    if (old && ((ULONG *)old)[0] == 4) { extend_map4(peb, old); return; }
     if (!old || ((ULONG *)old)[0] != 2 || (oc = ((ULONG *)old)[1]) == 0 || oc > 1024) return;   /* not a version 2 map */
     if (!api_open()) return;
     oe = (const apiset_entry2 *)(old + 8);
@@ -146,4 +150,131 @@ void extend_apiset_map(void)
     NtProtectVirtualMemory(NtCurrentProcess(), &mem, &size, PAGE_READONLY, &prot);      /* like Windows' own map */
     *(BYTE **)(peb + VX_PEB_APISETMAP) = map;
     trace_hex("API sets added to this process's map:", ((ULONG *)map)[1] - oc);
+}
+
+/* ---- Windows 8.1: version 4 of the map -------------------------------------
+ * Checked in 8.1's apisetschema.dll (build 9600, x86 and x64 alike: 501
+ * sets): ULONG Version (4), Size (of the whole map), Flags (1), Count; Count
+ * entries {Flags, NameOffset, NameLength, AliasOffset, AliasLength,
+ * DataOffset}, sorted by name ignoring case. Names without "api-"/"ext-" and
+ * ".dll"; entry flag 2 = an "ext-" set (1 is on for all). Alias = the name
+ * without its last two numbers ("ms-win-core-localization-l1-2-1" ->
+ * "...-l1"). Data {Flags, Count; {Flags, NameOffset, NameLength, ValueOffset,
+ * ValueLength}...}. Offsets from the map's start. The same is done as for
+ * version 2: Windows' entries stay, VistaExt's sets Windows lacks are added,
+ * all pointing at vxapi.dll. */
+typedef struct { ULONG Flags, NameOffset, NameLength, AliasOffset, AliasLength, DataOffset; } apiset_entry4;
+typedef struct { ULONG Flags, NameOffset, NameLength, ValueOffset, ValueLength; } apiset_value4;
+
+static int cmp_old4(const BYTE *map, const apiset_entry4 *e, const char *b)
+{
+    apiset_entry2 e2;
+    e2.NameOffset = e->NameOffset; e2.NameLength = e->NameLength; e2.DataOffset = 0;
+    return cmp_old(map, &e2, b);
+}
+
+/* as next_set, also saying whether it is an "ext-" set (only) */
+static const char *next_set4(ULONG *a, ULONG *e, BOOL *ext)
+{
+    const char *x = api_set("api-", *a), *y = api_set("ext-", *e);
+    int c = !x ? 1 : !y ? -1 : cmp_new(x + 4, y + 4);
+    if (!x && !y) return NULL;
+    if (c <= 0) ++*a;
+    if (c >= 0) ++*e;
+    *ext = c > 0;
+    return (c <= 0 ? x : y) + 4;
+}
+
+/* characters of the alias: up to the last two "-<digits>" */
+static ULONG alias_len(const char *s)
+{
+    ULONG n = 0, k, cut = 2;
+    while (s[n]) n++;
+    while (cut && n) {
+        for (k = n; k && s[k - 1] >= '0' && s[k - 1] <= '9'; k--) ;
+        if (k == n || !k || s[k - 1] != '-') break;
+        n = k - 1; cut--;
+    }
+    return cut ? 0 : n;
+}
+
+static void extend_map4(BYTE *peb, BYTE *old)
+{
+    static const WCHAR host[] = L"vxapi.dll";
+    ULONG oc = ((ULONG *)old)[3], oldsize = ((ULONG *)old)[1], nc = 0, chars = 0, base, value, i, j, o = 0, a = 0, e = 0;
+    const apiset_entry4 *oe = (const apiset_entry4 *)(old + 16);
+    apiset_entry4 *ne;
+    const char *s;
+    BOOL ext;
+    BYTE *map, *q;
+    void *mem = NULL;
+    SIZE_T size;
+    ULONG prot;
+    if (!oc || oc > 4096 || oldsize < 16 + oc * (ULONG)sizeof(*oe) || oldsize > (1u << 22)) return;
+    for (i = 0; i < oc; i++) {                       /* everything inside the size Windows gives */
+        ULONG vc;
+        if (oe[i].NameOffset + oe[i].NameLength > oldsize || oe[i].AliasOffset + oe[i].AliasLength > oldsize ||
+            oe[i].DataOffset + 8 > oldsize) return;
+        vc = *(const ULONG *)(old + oe[i].DataOffset + 4);
+        if (vc >= 16 || oe[i].DataOffset + 8 + vc * (ULONG)sizeof(apiset_value4) > oldsize) return;
+    }
+    if (!api_open()) return;
+    while ((s = next_set4(&a, &e, &ext))) {
+        nc++;
+        while (*s++) chars++;
+    }
+    if (!nc) return;
+    /* the new map: header and entries; the old map's bytes; one value for all
+     * the new sets (vxapi.dll); their names (the alias is the name's start) */
+    base = (16 + (oc + nc) * (ULONG)sizeof(apiset_entry4) + 7) & ~7u;
+    value = base + ((oldsize + 7) & ~7u);
+    size = value + 8 + sizeof(apiset_value4) + sizeof(host) + chars * sizeof(WCHAR);
+    if (NtAllocateVirtualMemory(NtCurrentProcess(), &mem, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0) return;
+    map = mem;
+    for (i = 0; i < oldsize; i++) map[base + i] = old[i];
+    /* the old values move by "base" (each value array once: sets may share one) */
+    for (i = 0; i < oc; i++) {
+        ULONG vc = *(ULONG *)(map + base + oe[i].DataOffset + 4);
+        apiset_value4 *v = (apiset_value4 *)(map + base + oe[i].DataOffset + 8);
+        if (!vc || v[0].ValueOffset != ((const apiset_value4 *)(old + oe[i].DataOffset + 8))[0].ValueOffset) continue;
+        for (j = 0; j < vc; j++) { v[j].NameOffset += base; v[j].ValueOffset += base; }
+    }
+    {
+        apiset_value4 *v = (apiset_value4 *)(map + value + 8);
+        ((ULONG *)(map + value))[0] = 0;
+        ((ULONG *)(map + value))[1] = 1;
+        v->Flags = v->NameOffset = v->NameLength = 0;
+        v->ValueOffset = value + 8 + (ULONG)sizeof(*v);
+        v->ValueLength = sizeof(host) - sizeof(WCHAR);
+        q = map + v->ValueOffset;
+        for (i = 0; host[i]; i++, q += sizeof(WCHAR)) *(WCHAR *)q = host[i];
+    }
+    ne = (apiset_entry4 *)(map + 16);
+    a = e = 0;
+    for (s = next_set4(&a, &e, &ext); s || o < oc; ) {
+        int c = !s ? -1 : o >= oc ? 1 : cmp_old4(old, &oe[o], s);
+        if (c > 0) {
+            ne->Flags = ext ? 3 : 1;
+            ne->NameOffset = ne->AliasOffset = (ULONG)(q - map);
+            ne->DataOffset = value;
+            for (i = 0; s[i]; i++, q += sizeof(WCHAR)) *(WCHAR *)q = (WCHAR)(unsigned char)s[i];
+            ne->NameLength = i * sizeof(WCHAR);
+            ne->AliasLength = alias_len(s) * sizeof(WCHAR);
+        } else {
+            *ne = oe[o];
+            ne->NameOffset += base;
+            ne->AliasOffset += base;
+            ne->DataOffset += base;
+            o++;
+        }
+        ne++;
+        if (c >= 0) s = next_set4(&a, &e, &ext);
+    }
+    ((ULONG *)map)[0] = 4;
+    ((ULONG *)map)[1] = (ULONG)(q - map);
+    ((ULONG *)map)[2] = ((ULONG *)old)[2];
+    ((ULONG *)map)[3] = (ULONG)(ne - (apiset_entry4 *)(map + 16));
+    NtProtectVirtualMemory(NtCurrentProcess(), &mem, &size, PAGE_READONLY, &prot);
+    *(BYTE **)(peb + VX_PEB_APISETMAP) = map;
+    trace_hex("API sets added to this process's map (version 4):", ((ULONG *)map)[3] - oc);
 }

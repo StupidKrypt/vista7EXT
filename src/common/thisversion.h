@@ -3,7 +3,7 @@
  * install.cmd's entry in Programs and Features take it from here. */
 #ifndef VX_THISVERSION_H
 #define VX_THISVERSION_H
-#define VX_VERSION      "1.6.0"
-#define VX_VERSION_NUMS 1,6,0,0
-#define VX_VERSION_NAME "Beta 1.6"
+#define VX_VERSION      "1.7.0"
+#define VX_VERSION_NUMS 1,7,0,0
+#define VX_VERSION_NAME "Beta 1.7"
 #endif

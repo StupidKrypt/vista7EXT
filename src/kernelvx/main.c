@@ -76,6 +76,54 @@ static void setup_webview2(void)
     RegCloseKey(k);
 }
 
+/* ---- Qt 6 programs --------------------------------------------------------
+ * Qt 6.8 and later list fonts with DirectWrite's IDWriteFactory6 (Windows 10
+ * 1803): without it QWindowsDirectWriteFontDatabase::populateFontDatabase
+ * returns at once ("Can't initialize IDWriteFactory6"), the font list stays
+ * empty and every letter is drawn as a box (Prism Launcher 12, Qt 6.11, on 7
+ * and 8.1, 2026-12-11). Qt's own switch for this is the platform option
+ * fontengine=gdi: fonts are listed with GDI, as by Qt 6.7 and earlier
+ * (Qt source, qwindowsintegration.cpp parseOptions and fontDatabase()). Qt
+ * reads it from QT_QPA_PLATFORM (qguiapplication.cpp). A value already there
+ * for the windows platform ("windows:darkmode=2", from the user or a parent)
+ * keeps its options and gets this one added, unless it names a font engine
+ * itself; one for another platform, and a -platform argument, win. A Qt 6
+ * program has Qt6Gui.dll next to it; its children inherit the value, which
+ * Qt 5 ignores ("gdi" is not one of its engines).
+ * Not for a Qt built on msvcrt.dll (MSYS2's mingw64): msvcrt copies the
+ * environment before this runs, and its getenv reads that copy
+ * (KNOWN_RISKS.md). */
+static BOOL starts(const WCHAR *s, const WCHAR *with)
+{
+    while (*with) if (*s++ != *with++) return FALSE;
+    return TRUE;
+}
+static void qt6_gdi_fonts(const WCHAR *exe)
+{
+    static const WCHAR add[] = L":fontengine=gdi";
+    WCHAR gui[MAX_PATH], v[512];
+    SIZE_T n = vx_wcslen(exe), i;
+    DWORD have;
+    while (n && exe[n - 1] != '\\') n--;
+    if (!n || n + 12 > MAX_PATH) return;
+    vx_memcpy(gui, exe, n * sizeof(WCHAR));
+    vx_wcscpyn(gui + n, L"Qt6Gui.dll", MAX_PATH - n);
+    if (GetFileAttributesW(gui) == INVALID_FILE_ATTRIBUTES) return;
+    have = GetEnvironmentVariableW(L"QT_QPA_PLATFORM", v, 512);
+    if (!have) {
+        VX_TRACE("a Qt 6 program: fonts listed with GDI (QT_QPA_PLATFORM=windows:fontengine=gdi)");
+        SetEnvironmentVariableW(L"QT_QPA_PLATFORM", L"windows:fontengine=gdi");
+        return;
+    }
+    /* "windows" or "windows:<options>", with room to add */
+    if (have >= 512 - (sizeof(add) / sizeof(WCHAR)) || !starts(v, L"windows") || (v[7] && v[7] != ':')) return;
+    for (i = 7; v[i]; i++)
+        if (starts(v + i, L":fontengine=")) return;
+    vx_wcscpyn(v + have, add, 512 - have);
+    VX_TRACE("a Qt 6 program: fonts listed with GDI (added to QT_QPA_PLATFORM)");
+    SetEnvironmentVariableW(L"QT_QPA_PLATFORM", v);
+}
+
 /* ---- Firefox and other Gecko programs -------------------------------------
  * Gecko runs pages, GPU, media and utility work in sandboxed child processes.
  * Its sandbox asks Windows for protections only Windows 10 has, and Windows
@@ -175,7 +223,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 vx_make_layer(parent, 600, g_layer.ver, g_layer.webview2, NULL);
             SetEnvironmentVariableW(L"VX_PARENT_LAYER", parent[0] ? parent : NULL);
         }
-        if (n && n < MAX_PATH) gecko_without_sandbox(exe);
+        if (n && n < MAX_PATH) { gecko_without_sandbox(exe); qt6_gdi_fonts(exe); }
         setup_webview2();
     }
     return TRUE;
