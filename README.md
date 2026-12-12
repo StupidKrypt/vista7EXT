@@ -10,6 +10,8 @@ Run **`VistaExtSetup.exe`**. It picks the right files for this Windows, offers a
 
 `/quiet` asks nothing (`/restorepoint` makes the restore point there too), `/noauto` leaves the service out, `/uninstall` removes VistaExt.
 
+VistaExt is only for Vista SP2, 7 SP1, 8 and 8.1. Do not install it on Windows 10 or 11: its setup warns, but lets you go on. On Vista without SP2 or 7 without SP1 it stops and asks for the service pack first. On Windows 8 and 8.1, Windows makes no new restore point if one was made in the last 24 hours (Microsoft Learn, `SRSetRestorePointW`), and the setup does not say so.
+
 ## Using it
 
 Nothing has to be done per program. Download a setup or install a program as usual and open it: if it needs something this Windows lacks, it has been set up by then. A program that runs by itself is left alone.
@@ -23,6 +25,24 @@ Nothing has to be done per program. Download a setup or install a program as usu
 - **Uninstalling** (Start menu or Programs and Features) removes everything it installed. Your programs stay; those made for newer Windows stop starting.
 
 **When something goes wrong.** When a setup or program VistaExt runs crashes, cannot start or ends with an error, the service saves a report in `%ProgramData%\VistaExt Diagnostics\errors`: what happened in plain words, what to do, the messages it showed, what it asked for in vain, its logs and a crash dump. A tip next to the clock says so. Nothing is ever sent. The menu turns it off. *Save diagnostics* makes a snapshot of the whole PC's state in the same folder; crash dumps can contain what a program had open, so look through it before you pass it on.
+
+## Installing programs with VistaExt
+
+1. **First, Microsoft's updates.** Most current programs need some updates and runtimes that a freshly installed Vista, 7, 8 or 8.1 lacks. The last page of VistaExt's setup lists the ones this PC is missing, with links to Microsoft. You can see the list again later: open VistaExt from the Start menu, click **More options**, then **Missing updates**. Install them in the order shown and restart when asked. The most important ones:
+   - the Universal C Runtime (KB2999226, or KB3118401 on 7 and 8.1): without it many programs say "could not start" or "api-ms-win-crt-... is missing";
+   - on Vista, the Platform Update (KB971644): browsers, Discord, Spotify and other programs built on Chromium do not start without it;
+   - on 7 and 8, the shader compiler (KB4019990): without it some windows stay black;
+   - on 8.1, the "Update" KB2919355 (with KB2919442 before it), which the list does not name but the other updates need;
+   - the Visual C++ runtimes (2005 to 2022, 32-bit and on 64-bit Windows also 64-bit) and .NET Framework.
+
+   [docs/UPDATES.md](docs/UPDATES.md) is the full list for each Windows: what, in which order, and where to download it.
+2. **Download the program's setup into your Downloads folder** (or onto the Desktop) and start it as usual. VistaExt looks at it the moment it arrives. A setup on a USB stick, a DVD or another drive is not watched: copy it to Downloads first, or right-click it and choose **Open with VistaExt**.
+3. **If the setup says your Windows is too old**, close it. If the icon next to the clock then says **"Start it again"**, do that: VistaExt now tells the setup the newer Windows. If no such tip appears, right-click the setup and choose **Open with VistaExt**.
+4. **If the program does not start the first time** right after the setup, start it again. VistaExt sets up a new program a few seconds after its files are written; a start before that fails once.
+5. **For an `.msi` package**, double-click it. Do not run it with `msiexec` from a command prompt: then VistaExt does not see it.
+6. **If a program still fails**, look at the tip next to the clock and at the error report it names (in `%ProgramData%\VistaExt Diagnostics\errors`): it says in plain words what was missing and what to do. Then try **Open with VistaExt**, or another Windows version in the program's **Properties**, tab **VistaExt**. Windows 10, the default, works with more programs than Windows 11.
+
+[KNOWN_RISKS.md](KNOWN_RISKS.md) §0 lists the install problems known so far and what to do about each; §7 and §11 list the programs that were tried. Every other program is untested.
 
 ## How it works
 
@@ -158,8 +178,8 @@ The test CD also works on its own, for another VM program or a spare PC: `tests/
 - **Some features are stubbed:** touch, pointer and gesture input; per-monitor DPI (Vista has one DPI); display configuration APIs; Windows Runtime classes (`RoGetActivationFactory` returns "class not registered"); `CreatePseudoConsole`. Programs are told the feature isn't available.
 - **Protections this Windows can't give are refused, not faked:** process mitigation policies other than DEP (`SetProcessMitigationPolicy` fails with `ERROR_NOT_SUPPORTED`), and on Vista keeping a window out of screen captures (`SetWindowDisplayAffinity`). A program must not believe it is protected when it is not; one that insists on the protection stops, as it would on this Windows without VistaExt.
 - **WebView2:** Microsoft's newest runtimes need Windows 10. VistaExt can point programs at a Fixed Version runtime, but whether runtime 109 starts on Vista has not been tested, and programs built with a newer WebView2 SDK may insist on a newer runtime. Supplying the runtime is up to you (it isn't redistributed here).
-- **Custom actions inside MSI packages:** `msifix` patches the DLLs and programs stored in the package; this is verified with Windows Installer on Vista and 7. Script custom actions are not changed, and neither are the program files the package installs: run VistaExt Center on the installed program afterwards.
-- **Signed programs** lose their signature validity after patching; programs that verify their own signature may refuse to run.
+- **Custom actions inside MSI packages:** `msifix` changes the DLLs stored in its own copy of the package; this is verified with Windows Installer on Vista, 7, 8 and 8.1 (the VM suites). Script custom actions are not changed. The program files the package installs are not changed either: the VistaExt service looks at them like any other new program.
+- **No program file is changed** (since 1.5), so signatures stay valid. Only the DLLs inside VistaExt's own copy of an `.msi` package are changed, as above.
 
 ## License
 
