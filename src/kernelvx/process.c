@@ -227,9 +227,13 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
      * are left out. (8.1 accepts all of Windows 8's too.) Windows 10's 16-byte
      * form keeps its first mask. */
     if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG)) {
-        ULONGLONG m = *(ULONGLONG *)value & 0x333333307ULL, *keep;
+        /* Windows 8.1 adds PROHIBIT_DYNAMIC_CODE (bits 36-37) and CONTROL_FLOW_GUARD (bits 40-41). */
+        ULONGLONG allow = (VX_KUSER_NT_MAJOR > 6 || (VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR >= 3))
+                              ? 0x33333333307ULL
+                              : 0x333333307ULL;
+        ULONGLONG m = *(ULONGLONG *)value & allow, *keep;
         if (m != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
-            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 8's, was", (DWORD)*(ULONGLONG *)value);
+            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced for this Windows, was", (DWORD)*(ULONGLONG *)value);
         if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
         if ((keep = mask_slot(m)) &&
             UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(ULONGLONG), prev, retsize)) return TRUE;

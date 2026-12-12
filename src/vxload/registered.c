@@ -8,6 +8,8 @@
 #endif
 
 BOOL g_watch, g_setup;
+WCHAR g_exe_path[MAX_PATH + 4];
+SIZE_T g_exe_len;
 
 /* A program is registered under its long path; Windows may start it under
  * a short one (C:\Users\ADMINI~1\AppData\Local\Temp\... is what Temp hands
@@ -144,7 +146,16 @@ static int value(HANDLE k, const WCHAR *path, SIZE_T n)
     return data_is(&v.i, L"watch") ? WATCH : data_is(&v.i, L"setup") ? SETUP : RUN;
 }
 
-static int look_up(const WCHAR *path, SIZE_T n)
+static void save_path(WCHAR *out, SIZE_T *out_len, const WCHAR *p, SIZE_T n)
+{
+    SIZE_T i;
+    if (!out || !out_len || n > MAX_PATH) return;
+    for (i = 0; i < n; i++) out[i] = p[i];
+    out[n] = 0;
+    *out_len = n;
+}
+
+static int look_up(const WCHAR *path, SIZE_T n, WCHAR *out, SIZE_T *out_len)
 {
     static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
     static WCHAR lp[MAX_PATH + 4], rp[MAX_PATH + 4];
@@ -152,12 +163,19 @@ static int look_up(const WCHAR *path, SIZE_T n)
     HANDLE k = key_open(L"\\Registry\\Machine\\SOFTWARE\\VistaExt\\Memory");
     int r;
     if (!k) return NOT_LISTED;
-    if ((r = value(k, path, n)) == NOT_LISTED) {
+    if ((r = value(k, path, n)) != NOT_LISTED) {
+        save_path(out, out_len, path, n);
+    } else {
         RtlAcquireSRWLockExclusive(&lock);
-        if ((m = long_path(path, n, lp))) r = value(k, lp, m);
+        if ((m = long_path(path, n, lp)) && (r = value(k, lp, m)) != NOT_LISTED)
+            save_path(out, out_len, lp, m);
         /* (the real path of one with short names can have them, too) */
-        if (r == NOT_LISTED && (m = linked_path(path, n, rp)) && (r = value(k, rp, m)) == NOT_LISTED &&
-            (m = long_path(rp, m, lp))) r = value(k, lp, m);
+        if (r == NOT_LISTED && (m = linked_path(path, n, rp))) {
+            if ((r = value(k, rp, m)) != NOT_LISTED)
+                save_path(out, out_len, rp, m);
+            else if ((m = long_path(rp, m, lp)) && (r = value(k, lp, m)) != NOT_LISTED)
+                save_path(out, out_len, lp, m);
+        }
         RtlReleaseSRWLockExclusive(&lock);
     }
     NtClose(k);
@@ -169,8 +187,10 @@ BOOL registered(void)
     const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
     int r;
+    g_exe_len = 0;
+    g_exe_path[0] = 0;
     trace_w("image path", img->Buffer + pre, n - pre);
-    r = look_up(img->Buffer + pre, n - pre);
+    r = look_up(img->Buffer + pre, n - pre, g_exe_path, &g_exe_len);
     g_watch = r == WATCH;
     g_setup = g_watch || r == SETUP;
     return r != NOT_LISTED;
@@ -181,6 +201,6 @@ BOOL registered(void)
  * (vxp_expect_squirrel), and need more than watching. */
 BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask)
 {
-    int r = look_up(path, n);
+    int r = look_up(path, n, NULL, NULL);
     return r != NOT_LISTED && !(ask && r == WATCH);
 }

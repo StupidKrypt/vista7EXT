@@ -121,6 +121,61 @@ static void vx_fix_child(HANDLE proc)
     NtProtectVirtualMemory(proc, &page, &sz, old, &old);
 }
 
+#ifndef _WIN64
+/* On 64-bit Windows 8.1, a 32-bit (WOW64) caller cannot patch a 64-bit child's
+ * PEB/header in vx_fix_child(); detect PE32+ targets so vx_start() lets
+ * CreateProcess hand off to 64-bit vxrun.exe instead of stripping VX_STATUS_DEBUGGER. */
+static BOOL vx_target_is_pe64(const vx_ps_attrs *al)
+{
+    SIZE_T i, n;
+    ULONG_PTR wow = 0;
+    if (VX_KUSER_NT_MAJOR != 6 || VX_KUSER_NT_MINOR != 3) return FALSE;
+    if (NtQueryInformationProcess((HANDLE)(LONG_PTR)-1, ProcessWow64Information, &wow, sizeof(wow), NULL) < 0 || !wow)
+        return FALSE;
+    if (!al || al->size < sizeof(SIZE_T)) return FALSE;
+    n = (al->size - sizeof(SIZE_T)) / sizeof(vx_ps_attr);
+    for (i = 0; i < n; i++) {
+        if ((al->a[i].id & 0xFFFF) == 5 /* PS_ATTRIBUTE_IMAGE_NAME */ && al->a[i].value && al->a[i].size >= sizeof(WCHAR)) {
+            UNICODE_STRING us;
+            OBJECT_ATTRIBUTES oa;
+            IO_STATUS_BLOCK io;
+            HANDLE f;
+            BYTE hdr[0x40];
+            ULONG pe = 0;
+            USHORT mach = 0;
+            LARGE_INTEGER off;
+            SIZE_T len = al->a[i].size;
+            const WCHAR *p = (const WCHAR *)al->a[i].value;
+            if (len >= sizeof(WCHAR) && !p[len / sizeof(WCHAR) - 1]) len -= sizeof(WCHAR);
+            if (!len || len > 0xFFFE) return FALSE;
+            us.Buffer = (PWSTR)p;
+            us.Length = us.MaximumLength = (USHORT)len;
+            InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+            if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           FILE_SYNCHRONOUS_IO_NONALERT) < 0)
+                return FALSE;
+            off.QuadPart = 0;
+            if (NtReadFile(f, NULL, NULL, NULL, &io, hdr, sizeof(hdr), &off, NULL) >= 0 &&
+                io.Information >= sizeof(hdr) && hdr[0] == 'M' && hdr[1] == 'Z') {
+                pe = *(ULONG *)(hdr + 0x3C);
+                if (pe && pe <= 0x100000) {
+                    BYTE sig[6];
+                    off.QuadPart = pe;
+                    if (NtReadFile(f, NULL, NULL, NULL, &io, sig, sizeof(sig), &off, NULL) >= 0 &&
+                        io.Information == sizeof(sig) &&
+                        sig[0] == 'P' && sig[1] == 'E' && sig[2] == 0 && sig[3] == 0)
+                        mach = *(USHORT *)(sig + 4);
+                }
+            }
+            NtClose(f);
+            return mach == 0x8664; /* IMAGE_FILE_MACHINE_AMD64 */
+        }
+    }
+    return FALSE;
+}
+#endif
+
 /* NtCreateUserProcess. fix: the program is one VistaExt runs, so its
  * description may be corrected. *fixed (may be NULL): it was. */
 static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MASK ta, PVOID poa, PVOID toa, ULONG pf,
@@ -136,6 +191,9 @@ static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa,
     st = real(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
     if (fixed) *fixed = FALSE;
     if (st == VX_STATUS_DEBUGGER && words && ci->state == VX_PS_STATE_DEBUGGER && vx_debugger_is_vxrun(ci->u.ifeo)) {
+#ifndef _WIN64
+        if (vx_target_is_pe64(al)) return st;
+#endif
         NtClose(ci->u.ifeo);
         /* All of it as CreateProcess had it: the key's handle also lies over the
          * access to the file. Without that, whoever has no administrator rights

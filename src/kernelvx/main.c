@@ -35,6 +35,14 @@ static BOOL has_type_switch(const WCHAR *c)
     return FALSE;
 }
 
+static BOOL has_args(const WCHAR *cmd, const WCHAR *args)
+{
+    SIZE_T nc = vx_wcslen(cmd), na = vx_wcslen(args), i;
+    if (!na || nc <= na || cmd[nc - na - 1] != ' ') return FALSE;
+    for (i = 0; i < na; i++) if (cmd[nc - na + i] != args[i]) return FALSE;
+    return TRUE;
+}
+
 /* the program's settings, as looked up at start (versvx asks here instead
  * of reading the registry again); NULL: kernelvx is not set up for this
  * program (not one VistaExt runs) */
@@ -90,13 +98,21 @@ static void setup_webview2(void)
  * itself; one for another platform, and a -platform argument, win. A Qt 6
  * program has Qt6Gui.dll next to it; its children inherit the value, which
  * Qt 5 ignores ("gdi" is not one of its engines).
- * Not for a Qt built on msvcrt.dll (MSYS2's mingw64): msvcrt copies the
- * environment before this runs, and its getenv reads that copy
- * (KNOWN_RISKS.md). */
+ * For Qt built on msvcrt.dll (MSYS2's mingw64), msvcrt copies the environment
+ * before this runs, so we also call msvcrt!_wputenv_s to update its cache. */
 static BOOL starts(const WCHAR *s, const WCHAR *with)
 {
     while (*with) if (*s++ != *with++) return FALSE;
     return TRUE;
+}
+static void set_qt_env(const WCHAR *val)
+{
+    HMODULE m;
+    SetEnvironmentVariableW(L"QT_QPA_PLATFORM", val);
+    if ((m = GetModuleHandleW(L"msvcrt.dll"))) {
+        int (__cdecl *fn)(const WCHAR *, const WCHAR *) = (void *)GetProcAddress(m, "_wputenv_s");
+        if (fn) fn(L"QT_QPA_PLATFORM", val);
+    }
 }
 static void qt6_gdi_fonts(const WCHAR *exe)
 {
@@ -112,7 +128,7 @@ static void qt6_gdi_fonts(const WCHAR *exe)
     have = GetEnvironmentVariableW(L"QT_QPA_PLATFORM", v, 512);
     if (!have) {
         VX_TRACE("a Qt 6 program: fonts listed with GDI (QT_QPA_PLATFORM=windows:fontengine=gdi)");
-        SetEnvironmentVariableW(L"QT_QPA_PLATFORM", L"windows:fontengine=gdi");
+        set_qt_env(L"windows:fontengine=gdi");
         return;
     }
     /* "windows" or "windows:<options>", with room to add */
@@ -121,7 +137,7 @@ static void qt6_gdi_fonts(const WCHAR *exe)
         if (starts(v + i, L":fontengine=")) return;
     vx_wcscpyn(v + have, add, 512 - have);
     VX_TRACE("a Qt 6 program: fonts listed with GDI (added to QT_QPA_PLATFORM)");
-    SetEnvironmentVariableW(L"QT_QPA_PLATFORM", v);
+    set_qt_env(v);
 }
 
 /* ---- Firefox and other Gecko programs -------------------------------------
@@ -213,7 +229,8 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             /* Chromium/Electron helper processes (same program, "--type=...")
              * get their switches from the main process, and some of them
              * (the crash reporter) refuse options they do not know */
-            if (g_layer.args[0] && !has_type_switch(GetCommandLineW())) build_cmdline();
+            if (g_layer.args[0] && !has_type_switch(GetCommandLineW()) && !has_args(GetCommandLineW(), g_layer.args))
+                build_cmdline();
         }
         {   /* what this program's children inherit when they have no setting
              * of their own (vx_effective_layer): never one from further up */

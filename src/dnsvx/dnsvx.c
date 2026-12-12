@@ -22,6 +22,9 @@
 #ifndef AF_INET
 #define AF_INET 2
 #endif
+#ifndef DNS_QUERY_BYPASS_CACHE
+#define DNS_QUERY_BYPASS_CACHE 0x00000008
+#endif
 
 typedef VOID (WINAPI *vx_dns_cb)(PVOID ctx, PVOID results);
 typedef struct {
@@ -83,8 +86,10 @@ static BOOL servers_of(const BYTE *arr, IP4_ARRAY **out)
 
 static DNS_STATUS run(const WCHAR *name, WORD type, ULONG64 opts, IP4_ARRAY *servers, PDNS_RECORD *recs)
 {
+    DWORD flags = (DWORD)opts;
+    if (servers) flags |= DNS_QUERY_BYPASS_CACHE;
     *recs = NULL;
-    return DnsQuery_W(name, type, (DWORD)opts, servers, recs, NULL);
+    return DnsQuery_W(name, type, flags, servers, recs, NULL);
 }
 
 static DWORD WINAPI job_proc(LPVOID p)

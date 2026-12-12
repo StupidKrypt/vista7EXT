@@ -31,6 +31,7 @@
 typedef struct prec {
     struct prec *next;
     void *obj;                          /* PTP_TIMER / PTP_WAIT */
+    PTP_CLEANUP_GROUP group;            /* env->CleanupGroup, if created in one */
     BOOL armed;
     BOOL abs;                           /* expiry on the system clock (else interrupt clock) */
     BOOL never;                         /* no due time / time-out: never expires by itself */
@@ -77,6 +78,24 @@ static void forget(void *o)
     ReleaseSRWLockExclusive(&g_pb[b].lock);
 }
 
+static void forget_group(PTP_CLEANUP_GROUP group)
+{
+    unsigned b;
+    if (!group) return;
+    for (b = 0; b < NBUCK; b++) {
+        prec **pp, *r;
+        AcquireSRWLockExclusive(&g_pb[b].lock);
+        for (pp = &g_pb[b].head; *pp; ) {
+            if ((*pp)->group == group) {
+                r = *pp;
+                *pp = r->next;
+                HeapFree(GetProcessHeap(), 0, r);
+            } else pp = &(*pp)->next;
+        }
+        ReleaseSRWLockExclusive(&g_pb[b].lock);
+    }
+}
+
 /* a new setting: when it would expire */
 static void arm(prec *r, const FILETIME *due, DWORD period)
 {
@@ -113,7 +132,10 @@ VX_EXPORT PTP_TIMER WINAPI vx_CreateThreadpoolTimer(PTP_TIMER_CALLBACK cb, PVOID
     PTP_TIMER t = CreateThreadpoolTimer(cb, ctx, env);
     unsigned b;
     prec *r;
-    if (t && (r = find_locked(t, TRUE, &b))) r->armed = FALSE;   /* a reused address starts afresh */
+    if (t && (r = find_locked(t, TRUE, &b))) {
+        r->armed = FALSE;   /* a reused address starts afresh */
+        r->group = env ? env->CleanupGroup : NULL;
+    }
     if (t) ReleaseSRWLockExclusive(&g_pb[pbucket(t)].lock);
     return t;
 }
@@ -187,7 +209,10 @@ VX_EXPORT PTP_WAIT WINAPI vx_CreateThreadpoolWait(PTP_WAIT_CALLBACK cb, PVOID ct
     PTP_WAIT w = CreateThreadpoolWait(cb, ctx, env);
     unsigned b;
     prec *r;
-    if (w && (r = find_locked(w, TRUE, &b))) r->armed = FALSE;
+    if (w && (r = find_locked(w, TRUE, &b))) {
+        r->armed = FALSE;
+        r->group = env ? env->CleanupGroup : NULL;
+    }
     if (w) ReleaseSRWLockExclusive(&g_pb[pbucket(w)].lock);
     return w;
 }
@@ -235,6 +260,12 @@ VX_EXPORT void WINAPI vx_CloseThreadpoolWait(PTP_WAIT w)
 {
     forget(w);
     CloseThreadpoolWait(w);
+}
+
+VX_EXPORT void WINAPI vx_CloseThreadpoolCleanupGroupMembers(PTP_CLEANUP_GROUP group, BOOL cancel, PVOID ctx)
+{
+    CloseThreadpoolCleanupGroupMembers(group, cancel, ctx);
+    forget_group(group);
 }
 
 #endif

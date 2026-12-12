@@ -98,6 +98,112 @@ static void already_loaded(const WCHAR *name, void (*fn)(BYTE *, const UNICODE_S
     if (m) fn(m->DllBase, &m->FullDllName);
 }
 
+static BOOL wstarts_i(const WCHAR *s, SIZE_T n, const WCHAR *pre, SIZE_T pn)
+{
+    SIZE_T i;
+    if (n < pn) return FALSE;
+    for (i = 0; i < pn; i++) if (vx_low(s[i]) != vx_low(pre[i])) return FALSE;
+    return TRUE;
+}
+
+static BOOL cmd_has_type_switch(const WCHAR *c, SIZE_T n)
+{
+    SIZE_T i;
+    for (i = 0; i + 8 <= n; i++)
+        if ((c[i] == ' ' || c[i] == '\t') && c[i + 1] == '-' && c[i + 2] == '-' &&
+            wstarts_i(c + i + 3, n - i - 3, L"type=", 5))
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL query_layer_sz(HANDLE k, const WCHAR *name, SIZE_T nlen, WCHAR *out, SIZE_T cch)
+{
+    static union { KEY_VALUE_PARTIAL_INFORMATION i; BYTE b[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 600 * sizeof(WCHAR)]; } v;
+    UNICODE_STRING us;
+    ULONG got, n, i;
+    if (!k) return FALSE;
+    ustr(&us, name, nlen);
+    if (NtQueryValueKey(k, &us, KeyValuePartialInformation, &v, sizeof(v), &got) < 0 || v.i.Type != REG_SZ)
+        return FALSE;
+    n = v.i.DataLength / sizeof(WCHAR);
+    for (i = 0; i < n && i + 1 < cch && ((const WCHAR *)v.i.Data)[i]; i++) out[i] = ((const WCHAR *)v.i.Data)[i];
+    out[i] = 0;
+    return TRUE;
+}
+
+/* Append ARGS: from the program's layer to PEB->ProcessParameters->CommandLine
+ * before kernel32/kernelbase cache it, so ucrtbase/msvcrt argv see it too. */
+static void append_cmdline_args(void)
+{
+    static const WCHAR old_chrom[] = L"--no-sandbox --disable-gpu --disable-gpu-compositing";
+    static WCHAR layer[600], path[MAX_PATH + 4], args[512];
+    RTL_USER_PROCESS_PARAMETERS *pp = NtCurrentTeb()->Peb->ProcessParameters;
+    HANDLE cu_root = NULL, cu = NULL, lm = NULL, heap;
+    SIZE_T n, i, alen = 0, old_cch, new_cch;
+    BOOL found = FALSE;
+    const WCHAR *s;
+    WCHAR *buf;
+    if (!pp || !pp->CommandLine.Buffer || !g_exe_len || g_exe_len > MAX_PATH) return;
+    old_cch = pp->CommandLine.Length / sizeof(WCHAR);
+    if (cmd_has_type_switch(pp->CommandLine.Buffer, old_cch)) return;
+    if (RtlOpenCurrentUser(KEY_QUERY_VALUE, &cu_root) >= 0 && cu_root) {
+        UNICODE_STRING us;
+        OBJECT_ATTRIBUTES oa;
+        ustr(&us, L"SOFTWARE\\VistaExt\\Layers", 24);
+        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, cu_root, NULL);
+        if (NtOpenKey(&cu, KEY_QUERY_VALUE, &oa) < 0) cu = NULL;
+    }
+    lm = key_open(L"\\Registry\\Machine\\SOFTWARE\\VistaExt\\Layers");
+    if (cu || lm) {
+        for (i = 0; i < g_exe_len; i++) path[i] = g_exe_path[i];
+        path[g_exe_len] = 0;
+        n = g_exe_len;
+        found = query_layer_sz(cu, path, n, layer, 600) || query_layer_sz(lm, path, n, layer, 600);
+        while (!found && n > 3) {
+            while (n && path[n - 1] != '\\') n--;
+            if (n <= 3) break;
+            path[n] = 0;
+            found = query_layer_sz(cu, path, n, layer, 600) || query_layer_sz(lm, path, n, layer, 600);
+            n--;
+        }
+    }
+    if (cu) NtClose(cu);
+    if (cu_root) NtClose(cu_root);
+    if (lm) NtClose(lm);
+    if (!found) return;
+    s = layer;
+    while (*s) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        if (wstarts_i(s, wlen(s), L"ARGS:", 5)) {
+            SIZE_T ow = sizeof(old_chrom) / sizeof(WCHAR) - 1;
+            s += 5;
+            if (wstarts_i(s, wlen(s), old_chrom, ow) && (!s[ow] || s[ow] == ' ')) {
+                static const WCHAR repl[] = L"--no-sandbox=1";
+                for (i = 0; repl[i] && alen + 1 < 512; i++) args[alen++] = repl[i];
+                s += 12;
+            }
+            while (*s && alen + 1 < 512) args[alen++] = *s++;
+            args[alen] = 0;
+            break;
+        }
+        while (*s && *s != ' ') s++;
+    }
+    if (!alen) return;
+    new_cch = old_cch + 1 + alen;
+    if (new_cch >= 32766) return;
+    heap = NtCurrentTeb()->Peb->ProcessHeap;
+    if (!heap || !(buf = RtlAllocateHeap(heap, 0, (new_cch + 1) * sizeof(WCHAR)))) return;
+    for (i = 0; i < old_cch; i++) buf[i] = pp->CommandLine.Buffer[i];
+    buf[old_cch] = ' ';
+    for (i = 0; i < alen; i++) buf[old_cch + 1 + i] = args[i];
+    buf[new_cch] = 0;
+    pp->CommandLine.Buffer = buf;
+    pp->CommandLine.Length = (USHORT)(new_cch * sizeof(WCHAR));
+    pp->CommandLine.MaximumLength = (USHORT)((new_cch + 1) * sizeof(WCHAR));
+    trace("extra command line arguments added to PEB", NULL, NULL);
+}
+
 /* a program VistaExt runs (the order matters: its imports last) */
 static void set_up(void)
 {
@@ -105,6 +211,7 @@ static void set_up(void)
     RtlGetNtVersionNumbers(&a, &b, &g_real_build);
     g_real_build &= 0xFFFF;
     g_real_csd = *(USHORT *)(vx_peb() + VX_PEB_CSDNUM);
+    append_cmdline_args();
     if (!env_set(L"VX_NO_CHILDHOOK")) start_hook();
     if (g_hooks) {
         version_hook();
