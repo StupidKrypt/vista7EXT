@@ -93,7 +93,13 @@ BOOL resolves(job *j, const char *dll, const char *name, int depth)
     if (depth > 6) return TRUE;                 /* a long chain: assume it is fine */
     if (dl + 5 >= sizeof(buf)) return FALSE;
     vx_memcpy(buf, dll, dl + 1);
-    if (dl < 4 || vx_stricmp(buf + dl - 4, ".dll")) vx_memcpy(buf + dl, ".dll", 5);
+    /* a forwarder's target ("KERNEL32" of "KERNEL32.CreateFileW") has no
+     * extension: the loader adds ".dll". An import names the file itself,
+     * which need not be a .dll ("WINSPOOL.DRV": Chromium's, CEF's), and an
+     * API set's name has no dot. "WINSPOOL.DRV.dll" was found nowhere, so
+     * every CEF program counted as unable to start by itself. */
+    for (f = buf; *f && *f != '.'; f++) ;
+    if ((depth > 0 || !*f) && (dl < 4 || vx_stricmp(buf + dl - 4, ".dll"))) vx_memcpy(buf + dl, ".dll", 5);
     e = locate(j, buf);
     /* Windows' own DLLs forward to API sets that its loader resolves itself */
     if (!e || !e->found) return depth > 0 && is_apiset(buf);

@@ -101,6 +101,7 @@ void tool_dir(WCHAR *out);                  /* VistaExt's own folder */
 
 /* ---- signer.c ---- */
 BOOL by_microsoft(const WCHAR *path);
+BOOL microsoft_component(const WCHAR *path);   /* Microsoft's, and a part of Windows or a runtime */
 
 /* ---- programs.c ---- */
 /* who is about to start the program: a setup VistaExt runs or watches; a setup

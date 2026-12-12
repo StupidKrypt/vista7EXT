@@ -82,6 +82,12 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         if (e && !vx_wcsicmp(e->path, ap)) {
             /* one of the program's own DLLs: what it needs counts too */
             if (!native_image(ap, FALSE, nc, why, cch)) { ok = FALSE; break; }
+            /* A name its own DLL lacks is no gap of this Windows, and
+             * VistaExt has nothing for it (the program's files do not match:
+             * an update half done, Steam's tier0_s.dll on a real PC). Only
+             * an API set of its own (app-local copies of the C runtime's)
+             * is answered by VistaExt. */
+            if (!is_apiset(dll)) continue;
             n = thunk_names(&p, thunk, g_names, MAXNAMES, &ord);
             for (i = 0; i < n; i++)
                 if (lookup(e, g_names[i]) < 0) { why_missing(why, cch, path, dll, g_names[i], 0); ok = FALSE; break; }
@@ -349,6 +355,30 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
             yes = TRUE;
             if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
         }
+    }
+    release_file(d);
+    return yes;
+}
+
+/* Google's updater Omaha, which Brave and others use as their online setup
+ * ("metainstaller": BraveBrowserSetup.exe; its tag reader's mark "Gact2.0Omaha"
+ * is in each). It runs on Vista and 7, unpacks its updater and asks the
+ * vendor's server for the program, telling it this Windows' version. A server
+ * that has nothing for this Windows answers "no update" and the setup ends
+ * with 0x80040809 (GOOPDATE_E_NO_UPDATE_RESPONSE, Omaha's error.h; Brave's on
+ * a real Windows 7 PC, 2026-12-11) without a message VistaExt could read. */
+BOOL vxp_omaha_setup(const WCHAR *exe)
+{
+    static const char mark[] = "Gact2.0Omaha";
+    DWORD size, i, end;
+    BYTE *d = read_file(exe, &size);
+    BOOL yes = FALSE;
+    if (!d) return FALSE;
+    end = size < (8u << 20) ? size : (8u << 20);
+    for (i = 0; i + sizeof(mark) - 1 <= end && !yes; i++) {
+        DWORD k = 0;
+        while (k < sizeof(mark) - 1 && d[i + k] == (BYTE)mark[k]) k++;
+        yes = k == sizeof(mark) - 1;
     }
     release_file(d);
     return yes;

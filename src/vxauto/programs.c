@@ -102,7 +102,7 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
                 collect_exes(full, l, depth + 1);
             continue;
         }
-        if (n < 5 || vx_wcsicmp(fd.cFileName + n - 4, L".exe") || is_off(full, FALSE)) continue;
+        if (n < 5 || vx_wcsicmp(fd.cFileName + n - 4, L".exe") || is_off(full, FALSE) || vxp_for_arm(full)) continue;
         if (still_written(full)) { l->busy = TRUE; continue; }
         /* (set up already; but an update puts a new file in its place, whose
          * header asks for the newer Windows again) */
@@ -406,10 +406,21 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
     int r;
     if (n < 8 || path[1] != ':' || path[2] != '\\' || !vxp_is_program(path)) return 0;
     if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return 0;
-    if (system_place(path) || is_off(path, FALSE)) return 0;
+    if (system_place(path) || is_off(path, FALSE) || vxp_for_arm(path)) return 0;
     if (vxp_memory_registered(path)) {
-        vxp_renew_start(path);                         /* (an update may have brought a file made for a newer Windows) */
-        return 1;
+        WCHAR kind[16], miss[400];
+        /* Only watched, and about to start (vxload asks again for those):
+         * Squirrel's SquirrelTemp\Update.exe is registered to be watched
+         * before it exists (vxp_expect_squirrel). If the file that came
+         * cannot run by itself (Discord's on Vista lacks Windows 7's
+         * functions), it is set up below; watched, it would fail. */
+        if (!waited_for || !memory_data(path, kind, 16) || vx_wcsicmp(kind, L"watch") || known_native(path) ||
+            vxp_runs_natively(path, miss, 400)) {
+            if (waited_for && !vx_wcsicmp(kind, L"watch")) remember_native(path);
+            vxp_renew_start(path);                     /* (an update may have brought a file made for a newer Windows) */
+            return 1;
+        }
+        logf(L"%s (%s): watched, but cannot start on this Windows by itself (%s); set up", path, why, miss);
     }
     /* looked at before, unchanged: runs by itself (a setup's fresh helper is
      * watched all the same, whoever asked about it before) */
@@ -458,10 +469,10 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
             return 0;
         }
         t = GetTickCount();
-        ms = by_microsoft(path);
+        ms = microsoft_component(path);
         slow_step(path, L"checking its signature", t);
         if (ms) {
-            logf(L"%s (%s): Microsoft's own setup: it sees this Windows' real version", path, why);
+            logf(L"%s (%s): Microsoft's own setup of a part of Windows or a runtime: it sees this Windows' real version", path, why);
             return 0;
         }
         if (looks_like_driver(path)) {
@@ -477,6 +488,12 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
         t = GetTickCount();
         if (watch_only && vxp_asks_for_ten(path, says, 200)) {
             decided(L"%s (%s): starts on this Windows, but is made to say \"%s\"", path, why, says);
+            watch_only = FALSE;
+        }
+        /* Omaha's online setup: its server answers by the version it is told
+         * (vxp_omaha_setup), and the updater it unpacks is told it too */
+        if (watch_only && version_told() && vxp_omaha_setup(path)) {
+            decided(L"%s (%s): an online setup that asks its server for the program by this Windows' version", path, why);
             watch_only = FALSE;
         }
         slow_step(path, L"looking for what it says", t);
@@ -567,14 +584,15 @@ int open_with(HANDLE pipe, const WCHAR *given)
 
 /* A setup that starts by itself and was only watched, but then stopped for
  * want of a DLL or function it loads later (Spotify's on Windows 7: Windows
- * 8's api-ms-win-core-winrt), or refused this Windows (refused; Microsoft's
- * own never: they choose by the real one what to install): from now on it
+ * 8's api-ms-win-core-winrt), or refused this Windows (refused; never
+ * Microsoft's parts of Windows and runtimes: they choose by the real one what
+ * to install; Microsoft's applications as anyone's): from now on it
  * runs with VistaExt. As its user. */
 BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused)
 {
     int code = VXP_OPEN_FAILED;
     if (!user || !vxp_enabled() || is_off(path, FALSE) || !ImpersonateLoggedOnUser(user)) return FALSE;
-    if (!refused || !by_microsoft(path)) code = vxp_open_with(path, TRUE);
+    if (!refused || !microsoft_component(path)) code = vxp_open_with(path, TRUE);
     RevertToSelf();
     vxp_cache_flush();
     if (code == VXP_OPEN_READY) decided(L"%s: %s; runs with VistaExt from now on", path,

@@ -1140,12 +1140,24 @@ copy /y "%B%\vercheck.exe" "%DL%\vxver2-setup.exe" >nul
 for /l %%w in (1,1,20) do (reg query "%IFEO%\vxver2-setup.exe" /v VistaExt >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
 call :run 60 "%DL%\vxver2-setup.exe"
 call :expect "with 'setup programs are told it too' off (the default), such a setup is only watched: it sees this Windows' real version (it refuses, as without VistaExt)" 1 !RC!
+rem (NVIDIA's setup, opened with VistaExt, unpacks NVAPP2\setup.exe, which checks
+rem the version itself: it was only watched and refused, a real Windows 7 PC)
+call :run 90 "%DL%\vxsetuptest.exe" "%B%\vercheck.exe"
+call :expect "... but a new helper of another name, unpacked by a setup that is told the version, is told it too" 0 !RC!
 call :say "### a setup that runs by itself and unpacks a helper that does not (Discord's on Vista)"
 copy /y "%B%\spawnnative.exe" "%DL%\vxnative-setup.exe" >nul
 for /l %%w in (1,1,20) do (reg query "%IFEO%\vxnative-setup.exe" /v VistaExt >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
 ping -n 3 127.0.0.1 >nul
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%DL%\vxnative-setup.exe" 2>nul | find "watch" >nul
 call :expect "the service registers it only to watch what it starts" 0 !errorlevel!
+rem (Omaha's online setups, Brave's: the server offers nothing for Windows 7, 0x80040809)
+> "%T%\omaha.txt" echo Gact2.0Omaha
+copy /y /b "%B%\spawnnative.exe" + "%T%\omaha.txt" "%DL%\vxomaha-setup.exe" >nul
+for /l %%w in (1,1,20) do (reg query "%IFEO%\vxomaha-setup.exe" /v VistaExt >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
+ping -n 3 127.0.0.1 >nul
+reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%DL%\vxomaha-setup.exe" 2>nul | findstr /r /c:"REG_SZ *setup$" >nul
+call :expect "an online setup of Google's Omaha (it runs by itself) is told the version, not only watched" 0 !errorlevel!
+del /f /q "%DL%\vxomaha-setup.exe" >nul 2>&1
 call :run 60 "%DL%\vxnative-setup.exe"
 call :expect "... and it runs unchanged" 2 !RC!
 call :run 90 "%DL%\vxnative-setup.exe" "%B%\vxtest.exe" /squirrel
@@ -1456,6 +1468,10 @@ copy /y /b "%B%\memdll.dll" "%NM%\1.0\vxbigcore.dll" >nul
 call :run 60 "%VX%\vxpatch.exe" /native "%NM%\vxstarter.exe"
 call :expect "... a smaller optional DLL it names does not make it need VistaExt" 0 !RC!
 rd /s /q "%NM%" >nul 2>&1
+rem (CEF and Chromium programs import WINSPOOL.DRV: it was looked for as
+rem "WINSPOOL.DRV.dll", and every one of them counted as needing VistaExt)
+call :run 60 "%VX%\vxpatch.exe" /native "%B%\drvimp.exe"
+call :expect "a program that imports from winspool.drv runs by itself" 0 !RC!
 call :say "### the service leaves a program that runs by itself alone, whatever else is in its folder"
 set "NP=%ProgramFiles%\VxNativeTest"
 set "NN=%ProgramFiles%\VxNeedsTest"

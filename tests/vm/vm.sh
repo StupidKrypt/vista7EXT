@@ -269,6 +269,13 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
             -lkernel32 -luser32 -ladvapi32 || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnofn.exe" "$O/obj/errno.o" "$O/obj/libnofn.a" || return 1
         clang "${LF[@]}" -Wl,--entry=WinMainCRTStartup -Wl,$su -o "$O/errnodll.exe" "$O/obj/errno.o" "$O/obj/libnodll.a" || return 1
+        # drvimp: imports from WINSPOOL.DRV (a DLL not named .dll, as Chromium's
+        # and CEF's do) and nothing this Windows lacks: it runs by itself
+        printf '#include <windows.h>\n#include <winspool.h>\nint mainCRTStartup(void) { ExitProcess(ClosePrinter(NULL) ? 1 : 0); return 0; }\n' > "$O/obj/drvimp.c"
+        clang "${CF[@]}" -c "$O/obj/drvimp.c" -o "$O/obj/drvimp.o" || return 1
+        clang "${LF[@]}" -o "$O/drvimp.exe" "$O/obj/drvimp.o" -lwinspool -lkernel32 || return 1
+        python3 -I tools/peexp.py "$O/drvimp.exe" imports | grep -qi '^winspool.drv' ||
+            { echo "drvimp.exe does not import from winspool.drv"; return 1; }
         # probe.exe with a header that asks for Windows 10 (as Discord.exe and
         # Chromium's setup.exe have): Windows refuses to start it as it is.
         # With a security cookie, as real programs have (tests/vm/loadcfg.c):

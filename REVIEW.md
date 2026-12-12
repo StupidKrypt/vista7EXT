@@ -802,3 +802,47 @@ Asked for: after the release, the other Windows versions. Vista's and 7's update
   result picture (on 7 and 8 the console was behind or scrolled); this change
   was made after the suites above and has not run yet.
 - Version 1.7.0, "Beta 1.7".
+
+## 2026-12-12, after Beta 1.7: installing programs as a normal user would
+
+Asked for: fix what stops a normal user installing programs. Real setups were
+run in the VMs by double-click or with their silent switches (Brave and Chrome
+online, VS Code, Obsidian, Discord, GIMP, Chrome and Edge MSI).
+
+- Brave's online setup (Omaha) on 7: "No update is available" (0x80040809,
+  no answer from its server for this Windows). Omaha's setups (the
+  "Gact2.0Omaha" tag, vxp_omaha_setup) are now told the chosen version when
+  one is told. Brave installs and starts on 7 and 8.1.
+- VS Code's user setup, Inno Setup, refuses 7 and 8.1 ("does not support the
+  version of Windows"). It is Microsoft-signed, and Microsoft's signed setups
+  were never told. Now only Microsoft's parts of Windows and runtimes
+  (microsoft_component: updates, VC++, .NET, DirectX, WebView2 ...) are left
+  alone; a Microsoft application's setup is treated as anyone's. VS Code:
+  refused, "Start it again", installed on 7 and 8.1.
+- A setup that is told the version now passes it on to a helper it unpacked
+  just now, whatever its name (before: NSIS uninstallers only). NVIDIA's app
+  setup checks the version in such a helper (NVAPP2\setup.exe); NVIDIA's
+  setup itself was not run in a VM.
+- A program importing a driver-named DLL (WINSPOOL.DRV) counted as unable to
+  start by itself: ".dll" was added to every name. CEF programs got the
+  Chromium flags for nothing.
+- Squirrel's SquirrelTemp\Update.exe is registered to be watched before it
+  exists; if the file that comes cannot start by itself (Discord's on Vista),
+  it is now set up. Discord installs and starts on Vista.
+- A name the program's own DLL lacks (Steam's tier0 mid-update) no longer
+  makes the program "need VistaExt"; only app-local API-set DLLs are checked.
+- ARM64 programs in a setup's folder (Brave's ...Arm64.exe helpers) are left
+  out.
+- Inno Setup 5's refusal ("requires Windows version 6.1 or later") is
+  recognised as naming a version.
+- Obsidian on Vista: refused, "Start it again", its wizard runs. GIMP 3 on
+  Vista installs (/ALLUSERS; without it Inno asks who to install for).
+- Not fixed: Edge's MSI on 7 (its embedded updater, run by msiexec as a
+  custom action, ends with 0x8007007F); Chrome's first-run page on 7 shows
+  cards without text (not checked further).
+- Tests: tests/vm/run.cmd checks a program importing winspool.drv runs by
+  itself (drvimp.exe, built by vm.sh), a told setup's new helper of another
+  name is told too, and an Omaha-tagged setup is registered as a setup.
+- Suites (2026-12-12, with these changes): Vista x86 330/330, x64 451/451;
+  7 x86 328/328, x64 449/449; 8 x86 321/321, x64 442/442; 8.1 x86 319/319,
+  x64 440/440. Wine passes.
