@@ -51,6 +51,7 @@ BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 /* For setups: does it have a sentence ready that says it needs Windows 10 or 11
  * ("Spotify requires Windows 10 or later...")? text[] gets it. */
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
+BOOL vxp_omaha_setup(const WCHAR *exe);      /* Omaha's online setup (Brave's): its server goes by the version */
 
 /* ---- the settings a program needs (recommend.c) ---------------------------------- */
 /* Chromium and Electron programs are given these arguments.
@@ -130,6 +131,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir);
 enum { VXP_OPEN_READY, VXP_OPEN_FAILED, VXP_OPEN_NOT_PROGRAM, VXP_OPEN_64BIT, VXP_OPEN_WINDOWS, VXP_OPEN_OFF,
        VXP_OPEN_SAME_NAME };
 int  vxp_open_with(const WCHAR *exe, BOOL setup);
+BOOL vxp_for_arm(const WCHAR *path);            /* made for ARM: never runs here */
 BOOL vxp_wrong_bits(const WCHAR *path);          /* a 64-bit program on 32-bit Windows: nothing can make it run */
 
 /* ---- paths and rights (pefile.c) -------------------------------------------------- */

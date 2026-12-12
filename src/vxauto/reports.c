@@ -457,11 +457,17 @@ static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
                                           L"at least", L"not support", L"unsupported", L"no longer", L"newer version of Windows",
                                           L"version of Windows" };
     static const WCHAR *const names[] = { L"Windows 7", L"Windows 8", L"Windows 10", L"Windows 11" };
+    const WCHAR *c;
     UINT i;
     BOOL named = FALSE;
     *sure = FALSE;
     if (!contains_ci(t, L"Windows")) return FALSE;
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (contains_ci(t, names[i])) named = TRUE;
+    /* Inno Setup 5's own: "This program requires Windows NT version 6.1 or
+     * later." (its WinVersionTooLowError, %1 "Windows NT" or "Windows") */
+    for (c = t; !named && *c; c++)
+        if (!vx_wcsnicmp(c, L"Windows version ", 16) && c[16] >= '1' && c[16] <= '9') named = TRUE;
+        else if (!vx_wcsnicmp(c, L"Windows NT version ", 19) && c[19] >= '1' && c[19] <= '9') named = TRUE;
     for (i = 0; i < sizeof(words) / sizeof(words[0]) && !*sure; i++)
         if (contains_ci(t, words[i])) *sure = named || contains_ci(t, L"version of Windows");
     return named || *sure;

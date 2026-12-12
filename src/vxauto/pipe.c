@@ -106,7 +106,14 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
             return;
         }
         if (vxp_enabled() && auto_on() && ImpersonateNamedPipeClient(pipe)) {
-            itself = itself || (told && nsis_uninstaller(arg));     /* (its file is opened as who asks) */
+            /* A setup that is told the version (the user opened it with
+             * VistaExt, or it refused this Windows): a helper it unpacked
+             * just now is told it as well, whatever its name, unless it is
+             * Microsoft's or a driver package (handle_single_ looks; a helper
+             * not written in the last hour is not a part of it). NVIDIA's
+             * setup unpacks NVAPP2\setup.exe, which checks the version
+             * itself and refused 7 while only watched (a real PC, 2026-12-11). */
+            itself = itself || told;
             r = handle_single(arg, from_setup ? L"started by a setup" : arriving ? L"new file, started at once" : L"about to start",
                               itself ? FROM_ITSELF : from_setup ? FROM_SETUP : ours ? FROM_PROGRAM : FROM_NONE, TRUE);
             RevertToSelf();

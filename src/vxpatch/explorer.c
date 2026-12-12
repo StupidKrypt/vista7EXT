@@ -144,21 +144,37 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
 
 /* ---- "Open with VistaExt" ---------------------------------------------------- */
 /* a 64-bit program on 32-bit Windows: nothing can make it run */
-BOOL vxp_wrong_bits(const WCHAR *path)
+/* the processor a program is made for (its header's Machine), 0: not a program */
+static WORD pe_machine(const WCHAR *path)
 {
     HANDLE h;
     DWORD got, pe;
     BYTE b[4];
     WORD machine = 0;
-    if (sizeof(void *) == 8) return FALSE;                  /* (VistaExt's tools are 32-bit only on 32-bit Windows) */
     h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    if (h == INVALID_HANDLE_VALUE) return 0;
     if (SetFilePointer(h, 0x3C, NULL, FILE_BEGIN) == 0x3C && ReadFile(h, &pe, 4, &got, NULL) && got == 4 && pe < 0x10000000 &&
         SetFilePointer(h, (LONG)pe, NULL, FILE_BEGIN) == pe && ReadFile(h, b, 4, &got, NULL) && got == 4 &&
         b[0] == 'P' && b[1] == 'E' && !b[2] && !b[3])
         if (!ReadFile(h, &machine, 2, &got, NULL) || got != 2) machine = 0;
     CloseHandle(h);
+    return machine;
+}
+
+BOOL vxp_wrong_bits(const WCHAR *path)
+{
+    WORD machine;
+    if (sizeof(void *) == 8) return FALSE;                  /* (VistaExt's tools are 32-bit only on 32-bit Windows) */
+    machine = pe_machine(path);
     return machine == 0x8664 /* x64 */ || machine == 0xAA64 /* ARM64 */;
+}
+
+/* made for ARM: no Windows VistaExt runs on can start it (Brave's updater
+ * brings ARM64 helpers along, which were set up for nothing) */
+BOOL vxp_for_arm(const WCHAR *path)
+{
+    WORD machine = pe_machine(path);
+    return machine == 0xAA64 || machine == 0x01C4 /* ARMNT */ || machine == 0xA641 /* ARM64EC */;
 }
 
 int vxp_open_with(const WCHAR *exe, BOOL setup)

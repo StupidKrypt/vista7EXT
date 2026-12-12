@@ -124,7 +124,7 @@ static void balloon(const WCHAR *title, const WCHAR *text, DWORD icon)
 static void say_setups(void)
 {
     balloon(L"Setup programs", setups() ? L"Setup programs you download are told the chosen Windows version too "
-                                          L"(except Microsoft's own and driver packages)."
+                                          L"(except Microsoft's runtimes and updates, and driver packages)."
                                         : L"Setup programs now see this Windows' real version, unless they cannot run "
                                           L"on it without VistaExt.", NIIF_INFO);
 }
