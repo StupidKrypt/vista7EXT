@@ -115,11 +115,20 @@ static void set_start_buttons(HWND page)
     buttons(page, IsDlgButtonChecked(page, IDC_AGREE) == BST_CHECKED ? PSWIZB_NEXT : 0);
 }
 
+static void init_rp_box(HWND h)
+{
+    DWORD maj = 0, min = 0;
+    vx_real_version(&maj, &min);
+    if (maj == 6 && min >= 2)
+        SetDlgItemTextW(h, IDC_RP, L"Create a System &Restore point first (skipped if one exists within 24h)");
+    CheckDlgButton(h, IDC_RP, BST_CHECKED);
+}
+
 static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     const NMHDR *n = (const NMHDR *)lp;
     switch (m) {
-    case WM_INITDIALOG: CheckDlgButton(h, IDC_RP, BST_CHECKED); fill_updates(h, TRUE); return TRUE;
+    case WM_INITDIALOG: init_rp_box(h); fill_updates(h, TRUE); return TRUE;
     case WM_COMMAND: if (LOWORD(wp) == IDC_AGREE) set_start_buttons(h); return TRUE;
     case WM_NOTIFY:
         if (n->code == PSN_SETACTIVE) {
@@ -159,7 +168,7 @@ static void fill_existing(HWND h)
     SendDlgItemMessageW(h, IDC_UPDATE, BCM_SETNOTE, 0, (LPARAM)note);
     SetDlgItemTextW(h, IDC_REMOVE, L"U&ninstall VistaExt");
     SendDlgItemMessageW(h, IDC_REMOVE, BCM_SETNOTE, 0, (LPARAM)L"Your programs stay. Those made for newer Windows no longer start.");
-    CheckDlgButton(h, IDC_RP, BST_CHECKED);
+    init_rp_box(h);
 }
 
 static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -285,7 +294,16 @@ static INT_PTR CALLBACK done_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
         show_buttons(h, PSWIZB_FINISH, PSWIZB_FINISH | PSWIZB_NEXT | WIZ_CANCEL);
         PostMessageW(GetParent(h), PSM_SETBUTTONTEXTW, PSWIZB_FINISH, (LPARAM)L"&Close");
     } else if (n->code == PSN_WIZFINISH) {
-        if (IsDlgButtonChecked(h, IDC_TRAY) == BST_CHECKED) start_tray();
+        if (!g_job.code) {
+            BOOL on = IsDlgButtonChecked(h, IDC_TRAY) == BST_CHECKED;
+            HKEY k;
+            DWORD v = on ? 1 : 0;
+            if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\VistaExt\\Tray", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
+                RegSetValueExW(k, L"Autostart", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+                RegCloseKey(k);
+            }
+            if (on) start_tray();
+        }
     } else if (n->idFrom == IDC_UPDATES && (n->code == NM_CLICK || n->code == NM_RETURN)) show_missing(h);
     return FALSE;
 }

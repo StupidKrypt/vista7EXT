@@ -290,8 +290,8 @@ BOOL vx_global_version(WCHAR *buf, DWORD cch)
 
 BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
 {
-    WCHAR layer[600], g[64];
-    BOOL own = vx_lookup_layer(exepath, layer, 600);
+    WCHAR layer[1024], g[64];
+    BOOL own = vx_lookup_layer(exepath, layer, 1024);
     vx_parse_layer(own ? layer : L"", out);
     if (!own) {
         /* No setting of its own: the one of the program that started it
@@ -299,9 +299,9 @@ BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
          * helpers and what it starts are told the same Windows. Its version
          * and WebView2 choice only: extra arguments are the parent's own
          * (Chromium's switches would break a child that is not Chromium). */
-        WCHAR parent[600];
-        DWORD n = GetEnvironmentVariableW(L"VX_PARENT_LAYER", parent, 600);
-        if (n && n < 600) {
+        WCHAR parent[320];
+        DWORD n = GetEnvironmentVariableW(L"VX_PARENT_LAYER", parent, 320);
+        if (n && n < 320) {
             vx_parse_layer(parent, out);
             out->args[0] = 0;
             if (out->off || out->real) vx_parse_layer(L"", out);

@@ -27,10 +27,18 @@ rem (a 32-bit command prompt's environment can come along: the 64-bit folder cou
 if defined ProgramW6432 set "ProgramFiles=%ProgramW6432%"
 set "VX=%ProgramFiles%\VistaExt"
 if not exist "%VX%\vxauto.exe" (
-    echo !VX!\vxauto.exe is missing. Install VistaExt again, then remove it.
-    echo Nothing has been removed.
+    echo !VX!\vxauto.exe is missing. Cleaning up VistaExt directly...
+    taskkill /f /im vxtray.exe >nul 2>&1
+    sc stop VistaExt >nul 2>&1
+    sc delete VistaExt >nul 2>&1
+    reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /f >nul 2>&1
+    reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VistaExt" /f >nul 2>&1
+    reg delete "HKLM\SOFTWARE\VistaExt" /f >nul 2>&1
+    for %%f in ("%VX%\*") do if /i not "%%~ff"=="%~f0" del /f /q "%%~ff" >nul 2>&1
     if not defined QUIET pause
-    exit /b 1
+    if /i "%~dp0"=="%VX%\" (goto) 2>nul & del /f /q "%~f0" & rd "%VX%"
+    rd "%VX%" >nul 2>&1
+    exit /b 0
 )
 echo This removes VistaExt and puts every changed program back the way it was.
 echo Close all programs that use VistaExt first.

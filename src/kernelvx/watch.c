@@ -413,6 +413,9 @@ void child_end(void)
     SetLastError(e);
 }
 
+VX_EXPORT void WINAPI vx_VxChildBegin(void) { child_begin(); }
+VX_EXPORT void WINAPI vx_VxChildEnd(void) { child_end(); }
+
 static void open_crash_window(void)
 {
     WCHAR path[MAX_PATH + 20], cmd[MAX_PATH + 80];
