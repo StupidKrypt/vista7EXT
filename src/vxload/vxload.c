@@ -49,6 +49,7 @@
 #define DLL_PROCESS_VERIFIER 4
 
 BOOL g_on;
+__declspec(dllexport) BOOL WINAPI vxload_on(void) { return g_on; }
 ULONG g_real_build;
 USHORT g_real_csd;
 static BOOL g_hooks;                      /* Windows' functions go to VistaExt's, too (not with VX_NO_REGHOOK) */

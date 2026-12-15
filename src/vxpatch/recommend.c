@@ -109,7 +109,7 @@ BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch)
      * which is Windows 10 unless the user chose another; only a program
      * whose header asks for Windows 10 and finds no global setting gets it,
      * and one made for an older Windows that one */
-    if (chromium_in(dir, 0)) {
+    if ((!(a & FILE_ATTRIBUTE_DIRECTORY) ? !is_setup(path) : TRUE) && chromium_in(dir, 0)) {
         WCHAR g[64];
         vx_make_layer(layer, cch, vx_global_version(g, 64) ? NULL : vx_find_osver(L"WIN10"), FALSE, VXP_CHROMIUM_ARGS);
         return TRUE;

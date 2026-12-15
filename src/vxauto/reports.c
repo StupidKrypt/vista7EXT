@@ -371,7 +371,16 @@ void reports_event(const WCHAR *app, const WCHAR *path, const WCHAR *t, BOOL can
     if (dir[0]) {
         report_append(dir, L"\r\nWindows' error log, a moment later\r\n");
         report_append(dir, t);
-    } else if (!known && cannot_start && path[0]) without_process(path, WHY_NO_START, 0, t);
+    } else if (!known && cannot_start && path[0]) {
+        DWORD code = 0xC0000135;
+        const WCHAR *s;
+        for (s = t; *s; s++)
+            if (!vx_wcsnicmp(s, L"Entry Point Not Found", 21) || !vx_wcsnicmp(s, L"could not be located", 20)) {
+                code = 0xC0000139;
+                break;
+            }
+        without_process(path, WHY_NO_START, code, t);
+    }
 }
 
 /* ---- the end of a program ------------------------------------------------------------ */
@@ -592,6 +601,28 @@ static const proc *first_copy(const proc *p)
 }
 
 /* p is judged already (nobody changes it any more) */
+static BOOL is_go_exe(const WCHAR *path)
+{
+    static const char sig[] = "\xff Go buildinf:";
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    BYTE buf[2048 + 16];
+    DWORD got = 0, total = 0;
+    BOOL found = FALSE;
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    vx_memset(buf, 0, sizeof(buf));
+    while (!found && total < 2 * 1024 * 1024 && ReadFile(f, buf + 16, 2048, &got, NULL) && got) {
+        DWORD i, j;
+        for (i = 0; i < got; i++) {
+            for (j = 0; j < sizeof(sig) - 1 && buf[i + j] == (BYTE)sig[j]; j++) ;
+            if (j == sizeof(sig) - 1) { found = TRUE; break; }
+        }
+        vx_memcpy(buf, buf + got, 16);
+        total += got;
+    }
+    CloseHandle(f);
+    return found;
+}
+
 static void judge(proc *p)
 {
     text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
@@ -620,6 +651,11 @@ static void judge(proc *p)
             if (IS_SETUP(q) && !q->ended && root_of_tree((proc *)q) == root_of_tree(p)) setup_done = FALSE;
     LeaveCriticalSection(&g_rcs);
 
+    if (p->kind == 'w' && !p->refused && p->ended && p->code == 2 && !p->said[0] &&
+        p->ended_at - p->started < 50000000ULL && is_go_exe(p->exe)) {
+        p->refused = TRUE;
+        why = WHY_SETUP;
+    }
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
     /* gone since: it was the last thing of a program being uninstalled */
     if (why == WHY_EARLY && GetFileAttributesW(p->exe) == INVALID_FILE_ATTRIBUTES &&

@@ -753,12 +753,14 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
             ver[0] ? L", version " : L"", ver);
     t_f(&t, L"  VistaExt      %s\r\n", p->kind == 'w' ? L"watches it (a setup that runs by itself; nothing of it is changed)" :
         p->kind == 's' ? L"runs it (a setup)" : p->kind == 'm' ? L"runs it" :
-        p->kind == 'i' ? L"looked at it first (a package)" : L"does not run it (another program it runs started it)");
+        p->kind == 'i' ? L"looked at it first (a package)" :
+        p->kind == 'p' ? L"did not run it (failed before starting)" : L"does not run it (another program it runs started it)");
     if (vx_lookup_layer(p->exe, layer, 600)) item(&t, L"  Settings      ", layer);
     time_text(p->started, when, L"%04u-%02u-%02u %02u:%02u:%02u");
     time_text(p->ended_at, end, L"%04u-%02u-%02u %02u:%02u:%02u");
     t_f(&t, L"  Started       %s\r\n  Ended         %s, after %u.%u s\r\n", when, end, ran / 1000, ran % 1000 / 100);
-    t_f(&t, L"  Exit code     %d (0x%08X)%s%s\r\n", p->code, p->code, crash_words(p->code) ? L": " : L"", crash_words(p->code) ? crash_words(p->code) : L"");
+    if (p->kind == 'p' && !p->code) t_add(&t, L"  Exit code     (did not start)\r\n");
+    else t_f(&t, L"  Exit code     %d (0x%08X)%s%s\r\n", p->code, p->code, crash_words(p->code) ? L": " : L"", crash_words(p->code) ? crash_words(p->code) : L"");
     if (p->cmd[0]) item(&t, L"  Command line  ", p->cmd);
 
     if (n && (n->where[0] || n->nbytes)) {

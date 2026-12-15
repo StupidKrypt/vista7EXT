@@ -98,6 +98,21 @@ static BOOL starts(const WCHAR *s, const WCHAR *with)
     while (*with) if (*s++ != *with++) return FALSE;
     return TRUE;
 }
+static void set_env_crt(const WCHAR *name, const WCHAR *val)
+{
+    static const WCHAR *const crts[] = { L"msvcrt.dll", L"ucrtbase.dll" };
+    SIZE_T i;
+    SetEnvironmentVariableW(name, val);
+    for (i = 0; i < sizeof(crts) / sizeof(crts[0]); i++) {
+        HMODULE h = GetModuleHandleW(crts[i]);
+        if (h) {
+            int (__cdecl *fn)(const WCHAR *, const WCHAR *) =
+                (int (__cdecl *)(const WCHAR *, const WCHAR *))(void *)GetProcAddress(h, "_wputenv_s");
+            if (fn) fn(name, val);
+        }
+    }
+}
+
 static void qt6_gdi_fonts(const WCHAR *exe)
 {
     static const WCHAR add[] = L":fontengine=gdi";
@@ -112,7 +127,7 @@ static void qt6_gdi_fonts(const WCHAR *exe)
     have = GetEnvironmentVariableW(L"QT_QPA_PLATFORM", v, 512);
     if (!have) {
         VX_TRACE("a Qt 6 program: fonts listed with GDI (QT_QPA_PLATFORM=windows:fontengine=gdi)");
-        SetEnvironmentVariableW(L"QT_QPA_PLATFORM", L"windows:fontengine=gdi");
+        set_env_crt(L"QT_QPA_PLATFORM", L"windows:fontengine=gdi");
         return;
     }
     /* "windows" or "windows:<options>", with room to add */
@@ -121,7 +136,7 @@ static void qt6_gdi_fonts(const WCHAR *exe)
         if (starts(v + i, L":fontengine=")) return;
     vx_wcscpyn(v + have, add, 512 - have);
     VX_TRACE("a Qt 6 program: fonts listed with GDI (added to QT_QPA_PLATFORM)");
-    SetEnvironmentVariableW(L"QT_QPA_PLATFORM", v);
+    set_env_crt(L"QT_QPA_PLATFORM", v);
 }
 
 /* ---- Firefox and other Gecko programs -------------------------------------
@@ -164,7 +179,11 @@ static void gecko_without_sandbox(const WCHAR *exe)
 static BOOL vistaext_runs(BYTE *base, IMAGE_NT_HEADERS *nh)
 {
     IMAGE_DATA_DIRECTORY *dd = nh->OptionalHeader.DataDirectory;
-    if (GetModuleHandleW(L"vxload.dll")) return TRUE;
+    HMODULE vl = GetModuleHandleW(L"vxload.dll");
+    if (vl) {
+        BOOL (WINAPI *on)(void) = (BOOL (WINAPI *)(void))(void *)GetProcAddress(vl, "vxload_on");
+        return !on || on();
+    }
     if (nh->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_IMPORT && dd[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dd[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
         for (; id->Name; id++) if (own_dll((const char *)base + id->Name)) return TRUE;

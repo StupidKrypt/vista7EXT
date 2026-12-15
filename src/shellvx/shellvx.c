@@ -37,33 +37,67 @@ static void prepare(LPCWSTR file, LPCWSTR dir)
     SetLastError(e);
 }
 
+static void child_mode(BOOL begin)
+{
+    static void (WINAPI *b)(void), (WINAPI *e)(void);
+    static LONG init;
+    DWORD err = GetLastError();
+    if (!init) {
+        HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+        if (k) {
+            b = (void (WINAPI *)(void))(void *)GetProcAddress(k, "VxChildBegin");
+            e = (void (WINAPI *)(void))(void *)GetProcAddress(k, "VxChildEnd");
+        }
+        init = 1;
+    }
+    if (begin && b) b();
+    else if (!begin && e) e();
+    SetLastError(err);
+}
+
 VX_EXPORT BOOL WINAPI vx_ShellExecuteExW(SHELLEXECUTEINFOW *i)
 {
+    BOOL r;
     if (i && i->cbSize >= sizeof(*i) && !(i->fMask & SEE_MASK_INVOKEIDLIST) && !i->lpIDList) prepare(i->lpFile, i->lpDirectory);
-    return ShellExecuteExW(i);
+    child_mode(TRUE);
+    r = ShellExecuteExW(i);
+    child_mode(FALSE);
+    return r;
 }
 
 VX_EXPORT BOOL WINAPI vx_ShellExecuteExA(SHELLEXECUTEINFOA *i)
 {
     WCHAR f[MAX_PATH], d[MAX_PATH];
+    BOOL r;
     if (i && i->cbSize >= sizeof(*i) && !(i->fMask & SEE_MASK_INVOKEIDLIST) && !i->lpIDList && i->lpFile &&
         MultiByteToWideChar(CP_ACP, 0, i->lpFile, -1, f, MAX_PATH))
         prepare(f, i->lpDirectory && MultiByteToWideChar(CP_ACP, 0, i->lpDirectory, -1, d, MAX_PATH) ? d : NULL);
-    return ShellExecuteExA(i);
+    child_mode(TRUE);
+    r = ShellExecuteExA(i);
+    child_mode(FALSE);
+    return r;
 }
 
 VX_EXPORT HINSTANCE WINAPI vx_ShellExecuteW(HWND h, LPCWSTR op, LPCWSTR file, LPCWSTR params, LPCWSTR dir, INT show)
 {
+    HINSTANCE r;
     prepare(file, dir);
-    return ShellExecuteW(h, op, file, params, dir, show);
+    child_mode(TRUE);
+    r = ShellExecuteW(h, op, file, params, dir, show);
+    child_mode(FALSE);
+    return r;
 }
 
 VX_EXPORT HINSTANCE WINAPI vx_ShellExecuteA(HWND h, LPCSTR op, LPCSTR file, LPCSTR params, LPCSTR dir, INT show)
 {
     WCHAR f[MAX_PATH], d[MAX_PATH];
+    HINSTANCE r;
     if (file && MultiByteToWideChar(CP_ACP, 0, file, -1, f, MAX_PATH))
         prepare(f, dir && MultiByteToWideChar(CP_ACP, 0, dir, -1, d, MAX_PATH) ? d : NULL);
-    return ShellExecuteA(h, op, file, params, dir, show);
+    child_mode(TRUE);
+    r = ShellExecuteA(h, op, file, params, dir, show);
+    child_mode(FALSE);
+    return r;
 }
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */

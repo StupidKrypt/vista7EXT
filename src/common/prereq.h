@@ -274,6 +274,14 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                    L"2. Download KB4474419 from Microsoft",
                    x64 ? CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu"
                        : CAT L"c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu");
+    if (min == 3 && !prereq_package(L"KB2919355"))
+        prereq_add2(out, cch, &n, links, L"Windows 8.1 Update (servicing stack KB2919442, then KB2919355)\n"
+                   L"Every later update for Windows 8.1, including the Universal C Runtime and .NET 4.8, needs KB2919355 first. "
+                   L"Install KB2919442, then KB2919355, then restart.",
+                   L"1. Download KB2919442 from Microsoft",
+                   L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2919442",
+                   L"2. Download KB2919355 from Microsoft",
+                   L"https://support.microsoft.com/kb/2919355");
     if (min == 2 && kernel && kernel < PREREQ_V(6, 2, 9200, 24374))
         prereq_add2(out, cch, &n, links, L"Security updates to July 2023 (Windows Embedded 8 Standard's last ones: servicing stack "
                    L"KB5027575, then KB5028232)\nMicrosoft's updates for Windows 8 stopped in 2016; these, made for the same Windows "
