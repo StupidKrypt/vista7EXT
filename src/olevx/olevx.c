@@ -73,6 +73,7 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUn
 HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
 HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
+HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);   /* src/combase/analytics.c */
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
 {
     static HRESULT (WINAPI * volatile own)(void *, REFIID, void **);
@@ -90,7 +91,9 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void 
     hr = own(cls, riid, f);
     if (hr == REGDB_E_CLASSNOTREG && f && cls) {
         const WCHAR *s = text(cls, &n);
-        return apiinfo_factory(s, n, riid, f);
+        hr = apiinfo_factory(s, n, riid, f);
+        if (hr == REGDB_E_CLASSNOTREG) hr = analytics_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString"));
+        return hr == REGDB_E_CLASSNOTREG || *f ? hr : E_NOINTERFACE;
     }
     return hr;
 }

@@ -462,10 +462,18 @@ static BOOL chromium_setup_fine(const proc *p)
  * setup also ended with an error (sure: the words say it themselves). */
 static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
 {
+    /* also "You must be running Windows 11 to continue", "This app only runs
+     * on Windows 10", "Please upgrade to Windows 10", "is not compatible
+     * with your version of Windows", "Minimum OS: Windows 10" */
     static const WCHAR *const words[] = { L"requir", L"or later", L"or newer", L"or higher", L"or above", L"and above", L"or greater",
                                           L"at least", L"not support", L"unsupported", L"no longer", L"newer version of Windows",
-                                          L"version of Windows" };
-    static const WCHAR *const names[] = { L"Windows 7", L"Windows 8", L"Windows 10", L"Windows 11" };
+                                          L"version of Windows", L"must be running", L"must run on", L"must have", L"must be using",
+                                          L"need Windows", L"needs Windows", L"only runs on", L"only run on", L"only supported on",
+                                          L"only works on", L"runs only on", L"upgrade to Windows", L"update to Windows",
+                                          L"update Windows", L"not compatible", L"incompatible", L"minimum", L"designed for Windows",
+                                          L"made for Windows" };
+    static const WCHAR *const names[] = { L"Windows 7", L"Windows 8", L"Windows 10", L"Windows 11", L"Windows10", L"Windows11",
+                                          L"Win10", L"Win11", L"Win 10", L"Win 11" };
     const WCHAR *c;
     UINT i;
     BOOL named = FALSE;
@@ -480,6 +488,20 @@ static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
     for (i = 0; i < sizeof(words) / sizeof(words[0]) && !*sure; i++)
         if (contains_ci(t, words[i])) *sure = named || contains_ci(t, L"version of Windows");
     return named || *sure;
+}
+
+/* Which Windows its words ask for: 10, 11 or none (0). Only with words that
+ * say it is a requirement (refuses_windows' "sure"): "Windows 10" alone is
+ * in many an innocent box. "Windows 10 or 11" asks for 10. */
+static int asks_for(const WCHAR *t)
+{
+    BOOL sure;
+    if (!refuses_windows(t, &sure) || !sure) return 0;
+    if (contains_ci(t, L"Windows 10") || contains_ci(t, L"Windows10") || contains_ci(t, L"Win10") || contains_ci(t, L"Win 10"))
+        return 10;
+    if (contains_ci(t, L"Windows 11") || contains_ci(t, L"Windows11") || contains_ci(t, L"Win11") || contains_ci(t, L"Win 11"))
+        return 11;
+    return 0;
 }
 
 /* It opened a web page: the browser is its child, with the address. A browser
@@ -629,12 +651,18 @@ static void judge(proc *p)
     WCHAR sentence[400] = L"", line[400], first[MAX_PATH];
     const proc *child = NULL, *q;
     BOOL helper, probe, setup_done = IS_SETUP(p), main_one;
-    int why;
+    int why, need;
     EnterCriticalSection(&g_rcs);
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
     /* (it started something other than a web page: it went on after that message) */
     for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p && !opens_page(q)) p->refused = FALSE;
     if (p->kind == 'w' && refused_without_words(p)) p->refused = TRUE;
+    /* It said it needs Windows 10 or 11 and ended within ten minutes, having
+     * started nothing but web pages: told that Windows from now on
+     * (tell_newer), also when VistaExt runs it already, told an older one. */
+    need = (p->kind == 'm' || p->kind == 's' || p->kind == 'w') && p->said[0] && p->ended_at - p->started < 6000000000ULL ?
+           asks_for(p->said) : 0;
+    for (q = g_procs; q && need; q = q->next) if (q->parent == p && !opens_page(q)) need = 0;
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
@@ -657,6 +685,16 @@ static void judge(proc *p)
         why = WHY_SETUP;
     }
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
+    if (need && p->kind != 'w' && main_one && reports_on() && tell_newer(first, p->token, need, IS_SETUP(p))) {
+        wsprintfW(sentence, L"%.60s asked for Windows %d. VistaExt tells it Windows %d now.", base_name(first), need, need);
+        tell_user(L"", p->session, first, sentence);
+        EnterCriticalSection(&g_rcs);
+        report_drop(p);
+        LeaveCriticalSection(&g_rcs);
+        note(p, L"ended    ");
+        t_free(&tree);
+        return;
+    }
     /* gone since: it was the last thing of a program being uninstalled */
     if (why == WHY_EARLY && GetFileAttributesW(p->exe) == INVALID_FILE_ATTRIBUTES &&
         (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)) why = WHY_NONE;
@@ -677,6 +715,7 @@ static void judge(proc *p)
     if (p->dir[0] || (!p->over && allowed(p->exe, p->code) && report_folder(p))) {
         events_of(p, &ev);
         if (p->kind == 'w' && (p->refused || lacks_something(p->code))) p->again = set_up_after_all(first, p->token, p->refused);
+        if (p->again && p->refused && need) tell_newer(first, p->token, need, TRUE);     /* the Windows it named */
         report_write(p, why, tree.p, ev.p, sentence, 400);
         if (p->again) wsprintfW(sentence, p->refused ? L"%.60s refused this Windows. VistaExt tells it a newer one now."
                                                      : L"%.60s needs VistaExt after all. It is set up now.", base_name(first));

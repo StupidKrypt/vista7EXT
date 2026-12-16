@@ -600,6 +600,57 @@ BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused)
     return code == VXP_OPEN_READY;
 }
 
+/* An anti-cheat's game, or a game of a store whose games often have one:
+ * never told another version (VAC: Steam's folders; BattlEye, Easy
+ * Anti-Cheat, Roblox's Hyperion, Riot's Vanguard). */
+static BOOL anti_cheat_place(const WCHAR *path)
+{
+    static const WCHAR *const parts[] = { L"\\steamapps\\", L"\\SteamLibrary\\", L"\\Riot Games\\", L"\\Riot Vanguard\\",
+                                          L"\\Roblox\\", L"\\EasyAntiCheat", L"\\BattlEye\\" };
+    WCHAR dir[MAX_PATH];
+    UINT i;
+    for (i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) if (contains_ci(path, parts[i])) return TRUE;
+    file_dir(path, dir);
+    return is_game_dir(dir, NULL);
+}
+
+/* A program VistaExt runs said, after it was started, that it needs Windows
+ * 10 or 11 ("You must be running Windows 11 to continue"), while it is told
+ * an older one (or none): from now on it is told that one, keeping the rest
+ * of its setting (arguments, WebView2). Not when the user chose this
+ * Windows' own version for it, or switched VistaExt off for it; never for
+ * Microsoft's own programs (they choose by the real version what to put on
+ * the PC) nor for games and anti-cheats (they are never told another
+ * version). need: 10 or 11. TRUE: it is told that one now. */
+BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
+{
+    WCHAR own[600], layer[600];
+    vx_layer l, o;
+    const vx_osver *v = vx_find_osver(need >= 11 ? L"WIN11" : L"WIN10");
+    BOOL has;
+    int code = VXP_OPEN_FAILED;
+    if (!v || !user || !vxp_enabled() || is_off(path, FALSE) || anti_cheat_place(path) || by_microsoft(path)) return FALSE;
+    if (!ImpersonateLoggedOnUser(user)) return FALSE;
+    vx_effective_layer(path, &l);
+    has = vx_lookup_layer(path, own, 600);
+    RevertToSelf();
+    if (l.off || l.real) return FALSE;
+    if (l.ver && l.ver->major >= 10 && l.ver->build >= v->build) return FALSE;     /* told enough: it is about something else */
+    vx_parse_layer(has ? own : L"", &o);
+    vx_make_layer(layer, 600, v, o.webview2, o.args[0] ? o.args : NULL);
+    if (vx_choose_layer(path, layer)) return FALSE;
+    vxp_cache_flush();
+    /* (its file: what a version setting needs, version.dll to versvx) */
+    if (ImpersonateLoggedOnUser(user)) {
+        code = vxp_open_with(path, setup);
+        RevertToSelf();
+        vxp_cache_flush();
+    }
+    decided(L"%s: said it needs Windows %d; told %s from now on%s", path, need, v->label,
+            code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
+    return TRUE;
+}
+
 /* A program VistaExt did not know, and Windows could not start (events.c).
  * TRUE: it is set up now. */
 BOOL set_up_failed(const WCHAR *path, HANDLE user)

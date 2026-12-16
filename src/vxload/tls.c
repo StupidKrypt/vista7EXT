@@ -6,8 +6,12 @@
  * Vista's own ends at TLS 1.0, which hardly any server accepts. Its functions
  * (secur32.dll; WinINet and WinHTTP get them from security.dll, which forwards
  * there) go to secvx.dll, which does the outgoing TLS connections itself and
- * gives everything else back to Windows. It is loaded when the first
- * credentials are asked for. VX_NO_TLS=1 leaves Windows' own. */
+ * gives everything else back to Windows. Windows 8.0's own has TLS 1.2 but no
+ * ECDHE_RSA suite with AES-GCM, which many servers insist on (Steam's store:
+ * WinHTTP error 12175): there secvx.dll does them too (the Windows 8 build has
+ * the longer list, sspicli8.inc; on 8.1 secvx passes all but the translation
+ * on to Windows). It is loaded when the first credentials are asked for.
+ * VX_NO_TLS=1 leaves Windows' own. */
 #define SECURITY_WIN32
 #include "vxload_int.h"
 #include <sspi.h>
@@ -15,8 +19,11 @@
 #if VX_OS < 601
 #define SEC_LIST "../secvx/secur32.inc"
 #define SEC_DLL  L"secur32.dll"
-#else
+#elif VX_OS < 602
 #define SEC_LIST "../secvx/sspicli.inc"
+#define SEC_DLL  L"sspicli.dll"
+#else
+#define SEC_LIST "../secvx/sspicli8.inc"
 #define SEC_DLL  L"sspicli.dll"
 #endif
 enum {

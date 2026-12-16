@@ -40,6 +40,59 @@ static BOOL is_core(const WCHAR *file)
     return FALSE;
 }
 
+/* The texts "FileVersion" and "ProductVersion" too (what Explorer's Details
+ * tab and VerQueryValue(L"\\StringFileInfo\\<language>\\FileVersion") give),
+ * so that they say what the numbers say. The block is the file's resource as
+ * it is: VS_VERSIONINFO -> StringFileInfo -> StringTable -> String, each
+ * { WORD wLength, wValueLength, wType; WCHAR szKey[]; padding to 4 bytes;
+ * value; padding; children } (Microsoft Learn: VS_VERSIONINFO,
+ * StringFileInfo, StringTable, String); a text's wValueLength counts WCHARs.
+ * The new text goes where the old one is, padded with zeros: Windows' own
+ * are longer ("6.1.7601.24545 (win7sp1_ldr_escrow.200102-1707)"); where the
+ * build lab does not fit only the numbers are written, and where they do not
+ * fit either the text stays. GetFileVersionInfoA returns the same Unicode
+ * block (VerQueryValueA converts when asked), so this covers both. Windows
+ * 10's kernel32 says "10.0.19041.1 (WinBuild.160101.0800)" and "10.0.19041.1". */
+static BOOL key_is(const BYTE *p, DWORD at, DWORD val, const WCHAR *name)
+{
+    const WCHAR *k = (const WCHAR *)(p + at + 6);
+    DWORD room = (val - at - 6) / 2, i;
+    for (i = 0; i < room && name[i] && k[i] == name[i]; i++) ;
+    return i < room && !name[i] && !k[i];
+}
+
+/* level 0: VS_VERSIONINFO, 1: its children, 2: StringFileInfo's (StringTable), 3: String */
+static void fake_texts(BYTE *p, DWORD len, int level, const vx_osver *v)
+{
+    DWORD at = 0;
+    while (at + 6 <= len) {
+        WORD wl = *(WORD *)(p + at), vl = *(WORD *)(p + at + 2), type = *(WORD *)(p + at + 4);
+        DWORD k = at + 6, val, vbytes, end, kids;
+        if (wl < 6 || wl > len - at) return;
+        end = at + wl;
+        while (k + 2 <= end && *(const WCHAR *)(p + k)) k += 2;
+        if (k + 2 > end) return;
+        val = (k + 2 + 3) & ~3u;
+        vbytes = type == 1 ? vl * 2u : vl;
+        if (val > end || vbytes > end - val) return;
+        kids = (val + vbytes + 3) & ~3u;
+        if (level == 3 && type == 1 && vl &&
+            (key_is(p, at, val, L"FileVersion") || key_is(p, at, val, L"ProductVersion"))) {
+            WCHAR t[64] = L"";
+            DWORD n, i;
+            vx_cat_num(t, 64, v->major); vx_wcscatn(t, L".", 64);
+            vx_cat_num(t, 64, v->minor); vx_wcscatn(t, L".", 64);
+            vx_cat_num(t, 64, v->build); vx_wcscatn(t, L".1", 64);
+            if (key_is(p, at, val, L"FileVersion") && vx_wcslen(t) + 24 < vl) vx_wcscatn(t, L" (WinBuild.160101.0800)", 64);
+            n = (DWORD)vx_wcslen(t);
+            if (n < vl) for (i = 0; i < vl; i++) ((WCHAR *)(p + val))[i] = i < n ? t[i] : 0;
+        } else if (kids < end && (level == 0 || level == 2 || (level == 1 && key_is(p, at, val, L"StringFileInfo"))))
+            fake_texts(p + kids, end - kids, level + 1, v);
+        if (level == 0) return;                      /* one VS_VERSIONINFO */
+        at = (end + 3) & ~3u;
+    }
+}
+
 /* rewrite VS_FIXEDFILEINFO (found by its signature) in a version block */
 static void fake(const WCHAR *file, void *data, DWORD len)
 {
@@ -53,8 +106,9 @@ static void fake(const WCHAR *file, void *data, DWORD len)
         if (f->dwSignature != 0xFEEF04BD) continue;
         f->dwFileVersionMS = f->dwProductVersionMS = (v->major << 16) | v->minor;
         f->dwFileVersionLS = f->dwProductVersionLS = (v->build << 16) | 1;
-        return;
+        break;
     }
+    if (len >= 6) fake_texts(p, *(WORD *)p < len ? *(WORD *)p : len, 0, v);
 }
 
 VX_EXPORT BOOL WINAPI vx_GetFileVersionInfoW(LPCWSTR file, DWORD h, DWORD len, LPVOID data)

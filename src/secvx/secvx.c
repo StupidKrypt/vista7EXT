@@ -1,4 +1,4 @@
-/* secvx.dll - TLS 1.2 for the programs VistaExt runs on Windows Vista.
+/* secvx.dll - TLS 1.2 for the programs VistaExt runs on Windows Vista and 8.0.
  *
  * Vista's SChannel ends at TLS 1.0; with Microsoft's KB4019276 it has 1.2, but
  * none of the AES-GCM suites most servers ask for, and WinINet and WinHTTP do
@@ -13,20 +13,35 @@
  * Everything else - NTLM, Kerberos, servers, client certificates - goes to
  * Windows unchanged: a handle made here is recognised by its first half.
  *
+ * Windows 8.0 (the Windows 8 build): its SChannel has TLS 1.2, but no
+ * ECDHE_RSA cipher suite with AES-GCM (Microsoft Learn, "TLS Cipher Suites in
+ * Windows 8"), and servers that accept only those refuse it: Steam's store
+ * through WinHTTP ends with error 12175. So there the outgoing connections are
+ * made here as on Vista, and what goes to Windows passes newcred.c's
+ * translation first (SCH_CREDENTIALS, ALPN). Windows 8.1 and later keep
+ * Windows' own TLS (it offers ALPN, which this one does not); there only the
+ * translation is done. VX_SCHANNEL=1 (environment) keeps Windows' own on 8.0.
+ *
  * Microsoft Learn: "Creating a Secure Connection Using Schannel",
  * InitializeSecurityContext (Schannel), "Extra Buffers Returned by Schannel",
  * EncryptMessage and DecryptMessage (Schannel), QueryContextAttributes
- * (Schannel), SCHANNEL_CRED, SCH_CREDENTIALS. */
+ * (Schannel), SetContextAttributes (Schannel), SCHANNEL_CRED, SCH_CREDENTIALS. */
 #include "secvx_int.h"
 #include "newcred.h"
 
-/* ---- Windows' own functions, in the order of vxload's table (secur32.inc) ---- */
+#if VX_OS >= 602
+#define SEC_LIST "sspicli8.inc"
+#else
+#define SEC_LIST "secur32.inc"
+#endif
+
+/* ---- Windows' own functions, in the order of vxload's table (SEC_LIST) ---- */
 #define SEC_FN(name, ret, params, args) typedef ret (WINAPI *name##_fn) params;
-#include "secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
 static struct {
 #define SEC_FN(name, ret, params, args) name##_fn name;
-#include "secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
 } g_real;
 
@@ -322,6 +337,11 @@ static SECURITY_STATUS WINAPI my_UnsealMessage(PCtxtHandle h, PSecBufferDesc d, 
 static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
 {
     if (!out) return SEC_E_INVALID_TOKEN;
+    /* SECPKG_ATTR_REMOTE_CERT_CHAIN (0x67): Windows 8's WinHTTP (webio.dll)
+     * asks for it first, and for REMOTE_CERT_CONTEXT when the answer is
+     * SEC_E_UNSUPPORTED_FUNCTION (read from its code) - also before the
+     * handshake is done */
+    if (attr == 0x67) return SEC_E_UNSUPPORTED_FUNCTION;
     if (attr == SECPKG_ATTR_REMOTE_CERT_CONTEXT) {        /* (also asked while the handshake goes on) */
         if (!t->certs.leaf) return SEC_E_INVALID_HANDLE;
         *(PCCERT_CONTEXT *)out = CertDuplicateCertificateContext(t->certs.leaf);
@@ -363,12 +383,37 @@ static SECURITY_STATUS WINAPI my_QueryContextAttributesW(PCtxtHandle h, ULONG at
     return t ? ctx_attr(t, attr, out) : g_real.QueryContextAttributesW(h, attr, out);
 }
 
+#if VX_OS >= 602
+/* Windows 8's WinINet sets two things on each TLS connection: a window for
+ * questions to the user (SECPKG_ATTR_UI_INFO, 0x68 in the SDK's sspi.h) and whether to send data
+ * before the handshake ends (SECPKG_ATTR_EARLY_START, 0x69; Microsoft Learn,
+ * SetContextAttributes (Schannel)). Neither changes a connection made here:
+ * it asks the user nothing and never starts early. */
+static SECURITY_STATUS set_attr(ULONG attr)
+{
+    return attr == 0x68 || attr == 0x69 ? SEC_E_OK : SEC_E_UNSUPPORTED_FUNCTION;
+}
+
+static SECURITY_STATUS WINAPI my_SetContextAttributesA(PCtxtHandle h, ULONG attr, PVOID p, ULONG n)
+{
+    return my_ctx(h) ? set_attr(attr) : g_real.SetContextAttributesA(h, attr, p, n);
+}
+
+static SECURITY_STATUS WINAPI my_SetContextAttributesW(PCtxtHandle h, ULONG attr, PVOID p, ULONG n)
+{
+    return my_ctx(h) ? set_attr(attr) : g_real.SetContextAttributesW(h, attr, p, n);
+}
+#define SWAP_SET(AW) if (t.SetContextAttributes##AW) t.SetContextAttributes##AW = my_SetContextAttributes##AW
+#else
+#define SWAP_SET(AW) (void)0
+#endif
+
 /* ---- the table of functions (WinINet, WinHTTP) ----------------------------- */
 #define SWAP(f) t.f = my_##f
 #define SWAP_AW(x, AW) t.AcquireCredentialsHandle##AW = (void *)my_AcquireCredentialsHandle##AW; t.InitializeSecurityContext##AW = my_InitializeSecurityContext##AW; \
     t.QueryContextAttributes##AW = my_QueryContextAttributes##AW; t.QueryCredentialsAttributes##AW = my_QueryCredentialsAttributes##AW; \
     SWAP(FreeCredentialsHandle); SWAP(DeleteSecurityContext); SWAP(ApplyControlToken); SWAP(FreeContextBuffer); SWAP(EncryptMessage); SWAP(DecryptMessage); \
-    if (t.Reserved3) t.Reserved3 = my_SealMessage; if (t.Reserved4) t.Reserved4 = my_UnsealMessage
+    if (t.Reserved3) t.Reserved3 = my_SealMessage; if (t.Reserved4) t.Reserved4 = my_UnsealMessage; SWAP_SET(AW)
 static PSecurityFunctionTableA WINAPI my_InitSecurityInterfaceA(void)
 {
     static SecurityFunctionTableA t;
@@ -393,19 +438,68 @@ static PSecurityFunctionTableW WINAPI my_InitSecurityInterfaceW(void)
     return &t;
 }
 
+/* ---- the Windows 8 build: Windows' own behind newcred.c ---------------------- */
+#if VX_OS >= 602
+void newcred_attach(void);
+const void *const *newcred_init(void *const *real);
+enum {
+#define SEC_FN(name, ret, params, args) MY_##name,
+#include SEC_LIST
+#undef SEC_FN
+    MY_COUNT
+};
+
+/* Windows 8.0 only (8.1 has ALPN and keeps its own), unless VX_SCHANNEL is set */
+static BOOL own_tls(void)
+{
+    DWORD major, minor;
+    WCHAR v[4];
+    vx_real_version(&major, &minor);
+    return major == 6 && minor == 2 && !GetEnvironmentVariableW(L"VX_SCHANNEL", v, 4);
+}
+
+/* (under g_cs) what g_real calls for Windows' own: newcred.c's functions
+ * where it has one, so that what goes to Windows is said the way it knows */
+static void behind_newcred(void *const *real)
+{
+    void *pick[] = {
+#define SEC_FN(name, ret, params, args) real[MY_##name],
+#include "sspicli.inc"
+#undef SEC_FN
+    };
+    const void *const *nc = newcred_init(pick);
+    unsigned k = 0;
+#define SEC_FN(name, ret, params, args) vx_memcpy(&g_real.name, &nc[k++], sizeof(void *));
+#include "sspicli.inc"
+#undef SEC_FN
+}
+#endif
+
 /* ---- vxload asks for the functions ----------------------------------------- */
 VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real);
 VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
 {
     static const void *const mine[] = {
 #define SEC_FN(name, ret, params, args) (const void *)my_##name,
-#include "secur32.inc"
+#include SEC_LIST
 #undef SEC_FN
     };
+#if VX_OS >= 602
+    static const void *windows[MY_COUNT];                 /* 8.1 and later: Windows' own, translated */
+    BOOL own = own_tls();
+#endif
     vx_pin(real[0]);                  /* Windows' DLL stays from now on: a program can load, use and drop it again and again */
     EnterCriticalSection(&g_cs);
     vx_memcpy(&g_real, real, sizeof(g_real));
+#if VX_OS >= 602
+    behind_newcred(real);
+    if (!own) vx_memcpy(windows, &g_real, sizeof(windows));
+#endif
     LeaveCriticalSection(&g_cs);
+#if VX_OS >= 602
+    VX_TRACE(own ? "TLS: VistaExt's own (Windows 8.0)" : "TLS: Windows' own");
+    if (!own) return windows;
+#endif
     return mine;
 }
 
@@ -414,6 +508,9 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_cs);
+#if VX_OS >= 602
+        newcred_attach();
+#endif
         vx_pin((void *)DllMainCRTStartup);                /* its functions are in others' tables */
     }
     return TRUE;

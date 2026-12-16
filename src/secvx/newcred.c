@@ -7,7 +7,9 @@
  * Windows know. The same programs offer ALPN, which came with 8.1, and give up
  * if they cannot ask what was agreed on: the offer is left out, and the answer
  * is "nothing" (they use HTTP/1.1 then). Everything else goes to Windows as it
- * is. (Vista has a secvx.dll that does more: secvx.c.)
+ * is. (Vista has a secvx.dll that does more: secvx.c. The Windows 8 build has
+ * both: secvx.c in front, which on 8.0 makes the outgoing connections itself
+ * and gives everything else to these.)
  *
  * Microsoft Learn: SCH_CREDENTIALS, TLS_PARAMETERS, SCHANNEL_CRED,
  * InitializeSecurityContext (Schannel), SecPkgContext_ApplicationProtocol. */
@@ -154,8 +156,7 @@ static PSecurityFunctionTable##AW WINAPI my_InitSecurityInterface##AW(void) \
 TABLE(A)
 TABLE(W)
 
-VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real);
-VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
+static const void *const *init(void *const *real)
 {
     static const void *const mine[] = {
 #define SEC_FN(name, ret, params, args) (const void *)my_##name,
@@ -169,6 +170,17 @@ VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
     return mine;
 }
 
+#ifdef VX_SECVX_INNER
+/* The Windows 8 build: a part of secvx.c's DLL, which puts these in front of
+ * Windows' own (real: in the order of sspicli.inc) */
+void newcred_attach(void);
+const void *const *newcred_init(void *const *real);
+void newcred_attach(void) { InitializeCriticalSection(&g_cs); }
+const void *const *newcred_init(void *const *real) { return init(real); }
+#else
+VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real);
+VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real) { return init(real); }
+
 BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -178,3 +190,4 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
     }
     return TRUE;
 }
+#endif
