@@ -193,12 +193,12 @@ VX_EXPORT PTP_WAIT WINAPI vx_CreateThreadpoolWait(PTP_WAIT_CALLBACK cb, PVOID ct
     return w;
 }
 
-static void arm_wait(prec *r, HANDLE h, const FILETIME *timeout)
+static void arm_wait(prec *r, HANDLE h, DWORD id, BOOL thr, const FILETIME *timeout)
 {
     r->h = h;
-    r->id = 0;
+    r->id = id;
+    r->thread = thr;
     if (!h) { r->armed = FALSE; return; }
-    r->id = permanent_signal(h, &r->thread);
     if (timeout) { arm(r, timeout, 0); return; }
     r->armed = TRUE;                    /* no time-out: only the object ends it */
     r->never = TRUE;
@@ -209,16 +209,20 @@ static void arm_wait(prec *r, HANDLE h, const FILETIME *timeout)
 
 VX_EXPORT void WINAPI vx_SetThreadpoolWait(PTP_WAIT w, HANDLE h, PFILETIME timeout)
 {
+    BOOL thr = FALSE;
+    DWORD id = h ? permanent_signal(h, &thr) : 0;
     unsigned b;
     prec *r = find_locked(w, TRUE, &b);
     SetThreadpoolWait(w, h, timeout);
-    if (r) arm_wait(r, h, timeout);
+    if (r) arm_wait(r, h, id, thr, timeout);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
 }
 
 VX_EXPORT BOOL WINAPI vx_SetThreadpoolWaitEx(PTP_WAIT w, HANDLE h, PFILETIME timeout, PVOID reserved)
 {
     VX_TRACE("SetThreadpoolWaitEx");
+    BOOL thr = FALSE;
+    DWORD id = h ? permanent_signal(h, &thr) : 0;
     unsigned b;
     prec *r, old;
     BOOL was, cancelled = FALSE;
@@ -227,7 +231,7 @@ VX_EXPORT BOOL WINAPI vx_SetThreadpoolWaitEx(PTP_WAIT w, HANDLE h, PFILETIME tim
     if (r) old = *r;
     SetThreadpoolWait(w, h, timeout);
     if (was && not_due_yet(&old) && still_waiting(&old)) cancelled = TRUE;
-    if (r) arm_wait(r, h, timeout);
+    if (r) arm_wait(r, h, id, thr, timeout);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
     return cancelled;
 }

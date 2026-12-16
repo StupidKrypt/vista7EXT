@@ -106,32 +106,40 @@ LPWSTR WINAPI vx_GetCommandLineW(void);          /* main.c: with the extra argum
  * processes did), so there they fail exactly as on this Windows. */
 static BOOL lenient_attributes(void)
 {
-    static int on = -1;
-    if (on < 0) {
+    static volatile LONG state = -1;
+    LONG s = state;
+    if (s < 0) {
         DWORD e = GetLastError();             /* (asked after a failure: Windows' error is the answer) */
         const WCHAR *c = vx_GetCommandLineW();
-        /* VX_LENIENT_CHILDREN=1 asks for it for any program (and its children) */
-        on = GetEnvironmentVariableW(L"VX_LENIENT_CHILDREN", NULL, 0) != 0;
-        for (; !on && c && *c; c++) if (!vx_wcsnicmp(c, L"--no-sandbox", 12)) { on = 1; break; }
+        LONG val = GetEnvironmentVariableW(L"VX_LENIENT_CHILDREN", NULL, 0) != 0 ? 1 : 0;
+        for (; !val && c && *c; c++) if (!vx_wcsnicmp(c, L"--no-sandbox", 12)) { val = 1; break; }
         SetLastError(e);
+        InterlockedCompareExchange(&state, val, -1);
+        s = state;
     }
-    return on;
+    return s != 0;
 }
 
 #if VX_OS >= 601
 /* A reduced mitigation mask must live on (the list keeps a pointer to it
  * until CreateProcess): a program uses only a few distinct masks, so each
  * one gets a slot here, kept for the process. NULL: the table is full. */
+static SRWLOCK g_mask_lock = SRWLOCK_INIT;
+static ULONGLONG g_mask_slots[32];
+static LONG g_mask_used;
+
 static void *mask_slot(ULONGLONG v)
 {
-    static volatile LONG used;
-    static ULONGLONG slots[32];
-    LONG i, n = used;
-    for (i = 0; i < n && i < 32; i++)
-        if (slots[i] == v) return &slots[i];
-    if ((i = InterlockedIncrement(&used) - 1) >= 32) { InterlockedDecrement(&used); return NULL; }
-    slots[i] = v;                     /* (a racing twin only costs a slot) */
-    return &slots[i];
+    LONG i;
+    AcquireSRWLockExclusive(&g_mask_lock);
+    for (i = 0; i < g_mask_used; i++) {
+        if (g_mask_slots[i] == v) { ReleaseSRWLockExclusive(&g_mask_lock); return &g_mask_slots[i]; }
+    }
+    if (g_mask_used >= 32) { ReleaseSRWLockExclusive(&g_mask_lock); return NULL; }
+    g_mask_slots[g_mask_used] = v;
+    i = g_mask_used++;
+    ReleaseSRWLockExclusive(&g_mask_lock);
+    return &g_mask_slots[i];
 }
 #endif
 
@@ -161,8 +169,8 @@ static BOOL keep_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, const HANDLE *jobs, SIZ
     return ok;
 }
 
-/* the jobs kept for this list (and forgets them); 0: none */
-static DWORD take_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, HANDLE *jobs)
+/* the jobs kept for this list; only cleared when Delete/Initialize resets the list */
+static DWORD take_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, HANDLE *jobs, BOOL remove)
 {
     DWORD i, n = 0;
     if (!list) return 0;
@@ -171,7 +179,7 @@ static DWORD take_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, HANDLE *jobs)
         if (g_joblists[i].list == list) {
             n = g_joblists[i].n;
             vx_memcpy(jobs, g_joblists[i].jobs, n * sizeof(HANDLE));
-            g_joblists[i].list = NULL;
+            if (remove) g_joblists[i].list = NULL;
             break;
         }
     ReleaseSRWLockExclusive(&g_joblists_lock);
@@ -184,14 +192,14 @@ VX_EXPORT BOOL WINAPI vx_InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBU
                                                            PSIZE_T size)
 {
     HANDLE none[VX_MAX_JOBS];
-    take_jobs(list, none);
+    take_jobs(list, none, TRUE);
     return InitializeProcThreadAttributeList(list, count, flags, size);
 }
 
 VX_EXPORT void WINAPI vx_DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list)
 {
     HANDLE none[VX_MAX_JOBS];
-    take_jobs(list, none);
+    take_jobs(list, none, TRUE);
     DeleteProcThreadAttributeList(list);
 }
 
@@ -297,7 +305,7 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
     DWORD n = 0, i, extra, e;
     BOOL ok;
     if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW))
-        n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs);
+        n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs, FALSE);
     if (!n) return create(ctx, flags, pi);
     extra = CREATE_SUSPENDED | breakaway();
     ok = create(ctx, flags | extra, pi);
@@ -406,19 +414,23 @@ static BOOL reg_has(const WCHAR *key, const WCHAR *value, DWORD *dw)
  * "setup"): the new helpers it starts are told the same version */
 static BOOL i_am_setup(void)
 {
-    static int r = -1;
-    if (r < 0) {
+    static volatile LONG r = -1;
+    LONG v = r;
+    if (v < 0) {
         WCHAR me[MAX_PATH], data[16] = L"";
         HKEY k;
         DWORD cb = sizeof(data) - sizeof(WCHAR), type;
-        r = 0;
+        LONG val = 0;
         if (GetModuleFileNameW(NULL, me, MAX_PATH) && (vx_real_path(me, me), TRUE) &&
             !RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\Memory", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
-            if (!RegQueryValueExW(k, me, NULL, &type, (BYTE *)data, &cb) && type == REG_SZ) r = !vx_wcsicmp(data, L"setup") || !vx_wcsicmp(data, L"watch");
+            if (!RegQueryValueExW(k, me, NULL, &type, (BYTE *)data, &cb) && type == REG_SZ)
+                val = (!vx_wcsicmp(data, L"setup") || !vx_wcsicmp(data, L"watch")) ? 1 : 0;
             RegCloseKey(k);
         }
+        InterlockedCompareExchange(&r, val, -1);
+        v = r;
     }
-    return r;
+    return v != 0;
 }
 
 static void ask_about(LPCWSTR file, LPCWSTR dir, BOOL setup)

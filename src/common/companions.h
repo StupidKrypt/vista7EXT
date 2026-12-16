@@ -67,7 +67,9 @@
 #define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW)
 /* what the companions of all three add */
 #define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
-                         "UiaRaiseTextEditTextChangedEvent", "UiaRaiseChangesEvent", "UiaRaiseActiveTextPositionChangedEvent"
+                         "UiaRaiseTextEditTextChangedEvent", "UiaRaiseChangesEvent", "UiaRaiseActiveTextPositionChangedEvent", \
+                         "PowerRegisterForEffectivePowerModeNotifications", "PowerUnregisterFromEffectivePowerModeNotifications", \
+                         "PowerGetActualOverlayPowerMode"
 #if VX_OS < 601
 #define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
@@ -79,7 +81,7 @@
 #define VX_FEW_ADDED { "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
 #else
-#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_FEW_NET
+#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
 #endif
 #define VX_COMPANIONS \

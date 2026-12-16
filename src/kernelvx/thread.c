@@ -9,13 +9,67 @@ VX_EXPORT void WINAPI vx_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR 
     *high = (ULONG_PTR)((NT_TIB *)teb)->StackBase;
 }
 
-VX_EXPORT HRESULT WINAPI vx_SetThreadDescription(HANDLE h, PCWSTR d) { VX_TRACE("SetThreadDescription"); return S_OK; }
+static SRWLOCK g_tdesc_lock = SRWLOCK_INIT;
+static struct { DWORD tid; WCHAR *desc; } g_tdesc[128];
+
+VX_EXPORT HRESULT WINAPI vx_SetThreadDescription(HANDLE h, PCWSTR d)
+{
+    DWORD tid = GetThreadId(h);
+    unsigned i, slot = 128;
+    WCHAR *copy = NULL;
+    VX_TRACE("SetThreadDescription");
+    if (!tid) return HRESULT_FROM_WIN32(GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE);
+    if (d) {
+        SIZE_T n = vx_wcslen(d) + 1;
+        if (!(copy = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+        vx_memcpy(copy, d, n * sizeof(WCHAR));
+    }
+    AcquireSRWLockExclusive(&g_tdesc_lock);
+    for (i = 0; i < 128; i++) {
+        if (g_tdesc[i].tid == tid) { slot = i; break; }
+        if (!g_tdesc[i].tid && slot == 128) slot = i;
+    }
+    if (slot == 128) slot = tid & 127; /* evict LRU hash slot if > 128 distinct threads named */
+    if (g_tdesc[slot].desc) HeapFree(GetProcessHeap(), 0, g_tdesc[slot].desc);
+    g_tdesc[slot].tid = copy ? tid : 0;
+    g_tdesc[slot].desc = copy;
+    ReleaseSRWLockExclusive(&g_tdesc_lock);
+    return S_OK;
+}
 
 VX_EXPORT HRESULT WINAPI vx_GetThreadDescription(HANDLE h, PWSTR *d)
 {
+    DWORD tid;
+    unsigned i;
     VX_TRACE("GetThreadDescription");
+    if (!d) return E_INVALIDARG;
+    *d = NULL;
+    tid = GetThreadId(h);
+    if (!tid) return HRESULT_FROM_WIN32(GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE);
+    AcquireSRWLockShared(&g_tdesc_lock);
+    for (i = 0; i < 128; i++) {
+        if (g_tdesc[i].tid == tid && g_tdesc[i].desc) {
+            SIZE_T n = vx_wcslen(g_tdesc[i].desc) + 1;
+            *d = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
+            if (*d) vx_memcpy(*d, g_tdesc[i].desc, n * sizeof(WCHAR));
+            ReleaseSRWLockShared(&g_tdesc_lock);
+            return *d ? S_OK : E_OUTOFMEMORY;
+        }
+    }
+    ReleaseSRWLockShared(&g_tdesc_lock);
     *d = LocalAlloc(LPTR, sizeof(WCHAR));
     return *d ? S_OK : E_OUTOFMEMORY;
+}
+
+/* Strip CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0x2, Win10 1803+) when rejected downlevel. */
+VX_EXPORT HANDLE WINAPI vx_CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
+{
+    HANDLE h = CreateWaitableTimerExW(sa, name, flags, access);
+    if (!h && (flags & 0x2) && GetLastError() == ERROR_INVALID_PARAMETER) {
+        VX_TRACE("CreateWaitableTimerExW: stripped HIGH_RESOLUTION");
+        h = CreateWaitableTimerExW(sa, name, flags & ~0x2u, access);
+    }
+    return h;
 }
 
 /* Thread/process information classes added in Windows 8 and 10.
@@ -215,28 +269,59 @@ VX_EXPORT BOOL WINAPI vx_SetWaitableTimerEx(HANDLE h, const LARGE_INTEGER *due, 
 VX_EXPORT BOOL WINAPI vx_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWORD bytes, DWORD ms, BOOL alertable)
 {
     VX_TRACE("GetOverlappedResultEx");
-    if (ms) {
+    if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (ms && ov->Internal == STATUS_PENDING) {
         HANDLE ev = ov->hEvent ? (HANDLE)((ULONG_PTR)ov->hEvent & ~(ULONG_PTR)1) : h;
-        DWORD r;
-        if (ov->Internal == STATUS_PENDING) {
-            r = WaitForSingleObjectEx(ev, ms, alertable);
+        DWORD start = GetTickCount(), rem = ms;
+        while (ov->Internal == STATUS_PENDING) {
+            DWORD r = WaitForSingleObjectEx(ev, rem, alertable);
             if (r == WAIT_TIMEOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
             if (r == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
             if (r == WAIT_FAILED) return FALSE;
+            if (ms != INFINITE) {
+                DWORD el = GetTickCount() - start;
+                if (el >= ms) break;
+                rem = ms - el;
+            }
         }
     }
     return GetOverlappedResult(h, ov, bytes, FALSE);
 }
 
-/* Windows 11 24H2: FlsGetValue without touching the last error (Microsoft's
- * newer C runtime uses it when GetProcAddress finds it) */
+/* Windows 11 24H2: FlsGetValue/TlsGetValue without touching LastError */
 VX_EXPORT PVOID WINAPI vx_FlsGetValue2(DWORD index)
 {
-    DWORD e;
-    PVOID v;
+    DWORD e = GetLastError();
+    PVOID v = FlsGetValue(index);
     VX_TRACE("FlsGetValue2");
-    e = GetLastError();
-    v = FlsGetValue(index);
     SetLastError(e);
     return v;
 }
+
+VX_EXPORT PVOID WINAPI vx_TlsGetValue2(DWORD index)
+{
+    DWORD e = GetLastError();
+    PVOID v = TlsGetValue(index);
+    VX_TRACE("TlsGetValue2");
+    SetLastError(e);
+    return v;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetProcessDefaultCpuSets(HANDLE p, PULONG ids, ULONG cap, PULONG req)
+{
+    VX_TRACE("GetProcessDefaultCpuSets");
+    (void)p; (void)ids; (void)cap;
+    if (!req) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *req = 0;
+    return TRUE;
+}
+VX_EXPORT BOOL WINAPI vx_SetProcessDefaultCpuSets(HANDLE p, const ULONG *ids, ULONG n) { VX_TRACE("SetProcessDefaultCpuSets"); (void)p; (void)ids; (void)n; return TRUE; }
+VX_EXPORT BOOL WINAPI vx_GetThreadSelectedCpuSets(HANDLE t, PULONG ids, ULONG cap, PULONG req)
+{
+    VX_TRACE("GetThreadSelectedCpuSets");
+    (void)t; (void)ids; (void)cap;
+    if (!req) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *req = 0;
+    return TRUE;
+}
+VX_EXPORT BOOL WINAPI vx_SetThreadSelectedCpuSets(HANDLE t, const ULONG *ids, ULONG n) { VX_TRACE("SetThreadSelectedCpuSets"); (void)t; (void)ids; (void)n; return TRUE; }

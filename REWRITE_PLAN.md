@@ -47,7 +47,7 @@ A full line-by-line audit of all ~36,250 lines of C in `src/`, build/codegen too
 - [x] **Phase 2**: DirectWrite (`dwrvx`) full `IDWriteFactory1`–`5` & font-set/in-memory-loader rewrite + font family aliasing (`dwrvx`, `gdivx`) + prerequisite updates (`prereq.h`).
 - [x] **Phase 3**: GPU & graphics stack rewrite (`dxvx` DXGI 1.2–1.6, `d11vx` D3D11.1–11.4 + feature-level capping + `ID3D11Multithread`, `dcomp` Win8.0 + D3D11 bridge, `d3d12` ABI fix, `dwmvx`, `gdivx`, `uservx`, `shcore`, `uiavx`).
 - [x] **Phase 4**: Loader (`vxload`), launcher (`vxrun`), patcher (`vxpatch`), service (`vxauto`), MSI (`msifix`/`mvx`), setup & UX tools hardening.
-- [ ] **Phase 5**: Kernel (`kernelvx`), NTDLL (`ntvx`), `powrvx`, `cfgmgrvx`, `versvx`, `dbghvx` bugfixes, hot-path optimizations & Win10/11 APIs.
+- [x] **Phase 5**: Kernel (`kernelvx`), NTDLL (`ntvx`), `powrvx`, `cfgmgrvx`, `versvx`, `dbghvx` bugfixes, hot-path optimizations & Win10/11 APIs.
 - [ ] **Phase 6**: Security, TLS (`secvx`), Winsock (`ws2vx` `WSAPoll` + `AF_UNIX`), `dnsvx`, `winhtvx`, crypto (`bcryvx`), `advapivx`, `wintrvx`, COM/WinRT (`combase`, `olevx`), `shellvx`, `uenvvx`, and NLS-backed `icuuc`.
 - [ ] **Phase 7**: New high-demand companion DLLs (`mfplatvx`, `mfvx`, `uxtvx`, `dxcrvx`, `xinpvx`) & expanded Win10/11 API-set contracts (`third_party/oca-apisets`), plus final full-matrix build/package verification.
 

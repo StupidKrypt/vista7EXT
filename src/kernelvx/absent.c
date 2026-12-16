@@ -157,14 +157,26 @@ VX_EXPORT LONG WINAPI vx_OpenPackageInfoByFullName(PCWSTR name, UINT32 r, PVOID 
 VX_EXPORT LONG WINAPI vx_ClosePackageInfo(PVOID ref) { VX_TRACE("ClosePackageInfo"); return ERROR_SUCCESS; }
 
 /* AppPolicy* (Windows 10): the answers a classic desktop program gets. */
-VX_EXPORT LONG WINAPI vx_AppPolicyGetProcessTerminationMethod(HANDLE t, int *p) { VX_TRACE("AppPolicyGetProcessTerminationMethod"); *p = 0; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetThreadInitializationType(HANDLE t, int *p) { VX_TRACE("AppPolicyGetThreadInitializationType"); *p = 0; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetWindowingModel(HANDLE t, int *p) { VX_TRACE("AppPolicyGetWindowingModel"); *p = 2; /* ClassicDesktop */ return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetShowDeveloperDiagnostic(HANDLE t, int *p) { VX_TRACE("AppPolicyGetShowDeveloperDiagnostic"); *p = 1; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetMediaFoundationCodecLoading(HANDLE t, int *p) { VX_TRACE("AppPolicyGetMediaFoundationCodecLoading"); *p = 0; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetCreateFileAccess(HANDLE t, int *p) { VX_TRACE("AppPolicyGetCreateFileAccess"); *p = 0; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetClrCompat(HANDLE t, int *p) { VX_TRACE("AppPolicyGetClrCompat"); *p = 1; return ERROR_SUCCESS; }
-VX_EXPORT LONG WINAPI vx_AppPolicyGetLifecycleManagement(HANDLE t, int *p) { VX_TRACE("AppPolicyGetLifecycleManagement"); *p = 0; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetProcessTerminationMethod(HANDLE t, int *p) { VX_TRACE("AppPolicyGetProcessTerminationMethod"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetThreadInitializationType(HANDLE t, int *p) { VX_TRACE("AppPolicyGetThreadInitializationType"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetWindowingModel(HANDLE t, int *p) { VX_TRACE("AppPolicyGetWindowingModel"); if (!p) return ERROR_INVALID_PARAMETER; *p = 2; /* ClassicDesktop */ return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetShowDeveloperDiagnostic(HANDLE t, int *p) { VX_TRACE("AppPolicyGetShowDeveloperDiagnostic"); if (!p) return ERROR_INVALID_PARAMETER; *p = 1; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetMediaFoundationCodecLoading(HANDLE t, int *p) { VX_TRACE("AppPolicyGetMediaFoundationCodecLoading"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetCreateFileAccess(HANDLE t, int *p) { VX_TRACE("AppPolicyGetCreateFileAccess"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetClrCompat(HANDLE t, int *p) { VX_TRACE("AppPolicyGetClrCompat"); if (!p) return ERROR_INVALID_PARAMETER; *p = 1; return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_AppPolicyGetLifecycleManagement(HANDLE t, int *p) { VX_TRACE("AppPolicyGetLifecycleManagement"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
+
+/* Strip Windows 10 console VT flags (ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x4
+ * and ENABLE_VIRTUAL_TERMINAL_INPUT 0x200) when downlevel rejects them. */
+VX_EXPORT BOOL WINAPI vx_SetConsoleMode(HANDLE h, DWORD mode)
+{
+    if (SetConsoleMode(h, mode)) return TRUE;
+    if (GetLastError() == ERROR_INVALID_PARAMETER && (mode & 0x0204u)) {
+        VX_TRACE("SetConsoleMode: stripped VT flags");
+        return SetConsoleMode(h, mode & ~0x0204u);
+    }
+    return FALSE;
+}
 
 /* ---- pseudo console (Windows 10 1809): not possible on Vista ------------ */
 VX_EXPORT HRESULT WINAPI vx_CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, PVOID *pc)

@@ -168,10 +168,11 @@ BOOL vx_apiset_present(const WCHAR *name, SIZE_T len);
  * calls of each VistaExt replacement are reported with OutputDebugString
  * (seen by a debugger, DebugView or tests/vm/vxdbg). */
 extern int vx_tracing;
+void vx_trace_init(void);
 void vx_trace(const char *what);
 #define VX_TRACE(what) \
     do { static volatile LONG tc_; \
-         if (vx_tracing && InterlockedIncrement(&tc_) <= 3) vx_trace(what); } while (0)
+         if (vx_tracing > 0 && tc_ < 3 && InterlockedIncrement(&tc_) <= 3) vx_trace(what); } while (0)
 #define K32 L"kernel32.dll"
 #define U32 L"user32.dll"
 

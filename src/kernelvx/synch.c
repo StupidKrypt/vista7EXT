@@ -49,7 +49,7 @@ static BOOL same(volatile const void *a, const void *b, SIZE_T n)
     case 1: return *(volatile const BYTE *)a == *(const BYTE *)b;
     case 2: return *(volatile const WORD *)a == *(const WORD *)b;
     case 4: return *(volatile const DWORD *)a == *(const DWORD *)b;
-    default: return *(volatile const ULONGLONG *)a == *(const ULONGLONG *)b;
+    default: return __atomic_load_n((const volatile ULONGLONG *)a, __ATOMIC_ACQUIRE) == *(const ULONGLONG *)b;
     }
 }
 
@@ -162,7 +162,7 @@ VX_EXPORT BOOL WINAPI vx_InitializeSynchronizationBarrier(VX_SYNCHRONIZATION_BAR
 {
     VX_TRACE("InitializeSynchronizationBarrier");
     vx_barrier *x = (vx_barrier *)b;
-    if (!b || total < 1) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!b || total < 1 || spin < -1) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     vx_memset(b, 0, sizeof(*b));
     InitializeSRWLock(&x->lock);
     InitializeConditionVariable(&x->cv);
@@ -220,7 +220,7 @@ VX_EXPORT BOOLEAN WINAPI vx_TryAcquireSRWLockShared(PSRWLOCK l)
     for (;;) {
         ULONG_PTR nv;
         if (v == 0) nv = 0x11;                                  /* free -> 1 shared owner */
-        else if ((v & 0xF) == 1 && (v >> 4)) nv = v + 0x10;     /* shared, no waiters */
+        else if ((v & 0xF) == 1 && (v >> 4) && (v >> 4) < ((~(ULONG_PTR)0) >> 4)) nv = v + 0x10;
         else return FALSE;
         {
             ULONG_PTR seen = (ULONG_PTR)InterlockedCompareExchangePointer(&l->Ptr, (PVOID)nv, (PVOID)v);
