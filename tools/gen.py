@@ -26,6 +26,7 @@ TARGET_MAP = {'kernel32': 'kernelvx', 'kernelex': 'kernelvx', 'kernelbase': 'ker
               'advapi32': 'advapivx', 'advapinew': 'advapivx',
               'user32': 'uservx', 'shell32': 'shellvx', 'd3dkmt': 'gdivx',
               'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx', 'dcomp': 'dcmpvx',
+              'mfplat': 'mfpvx', 'mf': 'mx', 'uxtheme': 'uxtvx',
               'ntdll': 'ntvx', 'ws2_32': 'ws2vx', 'cfgmgr32': 'cfgmgrvx', 'ole32': 'olevx'}
 # functions One-Core-API's specs leave out of a contract
 APISET_EXTRA = {
@@ -35,6 +36,10 @@ APISET_EXTRA = {
     'api-ms-win-core-fibers-l1-1-1': {'IsThreadAFiber': 'kernelvx'},
     'api-ms-win-core-wow64-l1-1-1': {'IsWow64Process2': 'kernelvx'},
     'api-ms-win-core-com-l1-1-0': {'CoGetApartmentType': 'olevx'},
+    'api-ms-win-core-processthreads-l1-1-2': {'GetThreadInformation': 'kernelvx'},
+    'api-ms-win-core-processthreads-l1-1-3': {'GetProcessDefaultCpuSets': 'kernelvx', 'GetThreadSelectedCpuSets': 'kernelvx'},
+    'api-ms-win-core-windowserrorreporting-l1-1-1': {'WerRegisterExcludedMemoryBlock': 'kernelvx', 'WerUnregisterExcludedMemoryBlock': 'kernelvx'},
+    'api-ms-win-core-rtlsupport-l1-2-0': {'RtlAddGrowableFunctionTable': 'ntvx', 'RtlDeleteGrowableFunctionTable': 'ntvx', 'RtlGrowFunctionTable': 'ntvx'},
 }
 # Newer contracts One-Core-API has no spec for: (the contract it extends, added functions)
 APISET_NEW = {
@@ -42,6 +47,48 @@ APISET_NEW = {
     'api-ms-win-power-setting-l1-1-1': ('api-ms-win-power-setting-l1-1-0',
                                         {'PowerRegisterForEffectivePowerModeNotifications': 'kernelvx',
                                          'PowerUnregisterFromEffectivePowerModeNotifications': 'kernelvx'}),
+    'api-ms-win-core-memory-l1-1-5': ('api-ms-win-core-memory-l1-1-4', {'UnmapViewOfFile2': 'kernelvx'}),
+    'api-ms-win-core-memory-l1-1-6': ('api-ms-win-core-memory-l1-1-5', {
+        'VirtualAlloc2': 'kernelvx', 'VirtualAlloc2FromApp': 'kernelvx',
+        'MapViewOfFile3': 'kernelvx', 'MapViewOfFile3FromApp': 'kernelvx'}),
+    'api-ms-win-core-memory-l1-1-7': ('api-ms-win-core-memory-l1-1-6', {'CreateFileMapping2': 'kernelvx'}),
+    'api-ms-win-core-sysinfo-l1-2-3': ('api-ms-win-core-sysinfo-l1-2-1', {
+        'SetComputerNameA': 'kernelvx', 'SetComputerNameW': 'kernelvx', 'SetComputerNameExA': 'kernelvx'}),
+    'api-ms-win-core-com-l1-1-2': ('api-ms-win-core-com-l1-1-1', {'CoFileTimeNow': 'olevx'}),
+    'api-ms-win-shcore-scaling-l1-1-2': ('api-ms-win-shcore-scaling-l1-1-1', {'GetDpiForShellUIComponent': 'shcore'}),
+    'api-ms-win-security-base-l1-2-2': ('api-ms-win-security-base-l1-2-0', {'DeriveCapabilitySidsFromName': 'advapivx'}),
+    'api-ms-win-core-console-l1-2-1': ('api-ms-win-core-console-l1-2-0', {
+        'CreatePseudoConsole': 'kernelvx', 'ClosePseudoConsole': 'kernelvx', 'ResizePseudoConsole': 'kernelvx'}),
+    'api-ms-win-core-file-l1-2-4': ('api-ms-win-core-file-l1-2-2', {'GetTempPath2A': 'kernelvx', 'GetTempPath2W': 'kernelvx'}),
+    'api-ms-win-core-processthreads-l1-1-7': ('api-ms-win-core-processthreads-l1-1-3', {'GetMachineTypeAttributes': 'kernelvx'}),
+    'api-ms-win-core-processthreads-l1-1-8': ('api-ms-win-core-processthreads-l1-1-7', {'TlsGetValue2': 'kernelvx'}),
+    'api-ms-win-core-processsnapshot-l1-1-0': (None, {
+        'PssCaptureSnapshot': 'kernelvx', 'PssDuplicateSnapshot': 'kernelvx', 'PssFreeSnapshot': 'kernelvx',
+        'PssQuerySnapshot': 'kernelvx', 'PssWalkMarkerCreate': 'kernelvx', 'PssWalkMarkerFree': 'kernelvx',
+        'PssWalkSnapshot': 'kernelvx'}),
+    'api-ms-win-core-xstate-l2-1-1': ('api-ms-win-core-xstate-l2-1-0', {'InitializeContext2': 'kernelvx'}),
+    'api-ms-win-core-processtopology-obsolete-l1-1-1': ('api-ms-win-core-processtopology-obsolete-l1-1-0', {'GetActiveProcessorGroupCount': 'kernelvx'}),
+    'api-ms-win-core-systemtopology-l1-1-1': ('api-ms-win-core-systemtopology-l1-1-0', {'GetNumaProximityNodeEx': 'kernelvx'}),
+    'api-ms-win-core-localization-l1-2-3': ('api-ms-win-core-localization-l1-2-2', {'GetUserDefaultGeoName': 'kernelvx'}),
+    'api-ms-win-core-kernel32-legacy-l1-1-6': ('api-ms-win-core-kernel32-legacy-l1-1-5', {'GetMaximumProcessorCount': 'kernelvx'}),
+    'api-ms-win-core-datetime-l1-1-2': ('api-ms-win-core-datetime-l1-1-1', {'GetDurationFormatEx': 'kernelvx'}),
+    'api-ms-win-core-libraryloader-l1-2-3': ('api-ms-win-core-libraryloader-l1-2-2', {'EnumResourceNamesA': 'kernelvx'}),
+    'api-ms-win-core-namedpipe-l1-2-1': ('api-ms-win-core-namedpipe-l1-2-0', {
+        'GetNamedPipeHandleStateW': 'kernelvx', 'GetNamedPipeInfo': 'kernelvx'}),
+    'api-ms-win-core-namedpipe-l1-2-2': ('api-ms-win-core-namedpipe-l1-2-1', {'CallNamedPipeW': 'kernelvx'}),
+    'api-ms-win-core-registry-l1-1-1': ('api-ms-win-core-registry-l1-1-0', {
+        'RegDeleteKeyValueA': 'advapivx', 'RegDeleteKeyValueW': 'advapivx',
+        'RegSetKeyValueA': 'advapivx', 'RegSetKeyValueW': 'advapivx'}),
+    'api-ms-win-core-registry-l1-1-2': ('api-ms-win-core-registry-l1-1-1', {
+        'RegQueryMultipleValuesA': 'advapivx', 'RegQueryMultipleValuesW': 'advapivx'}),
+    'api-ms-win-core-shutdown-l1-1-1': ('api-ms-win-core-shutdown-l1-1-0', {'InitiateShutdownW': 'advapivx'}),
+    'api-ms-win-core-string-l2-1-1': ('api-ms-win-core-string-l2-1-0', {'SHLoadIndirectString': 'shlwapi'}),
+    'api-ms-win-core-windowserrorreporting-l1-1-3': ('api-ms-win-core-windowserrorreporting-l1-1-1', {
+        'RegisterApplicationRestart': 'kernelvx', 'UnregisterApplicationRestart': 'kernelvx'}),
+    'api-ms-win-core-wow64-l1-1-3': ('api-ms-win-core-wow64-l1-1-1', {
+        'Wow64GetThreadContext': 'kernelvx', 'Wow64SetThreadContext': 'kernelvx', 'Wow64SuspendThread': 'kernelvx'}),
+    'api-ms-win-core-commandlinetoargv-l1-1-0': (None, {'CommandLineToArgvW': 'shellvx'}),
+    'api-ms-win-core-debug-minidump-l1-1-0': (None, {'MiniDumpWriteDump': 'dbghelp'}),
 }
 # (One-Core-API has no spec of this one at all. These four are what
 # advapi32 has in ANSI beside api-ms-win-security-sddl-l1-1-0.)
@@ -75,10 +122,11 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore'}
 # them, and its own library name, uses the private name. (Vista has no
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
-    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx',
-              'bcryptprimitives': 'bcryptprimvx'},
-    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
-    'win8': {'shcore': 'shcrvx', 'dcomp': 'dcmpvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
+    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
+              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx'},
+    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
+             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx'},
+    'win8': {'shcore': 'shcrvx', 'dcomp': 'dcmpvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
 _OS = None      # this run's Windows (set from --os)
 
@@ -281,10 +329,11 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
         'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
-        'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof'}
+        'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof',
+        'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mfpvx', 'mx', 'uxtvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -416,7 +465,8 @@ def fixed_ordinals(dll):
 # companion -> the DLL whose export numbers it keeps (kernelvx stands in for
 # both kernel32 and kernelbase, whose numbers differ; ws2vx has its own list)
 ORDINAL_DLL = {'uservx': 'user32', 'shellvx': 'shell32', 'advapivx': 'advapi32', 'olevx': 'ole32',
-               'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll', 'bcryptprimvx': 'bcryptprimitives'}
+               'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll',
+               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme'}
 
 
 def system_ordinals(dll, arch, os_=None):
@@ -519,7 +569,9 @@ def cmd_component(a):
     for n in native:                    # Windows' own one wins
         del impl[n]
         fwd[n] = newer[n]
-    ords = fixed_ordinals('ws2_32') if a.comp == 'ws2vx' else fixed_ordinals('d3d12') if a.comp == 'd3d12' else {}
+    ords = (fixed_ordinals('ws2_32') if a.comp == 'ws2vx' else
+            fixed_ordinals('d3d12') if a.comp == 'd3d12' else
+            fixed_ordinals('xinput1_4') if a.comp == 'xinput1_4' else {})
     if a.comp == 'ws2vx':
         for n in ords:
             fwd.setdefault(n, 'ws2_32.' + n)

@@ -1,0 +1,174 @@
+# uxtheme.dll export ordinals: vista-32, vista-64, win7-32, win7-64, win8-32, win8-64.
+# Each line: ordinal, then <windows>:<name> ("-" = exported by number only).
+1 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+2 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+3 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+4 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+5 vista-32:BeginBufferedAnimation vista-64:BeginBufferedAnimation win7-32:BeginPanningFeedback win7-64:BeginPanningFeedback win8-32:BeginPanningFeedback win8-64:BeginPanningFeedback
+6 vista-32:BeginBufferedPaint vista-64:BeginBufferedPaint win7-32:EndPanningFeedback win7-64:EndPanningFeedback win8-32:EndPanningFeedback win8-64:EndPanningFeedback
+7 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+8 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+9 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+10 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+11 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+12 vista-32:BufferedPaintClear vista-64:BufferedPaintClear win7-32:UpdatePanningFeedback win7-64:UpdatePanningFeedback win8-32:UpdatePanningFeedback win8-64:UpdatePanningFeedback
+13 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+14 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+15 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+16 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+17 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+18 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+19 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+20 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+21 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+22 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+23 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+24 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+25 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+26 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+27 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+28 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+29 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+30 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+31 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+32 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+33 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+34 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+35 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+36 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+37 vista-32:BufferedPaintInit vista-64:BufferedPaintInit win7-32:BeginBufferedAnimation win7-64:BeginBufferedAnimation win8-32:BeginBufferedAnimation win8-64:BeginBufferedAnimation
+38 vista-32:BufferedPaintRenderAnimation vista-64:BufferedPaintRenderAnimation win7-32:BeginBufferedPaint win7-64:BeginBufferedPaint win8-32:BeginBufferedPaint win8-64:BeginBufferedPaint
+39 vista-32:BufferedPaintSetAlpha vista-64:BufferedPaintSetAlpha win7-32:BufferedPaintClear win7-64:BufferedPaintClear win8-32:BufferedPaintClear win8-64:BufferedPaintClear
+40 vista-32:BufferedPaintStopAllAnimations vista-64:BufferedPaintStopAllAnimations win7-32:BufferedPaintInit win7-64:BufferedPaintInit win8-32:BufferedPaintInit win8-64:BufferedPaintInit
+41 vista-32:BufferedPaintUnInit vista-64:BufferedPaintUnInit win7-32:BufferedPaintRenderAnimation win7-64:BufferedPaintRenderAnimation win8-32:BufferedPaintRenderAnimation win8-64:BufferedPaintRenderAnimation
+42 vista-32:CloseThemeData vista-64:CloseThemeData win7-32:BufferedPaintSetAlpha win7-64:BufferedPaintSetAlpha win8-32:BufferedPaintSetAlpha win8-64:BufferedPaintSetAlpha
+43 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+44 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+45 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+46 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+47 vista-32:DrawThemeBackgroundEx vista-64:DrawThemeBackgroundEx win7-32:DrawThemeBackgroundEx win7-64:DrawThemeBackgroundEx win8-32:DrawThemeBackgroundEx win8-64:DrawThemeBackgroundEx
+48 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+49 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+50 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+51 vista-32:DrawThemeBackground vista-64:DrawThemeBackground win7-32:BufferedPaintStopAllAnimations win7-64:BufferedPaintStopAllAnimations win8-32:BufferedPaintStopAllAnimations win8-64:BufferedPaintStopAllAnimations
+52 vista-32:DrawThemeEdge vista-64:DrawThemeEdge win7-32:BufferedPaintUnInit win7-64:BufferedPaintUnInit win8-32:BufferedPaintUnInit win8-64:BufferedPaintUnInit
+53 vista-32:DrawThemeIcon vista-64:DrawThemeIcon win7-32:CloseThemeData win7-64:CloseThemeData win8-32:CloseThemeData win8-64:CloseThemeData
+54 vista-32:DrawThemeParentBackground vista-64:DrawThemeParentBackground win7-32:DrawThemeBackground win7-64:DrawThemeBackground win8-32:DllCanUnloadNow win8-64:DllCanUnloadNow
+55 vista-32:DrawThemeParentBackgroundEx vista-64:DrawThemeParentBackgroundEx win7-32:DrawThemeEdge win7-64:DrawThemeEdge win8-32:DllGetActivationFactory win8-64:DllGetActivationFactory
+56 vista-32:DrawThemeText vista-64:DrawThemeText win7-32:DrawThemeIcon win7-64:DrawThemeIcon win8-32:DllGetClassObject win8-64:DllGetClassObject
+57 vista-32:DrawThemeTextEx vista-64:DrawThemeTextEx win7-32:DrawThemeParentBackground win7-64:DrawThemeParentBackground win8-32:DrawThemeBackground win8-64:DrawThemeBackground
+58 vista-32:EnableThemeDialogTexture vista-64:EnableThemeDialogTexture win7-32:DrawThemeParentBackgroundEx win7-64:DrawThemeParentBackgroundEx win8-32:DrawThemeEdge win8-64:DrawThemeEdge
+59 vista-32:EnableTheming vista-64:EnableTheming win7-32:DrawThemeText win7-64:DrawThemeText win8-32:DrawThemeIcon win8-64:DrawThemeIcon
+60 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+61 vista-32:OpenThemeDataEx vista-64:OpenThemeDataEx win7-32:OpenThemeDataEx win7-64:OpenThemeDataEx win8-32:OpenThemeDataEx win8-64:OpenThemeDataEx
+62 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+63 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+64 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+65 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+66 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+67 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+68 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+69 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+70 vista-32:EndBufferedAnimation vista-64:EndBufferedAnimation win7-32:DrawThemeTextEx win7-64:DrawThemeTextEx win8-32:DrawThemeParentBackground win8-64:DrawThemeParentBackground
+71 vista-32:EndBufferedPaint vista-64:EndBufferedPaint win7-32:EnableThemeDialogTexture win7-64:EnableThemeDialogTexture win8-32:DrawThemeParentBackgroundEx win8-64:DrawThemeParentBackgroundEx
+72 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+73 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+74 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+75 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+76 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+77 vista-32:- vista-64:- win7-32:- win7-64:- win8-32:- win8-64:-
+78 vista-32:GetBufferedPaintBits vista-64:GetBufferedPaintBits win7-32:- win7-64:- win8-32:- win8-64:-
+79 vista-32:GetBufferedPaintDC vista-64:GetBufferedPaintDC win7-32:- win7-64:- win8-32:- win8-64:-
+80 vista-32:GetBufferedPaintTargetDC vista-64:GetBufferedPaintTargetDC win7-32:- win7-64:- win8-32:- win8-64:-
+81 vista-32:GetBufferedPaintTargetRect vista-64:GetBufferedPaintTargetRect win7-32:- win7-64:- win8-32:- win8-64:-
+82 vista-32:GetCurrentThemeName vista-64:GetCurrentThemeName win7-32:- win7-64:- win8-32:- win8-64:-
+83 vista-32:GetThemeAppProperties vista-64:GetThemeAppProperties win7-32:- win7-64:- win8-32:- win8-64:-
+84 vista-32:GetThemeBackgroundContentRect vista-64:GetThemeBackgroundContentRect win7-32:- win7-64:- win8-32:- win8-64:-
+85 vista-32:GetThemeBackgroundExtent vista-64:GetThemeBackgroundExtent win7-32:- win7-64:- win8-32:- win8-64:-
+86 vista-32:GetThemeBackgroundRegion vista-64:GetThemeBackgroundRegion win7-32:- win7-64:- win8-32:- win8-64:-
+87 vista-32:GetThemeBitmap vista-64:GetThemeBitmap win7-32:EnableTheming win7-64:EnableTheming win8-32:- win8-64:-
+88 vista-32:GetThemeBool vista-64:GetThemeBool win7-32:EndBufferedAnimation win7-64:EndBufferedAnimation win8-32:- win8-64:-
+89 vista-32:GetThemeColor vista-64:GetThemeColor win7-32:EndBufferedPaint win7-64:EndBufferedPaint win8-32:DrawThemeText win8-64:DrawThemeText
+90 vista-32:GetThemeDocumentationProperty vista-64:GetThemeDocumentationProperty win7-32:GetBufferedPaintBits win7-64:GetBufferedPaintBits win8-32:- win8-64:-
+91 vista-32:GetThemeEnumValue vista-64:GetThemeEnumValue win7-32:GetBufferedPaintDC win7-64:GetBufferedPaintDC win8-32:- win8-64:-
+92 vista-32:GetThemeFilename vista-64:GetThemeFilename win7-32:GetBufferedPaintTargetDC win7-64:GetBufferedPaintTargetDC win8-32:- win8-64:-
+93 vista-32:GetThemeFont vista-64:GetThemeFont win7-32:GetBufferedPaintTargetRect win7-64:GetBufferedPaintTargetRect win8-32:- win8-64:-
+94 vista-32:GetThemeInt vista-64:GetThemeInt win7-32:GetCurrentThemeName win7-64:GetCurrentThemeName win8-32:- win8-64:-
+95 vista-32:GetThemeIntList vista-64:GetThemeIntList win7-32:GetThemeAppProperties win7-64:GetThemeAppProperties win8-32:- win8-64:-
+96 vista-32:GetThemeMargins vista-64:GetThemeMargins win7-32:GetThemeBackgroundContentRect win7-64:GetThemeBackgroundContentRect win8-32:- win8-64:-
+97 vista-32:GetThemeMetric vista-64:GetThemeMetric win7-32:GetThemeBackgroundExtent win7-64:GetThemeBackgroundExtent win8-32:- win8-64:-
+98 vista-32:GetThemePartSize vista-64:GetThemePartSize win7-32:GetThemeBackgroundRegion win7-64:GetThemeBackgroundRegion win8-32:- win8-64:-
+99 vista-32:GetThemePosition vista-64:GetThemePosition win7-32:GetThemeBitmap win7-64:GetThemeBitmap win8-32:- win8-64:-
+100 vista-32:GetThemePropertyOrigin vista-64:GetThemePropertyOrigin win7-32:GetThemeBool win7-64:GetThemeBool win8-32:- win8-64:-
+101 vista-32:GetThemeRect vista-64:GetThemeRect win7-32:GetThemeColor win7-64:GetThemeColor win8-32:- win8-64:-
+102 vista-32:GetThemeStream vista-64:GetThemeStream win7-32:GetThemeDocumentationProperty win7-64:GetThemeDocumentationProperty win8-32:- win8-64:-
+103 vista-32:GetThemeString vista-64:GetThemeString win7-32:GetThemeEnumValue win7-64:GetThemeEnumValue win8-32:- win8-64:-
+104 vista-32:GetThemeSysBool vista-64:GetThemeSysBool win7-32:GetThemeFilename win7-64:GetThemeFilename win8-32:- win8-64:-
+105 vista-32:GetThemeSysColor vista-64:GetThemeSysColor win7-32:GetThemeFont win7-64:GetThemeFont win8-32:- win8-64:-
+106 vista-32:GetThemeSysColorBrush vista-64:GetThemeSysColorBrush win7-32:GetThemeInt win7-64:GetThemeInt win8-32:- win8-64:-
+107 vista-32:GetThemeSysFont vista-64:GetThemeSysFont win7-32:GetThemeIntList win7-64:GetThemeIntList win8-32:- win8-64:-
+108 vista-32:GetThemeSysInt vista-64:GetThemeSysInt win7-32:GetThemeMargins win7-64:GetThemeMargins win8-32:- win8-64:-
+109 vista-32:GetThemeSysSize vista-64:GetThemeSysSize win7-32:GetThemeMetric win7-64:GetThemeMetric win8-32:- win8-64:-
+110 vista-32:GetThemeSysString vista-64:GetThemeSysString win7-32:GetThemePartSize win7-64:GetThemePartSize win8-32:- win8-64:-
+111 vista-32:GetThemeTextExtent vista-64:GetThemeTextExtent win7-32:GetThemePosition win7-64:GetThemePosition win8-32:- win8-64:-
+112 vista-32:GetThemeTextMetrics vista-64:GetThemeTextMetrics win7-32:GetThemePropertyOrigin win7-64:GetThemePropertyOrigin win8-32:- win8-64:-
+113 vista-32:GetThemeTransitionDuration vista-64:GetThemeTransitionDuration win7-32:GetThemeRect win7-64:GetThemeRect win8-32:- win8-64:-
+114 vista-32:GetWindowTheme vista-64:GetWindowTheme win7-32:GetThemeStream win7-64:GetThemeStream win8-32:DrawThemeTextEx win8-64:DrawThemeTextEx
+115 vista-32:HitTestThemeBackground vista-64:HitTestThemeBackground win7-32:GetThemeString win7-64:GetThemeString win8-32:- win8-64:-
+116 vista-32:IsAppThemed vista-64:IsAppThemed win7-32:GetThemeSysBool win7-64:GetThemeSysBool win8-32:- win8-64:-
+117 vista-32:IsCompositionActive vista-64:IsCompositionActive win7-32:GetThemeSysColor win7-64:GetThemeSysColor win8-32:EnableThemeDialogTexture win8-64:EnableThemeDialogTexture
+118 vista-32:IsThemeActive vista-64:IsThemeActive win7-32:GetThemeSysColorBrush win7-64:GetThemeSysColorBrush win8-32:EnableTheming win8-64:EnableTheming
+119 vista-32:IsThemeBackgroundPartiallyTransparent vista-64:IsThemeBackgroundPartiallyTransparent win7-32:GetThemeSysFont win7-64:GetThemeSysFont win8-32:EndBufferedAnimation win8-64:EndBufferedAnimation
+120 vista-32:IsThemeDialogTextureEnabled vista-64:IsThemeDialogTextureEnabled win7-32:GetThemeSysInt win7-64:GetThemeSysInt win8-32:EndBufferedPaint win8-64:EndBufferedPaint
+121 vista-32:IsThemePartDefined vista-64:IsThemePartDefined win7-32:GetThemeSysSize win7-64:GetThemeSysSize win8-32:GetBufferedPaintBits win8-64:GetBufferedPaintBits
+122 vista-32:OpenThemeData vista-64:OpenThemeData win7-32:GetThemeSysString win7-64:GetThemeSysString win8-32:GetBufferedPaintDC win8-64:GetBufferedPaintDC
+123 vista-32:SetThemeAppProperties vista-64:SetThemeAppProperties win7-32:GetThemeTextExtent win7-64:GetThemeTextExtent win8-32:GetBufferedPaintTargetDC win8-64:GetBufferedPaintTargetDC
+124 vista-32:SetWindowTheme vista-64:SetWindowTheme win7-32:GetThemeTextMetrics win7-64:GetThemeTextMetrics win8-32:GetBufferedPaintTargetRect win8-64:GetBufferedPaintTargetRect
+125 vista-32:SetWindowThemeAttribute vista-64:SetWindowThemeAttribute win7-32:GetThemeTransitionDuration win7-64:GetThemeTransitionDuration win8-32:GetCurrentThemeName win8-64:GetCurrentThemeName
+126 vista-32:ThemeInitApiHook vista-64:ThemeInitApiHook win7-32:GetWindowTheme win7-64:GetWindowTheme win8-32:GetThemeAnimationProperty win8-64:GetThemeAnimationProperty
+127 win7-32:HitTestThemeBackground win7-64:HitTestThemeBackground win8-32:GetThemeAnimationTransform win8-64:GetThemeAnimationTransform
+128 win7-32:IsAppThemed win7-64:IsAppThemed win8-32:GetThemeAppProperties win8-64:GetThemeAppProperties
+129 win7-32:IsCompositionActive win7-64:IsCompositionActive win8-32:GetThemeBackgroundContentRect win8-64:GetThemeBackgroundContentRect
+130 win7-32:IsThemeActive win7-64:IsThemeActive win8-32:GetThemeBackgroundExtent win8-64:GetThemeBackgroundExtent
+131 win7-32:IsThemeBackgroundPartiallyTransparent win7-64:IsThemeBackgroundPartiallyTransparent win8-32:GetThemeBackgroundRegion win8-64:GetThemeBackgroundRegion
+132 win7-32:IsThemeDialogTextureEnabled win7-64:IsThemeDialogTextureEnabled win8-32:GetThemeBitmap win8-64:GetThemeBitmap
+133 win7-32:IsThemePartDefined win7-64:IsThemePartDefined win8-32:GetThemeBool win8-64:GetThemeBool
+134 win7-32:OpenThemeData win7-64:OpenThemeData win8-32:GetThemeColor win8-64:GetThemeColor
+135 win7-32:SetThemeAppProperties win7-64:SetThemeAppProperties win8-32:GetThemeDocumentationProperty win8-64:GetThemeDocumentationProperty
+136 win7-32:SetWindowTheme win7-64:SetWindowTheme win8-32:GetThemeEnumValue win8-64:GetThemeEnumValue
+137 win7-32:SetWindowThemeAttribute win7-64:SetWindowThemeAttribute win8-32:GetThemeFilename win8-64:GetThemeFilename
+138 win7-32:ThemeInitApiHook win7-64:ThemeInitApiHook win8-32:GetThemeFont win8-64:GetThemeFont
+139 win8-32:GetThemeInt win8-64:GetThemeInt
+140 win8-32:GetThemeIntList win8-64:GetThemeIntList
+141 win8-32:GetThemeMargins win8-64:GetThemeMargins
+142 win8-32:GetThemeMetric win8-64:GetThemeMetric
+143 win8-32:GetThemePartSize win8-64:GetThemePartSize
+144 win8-32:GetThemePosition win8-64:GetThemePosition
+145 win8-32:GetThemePropertyOrigin win8-64:GetThemePropertyOrigin
+146 win8-32:GetThemeRect win8-64:GetThemeRect
+147 win8-32:GetThemeStream win8-64:GetThemeStream
+148 win8-32:GetThemeString win8-64:GetThemeString
+149 win8-32:GetThemeSysBool win8-64:GetThemeSysBool
+150 win8-32:GetThemeSysColor win8-64:GetThemeSysColor
+151 win8-32:GetThemeSysColorBrush win8-64:GetThemeSysColorBrush
+152 win8-32:GetThemeSysFont win8-64:GetThemeSysFont
+153 win8-32:GetThemeSysInt win8-64:GetThemeSysInt
+154 win8-32:GetThemeSysSize win8-64:GetThemeSysSize
+155 win8-32:GetThemeSysString win8-64:GetThemeSysString
+156 win8-32:GetThemeTextExtent win8-64:GetThemeTextExtent
+157 win8-32:GetThemeTextMetrics win8-64:GetThemeTextMetrics
+158 win8-32:GetThemeTimingFunction win8-64:GetThemeTimingFunction
+159 win8-32:GetThemeTransitionDuration win8-64:GetThemeTransitionDuration
+160 win8-32:GetWindowTheme win8-64:GetWindowTheme
+161 win8-32:HitTestThemeBackground win8-64:HitTestThemeBackground
+162 win8-32:IsAppThemed win8-64:IsAppThemed
+163 win8-32:IsCompositionActive win8-64:IsCompositionActive
+164 win8-32:IsThemeActive win8-64:IsThemeActive
+165 win8-32:IsThemeBackgroundPartiallyTransparent win8-64:IsThemeBackgroundPartiallyTransparent
+166 win8-32:IsThemeDialogTextureEnabled win8-64:IsThemeDialogTextureEnabled
+167 win8-32:IsThemePartDefined win8-64:IsThemePartDefined
+168 win8-32:OpenThemeData win8-64:OpenThemeData
+169 win8-32:SetThemeAppProperties win8-64:SetThemeAppProperties
+170 win8-32:SetWindowTheme win8-64:SetWindowTheme
+171 win8-32:SetWindowThemeAttribute win8-64:SetWindowThemeAttribute
+172 win8-32:ThemeInitApiHook win8-64:ThemeInitApiHook

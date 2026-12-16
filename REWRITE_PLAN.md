@@ -1,6 +1,6 @@
 # VistaExt Master Rewrite, Backport & Bugfix Plan
 
-> Status: **Active Execution** (started 2026-12-16 on branch `overnight-2026-12-04`)  
+> Status: **Completed — Phases 0–7 Built, Verified & Pushed** (2026-12-16 on branch `overnight-2026-12-04`)  
 > Scope: Full-stack reliability, graphics/GPU acceleration, DirectWrite/font fixes, Chromium/Electron/Discord blank-window & invisible-text fixes, kernel/NTDLL/networking/TLS/crypto/WinRT backports, loader/service/patcher/MSI hardening, and build/packaging optimization.
 
 ---
@@ -49,7 +49,7 @@ A full line-by-line audit of all ~36,250 lines of C in `src/`, build/codegen too
 - [x] **Phase 4**: Loader (`vxload`), launcher (`vxrun`), patcher (`vxpatch`), service (`vxauto`), MSI (`msifix`/`mvx`), setup & UX tools hardening.
 - [x] **Phase 5**: Kernel (`kernelvx`), NTDLL (`ntvx`), `powrvx`, `cfgmgrvx`, `versvx`, `dbghvx` bugfixes, hot-path optimizations & Win10/11 APIs.
 - [x] **Phase 6**: Security, TLS (`secvx`), Winsock (`ws2vx` `WSAPoll` + `AF_UNIX`), `dnsvx`, `winhtvx`, crypto (`bcryvx`), `advapivx`, `wintrvx`, COM/WinRT (`combase`, `olevx`), `shellvx`, `uenvvx`, and NLS-backed `icuuc`.
-- [ ] **Phase 7**: New high-demand companion DLLs (`mfplatvx`, `mfvx`, `uxtvx`, `dxcrvx`, `xinpvx`) & expanded Win10/11 API-set contracts (`third_party/oca-apisets`), plus final full-matrix build/package verification.
+- [x] **Phase 7**: New high-demand companion/private DLLs (`mfpvx` for `mfplat.dll`, `mx` for `mf.dll`, `uxtvx` for `uxtheme.dll`, `dxcrvx` for `dxcore.dll`, `xinpvx` for `xinput1_4.dll`) & expanded Win10/11 API-set contracts (`tools/gen.py`), plus final full-matrix build/overlaps/packaging verification.
 
 ---
 
