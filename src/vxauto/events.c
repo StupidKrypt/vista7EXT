@@ -378,7 +378,7 @@ DWORD WINAPI event_watch(LPVOID unused)
     g_ctx_sys = ctx(0, NULL, VX_EVT_CONTEXT_SYSTEM);
     g_ctx_user = ctx(0, NULL, VX_EVT_CONTEXT_USER);
     h1 = sub(NULL, NULL, L"Application",
-             L"*[System[(Level=1 or Level=2 or EventID=11708) and (Provider[@Name='Application Error'] or Provider[@Name='Application Hang']"
+             L"*[System[(Level=1 or Level=2 or Level=3 or Level=4 or EventID=11708) and (Provider[@Name='Application Error'] or Provider[@Name='Application Hang']"
              L" or Provider[@Name='MsiInstaller'] or Provider[@Name='SideBySide'] or Provider[@Name='.NET Runtime'] or Provider[@Name='Windows Error Reporting'])]]",
              NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
     h2 = sub(NULL, NULL, L"System", L"*[System[Provider[@Name='Application Popup']]]", NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);

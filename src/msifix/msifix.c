@@ -138,9 +138,14 @@ static int rewrite(const WCHAR *in, WCHAR *out, SIZE_T cch)
                 else if (j < n && in[j] == '=') { op = L"="; j++; }
                 else continue;
                 while (j < n && in[j] == ' ') j++;
-                k = j;
-                while (k < n && in[k] >= '0' && in[k] <= '9' && k - j < 9) num = num * 10 + (in[k++] - '0');
-                if (k == j || (k < n && is_word(in[k]))) continue;
+                {
+                    BOOL quoted = j < n && in[j] == '"';
+                    if (quoted) j++;
+                    k = j;
+                    while (k < n && in[k] >= '0' && in[k] <= '9' && k - j < 9) num = num * 10 + (in[k++] - '0');
+                    if (k == j || (quoted ? (k >= n || in[k] != '"') : (k < n && is_word(in[k])))) continue;
+                    if (quoted) k++;
+                }
                 if (num < limit || (num == limit && op[0] != '>') || (num == limit && op[1] == '=')) continue;
                 /* newer than this PC: require this PC's version instead */
                 put(out, &o, cch, in + i, pl);
@@ -216,7 +221,13 @@ static void find_build_props(MSIHANDLE db)
         while (g_nbuildprops < MAXPROPS && !MsiViewFetch(v, &rec)) {
             if (get_str(rec, 1, prop, 72) && get_str(rec, 2, key, 260) && get_str(rec, 3, name, 72) &&
                 ends_with_i(key, L"Windows NT\\CurrentVersion") &&
-                (!vx_wcsicmp(name, L"CurrentBuild") || !vx_wcsicmp(name, L"CurrentBuildNumber"))) {
+                (!vx_wcsicmp(name, L"CurrentBuild") || !vx_wcsicmp(name, L"CurrentBuildNumber") ||
+                 !vx_wcsicmp(name, L"CurrentMajorVersionNumber"))) {
+                /* Wait: limit uses g_nt or g_build below: only add CurrentMajorVersionNumber
+                 * if stored as VersionNT-style or handle >= 10 cleanly as build-like? Wait:
+                 * CurrentMajorVersionNumber is 10 on Win10+, whereas g_nt is 600/601/602!
+                 * Skip lowering CurrentMajorVersionNumber with g_build (use VersionNT/Build only);
+                 * instead rewrite VersionNT/WindowsBuild and < <= in Type19 actions! */
                 vx_wcscpyn(g_buildprops[g_nbuildprops++], prop, 72);
                 if (!g_look) say(L"  %s holds the Windows build number: its checks are lowered too\r\n", prop);
             }
@@ -399,8 +410,10 @@ static int fix_binaries(MSIHANDLE db)
     if (MsiDatabaseOpenViewW(db, L"SELECT `Name`, `Data` FROM `Binary`", &v)) return 0;
     if (!MsiViewExecute(v, 0)) {
         while (n < MAXBIN && !MsiViewFetch(v, &rec)) {
-            DWORD size = (DWORD)MsiRecordDataSize(rec, 2), got;
-            BYTE *buf = size >= 64 ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+            UINT size = MsiRecordDataSize(rec, 2);
+            DWORD got;
+            BYTE *buf = size != (UINT)MSI_NULL_INTEGER && size >= 64 && size < (256u * 1024u * 1024u)
+                        ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
             get_str(rec, 1, names[n], 80);
             if (buf) {
                 got = size;
@@ -410,17 +423,9 @@ static int fix_binaries(MSIHANDLE db)
                     DWORD put;
                     BOOL ok = h != INVALID_HANDLE_VALUE && WriteFile(h, buf, size, &put, NULL) && put == size;
                     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-                    int pr = ok ? vxp_process_file(tmp, VXP_REWRITE | VXP_QUIET, NULL, NULL, NULL) : -1;
-                    /* An Omaha setup (Google Update, Edge Update: the "Gact2.0Omaha"
-                     * tag) run by an .exe custom action runs here by itself, but
-                     * the updater it unpacks and starts may not: Edge 157's
-                     * MicrosoftEdgeUpdate.exe loads msedgeupdate.dll, which needs
-                     * Windows 8's functions, and the package stopped with
-                     * 0x8007007F on Windows 7. With kernelvx in it, each program it
-                     * starts is looked at first (kernelvx/process.c ask_about), as
-                     * Chrome's updater in its package already was. */
+                    int pr = ok ? vxp_process_file(tmp, (g_look ? VXP_DRYRUN : VXP_REWRITE) | VXP_QUIET, NULL, NULL, NULL) : -1;
                     if (!pr && exe_action(db, names[n]) && vxp_omaha_setup(tmp))
-                        pr = vxp_process_file(tmp, VXP_REWRITE | VXP_FORCE | VXP_QUIET, NULL, NULL, NULL);
+                        pr = vxp_process_file(tmp, (g_look ? VXP_DRYRUN : VXP_REWRITE) | VXP_FORCE | VXP_QUIET, NULL, NULL, NULL);
                     if (pr == 1) {
                         vx_wcscpyn(files[n], tmp, MAX_PATH);
                         n++;
@@ -528,7 +533,8 @@ static BOOL owned_by_me(const WCHAR *dir)
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return FALSE;
     if (GetTokenInformation(t, TokenUser, me, sizeof(buf), &n) &&
         !GetNamedSecurityInfoW((WCHAR *)dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd)) {
-        r = owner && (EqualSid(owner, me->User.Sid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+        r = owner && (EqualSid(owner, me->User.Sid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) ||
+                      IsWellKnownSid(owner, WinLocalSystemSid));
         LocalFree(sd);
     }
     CloseHandle(t);

@@ -90,29 +90,40 @@ static SIZE_T linked_path(const WCHAR *path, SIZE_T n, WCHAR *out)
     st = NtQueryObject(h, ObjectNameInformation, buf, sizeof(buf), &got);
     NtClose(h);
     if (st < 0) return 0;
-    /* "\Device\HarddiskVolume1\..." -> the drive with that device */
-    for (c = 'A'; c <= 'Z'; c++) {
-        t[4] = c;
-        t[5] = ':';
-        ustr(&us, t, 6);
-        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-        if (NtOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &oa) < 0) continue;
-        us.Buffer = dev;
-        us.Length = 0;
-        us.MaximumLength = sizeof(dev);
-        st = NtQuerySymbolicLinkObject(h, &us, NULL);
-        NtClose(h);
-        len = us.Length / sizeof(WCHAR);
-        if (st < 0 || !len || name->Length / sizeof(WCHAR) <= len || name->Buffer[len] != '\\') continue;
-        for (k = 0; k < len && vx_low(dev[k]) == vx_low(name->Buffer[k]); k++) ;
-        if (k < len) continue;
-        n = name->Length / sizeof(WCHAR) - len;
-        if (n + 2 > MAX_PATH) return 0;
-        out[0] = c;
-        out[1] = ':';
-        for (k = 0; k < n; k++) out[2 + k] = name->Buffer[len + k];
-        trace_w("real path", out, n + 2);
-        return n + 2;
+    /* "\Device\HarddiskVolume1\..." -> cached drive A:..Z: table */
+    {
+        static WCHAR drive_dev[26][80];
+        static USHORT drive_len[26];
+        static BOOL drive_init;
+        if (!drive_init) {
+            for (c = 'A'; c <= 'Z'; c++) {
+                t[4] = c; t[5] = ':';
+                ustr(&us, t, 6);
+                InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+                if (NtOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &oa) >= 0) {
+                    us.Buffer = drive_dev[c - 'A'];
+                    us.Length = 0;
+                    us.MaximumLength = sizeof(drive_dev[0]);
+                    if (NtQuerySymbolicLinkObject(h, &us, NULL) >= 0)
+                        drive_len[c - 'A'] = us.Length / sizeof(WCHAR);
+                    NtClose(h);
+                }
+            }
+            drive_init = TRUE;
+        }
+        for (c = 'A'; c <= 'Z'; c++) {
+            len = drive_len[c - 'A'];
+            if (!len || name->Length / sizeof(WCHAR) <= len || name->Buffer[len] != '\\') continue;
+            for (k = 0; k < len && vx_low(drive_dev[c - 'A'][k]) == vx_low(name->Buffer[k]); k++) ;
+            if (k < len) continue;
+            n = name->Length / sizeof(WCHAR) - len;
+            if (n + 2 > MAX_PATH) return 0;
+            out[0] = c;
+            out[1] = ':';
+            for (k = 0; k < n; k++) out[2 + k] = name->Buffer[len + k];
+            trace_w("real path", out, n + 2);
+            return n + 2;
+        }
     }
     return 0;
 }

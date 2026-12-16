@@ -407,7 +407,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     if (!(g_w = MapViewOfFile(sec, FILE_MAP_READ, 0, 0, sizeof(vx_watch))) || g_w->magic != VX_WATCH_MAGIC) return 3;
     g_pid = GetProcessId(proc);
     WaitForSingleObject(proc, INFINITE);
-    if (!GetExitCodeProcess(proc, &g_code) || !crash_code(g_code)) return 0;
+    if (!GetExitCodeProcess(proc, &g_code) || !crash_code(g_code)) {
+        UnmapViewOfFile(g_w);
+        CloseHandle(proc);
+        CloseHandle(sec);
+        return 0;
+    }
+    CloseHandle(proc);
+    CloseHandle(sec);
     {   /* The block was written by the program that just crashed - perhaps
          * by the very bug that crashed it. Work on a copy whose texts are
          * certain to end inside their fields. */

@@ -38,20 +38,26 @@ static const void *const *volatile g_sec;
 
 static BOOL sec_on(int which)
 {
+    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
     static volatile LONG failed;
     typedef const void *const *(WINAPI *init_fn)(void *const *);
     init_fn init;
+    const void *const *tbl;
     if (g_sec) return TRUE;
     /* (only these start something: a handle of secvx's cannot exist before) */
     if (failed || (which != SEC_AcquireCredentialsHandleA && which != SEC_AcquireCredentialsHandleW &&
                    which != SEC_InitSecurityInterfaceA && which != SEC_InitSecurityInterfaceW)) return FALSE;
-    if (!(init = (init_fn)own_function(L"secvx.dll", "VxSecInit"))) {
-        trace("secvx.dll does not load: Windows' own TLS", NULL, NULL);
-        failed = 1;
-        return FALSE;
+    RtlAcquireSRWLockExclusive(&lock);
+    if (!g_sec && !failed) {
+        if (!(init = (init_fn)own_function(L"secvx.dll", "VxSecInit")) || !(tbl = init(g_sec_real))) {
+            trace("secvx.dll does not load: Windows' own TLS", NULL, NULL);
+            failed = 1;
+        } else {
+            g_sec = tbl;
+        }
     }
-    g_sec = init(g_sec_real);
-    return TRUE;
+    RtlReleaseSRWLockExclusive(&lock);
+    return g_sec != NULL;
 }
 
 #define SEC_FN(name, ret, params, args) \

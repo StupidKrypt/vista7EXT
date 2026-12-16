@@ -368,9 +368,14 @@ static BOOL ask_uninstall(const uninstall_job *j)
     return ui_task(&c, NULL) == 100;
 }
 
-static void say_in_dialog(HWND dlg, const WCHAR *what) { SendMessageW(dlg, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)what); }
+static void say_in_dialog(HWND dlg, const WCHAR *what) { PostMessageW(dlg, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)what); }
 
-typedef struct { uninstall_job *j; HWND dlg; BOOL done; } removal;
+typedef struct { uninstall_job *j; HWND dlg; BOOL done; LONG refs; } removal;
+
+static void removal_release(removal *r)
+{
+    if (InterlockedDecrement(&r->refs) == 0) HeapFree(GetProcessHeap(), 0, r);
+}
 
 static DWORD WINAPI uninstall_thread(LPVOID p)
 {
@@ -378,8 +383,9 @@ static DWORD WINAPI uninstall_thread(LPVOID p)
     ui_calls ui = { r->dlg, say_in_dialog, rp_failed };
     uninstall_run(r->j, &ui);
     r->done = TRUE;
-    SendMessageW(r->dlg, TDM_ENABLE_BUTTON, IDCANCEL, TRUE);
+    PostMessageW(r->dlg, TDM_ENABLE_BUTTON, IDCANCEL, TRUE);
     PostMessageW(r->dlg, TDM_CLICK_BUTTON, IDCANCEL, 0);
+    removal_release(r);
     return 0;
 }
 
@@ -391,6 +397,7 @@ static HRESULT CALLBACK removal_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp, LON
         r->dlg = dlg;
         SendMessageW(dlg, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
         SendMessageW(dlg, TDM_ENABLE_BUTTON, IDCANCEL, FALSE);
+        InterlockedIncrement(&r->refs);
         if ((t = CreateThread(NULL, 0, uninstall_thread, r, 0, NULL))) CloseHandle(t);
         else uninstall_thread(r);
     } else if (m == TDN_BUTTON_CLICKED && !r->done) return S_FALSE;        /* not in the middle */
@@ -424,19 +431,26 @@ static void tell_uninstalled(const uninstall_job *j)
 int uninstall_window(uninstall_job *j)
 {
     TASKDIALOGCONFIG c;
-    removal r;
+    removal *r;
+    BOOL done;
     if (!ask_uninstall(j)) return 4;
-    r.j = j;
-    r.dlg = NULL;
-    r.done = FALSE;
+    if (!(r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r)))) {
+        uninstall_run(j, NULL);
+        if (j->code != 4) tell_uninstalled(j);
+        return (int)j->code;
+    }
+    r->j = j;
+    r->refs = 1;
     ui_task_init(&c, NULL, NULL, L"Removing VistaExt", L"Starting...");
     c.pszWindowTitle = L"Uninstall VistaExt";
     c.dwFlags = TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_CAN_BE_MINIMIZED;
     c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
     c.pfCallback = removal_proc;
-    c.lpCallbackData = (LONG_PTR)&r;
+    c.lpCallbackData = (LONG_PTR)r;
     ui_task(&c, NULL);
-    if (!r.done) uninstall_run(j, NULL);                     /* (the window could not be shown) */
+    done = r->done;
+    removal_release(r);
+    if (!done) uninstall_run(j, NULL);                     /* (the window could not be shown) */
     if (j->code != 4) tell_uninstalled(j);
     return (int)j->code;
 }

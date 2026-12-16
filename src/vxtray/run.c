@@ -37,7 +37,11 @@ int run_with_vistaext(void)
     if (!argv || argc < 3 || !GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) return 2;
     vx_wcscpyn(req, L"OPENWITH ", MAX_PATH + 16);
     vx_wcscatn(req, full, MAX_PATH + 16);
-    if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5)) code = rep[5] - '0';
+    if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5) && rep[5] >= '0' && rep[5] <= '9') {
+        const WCHAR *p = rep + 5;
+        code = 0;
+        while (*p >= '0' && *p <= '9') code = code * 10 + (*p++ - '0');
+    }
     switch (code) {
     case VXP_OPEN_READY:
         return start_program(full, args, NULL);

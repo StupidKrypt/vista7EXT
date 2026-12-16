@@ -237,8 +237,16 @@ expset *get_exports(const WCHAR *path)
     vx_wcscpyn(e->path, path, MAX_PATH);
     e->stamp = stamp ? stamp : file_stamp(path);
     e->gen = g_gen;
+    if (!(d = read_file(path, &size))) {
+        DWORD le = GetLastError();
+        if (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) {
+            g_cache[g_ncache++] = e;
+            return e;
+        }
+        xfree(e);
+        return NULL;
+    }
     g_cache[g_ncache++] = e;
-    if (!(d = read_file(path, &size))) return e;
     e->found = TRUE;
     e->vistaext = has_marker(d, size);              /* only the resources are read, not the whole file */
     if (pe_open(&p, d, size)) read_exports(e, &p);

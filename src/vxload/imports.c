@@ -60,12 +60,12 @@ static struct { const char *from, *to; int state; } g_new[] = {
 static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
 {
     static const WCHAR pre[] = L"\\??\\";
-    static WCHAR path[700];
+    WCHAR path[MAX_PATH + 128];
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     FILE_BASIC_INFORMATION fbi;
     SIZE_T n = 0, i;
-    if (count > 500 || slen(name) > 100) return FALSE;
+    if (count > MAX_PATH || slen(name) > 100) return FALSE;
     for (i = 0; pre[i]; i++) path[n++] = pre[i];
     for (i = 0; i < count; i++) path[n++] = dir[i];
     for (i = 0; name[i]; i++) path[n++] = (unsigned char)name[i];
@@ -179,22 +179,30 @@ static void rename_import(BYTE *base, DWORD name_rva, const char *to)
     poke_batch(dll, to, slen(to) + 1);
 }
 
+static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
+{
+    return rva && rva < img_sz && need <= img_sz - rva;
+}
+
 static void rewrite_image(BYTE *base)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
     IMAGE_DATA_DIRECTORY *dir = directories(base);
+    DWORD img_sz;
     BOOL is64, changed = FALSE;
-    if (!dir) return;
+    if (!nh || !dir) return;
     is64 = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
-    if (dir[1].VirtualAddress) {
+    img_sz = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.SizeOfImage
+                  : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.SizeOfImage;
+    if (rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
-        for (; id->Name; id++) {
-            thunks t = { base, id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk, is64 };
+        for (; (ULONG_PTR)((BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {
+            DWORD trva = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
+            thunks t = { base, trva, is64 };
             const char *to;
-            /* bound and without a name table: its table holds addresses, not
-             * names (the same rule as vxpatch/imports.c) */
             if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
-            if (!t.rva || !(to = target((const char *)base + id->Name, &t))) continue;
+            if (!rva_ok(img_sz, id->Name, 2) || !rva_ok(img_sz, trva, is64 ? 8 : 4) ||
+                !(to = target((const char *)base + id->Name, &t))) continue;
             rename_import(base, id->Name, to);
             if (id->TimeDateStamp && id->OriginalFirstThunk) {      /* bound: resolve afresh */
                 DWORD zero = 0;
@@ -203,13 +211,16 @@ static void rewrite_image(BYTE *base)
             changed = TRUE;
         }
     }
-    if (dir[13].VirtualAddress) {                    /* delay-loaded: the program's helper reads the name later */
+    if (rva_ok(img_sz, dir[13].VirtualAddress, 32)) {               /* delay-loaded: the program's helper reads the name later */
         DWORD *dd = (DWORD *)(base + dir[13].VirtualAddress);
-        for (; dd[1]; dd += 8) {                     /* attributes, name, hmodule, IAT, INT, ... */
+        for (; (ULONG_PTR)((BYTE *)(dd + 8) - base) <= img_sz && dd[1]; dd += 8) {
             thunks t = { base, dd[4], is64 };
             const char *to;
-            if (!(dd[0] & 1) || !t.rva) continue;   /* old VA format: leave it */
-            if ((to = target((const char *)base + dd[1], &t))) rename_import(base, dd[1], to);
+            if (!(dd[0] & 1) || !rva_ok(img_sz, dd[1], 2) || !rva_ok(img_sz, dd[4], is64 ? 8 : 4)) continue;
+            if ((to = target((const char *)base + dd[1], &t))) {
+                rename_import(base, dd[1], to);
+                if (dd[7]) { DWORD zero = 0; poke_batch(&dd[7], &zero, sizeof(zero)); }
+            }
         }
     }
     if (changed && dir[11].VirtualAddress) {          /* bound import table: drop it */

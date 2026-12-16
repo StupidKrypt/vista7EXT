@@ -182,9 +182,11 @@ static void version_of(const WCHAR *path, WCHAR *o)
 {
     static BYTE d[8192];
     static HMODULE v;
+    static DWORD (WINAPI *size_fn)(LPCWSTR, LPDWORD);
     static BOOL (WINAPI *info)(LPCWSTR, DWORD, DWORD, LPVOID);
     static BOOL (WINAPI *query)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
     VS_FIXEDFILEINFO *fi;
+    DWORD sz;
     UINT n;
     o[0] = 0;
     if (!v) {
@@ -192,10 +194,12 @@ static void version_of(const WCHAR *path, WCHAR *o)
         GetSystemDirectoryW(sys, MAX_PATH);
         vx_wcscatn(sys, L"\\version.dll", MAX_PATH);
         if (!(v = LoadLibraryW(sys))) return;
+        *(FARPROC *)&size_fn = GetProcAddress(v, "GetFileVersionInfoSizeW");
         *(FARPROC *)&info = GetProcAddress(v, "GetFileVersionInfoW");
         *(FARPROC *)&query = GetProcAddress(v, "VerQueryValueW");
     }
-    if (info && query && info(path, 0, sizeof(d), d) && query(d, L"\\", (void **)&fi, &n) && n >= sizeof(*fi))
+    sz = size_fn ? size_fn(path, NULL) : 0;
+    if (sz && sz <= sizeof(d) && info && query && info(path, 0, sz, d) && query(d, L"\\", (void **)&fi, &n) && n >= sizeof(*fi))
         wsprintfW(o, L"%u.%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS),
                   LOWORD(fi->dwFileVersionLS));
 }

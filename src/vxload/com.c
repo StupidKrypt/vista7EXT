@@ -77,7 +77,9 @@ static HRESULT WINAPI hook_cci(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFII
 static HRESULT WINAPI hook_ccie(REFCLSID clsid, IUnknown *outer, DWORD ctx, COSERVERINFO *srv, DWORD n, MULTI_QI *mqi)
 {
     ULONG a, b, c, i;
-    HRESULT hr = ((ccie_fn)g_real_ccie)(clsid, outer, ctx, srv, n, mqi);
+    HRESULT hr;
+    ask_before_explorer(clsid);
+    hr = ((ccie_fn)g_real_ccie)(clsid, outer, ctx, srv, n, mqi);
     if (hr >= 0 && mqi && clsid && guid_eq(clsid, &g_clsid_locator) && version_told(&a, &b, &c) && wmi_hooks())
         for (i = 0; i < n; i++) if (mqi[i].hr >= 0 && mqi[i].pItf) mqi[i].pItf = g_wrap(mqi[i].pItf, mqi[i].pIID);
     return hr;
@@ -94,19 +96,34 @@ static BYTE *g_dll;                       /* where the functions below are */
 
 void ole32_loaded(BYTE *base, const UNICODE_STRING *full)
 {
-    if (g_dll) return;
+    if (g_dll || !in_windows(full)) return;
 #if VX_OS >= 602
-    if (g_setup && is_file(full, L"combase.dll")) {
-        redirect(g_dll = base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci);
+    if (is_file(full, L"combase.dll")) {
+        g_dll = base;
+        if (g_watch || g_setup) {
+            redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci);
+            return;
+        }
+        redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
+        redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
+        redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
         return;
     }
-#endif
+    if (!g_setup && is_file(full, L"ole32.dll")) {
+        g_dll = base;
+        if (g_watch) { redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci); return; }
+        redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
+        redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
+        redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
+    }
+#else
     if (!is_file(full, L"ole32.dll")) return;
     g_dll = base;
     if (g_watch) { redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci); return; }
     redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
     redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
     redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
+#endif
 }
 
 /* unloaded: it may come back, at another place */

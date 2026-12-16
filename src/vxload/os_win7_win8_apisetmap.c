@@ -47,10 +47,10 @@ static int cmp_old(const BYTE *map, const apiset_entry2 *e, const char *b)
     return i < n ? 1 : b[i] ? -1 : 0;
 }
 
-static int cmp_new(const char *a, const char *b)         /* (all lower case) */
+static int cmp_new(const char *a, const char *b)
 {
-    while (*a && *a == *b) a++, b++;
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+    while (*a && lc(*a) == lc(*b)) a++, b++;
+    return (int)(unsigned char)lc(*a) - (int)(unsigned char)lc(*b);
 }
 
 /* VistaExt's sets in the map's order: "api-" and "ext-" ones in one row, each
@@ -136,10 +136,11 @@ void extend_apiset_map(void)
             ne->DataOffset = value;
             for (i = 0; s[i]; i++, q += sizeof(WCHAR)) *(WCHAR *)q = (WCHAR)(unsigned char)s[i];
             ne->NameLength = i * sizeof(WCHAR);
-        } else {                                     /* Windows' own (also when VistaExt has that set too) */
+        } else {
+            ULONG old_vc = *(const ULONG *)(old + oe[o].DataOffset);
             ne->NameOffset = oe[o].NameOffset + base;
             ne->NameLength = oe[o].NameLength;
-            ne->DataOffset = oe[o].DataOffset + base;
+            ne->DataOffset = (c == 0 && !old_vc) ? value : (oe[o].DataOffset + base);
             o++;
         }
         ne++;
@@ -261,10 +262,11 @@ static void extend_map4(BYTE *peb, BYTE *old)
             ne->NameLength = i * sizeof(WCHAR);
             ne->AliasLength = alias_len(s) * sizeof(WCHAR);
         } else {
+            ULONG old_vc = *(const ULONG *)(old + oe[o].DataOffset + 4);
             *ne = oe[o];
             ne->NameOffset += base;
             ne->AliasOffset += base;
-            ne->DataOffset += base;
+            ne->DataOffset = (c == 0 && !old_vc) ? value : (oe[o].DataOffset + base);
             o++;
         }
         ne++;

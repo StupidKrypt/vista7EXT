@@ -214,6 +214,9 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
      * takes; everything else stops at once */
     for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
         report(SERVICE_STOP_PENDING);
+    for (i = 0; i < nth; i++) CloseHandle(th[i]);
+    CloseHandle(g_stop);
+    CloseHandle(g_logon);
     vxp_arrivals_end();                             /* (vxrun would ask a service that is not there) */
     logw(L"service stopped");
     report(SERVICE_STOPPED);

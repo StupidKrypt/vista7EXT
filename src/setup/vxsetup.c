@@ -287,10 +287,14 @@ static BOOL service_pack_ok(const WCHAR **point, const WCHAR **why)
 static void setup_log_path(void)
 {
     WCHAR d[MAX_PATH];
+    DWORD attr;
     if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, d)) GetTempPathW(MAX_PATH, d);
     vx_wcscatn(d, L"\\VistaExt", MAX_PATH);
     CreateDirectoryW(d, NULL);
     wsprintfW(g_log, L"%s\\setup.log", d);
+    attr = GetFileAttributesW(g_log);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+        DeleteFileW(g_log);
 }
 
 /* VistaExt's folder, in the 64-bit Program Files on 64-bit Windows. (Not from
@@ -638,8 +642,16 @@ void uninstall_run(uninstall_job *j, const ui_calls *ui)
     HANDLE h;
     vx_folder(vx);
     setup_log_path();
-    h = CreateFileW(g_log, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = CreateFileW(g_log, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION fi;
+        if (GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(h);
+            DeleteFileW(g_log);
+        } else {
+            CloseHandle(h);
+        }
+    }
     g_rp_uninstall = TRUE;
     if (!begin_restore_point(j->rp, &j->rp_made, ui)) { j->code = 4; return; }
 

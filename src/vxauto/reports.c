@@ -680,9 +680,13 @@ static void judge(proc *p)
     LeaveCriticalSection(&g_rcs);
 
     if (p->kind == 'w' && !p->refused && p->ended && p->code == 2 && !p->said[0] &&
-        p->ended_at - p->started < 50000000ULL && is_go_exe(p->exe)) {
-        p->refused = TRUE;
-        why = WHY_SETUP;
+        p->ended_at - p->started < 50000000ULL) {
+        BOOL imp = p->token && ImpersonateLoggedOnUser(p->token);
+        if (is_go_exe(p->exe)) {
+            p->refused = TRUE;
+            why = WHY_SETUP;
+        }
+        if (imp) RevertToSelf();
     }
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
     if (need && p->kind != 'w' && main_one && reports_on() && tell_newer(first, p->token, need, IS_SETUP(p))) {
