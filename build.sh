@@ -81,7 +81,7 @@ build_arch() {
         "ntvx:src/ntvx/ntvx.c::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
         "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
@@ -104,7 +104,7 @@ build_arch() {
     )
     # Windows 8 has its own combase, a gdi32 that lacks nothing VistaExt has, and
     # powrprof's suspend/resume calls
-    [ "$os" != win8 ] && comps+=("gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32" "combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
+    [ "$os" != win8 ] && comps+=("gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32" "combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
         "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32" \
         "dcomp:src/dcomp/dcomp.c::-lkernel32 -ladvapi32")        # (DirectComposition: Windows 8 and later)

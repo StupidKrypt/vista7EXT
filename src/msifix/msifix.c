@@ -365,6 +365,30 @@ static void cleanup_binaries(void)
     g_nbin = 0;
 }
 
+/* Is this Binary row run as a program by a custom action (base type 2: an
+ * .exe stored in the Binary table; Microsoft Learn, "Custom Action Types")?
+ * Windows Installer's service writes it to Windows\Installer\MSI<n>.tmp and
+ * starts it there itself, so nothing of VistaExt's sees it start. */
+static BOOL exe_action(MSIHANDLE db, const WCHAR *name)
+{
+    MSIHANDLE v, rec, p;
+    BOOL yes = FALSE;
+    if (!has_table(db, L"CustomAction")) return FALSE;
+    if (MsiDatabaseOpenViewW(db, L"SELECT `Type` FROM `CustomAction` WHERE `Source` = ?", &v)) return FALSE;
+    p = MsiCreateRecord(1);
+    MsiRecordSetStringW(p, 1, name);
+    if (!MsiViewExecute(v, p))
+        while (!yes && !MsiViewFetch(v, &rec)) {
+            int t = MsiRecordGetInteger(rec, 1);
+            yes = t != MSI_NULL_INTEGER && (t & 0x3F) == 2;
+            MsiCloseHandle(rec);
+        }
+    MsiCloseHandle(p);
+    MsiViewClose(v);
+    MsiCloseHandle(v);
+    return yes;
+}
+
 static int fix_binaries(MSIHANDLE db)
 {
     MSIHANDLE v, rec;
@@ -386,7 +410,18 @@ static int fix_binaries(MSIHANDLE db)
                     DWORD put;
                     BOOL ok = h != INVALID_HANDLE_VALUE && WriteFile(h, buf, size, &put, NULL) && put == size;
                     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-                    if (ok && vxp_process_file(tmp, VXP_REWRITE | VXP_QUIET, NULL, NULL, NULL) == 1) {
+                    int pr = ok ? vxp_process_file(tmp, VXP_REWRITE | VXP_QUIET, NULL, NULL, NULL) : -1;
+                    /* An Omaha setup (Google Update, Edge Update: the "Gact2.0Omaha"
+                     * tag) run by an .exe custom action runs here by itself, but
+                     * the updater it unpacks and starts may not: Edge 157's
+                     * MicrosoftEdgeUpdate.exe loads msedgeupdate.dll, which needs
+                     * Windows 8's functions, and the package stopped with
+                     * 0x8007007F on Windows 7. With kernelvx in it, each program it
+                     * starts is looked at first (kernelvx/process.c ask_about), as
+                     * Chrome's updater in its package already was. */
+                    if (!pr && exe_action(db, names[n]) && vxp_omaha_setup(tmp))
+                        pr = vxp_process_file(tmp, VXP_REWRITE | VXP_FORCE | VXP_QUIET, NULL, NULL, NULL);
+                    if (pr == 1) {
                         vx_wcscpyn(files[n], tmp, MAX_PATH);
                         n++;
                     } else DeleteFileW(tmp);

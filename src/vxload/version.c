@@ -5,7 +5,8 @@
  * VerifyVersionInfo report (kernelvx writes it into the PEB). Programs and
  * installers also read HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion
  * (CurrentBuild, ProductName, DisplayVersion, ...), often through Windows'
- * own DLLs (advapi32, shlwapi, .NET). All of that ends in NtQueryValueKey: while the PEB says
+ * own DLLs (advapi32, shlwapi, .NET). All of that ends in NtQueryValueKey
+ * (by name) or NtEnumerateValueKey (listing the key): while the PEB says
  * another version than the real one, those values of that key are answered
  * from the PEB, the way that Windows itself would show them. Nothing else is
  * touched, and nothing at all without a version setting. */
@@ -24,10 +25,10 @@ BOOL version_told(ULONG *maj, ULONG *min, ULONG *bld)
 }
 
 enum { V_CURVER, V_BUILD, V_BUILDNUM, V_MAJORNUM, V_MINORNUM, V_CSD, V_CSDBUILD, V_PRODUCT, V_EDITION,
-       V_RELEASEID, V_DISPLAYVER, V_UBR, V_BUILDLAB, V_BUILDLABEX, V_COUNT };
+       V_RELEASEID, V_DISPLAYVER, V_UBR, V_BUILDLAB, V_BUILDLABEX, V_INSTTYPE, V_COUNT };
 static const WCHAR *g_vnames[V_COUNT] = { L"CurrentVersion", L"CurrentBuild", L"CurrentBuildNumber",
     L"CurrentMajorVersionNumber", L"CurrentMinorVersionNumber", L"CSDVersion", L"CSDBuildNumber", L"ProductName",
-    L"EditionID", L"ReleaseId", L"DisplayVersion", L"UBR", L"BuildLab", L"BuildLabEx" };
+    L"EditionID", L"ReleaseId", L"DisplayVersion", L"UBR", L"BuildLab", L"BuildLabEx", L"InstallationType" };
 
 /* HKLM\SOFTWARE\[Wow6432Node\]Microsoft\Windows NT\CurrentVersion ? */
 static BOOL is_cv_key(HANDLE key)
@@ -140,6 +141,10 @@ static BOOL fake_value(HANDLE key, int which, ULONG maj, ULONG min, ULONG bld, U
         if (!ten) return FALSE;
         *type = REG_DWORD; *(ULONG *)data = r ? r->ubr : 0; *size = 4;
         return TRUE;
+    case V_INSTTYPE:                         /* Windows 7 and later have it ("Client"); Vista not */
+        if (!ten && maj == 6 && min == 0) return FALSE;
+        if (!real_sz(key, L"InstallationType", w, 64) || !w[0]) { w[0] = 0; wcat(w, 64, L"Client"); }
+        break;
     case V_BUILDLAB: case V_BUILDLABEX:
         if (r && r->lab && ten) wcat(w, 64, r->lab);
         else { wnum(w, 64, bld); wcat(w, 64, L".winmain.000000-0000"); }
@@ -197,18 +202,28 @@ static BOOL tls_value(HANDLE key, PUNICODE_STRING name, ULONG *value)
 }
 #endif
 
+/* which version value (-1: none, or no version told). Only names of the
+ * lengths the 15 have go further (3 UBR, 8 BuildLab, 9 EditionID/ReleaseId,
+ * 10, 11, 12, 14, 16 InstallationType, 18, 25) */
+static int version_value(const UNICODE_STRING *name, ULONG *maj, ULONG *min, ULONG *bld)
+{
+    static const ULONG lengths = (1u << 3) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 14) |
+                                 (1u << 16) | (1u << 18) | (1u << 25);
+    int i;
+    if (name && name->Buffer && name->Length && name->Length < 64 && ((lengths >> (name->Length / sizeof(WCHAR))) & 1) &&
+        version_told(maj, min, bld))
+        for (i = 0; i < V_COUNT; i++) if (ueq(name, g_vnames[i])) return i;
+    return -1;
+}
+
+static NTSTATUS answer(PUNICODE_STRING name, KEY_VALUE_INFORMATION_CLASS cls, PVOID buf, ULONG len, PULONG res, ULONG type,
+                       const BYTE *data, ULONG size);
+
 static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFORMATION_CLASS cls, PVOID buf, ULONG len, PULONG res)
 {
-    ULONG maj, min, bld, type, size = 0, hdr, need, nl;
+    ULONG maj = 0, min = 0, bld = 0, type, size = 0;
     BYTE data[160];
-    int which = -1, i;
-    /* only names of the lengths the 14 version values have go further
-     * (3 UBR, 8 BuildLab, 9 EditionID/ReleaseId, 10, 11, 12, 14, 18, 25) */
-    static const ULONG lengths = (1u << 3) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 14) |
-                                 (1u << 18) | (1u << 25);
-    if (name && name->Buffer && name->Length && name->Length < 64 && ((lengths >> (name->Length / sizeof(WCHAR))) & 1) &&
-        version_told(&maj, &min, &bld))
-        for (i = 0; i < V_COUNT; i++) if (ueq(name, g_vnames[i])) { which = i; break; }
+    int which = version_value(name, &maj, &min, &bld);
     if (g_trace) {
         static LONG calls;
         if (name && name->Buffer && InterlockedIncrement(&calls) <= 40) trace_w("NtQueryValueKey", name->Buffer, name->Length / 2);
@@ -220,7 +235,7 @@ static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFOR
         type = REG_DWORD;
         size = 4;
         trace("registry: TLS 1.1 and 1.2 are on for this program", NULL, NULL);
-        goto answer;
+        goto reply;
     }
 #endif
     if (which < 0 || (cls != KeyValueBasicInformation && cls != KeyValueFullInformation &&
@@ -231,9 +246,16 @@ static NTSTATUS NTAPI hook_qvk(HANDLE key, PUNICODE_STRING name, KEY_VALUE_INFOR
     if (!fake_value(key, which, maj, min, bld, &type, data, &size)) return VX_NOT_FOUND;
     trace("registry: version value answered from the PEB", NULL, NULL);
 #if VX_OS >= 601
-answer:
+reply:
 #endif
-    nl = name->Length;
+    return answer(name, cls, buf, len, res, type, data, size);
+}
+
+/* the value as KEY_VALUE_*_INFORMATION, in the caller's buffer */
+static NTSTATUS answer(PUNICODE_STRING name, KEY_VALUE_INFORMATION_CLASS cls, PVOID buf, ULONG len, PULONG res, ULONG type,
+                       const BYTE *data, ULONG size)
+{
+    ULONG hdr, need, nl = name->Length;
     switch (cls) {
     case KeyValueBasicInformation:   hdr = FIELD_OFFSET(KEY_VALUE_BASIC_INFORMATION, Name); need = hdr + nl; break;
     case KeyValueFullInformation:    hdr = FIELD_OFFSET(KEY_VALUE_FULL_INFORMATION, Name); need = ((hdr + nl + 7) & ~7u) + size; break;
@@ -275,4 +297,43 @@ answer:
     return len < need ? STATUS_BUFFER_OVERFLOW : 0;
 }
 
-void version_hook(void) { stub_hook("NtQueryValueKey", (void *)hook_qvk, &g_real_qvk); }
+/* RegEnumValue (NtEnumerateValueKey): the same values give the same data
+ * when a program lists the key instead of asking for a name. advapi32's
+ * RegEnumValueW asks for KeyValueFullInformation (Wine's does,
+ * dlls/kernelbase/registry.c; Windows' own not checked); that and
+ * KeyValueBasicInformation carry the name, and only they are changed. Values the told Windows has and this one lacks
+ * (CurrentMajorVersionNumber, UBR, DisplayVersion on Vista to 8.1) are not
+ * added to the list; asked for by name they are there. A value the told
+ * Windows lacks (CSDVersion, told Windows 10) keeps its real data. */
+typedef NTSTATUS (NTAPI *evk_fn)(HANDLE, ULONG, KEY_VALUE_INFORMATION_CLASS, PVOID, ULONG, PULONG);
+static void *g_real_evk;
+
+static NTSTATUS NTAPI hook_evk(HANDLE key, ULONG index, KEY_VALUE_INFORMATION_CLASS cls, PVOID buf, ULONG len, PULONG res)
+{
+    NTSTATUS st = ((evk_fn)g_real_evk)(key, index, cls, buf, len, res);
+    ULONG maj, min, bld, type, size = 0, nl, hdr, k;
+    WCHAR nb[32];
+    BYTE data[160];
+    UNICODE_STRING name;
+    int which;
+    if ((st != 0 && st != STATUS_BUFFER_OVERFLOW) || !buf ||
+        (cls != KeyValueFullInformation && cls != KeyValueBasicInformation))
+        return st;
+    hdr = cls == KeyValueFullInformation ? FIELD_OFFSET(KEY_VALUE_FULL_INFORMATION, Name) : FIELD_OFFSET(KEY_VALUE_BASIC_INFORMATION, Name);
+    if (len < hdr) return st;
+    nl = cls == KeyValueFullInformation ? ((KEY_VALUE_FULL_INFORMATION *)buf)->NameLength : ((KEY_VALUE_BASIC_INFORMATION *)buf)->NameLength;
+    if (!nl || nl > sizeof(nb) || len - hdr < nl) return st;
+    for (k = 0; k < nl; k++) ((BYTE *)nb)[k] = ((BYTE *)buf)[hdr + k];
+    ustr(&name, nb, nl / sizeof(WCHAR));
+    if ((which = version_value(&name, &maj, &min, &bld)) < 0 || !is_cv_key(key)) return st;
+    if (which == V_CSDBUILD && maj == 6 && min <= 1) return st;
+    if (!fake_value(key, which, maj, min, bld, &type, data, &size)) return st;
+    trace("registry: listed version value answered from the PEB", NULL, NULL);
+    return answer(&name, cls, buf, len, res, type, data, size);
+}
+
+void version_hook(void)
+{
+    stub_hook("NtQueryValueKey", (void *)hook_qvk, &g_real_qvk);
+    stub_hook("NtEnumerateValueKey", (void *)hook_evk, &g_real_evk);
+}

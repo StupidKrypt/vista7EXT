@@ -17,6 +17,7 @@ the program needs to start at all ("static") and those loaded when used
 ("delay"). The result also says whether the VistaExt build for that Windows
 (out/<os>-<arch>: companions and API-set copies) already supplies the item.
 """
+import argparse
 import json
 import os
 import re
@@ -171,13 +172,17 @@ def scan(apps, views):
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:]
-    if args and args[0] == '--sys':
-        OSES = [tuple(x.split('=', 1)) for x in args[1].split(',')]
-        args = args[2:]
-    dest = args[0]
-    apps = [a.split('=', 1) for a in args[1:]]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--sys', help='Comma-separated os=sysname pairs (default: vista=vista64,win7=win7x64,win8=win8x64)')
+    ap.add_argument('dest', help='Output JSON path')
+    ap.add_argument('apps', nargs='+', help='app=folder pairs to scan')
+    ns = ap.parse_args()
+    if ns.sys:
+        OSES = [tuple(x.split('=', 1)) for x in ns.sys.split(',')]
+    dest = ns.dest
+    apps = [a.split('=', 1) for a in ns.apps]
     views = {bits: {os_: OSView(os_, s, bits) for os_, s in OSES} for bits in (32, 64)}
     res = scan(apps, views)
-    json.dump(res, open(dest, 'w'), indent=1)
+    with open(dest, 'w') as f:
+        json.dump(res, f, indent=1)
     print('%d missing items written to %s' % (len(res), dest))

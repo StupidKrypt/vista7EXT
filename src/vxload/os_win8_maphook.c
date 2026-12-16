@@ -58,6 +58,36 @@ static BOOL whole_image(void *base, const LARGE_INTEGER *off, const SIZE_T *view
     return nh->OptionalHeader.SizeOfImage <= *view;         /* (at the same place in 32- and 64-bit headers) */
 }
 
+/* Windows 8.1: its loader refuses a DLL whose header asks for 6.3 or later
+ * and that has no security cookie in its load configuration
+ * (STATUS_INVALID_IMAGE_FORMAT; read from 8.1's x86 ntdll, 6.3.9600, and
+ * src/common/startproc.h for programs). Such a DLL of a program VistaExt
+ * runs gets 6.2 in its own header in memory, as its program does; the file
+ * stays as it is. Not tested with such a DLL yet. */
+static void lower_cookieless(BYTE *base)
+{
+    IMAGE_NT_HEADERS *nh = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    BOOL pe64 = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    USHORT *ss = (USHORT *)((BYTE *)&nh->OptionalHeader + 48);          /* Major/MinorSubsystemVersion */
+    const IMAGE_DATA_DIRECTORY *dir = (const IMAGE_DATA_DIRECTORY *)((BYTE *)&nh->OptionalHeader + (pe64 ? 112 : 96));
+    ULONG ndir = *(const ULONG *)((BYTE *)&nh->OptionalHeader + (pe64 ? 108 : 92));   /* NumberOfRvaAndSizes */
+    ULONGLONG cookie = 0;
+    PVOID page = ss;
+    SIZE_T sz = 2 * sizeof(USHORT);
+    ULONG old;
+    if (VX_KUSER_NT_MAJOR != 6 || VX_KUSER_NT_MINOR != 3) return;
+    if (ss[0] < 6 || (ss[0] == 6 && ss[1] < 3)) return;
+    if (ndir > 10 && dir[10].VirtualAddress && dir[10].Size >= (pe64 ? 0x60u : 0x40u) &&
+        dir[10].VirtualAddress + (pe64 ? 0x60u : 0x40u) <= nh->OptionalHeader.SizeOfImage)
+        cookie = pe64 ? *(ULONGLONG *)(base + dir[10].VirtualAddress + 0x58) : *(ULONG *)(base + dir[10].VirtualAddress + 0x3C);
+    if (cookie) return;
+    if (NtProtectVirtualMemory(NtCurrentProcess(), &page, &sz, PAGE_READWRITE, &old) < 0) return;
+    ss[0] = 6;
+    ss[1] = 2;
+    NtProtectVirtualMemory(NtCurrentProcess(), &page, &sz, old, &old);
+    trace("8.1: a DLL without a security cookie that asks for 6.3 or later gets 6.2", NULL, NULL);
+}
+
 static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR zb, SIZE_T commit, const LARGE_INTEGER *off,
                                SIZE_T *view, SECTION_INHERIT inh, ULONG at, ULONG prot)
 {
@@ -69,6 +99,7 @@ static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR z
         mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base && whole_image(*base, off, view) &&
         name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
         trace_w("mapped:", nb.us.Buffer, nb.us.Length / sizeof(WCHAR));
+        lower_cookieless(*base);
         rewrite(*base);
     }
     return st;
