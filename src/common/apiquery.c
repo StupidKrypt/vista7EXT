@@ -93,43 +93,105 @@ static BOOL in_map(const WCHAR *q, SIZE_T qn, BOOL versioned)
     return FALSE;
 }
 
-/* vxapi.dll's export names: every set VistaExt has (lower case, with prefix).
- * It is installed next to the companion this code is in (System32, or
- * SysWOW64 for 32-bit programs; the Wine tests' program folder). */
-static BOOL in_vxapi(const WCHAR *q, SIZE_T qn, BOOL versioned)
+/* vxapi.dll's export names (lower case, sorted alphabetically in PE EAT).
+ * Cached once so lookups run in O(log N) binary search with zero allocations
+ * and never re-invoke LoadLibraryExW on hot calls. */
+static const IMAGE_EXPORT_DIRECTORY *cached_vxapi_exports(const BYTE **out_base)
 {
-    WCHAR p[MAX_PATH], w[128];
-    HMODULE self = NULL, h;
-    DWORD sl;
-    const BYTE *b;
-    const IMAGE_NT_HEADERS *nt;
-    const IMAGE_DATA_DIRECTORY *dd;
-    const IMAGE_EXPORT_DIRECTORY *ed;
-    const DWORD *names;
-    DWORD i;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            (LPCWSTR)(void *)in_vxapi, &self)) return FALSE;
-    sl = GetModuleFileNameW(self, p, MAX_PATH);
-    if (!sl || sl >= MAX_PATH - 16) return FALSE;
-    while (sl && p[sl - 1] != '\\') sl--;
-    if (!sl) return FALSE;
-    p[sl] = 0;
-    vx_wcscatn(p, L"vxapi.dll", MAX_PATH);
-    if (!(h = GetModuleHandleW(p)) && !(h = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH))) return FALSE;
-    b = (const BYTE *)h;
-    nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
-    dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!dd->VirtualAddress) return FALSE;
-    ed = (const IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
-    names = (const DWORD *)(b + ed->AddressOfNames);
-    for (i = 0; i < ed->NumberOfNames; i++) {
-        const char *s = (const char *)b + names[i];
-        SIZE_T n;
-        if (!((s[0] == 'a' && s[1] == 'p' && s[2] == 'i') || (s[0] == 'e' && s[1] == 'x' && s[2] == 't')) || s[3] != '-') continue;
-        for (n = 0; s[4 + n] && n < 127; n++) w[n] = (BYTE)s[4 + n];
-        if (fits(q, qn, versioned, w, n)) return TRUE;
+    static const BYTE *volatile g_base;
+    static const IMAGE_EXPORT_DIRECTORY *volatile g_ed;
+    static volatile LONG g_done;
+    if (!g_done) {
+        HMODULE self = NULL, h = NULL;
+        WCHAR p[MAX_PATH];
+        DWORD sl;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)(void *)cached_vxapi_exports, &self)) {
+            sl = GetModuleFileNameW(self, p, MAX_PATH);
+            if (sl && sl < MAX_PATH - 16) {
+                while (sl && p[sl - 1] != '\\') sl--;
+                if (sl) {
+                    p[sl] = 0;
+                    vx_wcscatn(p, L"vxapi.dll", MAX_PATH);
+                    h = GetModuleHandleW(p);
+                    if (!h) h = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+        }
+        if (h) {
+            const BYTE *b = (const BYTE *)h;
+            const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+            const IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+            if (dd->VirtualAddress) {
+                g_ed = (const IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
+                g_base = b;
+            }
+        }
+        InterlockedExchange(&g_done, 1);
+    }
+    *out_base = g_base;
+    return g_ed;
+}
+
+static int cmp_ascii_w(const char *s, const char *pre, const WCHAR *q, SIZE_T qn, BOOL prefix_only)
+{
+    SIZE_T i, k = 0;
+    for (i = 0; i < 4; i++) {
+        if ((unsigned char)s[i] != (unsigned char)pre[i])
+            return (unsigned char)s[i] < (unsigned char)pre[i] ? -1 : 1;
+    }
+    s += 4;
+    while (k < qn && s[k]) {
+        unsigned char c = (unsigned char)s[k], qch = (unsigned char)q[k];
+        if (c != qch) return c < qch ? -1 : 1;
+        k++;
+    }
+    if (k < qn) return -1;
+    if (prefix_only) return 0;
+    return s[k] ? 1 : 0;
+}
+
+static BOOL bsearch_vxapi(const BYTE *b, const IMAGE_EXPORT_DIRECTORY *ed, const char *pre, const WCHAR *q, SIZE_T qn, BOOL versioned)
+{
+    const DWORD *names = (const DWORD *)(b + ed->AddressOfNames);
+    DWORD lo = 0, hi = ed->NumberOfNames;
+    while (lo < hi) {
+        DWORD mid = lo + (hi - lo) / 2;
+        const char *s = (const char *)b + names[mid];
+        int c = cmp_ascii_w(s, pre, q, qn, !versioned);
+        if (c == 0) {
+            if (versioned) return TRUE;
+            /* Prefix matched: scan neighborhood around mid for exact alias version_at == qn */
+            WCHAR w[128];
+            DWORD p;
+            for (p = mid; p < ed->NumberOfNames; p++) {
+                const char *sp = (const char *)b + names[p];
+                SIZE_T n;
+                if (cmp_ascii_w(sp, pre, q, qn, TRUE) != 0) break;
+                for (n = 0; sp[4 + n] && n < 127; n++) w[n] = (BYTE)sp[4 + n];
+                if (fits(q, qn, FALSE, w, n)) return TRUE;
+            }
+            for (p = mid; p > 0; p--) {
+                const char *sp = (const char *)b + names[p - 1];
+                SIZE_T n;
+                if (cmp_ascii_w(sp, pre, q, qn, TRUE) != 0) break;
+                for (n = 0; sp[4 + n] && n < 127; n++) w[n] = (BYTE)sp[4 + n];
+                if (fits(q, qn, FALSE, w, n)) return TRUE;
+            }
+            return FALSE;
+        }
+        if (c < 0) lo = mid + 1; else hi = mid;
     }
     return FALSE;
+}
+
+static BOOL in_vxapi(const WCHAR *q, SIZE_T qn, BOOL versioned)
+{
+    const BYTE *b = NULL;
+    const IMAGE_EXPORT_DIRECTORY *ed = cached_vxapi_exports(&b);
+    if (!ed || !b) return FALSE;
+    return bsearch_vxapi(b, ed, "api-", q, qn, versioned) ||
+           bsearch_vxapi(b, ed, "ext-", q, qn, versioned);
 }
 
 BOOL vx_apiset_present(const WCHAR *name, SIZE_T len)

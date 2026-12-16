@@ -128,11 +128,14 @@ typedef struct { LONG Bias, StandardBias, DaylightBias; SYSTEMTIME StandardDate,
 
 static void read_sz(HKEY k, const WCHAR *v, WCHAR *out, DWORD cch)
 {
-    DWORD cb = (cch - 1) * sizeof(WCHAR), type;
+    DWORD cb, type;
+    if (!cch) return;
+    cb = (cch - 1) * sizeof(WCHAR);
     out[0] = 0;
-    if (!RegQueryValueExW(k, v, NULL, &type, (BYTE *)out, &cb) && type == REG_SZ)
-        out[cb / sizeof(WCHAR)] = 0;
-    else out[0] = 0;
+    if (!RegQueryValueExW(k, v, NULL, &type, (BYTE *)out, &cb) && type == REG_SZ) {
+        DWORD wch = cb / sizeof(WCHAR);
+        out[wch < cch ? wch : cch - 1] = 0;
+    } else out[0] = 0;
 }
 
 VX_EXPORT DWORD WINAPI vx_EnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_TIME_ZONE_INFORMATION tz)
@@ -166,3 +169,13 @@ VX_EXPORT DWORD WINAPI vx_EnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_T
     RegCloseKey(k);
     return ERROR_SUCCESS;
 }
+
+#if VX_OS < 602
+VX_EXPORT DWORD WINAPI vx_GetDynamicTimeZoneInformationEffectiveYears(const PDYNAMIC_TIME_ZONE_INFORMATION tz, LPDWORD first, LPDWORD last)
+{
+    VX_TRACE("GetDynamicTimeZoneInformationEffectiveYears");
+    if (!tz || !first || !last) return ERROR_INVALID_PARAMETER;
+    *first = *last = 0;
+    return ERROR_FILE_NOT_FOUND;
+}
+#endif

@@ -96,7 +96,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery; do
+    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -139,11 +139,11 @@ build_arch() {
         "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32"
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
+        "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase, tbs, and powrprof's suspend/resume calls
+    # Windows 8 has its own combase and tbs
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
-        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
-        "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32")
+        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in

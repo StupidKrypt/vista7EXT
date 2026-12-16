@@ -15,6 +15,7 @@
 
 #define DEVICE_NOTIFY_CALLBACK_ 2
 
+#if VX_OS < 602
 static FARPROC kvx(const char *name)
 {
     HMODULE k = GetModuleHandleW(L"kernelvx.dll");
@@ -42,4 +43,28 @@ VX_EXPORT DWORD WINAPI vx_PowerUnregisterSuspendResumeNotification(PVOID handle)
     if (!handle) return ERROR_INVALID_HANDLE;
     if (!unreg && !(unreg = (DWORD (WINAPI *)(PVOID))(void *)kvx("VxSuspendResumeUnregister"))) return ERROR_INVALID_HANDLE;
     return unreg(handle);
+}
+#endif
+
+typedef void (CALLBACK *eff_mode_cb)(int mode, void *ctx);
+
+VX_EXPORT HRESULT WINAPI vx_PowerRegisterForEffectivePowerModeNotifications(ULONG ver, eff_mode_cb cb, void *ctx, PVOID *handle)
+{
+    VX_TRACE("PowerRegisterForEffectivePowerModeNotifications");
+    if (!cb || !handle || ver > 2) return E_INVALIDARG;
+    *handle = (PVOID)cb;
+    cb(2 /* EffectivePowerModeBalanced */, ctx);
+    return S_OK;
+}
+
+VX_EXPORT HRESULT WINAPI vx_PowerUnregisterFromEffectivePowerModeNotifications(PVOID handle)
+{
+    VX_TRACE("PowerUnregisterFromEffectivePowerModeNotifications");
+    return handle ? S_OK : E_INVALIDARG;
+}
+
+VX_EXPORT DWORD WINAPI vx_PowerGetActualOverlayPowerMode(void)
+{
+    VX_TRACE("PowerGetActualOverlayPowerMode");
+    return 0;
 }

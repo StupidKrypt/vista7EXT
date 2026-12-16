@@ -83,25 +83,6 @@ void vx_wcscatn(WCHAR *d, const WCHAR *s, SIZE_T cch)
     if (n < cch) vx_wcscpyn(d + n, s, cch - n);
 }
 
-int vx_tracing = -1;
-
-/* (a trace never changes the caller's last error: traces sit between a
- * failed call and the return that hands its error on) */
-void vx_trace(const char *what)
-{
-    char b[200] = "vx: ";
-    SIZE_T n = 4;
-    DWORD e = GetLastError();
-    if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
-    if (vx_tracing) {
-        while (*what && n < sizeof(b) - 2) b[n++] = *what++;     /* no wsprintf: not every DLL has user32 */
-        b[n++] = '\n';
-        b[n] = 0;
-        OutputDebugStringA(b);
-    }
-    SetLastError(e);
-}
-
 FARPROC vx_native(const WCHAR *module, const char *name)
 {
     static int off = -1;     /* VX_NO_NATIVE=1: always use VistaExt's versions (testing) */

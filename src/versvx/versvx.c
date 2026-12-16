@@ -32,11 +32,14 @@ static const vx_osver *told(void)
 
 static BOOL is_core(const WCHAR *file)
 {
-    static const WCHAR *k[] = { L"kernel32.dll", L"kernelbase.dll", L"ntdll.dll" };
+    static const WCHAR *const k[] = {
+        L"kernel32.dll", L"kernelbase.dll", L"ntdll.dll",
+        L"kernel32",     L"kernelbase",     L"ntdll"
+    };
     const WCHAR *b = file + vx_wcslen(file);
     unsigned i;
     while (b > file && b[-1] != '\\' && b[-1] != '/') b--;
-    for (i = 0; i < 3; i++) if (!vx_wcsicmp(b, k[i])) return TRUE;
+    for (i = 0; i < 6; i++) if (!vx_wcsicmp(b, k[i])) return TRUE;
     return FALSE;
 }
 
@@ -120,7 +123,14 @@ VX_EXPORT BOOL WINAPI vx_GetFileVersionInfoW(LPCWSTR file, DWORD h, DWORD len, L
 
 VX_EXPORT BOOL WINAPI vx_GetFileVersionInfoExW(DWORD flags, LPCWSTR file, DWORD h, DWORD len, LPVOID data)
 {
-    if (!GetFileVersionInfoExW(flags, file, h, len, data)) return FALSE;
+    if (!GetFileVersionInfoExW(flags, file, h, len, data)) {
+        if ((flags & 0x04 /* FILE_VER_GET_PREFETCHED */) && GetLastError() == ERROR_INVALID_PARAMETER &&
+            GetFileVersionInfoExW(flags & ~0x04u, file, h, len, data)) {
+            fake(file, data, len);
+            return TRUE;
+        }
+        return FALSE;
+    }
     fake(file, data, len);
     return TRUE;
 }
@@ -154,6 +164,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         WCHAR exe[MAX_PATH];
         DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
         DisableThreadLibraryCalls(inst);
+        vx_trace_init();
         vx_pin((void *)DllMainCRTStartup);
         if (n && n < MAX_PATH) {
             vx_real_path(exe, exe);

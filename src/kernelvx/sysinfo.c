@@ -59,39 +59,45 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
     VX_TRACE("GetSystemTimePreciseAsFileTime");
     FILETIME c;
     LARGE_INTEGER q;
-    ULONGLONG coarse, tick, est;
+    ULONGLONG coarse, tick, est, prev;
     LONGLONG qpc;
     LONG s, mode = g_clk_mode;
+    int tries = 0;
+    static volatile ULONGLONG g_last_est;
+    if (!ft) return;
     if (!mode) mode = decide_clock();
     if (mode != 1) { GetSystemTimeAsFileTime(ft); return; }
-    /* both readings from the same tick: a thread stopped between them would
-     * count the time it was stopped to the old tick */
     GetSystemTimeAsFileTime(&c);
     do {
         coarse = ft64(&c);
         QueryPerformanceCounter(&q);
         GetSystemTimeAsFileTime(&c);
-    } while (ft64(&c) != coarse);
+    } while (ft64(&c) != coarse && ++tries < 4);
     s = g_clk.seq;
     MemoryBarrier();
     tick = g_clk.tick;
     qpc = g_clk.qpc;
     MemoryBarrier();
-    if ((s & 1) || g_clk.seq != s || tick != coarse || q.QuadPart < qpc) {
-        /* a new tick (or a first call, or another thread updating): this
-         * call returns the tick itself and, if nobody else is at it, records
-         * when it was first seen */
-        if (!(s & 1) && tick != coarse && InterlockedCompareExchange(&g_clk.seq, s + 1, s) == s) {
+    if (tries >= 4 || (s & 1) || g_clk.seq != s || tick != coarse || q.QuadPart < qpc) {
+        if (tries < 4 && !(s & 1) && tick != coarse && InterlockedCompareExchange(&g_clk.seq, s + 1, s) == s) {
             g_clk.tick = coarse;
             g_clk.qpc = q.QuadPart;
             InterlockedExchange(&g_clk.seq, s + 2);
         }
-        *ft = c;
+        est = ft64(&c);
+        prev = __atomic_load_n(&g_last_est, __ATOMIC_RELAXED);
+        if (est < prev && prev - est < 10000000ULL) est = prev;
+        __atomic_store_n(&g_last_est, est, __ATOMIC_RELAXED);
+        ft->dwLowDateTime = (DWORD)est;
+        ft->dwHighDateTime = (DWORD)(est >> 32);
         return;
     }
     est = coarse + to_100ns((ULONGLONG)(q.QuadPart - qpc));
     /* never past the next tick (the largest tick Windows uses is 15.6 ms) */
     if (est > coarse + 156249) est = coarse + 156249;
+    prev = __atomic_load_n(&g_last_est, __ATOMIC_RELAXED);
+    if (est < prev && prev - est < 10000000ULL) est = prev;
+    __atomic_store_n(&g_last_est, est, __ATOMIC_RELAXED);
     ft->dwLowDateTime = (DWORD)est;
     ft->dwHighDateTime = (DWORD)(est >> 32);
 }
@@ -315,12 +321,52 @@ VX_EXPORT BOOL WINAPI vx_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELA
 }
 #endif
 
+/* Synthetic SYSTEM_CPU_SET_INFORMATION (32 bytes each) per active logical CPU. */
+typedef struct {
+    DWORD Size, Type;
+    DWORD Id;
+    WORD Group;
+    BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass;
+    BYTE AllFlags, Reserved;
+    DWORD Reserved2;
+    DWORD64 AllocationTag;
+} VX_CPU_SET_INFO;
+
 VX_EXPORT BOOL WINAPI vx_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE proc, ULONG flags)
 {
+    SYSTEM_INFO si;
+    DWORD ncpu, need, i;
     VX_TRACE("GetSystemCpuSetInformation");
-    if (ret) *ret = 0;
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    (void)proc; (void)flags;
+    if (!ret) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    GetNativeSystemInfo(&si);
+    ncpu = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    if (ncpu > 64) ncpu = 64;
+    need = ncpu * sizeof(VX_CPU_SET_INFO);
+    *ret = need;
+    if (!info || len < need) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    vx_memset(info, 0, need);
+    for (i = 0; i < ncpu; i++) {
+        VX_CPU_SET_INFO *c = (VX_CPU_SET_INFO *)info + i;
+        c->Size = sizeof(*c);
+        c->Type = 0; /* CpuSetInformation */
+        c->Id = 0x100 + i;
+        c->LogicalProcessorIndex = (BYTE)i;
+        c->CoreIndex = (BYTE)i;
+    }
+    return TRUE;
+}
+
+VX_EXPORT HRESULT WINAPI vx_GetMachineTypeAttributes(USHORT machine, int *attr)
+{
+    SYSTEM_INFO si;
+    VX_TRACE("GetMachineTypeAttributes");
+    if (!attr) return E_INVALIDARG;
+    GetNativeSystemInfo(&si);
+    *attr = 0;
+    if (machine == IMAGE_FILE_MACHINE_I386) *attr = 1 | 2; /* UserEnabled | KernelEnabled */
+    else if (machine == IMAGE_FILE_MACHINE_AMD64 && si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) *attr = 1 | 2;
+    return S_OK;
 }
 
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */

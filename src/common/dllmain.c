@@ -7,6 +7,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
+        vx_trace_init();
         vx_pin((void *)DllMainCRTStartup);
     }
     return TRUE;

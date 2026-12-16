@@ -97,7 +97,8 @@ static BOOL storage_info(HANDLE h, ULONG *u)
     struct { DWORD ver, size, cacheline, cacheoff, logical, physical, secoff; } ad;   /* STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR */
     struct { DWORD prop, type; BYTE extra[4]; } q = { 6 /* StorageAccessAlignmentProperty */, 0 /* standard query */ };
     IO_STATUS_BLOCK_ iosb;
-    WCHAR path[MAX_PATH + 8];
+    WCHAR stack_path[MAX_PATH + 8], *path = stack_path;
+    DWORD cap = MAX_PATH;
     ULONG logical, physical, secoff = 0xFFFFFFFF;
     DWORD got, n, i;
     LONG st;
@@ -107,10 +108,16 @@ static BOOL storage_info(HANDLE h, ULONG *u)
         return FALSE;
     }
     logical = physical = fs.bps;
-    /* "\\?\Volume{...}\dir\file" -> "\\?\Volume{...}": the volume, opened
-     * with no access rights (enough for this query) */
-    n = GetFinalPathNameByHandleW(h, path, MAX_PATH, 1 /* VOLUME_NAME_GUID */);
-    if (n && n < MAX_PATH && !vx_wcsnicmp(path, L"\\\\?\\Volume{", 11)) {
+    n = GetFinalPathNameByHandleW(h, path, cap, 1 /* VOLUME_NAME_GUID */);
+    if (n >= cap && n <= 32768) {
+        WCHAR *hb = HeapAlloc(GetProcessHeap(), 0, (n + 8) * sizeof(WCHAR));
+        if (hb) {
+            path = hb;
+            cap = n + 4;
+            n = GetFinalPathNameByHandleW(h, path, cap, 1);
+        }
+    }
+    if (n && n < cap && !vx_wcsnicmp(path, L"\\\\?\\Volume{", 11)) {
         for (i = 11; path[i] && path[i] != '}'; i++) ;
         if (path[i] == '}') {
             path[i + 1] = 0;
@@ -126,6 +133,7 @@ static BOOL storage_info(HANDLE h, ULONG *u)
             }
         }
     }
+    if (path != stack_path) HeapFree(GetProcessHeap(), 0, path);
     u[0] = logical;                       /* LogicalBytesPerSector */
     u[1] = physical;                      /* PhysicalBytesPerSectorForAtomicity */
     u[2] = physical;                      /* PhysicalBytesPerSectorForPerformance */
@@ -143,10 +151,12 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
 {
     BY_HANDLE_FILE_INFORMATION bhi;
     DWORD err;
+    if (!buf && size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (GetFileInformationByHandleEx(h, cls, buf, size)) return TRUE;
     err = GetLastError();
     if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION &&
         err != ERROR_CALL_NOT_IMPLEMENTED) return FALSE;
+    if (!buf) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     switch ((int)cls) {
     case 18: { /* FileIdInfo: ULONGLONG VolumeSerialNumber; BYTE FileId[16] */
         BYTE *b = buf;
@@ -161,7 +171,7 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
     case 16: /* FileStorageInfo: 7 ULONGs */
         if (size < 28) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
         return storage_info(h, buf);
-    case 17: { /* FileAlignmentInfo = ntdll's FileAlignmentInformation (17), which every NT has */
+    case 17: { /* FileAlignmentInfo = ntdll's FileAlignmentInformation (17) */
         IO_STATUS_BLOCK_ iosb;
         ULONG a;
         LONG st;
@@ -170,8 +180,69 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
         *(ULONG *)buf = a;
         return TRUE;
     }
+    case 23: /* FileCaseSensitiveInfo (Win10 1803): 1 ULONG Flags */
+        if (size < 4) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
+        *(ULONG *)buf = 0;
+        return TRUE;
+    case 24: { /* FileNormalizedNameInfo: DWORD FileNameLength; WCHAR FileName[1] */
+        DWORD n = GetFinalPathNameByHandleW(h, (WCHAR *)((BYTE *)buf + 4), size > 4 ? (size - 4) / sizeof(WCHAR) : 0, 0);
+        if (!n) return FALSE;
+        if (size < 4 + (n + 1) * sizeof(WCHAR)) { SetLastError(ERROR_MORE_DATA); return FALSE; }
+        *(DWORD *)buf = n * sizeof(WCHAR);
+        return TRUE;
+    }
+    case 25: { /* FileStatInfo (Win10 1709): 72 bytes */
+        struct { ULONGLONG fid[1]; LARGE_INTEGER cr, la, lw, ch, asz, eof; DWORD attr, rep; } *st = buf;
+        if (size < sizeof(*st)) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
+        if (!GetFileInformationByHandle(h, &bhi)) return FALSE;
+        vx_memset(st, 0, sizeof(*st));
+        st->fid[0] = ((ULONGLONG)bhi.nFileIndexHigh << 32) | bhi.nFileIndexLow;
+        st->cr.LowPart = bhi.ftCreationTime.dwLowDateTime; st->cr.HighPart = (LONG)bhi.ftCreationTime.dwHighDateTime;
+        st->la.LowPart = bhi.ftLastAccessTime.dwLowDateTime; st->la.HighPart = (LONG)bhi.ftLastAccessTime.dwHighDateTime;
+        st->lw.LowPart = bhi.ftLastWriteTime.dwLowDateTime; st->lw.HighPart = (LONG)bhi.ftLastWriteTime.dwHighDateTime;
+        st->ch = st->lw;
+        st->eof.LowPart = bhi.nFileSizeLow; st->eof.HighPart = (LONG)bhi.nFileSizeHigh;
+        st->asz.QuadPart = (st->eof.QuadPart + 4095) & ~4095LL;
+        st->attr = bhi.dwFileAttributes;
+        return TRUE;
+    }
     }
     SetLastError(err);
+    return FALSE;
+}
+
+/* SetFileInformationByHandle: translate Win10 FileDispositionInfoEx (21) and
+ * FileRenameInfoEx (22) down to Vista FileDispositionInfo (4) / FileRenameInfo (3). */
+VX_EXPORT BOOL WINAPI vx_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_CLASS cls, LPVOID buf, DWORD size)
+{
+    if (SetFileInformationByHandle(h, cls, buf, size)) return TRUE;
+    if ((int)cls == 21 /* FileDispositionInfoEx */) {
+        DWORD fl = (buf && size >= sizeof(DWORD)) ? *(const DWORD *)buf : 0;
+        FILE_DISPOSITION_INFO fdi;
+        if (fl & 0x10 /* FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE */) {
+            BY_HANDLE_FILE_INFORMATION bhi;
+            if (GetFileInformationByHandle(h, &bhi) && (bhi.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
+                FILE_BASIC_INFO bi;
+                vx_memset(&bi, 0, sizeof(bi));
+                bi.FileAttributes = (bhi.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY) ? (bhi.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY) : FILE_ATTRIBUTE_NORMAL;
+                SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi));
+            }
+        }
+        fdi.DeleteFile = (fl & 0x1 /* FILE_DISPOSITION_FLAG_DELETE */) ? TRUE : FALSE;
+        return SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
+    }
+    if ((int)cls == 22 /* FileRenameInfoEx */ && buf && size >= sizeof(FILE_RENAME_INFO)) {
+        typedef struct { DWORD Flags; HANDLE RootDirectory; DWORD FileNameLength; WCHAR FileName[1]; } VX_RENAME_EX;
+        const VX_RENAME_EX *rx = buf;
+        FILE_RENAME_INFO *ri = HeapAlloc(GetProcessHeap(), 0, size);
+        BOOL ok;
+        if (!ri) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        vx_memcpy(ri, buf, size);
+        ri->ReplaceIfExists = (rx->Flags & 1 /* FILE_RENAME_FLAG_REPLACE_IF_EXISTS */) ? TRUE : FALSE;
+        ok = SetFileInformationByHandle(h, FileRenameInfo, ri, size);
+        HeapFree(GetProcessHeap(), 0, ri);
+        return ok;
+    }
     return FALSE;
 }
 

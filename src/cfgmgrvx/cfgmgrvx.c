@@ -204,10 +204,10 @@ static LRESULT CALLBACK cwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return CR_INVALID_DATA;
     case WM_DEVICECHANGE: {
         const DWORD *hdr = (const DWORD *)lp;           /* DEV_BROADCAST_HDR: size, type */
-        if (!hdr) break;
-        if (hdr[1] == DBT_TYP_INTERFACE && (wp == DBT_ARRIVAL || wp == DBT_REMOVECOMPLETE))
+        if (!hdr || hdr[0] < 8) break;
+        if (hdr[1] == DBT_TYP_INTERFACE && hdr[0] >= sizeof(VX_DEV_IF) && (wp == DBT_ARRIVAL || wp == DBT_REMOVECOMPLETE))
             deliver_interface(wp == DBT_ARRIVAL ? A_IF_ARRIVAL : A_IF_REMOVAL, (const VX_DEV_IF *)lp);
-        else if (hdr[1] == DBT_TYP_HANDLE) {
+        else if (hdr[1] == DBT_TYP_HANDLE && hdr[0] >= 36) {
             int a = wp == DBT_QUERYREMOVE ? A_QUERYREMOVE : wp == DBT_QUERYREMOVEFAIL ? A_QUERYREMOVEFAILED :
                     wp == DBT_REMOVEPENDING ? A_REMOVEPENDING : wp == DBT_REMOVECOMPLETE ? A_REMOVECOMPLETE :
                     wp == DBT_CUSTOM ? A_CUSTOMEVENT : -1;

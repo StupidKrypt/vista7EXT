@@ -304,3 +304,129 @@ VX_EXPORT NTSTATUS NTAPI vx_ApiSetQueryApiSetPresence(const UNICODE_STRING *name
     return 0;
 }
 #endif
+
+/* ---- NtWaitForAlertByThreadId / NtAlertThreadByThreadId (Windows 8 / 10) ---- */
+#if VX_OS < 602
+#define ALERT_SLOTS 128
+static SRWLOCK g_alert_lock = SRWLOCK_INIT;
+static struct { DWORD tid; CONDITION_VARIABLE cv; LONG signaled; } g_alerts[ALERT_SLOTS];
+
+static int alert_slot(DWORD tid, BOOL create)
+{
+    int i, free_i = -1;
+    for (i = 0; i < ALERT_SLOTS; i++) {
+        if (g_alerts[i].tid == tid) return i;
+        if (!g_alerts[i].tid && free_i < 0) free_i = i;
+    }
+    if (create && free_i >= 0) {
+        g_alerts[free_i].tid = tid;
+        g_alerts[free_i].signaled = 0;
+        InitializeConditionVariable(&g_alerts[free_i].cv);
+        return free_i;
+    }
+    return -1;
+}
+
+static DWORD hns_to_ms(LONGLONG t)
+{
+    ULONGLONG r, q = 0;
+    int bit;
+    if (t > 0) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        t -= ((LONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+        if (t <= 0) return 0;
+    } else {
+        if (t == 0) return 0;
+        t = -t;
+    }
+    if (t >= 42949672940000LL) return INFINITE - 1;
+    r = (ULONGLONG)t + 9999ULL;
+    for (bit = 32; bit >= 0; bit--) {
+        ULONGLONG d = 10000ULL << bit;
+        if (r >= d) { r -= d; q |= (1ULL << bit); }
+    }
+    return q >= INFINITE ? INFINITE - 1 : (DWORD)q;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_NtWaitForAlertByThreadId(const void *addr, const LARGE_INTEGER *timeout)
+{
+    DWORD tid = GetCurrentThreadId(), ms = timeout ? hns_to_ms(timeout->QuadPart) : INFINITE;
+    int s;
+    NTSTATUS ret = 0;
+    VX_TRACE("NtWaitForAlertByThreadId");
+    (void)addr;
+    AcquireSRWLockExclusive(&g_alert_lock);
+    s = alert_slot(tid, TRUE);
+    if (s < 0) { ReleaseSRWLockExclusive(&g_alert_lock); return 0xC000009A; /* STATUS_INSUFFICIENT_RESOURCES */ }
+    if (!g_alerts[s].signaled && !SleepConditionVariableSRW(&g_alerts[s].cv, &g_alert_lock, ms, 0) && !g_alerts[s].signaled)
+        ret = 0x00000102; /* STATUS_TIMEOUT */
+    else
+        g_alerts[s].signaled = 0;
+    ReleaseSRWLockExclusive(&g_alert_lock);
+    return ret;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_NtAlertThreadByThreadId(HANDLE tid_h)
+{
+    DWORD tid = (DWORD)(ULONG_PTR)tid_h;
+    int s;
+    VX_TRACE("NtAlertThreadByThreadId");
+    AcquireSRWLockExclusive(&g_alert_lock);
+    s = alert_slot(tid, TRUE);
+    if (s >= 0) {
+        g_alerts[s].signaled = 1;
+        WakeConditionVariable(&g_alerts[s].cv);
+    }
+    ReleaseSRWLockExclusive(&g_alert_lock);
+    return 0;
+}
+#endif
+
+VX_EXPORT NTSTATUS NTAPI vx_NtAlertThreadByThreadIdEx(HANDLE tid_h, PRTL_SRWLOCK lock)
+{
+    VX_TRACE("NtAlertThreadByThreadIdEx");
+    if (lock) RtlReleaseSRWLockExclusive(lock);
+#if VX_OS >= 602
+    {
+        typedef NTSTATUS (NTAPI *fn_t)(HANDLE);
+        static fn_t p_fn;
+        if (!p_fn) p_fn = (fn_t)(void *)GetProcAddress(GetModuleHandleW(NTDLL), "NtAlertThreadByThreadId");
+        if (p_fn) return p_fn(tid_h);
+    }
+    return 0;
+#else
+    return vx_NtAlertThreadByThreadId(tid_h);
+#endif
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlWow64GetProcessMachines(HANDLE proc, USHORT *cur, USHORT *native)
+{
+    BOOL wow = FALSE;
+    SYSTEM_INFO si;
+    VX_TRACE("RtlWow64GetProcessMachines");
+    if (!cur || !native) return 0xC000000D;
+    GetNativeSystemInfo(&si);
+    *native = si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? 0x8664 : 0x014C;
+    if (!IsWow64Process(proc ? proc : GetCurrentProcess(), &wow)) return 0xC0000001;
+    *cur = wow ? 0x014C : *native;
+    return 0;
+}
+
+VX_EXPORT LARGE_INTEGER NTAPI vx_RtlGetSystemTimePrecise(void)
+{
+    FILETIME ft;
+    LARGE_INTEGER li;
+    GetSystemTimeAsFileTime(&ft);
+    li.LowPart = ft.dwLowDateTime;
+    li.HighPart = (LONG)ft.dwHighDateTime;
+    return li;
+}
+
+VX_EXPORT BOOLEAN NTAPI vx_RtlIsStateSeparationEnabled(void) { VX_TRACE("RtlIsStateSeparationEnabled"); return FALSE; }
+
+VX_EXPORT NTSTATUS NTAPI vx_NtCompareObjects(HANDLE a, HANDLE b)
+{
+    VX_TRACE("NtCompareObjects");
+    return a == b ? 0 : (NTSTATUS)0xC0000024L; /* STATUS_NOT_SAME_DEVICE/object mismatch */
+}

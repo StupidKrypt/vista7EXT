@@ -57,7 +57,7 @@ VX_EXPORT DWORD WINAPI vx_GetVersion(void)
 {
     const vx_osver *v = g_layer.ver;
     if (!v) return GetVersion();
-    return (v->build << 16) | (v->minor << 8) | v->major;
+    return ((v->build & 0x7FFFu) << 16) | ((v->minor & 0xFFu) << 8) | (v->major & 0xFFu);
 }
 
 static int cmp_cond(ULONGLONG have, ULONGLONG want, BYTE cond)
@@ -98,35 +98,58 @@ static BOOL delphi_wants_avx(const OSVERSIONINFOEXW *vi, DWORD type, void *calle
            FindResourceW(m, L"DVCLAL", (LPCWSTR)RT_RCDATA);
 }
 
-/* Same rules as RtlVerifyVersionInfo: major, minor and service pack are
- * compared together as one version using the first condition given. */
-VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask)
+static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void *caller)
 {
     const vx_osver *v = g_layer.ver;
     DWORD vtypes = VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR | VER_BUILDNUMBER;
     DWORD rest = type & ~vtypes;
+    if (!vi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!v || !(type & vtypes)) return VerifyVersionInfoW(vi, type, mask);
-    if (delphi_wants_avx(vi, type, __builtin_return_address(0))) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
-    if (type & (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR)) {
+    if (delphi_wants_avx(vi, type, caller)) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
+    if (type & vtypes) {
         DWORD first = (type & VER_MAJORVERSION) ? VER_MAJORVERSION : (type & VER_MINORVERSION) ? VER_MINORVERSION :
+                      (type & VER_BUILDNUMBER) ? VER_BUILDNUMBER :
                       (type & VER_SERVICEPACKMAJOR) ? VER_SERVICEPACKMAJOR : VER_SERVICEPACKMINOR;
-        ULONGLONG have = 0, want = 0;
-        if (type & VER_MAJORVERSION)     { have |= (ULONGLONG)v->major << 48;   want |= (ULONGLONG)vi->dwMajorVersion << 48; }
-        if (type & VER_MINORVERSION)     { have |= (ULONGLONG)v->minor << 32;   want |= (ULONGLONG)vi->dwMinorVersion << 32; }
-        if (type & VER_SERVICEPACKMAJOR) { have |= (ULONGLONG)v->spmajor << 16; want |= (ULONGLONG)vi->wServicePackMajor << 16; }
-        if (type & VER_SERVICEPACKMINOR) { want |= vi->wServicePackMinor; }
-        if (!cmp_cond(have, want, cond_of(mask, first))) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
-    }
-    if ((type & VER_BUILDNUMBER) && !cmp_cond(v->build, vi->dwBuildNumber, cond_of(mask, VER_BUILDNUMBER))) {
-        SetLastError(ERROR_OLD_WIN_VERSION);
-        return FALSE;
+        BYTE cond = cond_of(mask, first);
+        DWORD fields[5][2] = {
+            { (type & VER_MAJORVERSION)     ? v->major   : 0, (type & VER_MAJORVERSION)     ? vi->dwMajorVersion    : 0 },
+            { (type & VER_MINORVERSION)     ? v->minor   : 0, (type & VER_MINORVERSION)     ? vi->dwMinorVersion    : 0 },
+            { (type & VER_BUILDNUMBER)      ? v->build   : 0, (type & VER_BUILDNUMBER)      ? vi->dwBuildNumber     : 0 },
+            { (type & VER_SERVICEPACKMAJOR) ? v->spmajor : 0, (type & VER_SERVICEPACKMAJOR) ? vi->wServicePackMajor : 0 },
+            { 0,                                              (type & VER_SERVICEPACKMINOR) ? vi->wServicePackMinor : 0 }
+        };
+        int cmp = 0, i;
+        if (cond >= VER_GREATER && cond <= VER_LESS_EQUAL) {
+            for (i = 0; i < 5; i++) {
+                if (fields[i][0] != fields[i][1]) { cmp = fields[i][0] < fields[i][1] ? -1 : 1; break; }
+            }
+            if (!((cond == VER_GREATER && cmp > 0) || (cond == VER_GREATER_EQUAL && cmp >= 0) ||
+                  (cond == VER_LESS && cmp < 0) || (cond == VER_LESS_EQUAL && cmp <= 0))) {
+                SetLastError(ERROR_OLD_WIN_VERSION);
+                return FALSE;
+            }
+        } else {
+            for (i = 0; i < 5; i++) {
+                static const DWORD tbit[5] = { VER_MAJORVERSION, VER_MINORVERSION, VER_BUILDNUMBER, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
+                if ((type & tbit[i]) && !cmp_cond(fields[i][0], fields[i][1], cond_of(mask, tbit[i]))) {
+                    SetLastError(ERROR_OLD_WIN_VERSION);
+                    return FALSE;
+                }
+            }
+        }
     }
     return rest ? VerifyVersionInfoW(vi, rest, mask) : TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoW(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask)
+{
+    return verify_vi_w(vi, type, mask, __builtin_return_address(0));
 }
 
 VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoA(LPOSVERSIONINFOEXA vi, DWORD type, DWORDLONG mask)
 {
     OSVERSIONINFOEXW w;
+    if (!vi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!g_layer.ver) return VerifyVersionInfoA(vi, type, mask);
     vx_memset(&w, 0, sizeof(w));
     w.dwOSVersionInfoSize = sizeof(w);
@@ -134,5 +157,5 @@ VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoA(LPOSVERSIONINFOEXA vi, DWORD type, D
     w.dwBuildNumber = vi->dwBuildNumber; w.dwPlatformId = vi->dwPlatformId;
     w.wServicePackMajor = vi->wServicePackMajor; w.wServicePackMinor = vi->wServicePackMinor;
     w.wSuiteMask = vi->wSuiteMask; w.wProductType = vi->wProductType;
-    return vx_VerifyVersionInfoW(&w, type, mask);
+    return verify_vi_w(&w, type, mask, __builtin_return_address(0));
 }

@@ -21,7 +21,7 @@ typedef struct { ULONG_PTR Count, Reserved; handle_entry e[1]; } handle_table;
 /* the objects behind two handles of this process, from Windows' list of all handles */
 static BOOL objects_of(HANDLE a, HANDLE b, PVOID *oa, PVOID *ob)
 {
-    ULONG cb = 1 << 20, need;
+    ULONG cb = 1 << 18, need;
     ULONG_PTR i, pid = GetCurrentProcessId();
     handle_table *t = NULL;
     NTSTATUS st;
@@ -35,7 +35,8 @@ static BOOL objects_of(HANDLE a, HANDLE b, PVOID *oa, PVOID *ob)
         VirtualFree(t, 0, MEM_RELEASE);
         t = NULL;
         if (st != ST_LENGTH_MISMATCH) break;
-        cb = (need > cb ? need : cb) + (1 << 18);                  /* (others open more meanwhile) */
+        cb = need >= cb ? cb * 2 : cb * 2;
+        if (cb < need) cb = need + (1 << 18);
     }
     if (!t) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
     for (i = 0; i < t->Count && !(*oa && *ob); i++) {
@@ -61,10 +62,20 @@ VX_EXPORT BOOL WINAPI vx_CompareObjectHandles(HANDLE first, HANDLE second)
     HANDLE me = GetCurrentProcess(), a, b;
     PVOID oa, ob;
     BOOL same = FALSE;
-    DWORD err;
+    DWORD err, fl;
     VX_TRACE("CompareObjectHandles");
+    if (first == second && first && first != INVALID_HANDLE_VALUE) {
+        if (GetHandleInformation(first, &fl) || GetConsoleMode(first, &fl)) return TRUE;
+    }
     /* own copies: "the current process" becomes a real handle, and nobody closes them meanwhile */
-    if (!DuplicateHandle(me, first, me, &a, 0, FALSE, DUPLICATE_SAME_ACCESS)) return FALSE;
+    if (!DuplicateHandle(me, first, me, &a, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        if (first && first != INVALID_HANDLE_VALUE && GetConsoleMode(first, &fl)) {
+            if (first == second) return TRUE;
+            SetLastError(ERROR_NOT_SAME_OBJECT);
+            return FALSE;
+        }
+        return FALSE;
+    }
     if (!DuplicateHandle(me, second, me, &b, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         err = GetLastError();
         CloseHandle(a);

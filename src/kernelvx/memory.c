@@ -41,7 +41,8 @@ static void random_name(WCHAR *out)
     LARGE_INTEGER t;
     int i, j;
     if (state != 2 && InterlockedCompareExchange(&state, 1, 0) == 0) {
-        gen_random_fn gen = (gen_random_fn)(void *)vx_native(L"advapi32.dll", "SystemFunction036");   /* RtlGenRandom */
+        HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+        gen_random_fn gen = adv ? (gen_random_fn)(void *)GetProcAddress(adv, "SystemFunction036") : NULL;
         QueryPerformanceCounter(&t);
         secret[0] = t.LowPart ^ GetCurrentProcessId();
         secret[1] = t.HighPart ^ GetTickCount();
@@ -84,7 +85,11 @@ static HANDLE create_mapping(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot, 
     HANDLE h;
     int tries;
     if (use_numa && !numa_create) numa_create = (numa_fn)(void *)GetProcAddress(GetModuleHandleW(K32), "CreateFileMappingNumaW");
+#if VX_OS >= 602
+    if (VX_KUSER_NT_MINOR >= 3 || name || !has_dacl(sa)) {
+#else
     if (name || !has_dacl(sa)) {
+#endif
         if (use_numa && numa_create) return numa_create(file, sa, prot, hi, lo, name, numa);
         return CreateFileMappingW(file, sa, prot, hi, lo, name);
     }
@@ -133,15 +138,26 @@ VX_EXPORT HANDLE WINAPI vx_OpenFileMappingFromApp(ULONG access, BOOL inherit, LP
     return OpenFileMappingW(access, inherit, name);
 }
 
-/* extended parameters (NUMA node) are ignored; access is what Vista grants */
+/* CreateFileMapping2 (Windows 10 1809) */
 VX_EXPORT HANDLE WINAPI vx_CreateFileMapping2(HANDLE file, LPSECURITY_ATTRIBUTES sa, ULONG access, ULONG prot, ULONG attrs,
                                               ULONG64 max, PCWSTR name, PVOID ext, ULONG next)
 {
+    HANDLE h;
+    DWORD desired = prot | (attrs & ~(ULONG)0x10000000);
     VX_TRACE("CreateFileMapping2");
-    return create_mapping(file, sa, prot | attrs, (DWORD)(max >> 32), (DWORD)max, name, 0, FALSE);
+    (void)ext; (void)next;
+    h = create_mapping(file, sa, desired, (DWORD)(max >> 32), (DWORD)max, name, 0, FALSE);
+    if (h && access && !(access & STANDARD_RIGHTS_ALL)) {
+        HANDLE dup = NULL;
+        if (DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup, access, FALSE, 0)) {
+            CloseHandle(h);
+            h = dup;
+        }
+    }
+    return h;
 }
 
-/* ---- memory (Windows 8 / 8.1) -------------------------------------------- */
+/* ---- memory (Windows 8 / 8.1 / 10) ----------------------------------------- */
 VX_EXPORT BOOL WINAPI vx_PrefetchVirtualMemory(HANDLE h, ULONG_PTR n, PVOID entries, ULONG flags) { VX_TRACE("PrefetchVirtualMemory"); return TRUE; }
 
 /* Offered memory may be discarded; keeping it is always a valid outcome. */
@@ -150,6 +166,175 @@ VX_EXPORT DWORD WINAPI vx_ReclaimVirtualMemory(const void *a, SIZE_T s) { VX_TRA
 
 VX_EXPORT DWORD WINAPI vx_DiscardVirtualMemory(PVOID a, SIZE_T s)
 {
+    ULONG_PTR lo, hi;
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"kernel32.dll", DiscardVirtualMemory, DWORD, (PVOID a, SIZE_T s), (a, s));
+#endif
     VX_TRACE("DiscardVirtualMemory");
-    return VirtualAlloc(a, s, MEM_RESET, PAGE_READWRITE) ? ERROR_SUCCESS : GetLastError();
+    if (!a) return ERROR_INVALID_PARAMETER;
+    if (!s) return ERROR_SUCCESS;
+    lo = ((ULONG_PTR)a + 0xFFFu) & ~(ULONG_PTR)0xFFFu;
+    hi = ((ULONG_PTR)a + s) & ~(ULONG_PTR)0xFFFu;
+    if (hi <= lo) return ERROR_SUCCESS; /* interior to partial page(s): never wipe neighbors */
+    return VirtualAlloc((PVOID)lo, hi - lo, MEM_RESET, PAGE_READWRITE) ? ERROR_SUCCESS : GetLastError();
 }
+
+#ifndef MEM_REPLACE_PLACEHOLDER
+#define MEM_REPLACE_PLACEHOLDER   0x00004000
+#define MEM_RESERVE_PLACEHOLDER   0x00040000
+#endif
+
+typedef struct {
+    PVOID LowestStartingAddress;
+    PVOID HighestEndingAddress;
+    SIZE_T Alignment;
+} VX_MEM_ADDRESS_REQUIREMENTS;
+
+typedef struct {
+    DWORD64 Type : 8;
+    DWORD64 Reserved : 56;
+    union { DWORD64 ULong64; PVOID Pointer; SIZE_T Size; HANDLE Handle; };
+} VX_MEM_EXTENDED_PARAMETER;
+
+static BOOL find_aligned_region(SIZE_T size, SIZE_T align, ULONG_PTR lo, ULONG_PTR hi, PVOID *out_base)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    ULONG_PTR cur = lo;
+    if (align < 0x10000) align = 0x10000;
+    while (cur < hi && VirtualQuery((LPCVOID)cur, &mbi, sizeof(mbi))) {
+        ULONG_PTR r_start = (ULONG_PTR)mbi.BaseAddress;
+        ULONG_PTR r_end = r_start + mbi.RegionSize;
+        if (mbi.State == MEM_FREE) {
+            ULONG_PTR cand = (r_start + align - 1) & ~(align - 1);
+            if (cand < lo) cand = (lo + align - 1) & ~(align - 1);
+            if (cand >= r_start && cand + size <= r_end && cand + size <= hi && cand + size > cand) {
+                *out_base = (PVOID)cand;
+                return TRUE;
+            }
+        }
+        if (r_end <= cur) break;
+        cur = r_end;
+    }
+    return FALSE;
+}
+
+static PVOID alloc_with_reqs(HANDLE proc, PVOID base, SIZE_T size, ULONG type, ULONG prot,
+                             VX_MEM_EXTENDED_PARAMETER *ext, ULONG next)
+{
+    VX_MEM_ADDRESS_REQUIREMENTS *req = NULL;
+    ULONG i;
+    DWORD clean_type = type & ~(DWORD)(MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER);
+    PVOID res;
+    if (!proc) proc = GetCurrentProcess();
+    if (type & MEM_REPLACE_PLACEHOLDER) {
+        /* If replacing an already-reserved placeholder, free the placeholder slice and reserve/commit in place */
+        if (!base) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+        VirtualFreeEx(proc, base, 0, MEM_RELEASE);
+        return VirtualAllocEx(proc, base, size, clean_type, prot);
+    }
+    for (i = 0; i < next && ext; i++) {
+        if (ext[i].Type == 1 /* MemExtendedParameterAddressRequirements */ && ext[i].Pointer)
+            req = (VX_MEM_ADDRESS_REQUIREMENTS *)ext[i].Pointer;
+    }
+    if (!base && req && (req->Alignment > 0x10000 || req->LowestStartingAddress || req->HighestEndingAddress)) {
+        SYSTEM_INFO si;
+        ULONG_PTR lo, hi;
+        PVOID pick = NULL;
+        GetSystemInfo(&si);
+        lo = req->LowestStartingAddress ? (ULONG_PTR)req->LowestStartingAddress : (ULONG_PTR)si.lpMinimumApplicationAddress;
+        hi = req->HighestEndingAddress ? (ULONG_PTR)req->HighestEndingAddress + 1 : (ULONG_PTR)si.lpMaximumApplicationAddress;
+        for (i = 0; i < 8; i++) {
+            if (!find_aligned_region(size, req->Alignment, lo, hi, &pick)) break;
+            res = VirtualAllocEx(proc, pick, size, clean_type, prot);
+            if (res) return res;
+        }
+        return NULL;
+    }
+    return VirtualAllocEx(proc, base, size, clean_type, prot);
+}
+
+VX_EXPORT PVOID WINAPI vx_VirtualAlloc2(HANDLE proc, PVOID base, SIZE_T size, ULONG type, ULONG prot,
+                                        VX_MEM_EXTENDED_PARAMETER *ext, ULONG next)
+{
+    VX_TRACE("VirtualAlloc2");
+    return alloc_with_reqs(proc, base, size, type, prot, ext, next);
+}
+
+VX_EXPORT PVOID WINAPI vx_VirtualAlloc2FromApp(HANDLE proc, PVOID base, SIZE_T size, ULONG type, ULONG prot,
+                                               VX_MEM_EXTENDED_PARAMETER *ext, ULONG next)
+{
+    VX_TRACE("VirtualAlloc2FromApp");
+    return alloc_with_reqs(proc, base, size, type, prot, ext, next);
+}
+
+VX_EXPORT PVOID WINAPI vx_VirtualAllocFromApp(PVOID base, SIZE_T size, ULONG type, ULONG prot)
+{
+    VX_TRACE("VirtualAllocFromApp");
+    return VirtualAlloc(base, size, type & ~(ULONG)MEM_RESERVE_PLACEHOLDER, prot);
+}
+
+VX_EXPORT BOOL WINAPI vx_VirtualProtectFromApp(PVOID base, SIZE_T size, ULONG prot, PULONG old)
+{
+    VX_TRACE("VirtualProtectFromApp");
+    return VirtualProtect(base, size, prot, old);
+}
+
+VX_EXPORT PVOID WINAPI vx_MapViewOfFileFromApp(HANDLE h, ULONG access, ULONG64 off, SIZE_T bytes)
+{
+    VX_TRACE("MapViewOfFileFromApp");
+    return MapViewOfFile(h, access, (DWORD)(off >> 32), (DWORD)off, bytes);
+}
+
+VX_EXPORT PVOID WINAPI vx_MapViewOfFile3(HANDLE h, HANDLE proc, PVOID base, ULONG64 off, SIZE_T view_sz,
+                                         ULONG alloc_type, ULONG prot, VX_MEM_EXTENDED_PARAMETER *ext, ULONG next)
+{
+    VX_TRACE("MapViewOfFile3");
+    DWORD acc = (prot & PAGE_READWRITE) ? FILE_MAP_WRITE : FILE_MAP_READ;
+    (void)proc; (void)ext; (void)next;
+    if (prot & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) acc |= FILE_MAP_EXECUTE;
+    if ((alloc_type & MEM_REPLACE_PLACEHOLDER) && base) {
+        VirtualFree(base, 0, MEM_RELEASE);
+        return MapViewOfFileEx(h, acc, (DWORD)(off >> 32), (DWORD)off, view_sz, base);
+    }
+    return MapViewOfFileEx(h, acc, (DWORD)(off >> 32), (DWORD)off, view_sz, base);
+}
+
+VX_EXPORT PVOID WINAPI vx_MapViewOfFile3FromApp(HANDLE h, HANDLE proc, PVOID base, ULONG64 off, SIZE_T view_sz,
+                                                ULONG alloc_type, ULONG prot, VX_MEM_EXTENDED_PARAMETER *ext, ULONG next)
+{
+    VX_TRACE("MapViewOfFile3FromApp");
+    return vx_MapViewOfFile3(h, proc, base, off, view_sz, alloc_type, prot, ext, next);
+}
+
+VX_EXPORT BOOL WINAPI vx_UnmapViewOfFileEx(PVOID base, ULONG flags)
+{
+    VX_TRACE("UnmapViewOfFileEx");
+    (void)flags;
+    return UnmapViewOfFile(base);
+}
+
+VX_EXPORT BOOL WINAPI vx_UnmapViewOfFile2(HANDLE proc, PVOID base, ULONG flags)
+{
+    typedef LONG (NTAPI *unmap_fn)(HANDLE, PVOID);
+    static unmap_fn p_unmap;
+    LONG st;
+    VX_TRACE("UnmapViewOfFile2");
+    (void)flags;
+    if (!proc || proc == GetCurrentProcess()) return UnmapViewOfFile(base);
+    if (!p_unmap) p_unmap = (unmap_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtUnmapViewOfSection");
+    if (!p_unmap) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    st = p_unmap(proc, base);
+    if (st < 0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetMemoryErrorHandlingCapabilities(PULONG caps)
+{
+    VX_TRACE("GetMemoryErrorHandlingCapabilities");
+    if (!caps) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *caps = 0;
+    return TRUE;
+}
+
+VX_EXPORT PVOID WINAPI vx_RegisterBadMemoryNotification(PVOID cb) { VX_TRACE("RegisterBadMemoryNotification"); (void)cb; return (PVOID)1; }
+VX_EXPORT BOOL WINAPI vx_UnregisterBadMemoryNotification(PVOID h) { VX_TRACE("UnregisterBadMemoryNotification"); return h != NULL; }

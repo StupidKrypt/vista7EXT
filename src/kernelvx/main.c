@@ -216,7 +216,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(inst);
         vx_pin((void *)DllMainCRTStartup);
         init_errmode();
-        if (vx_tracing < 0) vx_tracing = GetEnvironmentVariableW(L"VX_TRACE", NULL, 0) != 0;
+        vx_trace_init();
         DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
         /* Settings are saved under the real path; a program started through a
          * short one (C:\PROGRA~1\...) or a link must still find them. */
