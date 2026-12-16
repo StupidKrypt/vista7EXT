@@ -256,8 +256,9 @@ def impl_symbols(objs, arch):
             if m:
                 out[m.group(1)] = sym
     # what a DLL's files share among themselves must not be called vx_...: the
-    # 64-bit builds exported eleven such helpers once
-    helpers = sorted(n for n in out if n[0].islower())
+    # 64-bit builds exported eleven such helpers once (allow real BSD Winsock names)
+    bsd = {'accept', 'bind', 'closesocket', 'connect', 'getpeername', 'getsockname', 'socket'}
+    helpers = sorted(n for n in out if n[0].islower() and n not in bsd)
     if helpers:
         sys.exit('exported by mistake (a helper called vx_...): ' + ', '.join(helpers))
     out.update(cdecl)
@@ -294,7 +295,7 @@ OLDEST = 'vista'
 # pseudo-handle, which none of these Windows knows; kernelvx: Windows 10's
 # longer list of protections and their thread form, which 8 refuses and
 # Chromium's sandbox must not see refused, process.c)
-WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'},
+WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi', 'BCryptKeyDerivation'},
            'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
                         'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
                         'CreateFileMappingFromApp'},

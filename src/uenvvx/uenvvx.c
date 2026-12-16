@@ -47,3 +47,12 @@ VX_EXPORT HRESULT WINAPI vx_GetAppContainerRegistryLocation(REGSAM access, HKEY 
     return key ? NOT_HERE : E_INVALIDARG;
 }
 #endif
+
+VX_EXPORT HRESULT WINAPI vx_DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName(PSID app_sid, PCWSTR name, PSID *out)
+{
+    VX_NATIVE_UPDATE(UENV, DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName, HRESULT,
+                     (PSID app_sid, PCWSTR name, PSID *out), (app_sid, name, out));
+    if (out) *out = NULL;
+    if (!app_sid || !name || !name[0] || !out) return E_INVALIDARG;
+    return NOT_HERE;
+}

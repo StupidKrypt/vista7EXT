@@ -218,6 +218,9 @@ SIZE_T vx_wcslen(const WCHAR *s);
 SIZE_T vx_strlen(const char *s);
 void   vx_wcscpyn(WCHAR *d, const WCHAR *s, SIZE_T cch);
 void   vx_wcscatn(WCHAR *d, const WCHAR *s, SIZE_T cch);
+void   vx_strcpyn(char *d, const char *s, SIZE_T cb);
+int    vx_strcmp(const char *a, const char *b);
+int    vx_wcscmp(const WCHAR *a, const WCHAR *b);
 int    vx_stricmp(const char *a, const char *b);
 
 #include "ntinternals.h"

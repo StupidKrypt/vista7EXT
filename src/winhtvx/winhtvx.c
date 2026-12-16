@@ -41,12 +41,14 @@
 static BOOL pc_has_default(void)
 {
     HKEY k;
+    DWORD val = 0, sz = sizeof(val);
     LONG r;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\WinHttp", 0,
-                      KEY_QUERY_VALUE, &k)) return FALSE;
-    r = RegQueryValueExW(k, L"DefaultSecureProtocols", NULL, NULL, NULL, NULL);
+                      KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS)
+        return FALSE;
+    r = RegQueryValueExW(k, L"DefaultSecureProtocols", NULL, NULL, (BYTE *)&val, &sz);
     RegCloseKey(k);
-    return r == ERROR_SUCCESS;
+    return r == ERROR_SUCCESS && (val & 0x800u) != 0;
 }
 
 #endif
@@ -107,13 +109,45 @@ VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data
 {
     DWORD want, known = VX_KUSER_NT_MINOR < 1 ? 0x08 | 0x20 | 0x80 : 0x08 | 0x20 | 0x80 | 0x200 | 0x800;
     BOOL ok;
+    DWORD err;
     VX_TRACE("WinHttpSetOption");                         /* (first: it changes the last error) */
     ok = WinHttpSetOption(h, option, data, len);
-    if (ok || option != WINHTTP_OPTION_SECURE_PROTOCOLS || len != sizeof(DWORD) || !data || GetLastError() != ERROR_INVALID_PARAMETER) return ok;
-    want = *(const DWORD *)data;
-    if (!(want & ~known & (0x200 | 0x800 | 0x2000))) return FALSE;      /* (wrong for another reason) */
-    want = (want & known) | (VX_KUSER_NT_MINOR < 1 ? 0x80 : 0x800);
-    return WinHttpSetOption(h, option, &want, sizeof(want));
+    if (ok) return TRUE;
+    err = GetLastError();
+    if (option == WINHTTP_OPTION_SECURE_PROTOCOLS && len == sizeof(DWORD) && data && err == ERROR_INVALID_PARAMETER) {
+        want = *(const DWORD *)data;
+        if (!(want & ~known & (0x200 | 0x800 | 0x2000))) return FALSE;
+        want = (want & known) | (VX_KUSER_NT_MINOR < 1 ? 0x80 : 0x800);
+        return WinHttpSetOption(h, option, &want, sizeof(want));
+    }
+    /* Absorb Win8.1/10/11-only WinHTTP options cleanly (HTTP/2, decompression, TFO, TLS False Start) */
+    if ((err == ERROR_INVALID_PARAMETER || err == ERROR_WINHTTP_INVALID_OPTION) &&
+        (option == 101 || option == 118 || option == 133 || option == 135 || option == 136 || option == 142 || option == 143)) {
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    SetLastError(err);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_WinHttpQueryOption(HINTERNET h, DWORD option, LPVOID data, LPDWORD len)
+{
+    BOOL ok = WinHttpQueryOption(h, option, data, len);
+    if (!ok && option == 134 /* WINHTTP_OPTION_HTTP_PROTOCOL_USED */) {
+        DWORD err = GetLastError();
+        if ((err == ERROR_INVALID_PARAMETER || err == ERROR_WINHTTP_INVALID_OPTION) && len) {
+            if (*len < sizeof(DWORD)) {
+                *len = sizeof(DWORD);
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
+            }
+            if (data) *(DWORD *)data = 0;                 /* HTTP/1.1 */
+            *len = sizeof(DWORD);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+    return ok;
 }
 
 #if VX_OS < 602   /* Windows 8 and later have it all: their .def forwards there */
@@ -187,6 +221,16 @@ static resolver *res_find(HINTERNET h)
     for (r = g_res; r && (HINTERNET)r != h; r = r->next) ;
     if (r && r->magic == RES_MAGIC && !r->closed) return r;
     ReleaseSRWLockShared(&g_rlock);
+    return NULL;
+}
+
+static resolver *res_find_excl(HINTERNET h)
+{
+    resolver *r;
+    AcquireSRWLockExclusive(&g_rlock);
+    for (r = g_res; r && (HINTERNET)r != h; r = r->next) ;
+    if (r && r->magic == RES_MAGIC && !r->closed) return r;
+    ReleaseSRWLockExclusive(&g_rlock);
     return NULL;
 }
 
@@ -312,7 +356,7 @@ VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyForUrlEx(HINTERNET h, PCWSTR url, WINHT
 /* "host:port" (with an optional "scheme=" in front) -> one entry */
 static BOOL entry_of(const WCHAR *s, SIZE_T n, VX_PROXY_ENTRY *e)
 {
-    SIZE_T i, c = n, h0 = 0;
+    SIZE_T i, c, h0 = 0, h1;
     DWORD port = 0;
     e->fProxy = TRUE;
     e->fBypass = FALSE;
@@ -323,11 +367,27 @@ static BOOL entry_of(const WCHAR *s, SIZE_T n, VX_PROXY_ENTRY *e)
         h0 = i + 1;
         break;
     }
-    for (i = n; i > h0; i--) if (s[i - 1] == ':') { c = i - 1; break; }
-    if (c < n) for (i = c + 1; i < n && s[i] >= '0' && s[i] <= '9'; i++) port = port * 10 + (s[i] - '0');
-    e->ProxyPort = (INTERNET_PORT)(port ? port : INTERNET_DEFAULT_HTTP_PORT);
-    if (c <= h0 || !(e->pwszProxy = GlobalAlloc(GPTR, (c - h0 + 1) * sizeof(WCHAR)))) return FALSE;
-    vx_memcpy(e->pwszProxy, s + h0, (c - h0) * sizeof(WCHAR));
+    c = n;
+    if (h0 < n && s[h0] == L'[') {
+        SIZE_T close = 0;
+        for (i = h0 + 1; i < n; i++) if (s[i] == L']') { close = i; break; }
+        if (close) {
+            h0++;
+            h1 = close;
+            if (close + 1 < n && s[close + 1] == L':') {
+                for (i = close + 2; i < n && s[i] >= L'0' && s[i] <= L'9'; i++) port = port * 10 + (s[i] - L'0');
+            }
+        } else {
+            h1 = n;
+        }
+    } else {
+        for (i = n; i > h0; i--) if (s[i - 1] == L':') { c = i - 1; break; }
+        h1 = c;
+        if (c < n) for (i = c + 1; i < n && s[i] >= L'0' && s[i] <= L'9'; i++) port = port * 10 + (s[i] - L'0');
+    }
+    e->ProxyPort = (INTERNET_PORT)(port ? port : (e->ProxyScheme == INTERNET_SCHEME_HTTPS ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT));
+    if (h1 <= h0 || !(e->pwszProxy = GlobalAlloc(GPTR, (h1 - h0 + 1) * sizeof(WCHAR)))) return FALSE;
+    vx_memcpy(e->pwszProxy, s + h0, (h1 - h0) * sizeof(WCHAR));
     return TRUE;
 }
 
@@ -378,13 +438,13 @@ VX_EXPORT VOID WINAPI vx_WinHttpFreeProxyResult(VX_PROXY_RESULT *res)
 /* ---- the program's calls on WinHTTP handles -------------------------------------- */
 VX_EXPORT WINHTTP_STATUS_CALLBACK WINAPI vx_WinHttpSetStatusCallback(HINTERNET h, WINHTTP_STATUS_CALLBACK cb, DWORD flags, DWORD_PTR reserved)
 {
-    resolver *r = res_find(h);
+    resolver *r = res_find_excl(h);
     WINHTTP_STATUS_CALLBACK old;
-    if (r) {                                             /* on a resolver: kept with it */
+    if (r) {                                             /* on a resolver: exclusive lock held */
         old = r->cb;
         r->cb = cb;
         r->flags = flags;
-        ReleaseSRWLockShared(&g_rlock);
+        ReleaseSRWLockExclusive(&g_rlock);
         return old;
     }
     old = WinHttpSetStatusCallback(h, cb, flags, reserved);

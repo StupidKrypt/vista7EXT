@@ -70,6 +70,23 @@ int vx_stricmp(const char *a, const char *b)
     while (*a && lc(*a) == lc(*b)) { a++; b++; }
     return lc(*a) - lc(*b);
 }
+int vx_strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+int vx_wcscmp(const WCHAR *a, const WCHAR *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned short)*a - (unsigned short)*b;
+}
+void vx_strcpyn(char *d, const char *s, SIZE_T cb)
+{
+    SIZE_T i = 0;
+    if (!cb) return;
+    for (; i + 1 < cb && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+}
 void vx_wcscpyn(WCHAR *d, const WCHAR *s, SIZE_T cch)
 {
     SIZE_T i = 0;

@@ -51,11 +51,19 @@ static const IClientSecurityVtbl g_sec_vt;
 typedef BSTR (WINAPI *sysalloc_fn)(const OLECHAR *);
 typedef HRESULT (WINAPI *varclear_fn)(VARIANTARG *);
 
+static HMODULE g_oa_mod;
+static INIT_ONCE g_oa_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK oleaut_once(PINIT_ONCE once, PVOID p, PVOID *ctx)
+{
+    if (!(g_oa_mod = GetModuleHandleW(L"oleaut32.dll"))) g_oa_mod = LoadLibraryW(L"oleaut32.dll");
+    return TRUE;
+}
+
 static HMODULE oleaut(void)
 {
-    static HMODULE h;
-    if (!h && !(h = GetModuleHandleW(L"oleaut32.dll"))) h = LoadLibraryW(L"oleaut32.dll");
-    return h;
+    InitOnceExecuteOnce(&g_oa_once, oleaut_once, NULL, NULL);
+    return g_oa_mod;
 }
 
 static BSTR oa_SysAllocString(const OLECHAR *s)
@@ -86,27 +94,32 @@ static BOOL ours(const void *p)
 /* ---- the told version (PEB) ------------------------------------------------ */
 typedef struct { DWORD maj, min, build, sp; WCHAR csd[64]; } told;
 
-static BOOL version_told(told *t)
+static DWORD g_rmaj, g_rmin, g_rbld;
+static BOOL CALLBACK ver_once_fn(PINIT_ONCE once, PVOID p, PVOID *ctx)
 {
     typedef void (NTAPI *fn)(DWORD *, DWORD *, DWORD *);
-    static DWORD rmaj, rmin, rbld;
-    static volatile LONG asked;
+    fn real = (fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers");
+    DWORD b = 0;
+    if (real) {
+        real(&g_rmaj, &g_rmin, &b);
+        g_rbld = b & 0xFFFF;
+    }
+    return TRUE;
+}
+
+static BOOL version_told(told *t)
+{
+    static INIT_ONCE ver_once = INIT_ONCE_STATIC_INIT;
     BYTE *peb = vx_peb();
     const UNICODE_STRING *c = (const UNICODE_STRING *)(peb + VX_PEB_CSDSTR);
     SIZE_T i;
-    if (!asked) {
-        fn real = (fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers");
-        DWORD b;
-        if (!real) return FALSE;
-        real(&rmaj, &rmin, &b);
-        rbld = b & 0xFFFF;
-        asked = 1;                                /* (last: another thread may look now) */
-    }
+    InitOnceExecuteOnce(&ver_once, ver_once_fn, NULL, NULL);
+    if (!g_rmaj) return FALSE;
     vx_peb_version(&t->maj, &t->min, &t->build);
     t->sp = *(USHORT *)(peb + VX_PEB_CSDNUM) >> 8;
     for (i = 0; c->Buffer && i < c->Length / sizeof(WCHAR) && i < 63; i++) t->csd[i] = c->Buffer[i];
     t->csd[i] = 0;
-    return t->maj != rmaj || t->min != rmin || t->build != rbld;
+    return t->maj != g_rmaj || t->min != g_rmin || t->build != g_rbld;
 }
 
 /* ---- wrapping ---------------------------------------------------------------- */
@@ -445,8 +458,19 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, 
 {
     HRESULT hr = CoCreateInstanceEx(clsid, outer, ctx, srv, n, mqi);
     DWORD i;
-    if (SUCCEEDED(hr) && mqi && clsid && IsEqualCLSID(clsid, &g_clsid_locator))
-        for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) mqi[i].pItf = vx_VxWmiWrap(mqi[i].pItf, mqi[i].pIID);
+    if (SUCCEEDED(hr) && mqi && clsid) {
+        if (IsEqualCLSID(clsid, &g_clsid_locator)) {
+            for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) mqi[i].pItf = vx_VxWmiWrap(mqi[i].pItf, mqi[i].pIID);
+        }
+#if VX_OS < 601
+        else {
+            for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) {
+                link_made(clsid, mqi[i].pItf);
+                options_made(clsid, mqi[i].pItf);
+            }
+        }
+#endif
+    }
     return hr;
 }
 

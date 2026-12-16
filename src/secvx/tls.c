@@ -49,46 +49,212 @@ static DWORD protocol(tls *t)                             /* SP_PROT_..._CLIENT 
 static BOOL is_address(const WCHAR *h)                    /* 1.2.3.4 or an IPv6 address: not for the SNI extension */
 {
     BOOL digits = TRUE;
+    int colons = 0;
     const WCHAR *p;
+    if (!h || !h[0] || h[0] == '[') return TRUE;
     for (p = h; *p; p++) {
-        if (*p == ':') return TRUE;
+        if (*p == ':') { if (++colons >= 2) return TRUE; continue; }
         if (*p != '.' && (*p < '0' || *p > '9')) digits = FALSE;
     }
-    return digits;
+    return colons == 1 || digits;
 }
 
-tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual)
+static WCHAR *copy_clean_host(const WCHAR *host)
+{
+    SIZE_T n, i, port = 0;
+    int colons = 0;
+    WCHAR *out;
+    if (!host || !host[0]) return NULL;
+    n = vx_wcslen(host);
+    for (i = 0; i < n; i++) if (host[i] == ':') colons++;
+    /* Strip single trailing :port (host:443 or [::1]:443) for cert & SNI matching */
+    if (colons == 1 || (host[0] == '[' && colons >= 2)) {
+        for (i = n; i > 0 && host[i - 1] >= '0' && host[i - 1] <= '9'; i--) ;
+        if (i > 0 && i < n && host[i - 1] == ':' && (colons == 1 || (i >= 2 && host[i - 2] == ']')))
+            port = i - 1;
+    }
+    if (port) n = port;
+    if (n >= 2 && host[0] == '[' && host[n - 1] == ']') { host++; n -= 2; }
+    out = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(WCHAR));
+    if (!out) return NULL;
+    vx_memcpy(out, host, n * sizeof(WCHAR));
+    out[n] = 0;
+    return out;
+}
+
+/* ---- 32-entry client TLS session resumption cache -------------------------- */
+#define SESS_CAP 32
+typedef struct {
+    BOOL used;
+    char key[260];
+    char alpn_sig[64];
+    char selected_alpn[64];
+    DWORD lowest, flags, tick, lru;
+    br_ssl_session_parameters sp;
+} sess_entry;
+static sess_entry g_sess[SESS_CAP];
+static SRWLOCK g_sess_lock = SRWLOCK_INIT;
+static DWORD g_sess_clock;
+
+static void parse_alpn(tls *t, const BYTE *blob, DWORD len)
+{
+    DWORD total, off = 4, buf_used = 0;
+    if (!blob || len < 10) return;
+    total = *(const DWORD *)blob;
+    if (total > len - 4) total = len - 4;
+    while (off + 6 <= 4 + total && t->alpn_count < 16) {
+        DWORD ext = *(const DWORD *)(blob + off);
+        WORD lsize = *(const WORD *)(blob + off + 4);
+        DWORD end = off + 6 + lsize, k = off + 6;
+        if (end > 4 + total) break;
+        if (ext == 2 || ext == 1) {                       /* SecApplicationProtocolNegotiationExt_ALPN (or legacy 1) */
+            while (k < end && t->alpn_count < 16) {
+                BYTE plen = blob[k++];
+                if (!plen || k + plen > end) break;
+                if (plen < 64 && buf_used + plen + 1 <= sizeof(t->alpn_buf)) {
+                    char *dst = t->alpn_buf + buf_used;
+                    vx_memcpy(dst, blob + k, plen);
+                    dst[plen] = 0;
+                    t->alpn_ptrs[t->alpn_count++] = dst;
+                    buf_used += plen + 1;
+                }
+                k += plen;
+            }
+            break;
+        }
+        off = end;
+    }
+}
+
+static void build_alpn_sig(const tls *t, char *sig, DWORD cap)
+{
+    DWORD pos = 0;
+    int i;
+    for (i = 0; i < t->alpn_count && pos + 2 < cap; i++) {
+        SIZE_T l = vx_strlen(t->alpn_ptrs[i]);
+        if (pos + l + 2 >= cap) break;
+        if (i) sig[pos++] = ',';
+        vx_memcpy(sig + pos, t->alpn_ptrs[i], l);
+        pos += (DWORD)l;
+    }
+    sig[pos] = 0;
+}
+
+static BOOL sess_lookup(const tls *t, const char *sig, br_ssl_session_parameters *sp, char *sel, DWORD sel_cap)
+{
+    DWORD now = GetTickCount(), i;
+    BOOL hit = FALSE;
+    if (!t->sni[0]) return FALSE;
+    AcquireSRWLockShared(&g_sess_lock);
+    for (i = 0; i < SESS_CAP; i++) {
+        const sess_entry *e = &g_sess[i];
+        if (!e->used) continue;
+        if (now - e->tick >= 300000U) continue;
+        if (e->lowest == t->lowest && e->flags == (t->flags & 0xFFFFU) &&
+            !vx_strcmp(e->key, t->sni) && !vx_strcmp(e->alpn_sig, sig)) {
+            *sp = e->sp;
+            vx_strcpyn(sel, e->selected_alpn, sel_cap);
+            hit = TRUE;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_sess_lock);
+    return hit;
+}
+
+static void sess_store(const tls *t)
+{
+    char sig[64];
+    DWORD i, slot = 0, oldest = 0xFFFFFFFFU, now = GetTickCount();
+    const char *sel;
+    if (!t->sni[0] || !t->cc.eng.session.session_id_len) return;
+    build_alpn_sig(t, sig, sizeof(sig));
+    sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);
+    if (!sel && t->selected_alpn[0]) sel = t->selected_alpn;
+    AcquireSRWLockExclusive(&g_sess_lock);
+    g_sess_clock++;
+    for (i = 0; i < SESS_CAP; i++) {
+        sess_entry *e = &g_sess[i];
+        if (e->used && e->lowest == t->lowest && e->flags == (t->flags & 0xFFFFU) &&
+            !vx_strcmp(e->key, t->sni) && !vx_strcmp(e->alpn_sig, sig)) { slot = i; break; }
+        if (!e->used || now - e->tick >= 300000U) { slot = i; break; }
+        if (e->lru < oldest) { oldest = e->lru; slot = i; }
+    }
+    g_sess[slot].used = TRUE;
+    vx_strcpyn(g_sess[slot].key, t->sni, sizeof(g_sess[slot].key));
+    vx_strcpyn(g_sess[slot].alpn_sig, sig, sizeof(g_sess[slot].alpn_sig));
+    vx_strcpyn(g_sess[slot].selected_alpn, sel ? sel : "", sizeof(g_sess[slot].selected_alpn));
+    g_sess[slot].lowest = t->lowest;
+    g_sess[slot].flags = t->flags & 0xFFFFU;
+    g_sess[slot].tick = now;
+    g_sess[slot].lru = g_sess_clock;
+    br_ssl_engine_get_session_parameters(&t->cc.eng, &g_sess[slot].sp);
+    ReleaseSRWLockExclusive(&g_sess_lock);
+}
+
+static void sess_forget(const tls *t)
+{
+    char sig[64];
+    DWORD i;
+    if (!t->sni[0]) return;
+    build_alpn_sig(t, sig, sizeof(sig));
+    AcquireSRWLockExclusive(&g_sess_lock);
+    for (i = 0; i < SESS_CAP; i++) {
+        sess_entry *e = &g_sess[i];
+        if (e->used && e->lowest == t->lowest && e->flags == (t->flags & 0xFFFFU) &&
+            !vx_strcmp(e->key, t->sni) && !vx_strcmp(e->alpn_sig, sig)) {
+            SecureZeroMemory(e, sizeof(*e));
+        }
+    }
+    ReleaseSRWLockExclusive(&g_sess_lock);
+}
+
+tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BYTE *alpn_blob, DWORD alpn_len)
 {
     tls *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
     unsigned char seed[48];
-    char sni[260];
-    DWORD i;
+    char sig[64];
+    DWORD i, n = 0;
     uint16_t ids[SUITES];
-    BOOL ok;
+    br_ssl_session_parameters sp;
+    BOOL ok, have_sess;
     if (!t) return NULL;
     InitializeCriticalSection(&t->cs);
-    if (host) vx_wcscpyn(t->host, host, 260);
-    for (i = 0; t->host[i] && t->host[i] < 128; i++) sni[i] = (char)t->host[i];
-    if (t->host[i]) i = 0;                                /* (a name must be ASCII: "xn--...") */
-    sni[i] = 0;
+    t->lowest = lowest;
+    t->flags = flags;
+    if (host && host[0] && !(t->host = copy_clean_host(host))) { tls_free(t); return NULL; }
+    if (t->host && !is_address(t->host)) {
+        SIZE_T hlen = vx_wcslen(t->host);
+        if (hlen <= 255) {
+            for (i = 0; i < hlen && t->host[i] < 128; i++) t->sni[i] = (char)t->host[i];
+            t->sni[i < hlen ? 0 : i] = 0;
+        }
+    }
+    if (alpn_blob && alpn_len) parse_alpn(t, alpn_blob, alpn_len);
     br_ssl_client_init_full(&t->cc, &t->mini, NULL, 0);
     for (i = 0; i < SUITES; i++) ids[i] = g_suite[i].id;
     br_ssl_engine_set_suites(&t->cc.eng, ids, SUITES);
-    certs_init(&t->certs, t->host, flags, manual);
+    certs_init(&t->certs, t->host ? t->host : L"", flags, manual);
     br_ssl_engine_set_x509(&t->cc.eng, &t->certs.vtable);
     br_ssl_engine_set_versions(&t->cc.eng, lowest, BR_TLS12);
     br_ssl_engine_add_flags(&t->cc.eng, BR_OPT_NO_RENEGOTIATION);
+    if (t->alpn_count > 0) br_ssl_engine_set_protocol_names(&t->cc.eng, t->alpn_ptrs, (size_t)t->alpn_count);
     br_ssl_engine_set_buffer(&t->cc.eng, t->buf, sizeof(t->buf), 1);
     ok = SystemFunction036(seed, sizeof(seed));
     if (ok) br_ssl_engine_inject_entropy(&t->cc.eng, seed, sizeof(seed));
     SecureZeroMemory(seed, sizeof(seed));
-    if (!ok || !br_ssl_client_reset(&t->cc, sni[0] && !is_address(t->host) ? sni : NULL, 0)) { tls_free(t); return NULL; }
+    build_alpn_sig(t, sig, sizeof(sig));
+    have_sess = ok && sess_lookup(t, sig, &sp, t->selected_alpn, sizeof(t->selected_alpn));
+    if (have_sess) { br_ssl_engine_set_session_parameters(&t->cc.eng, &sp); t->resumed = TRUE; SecureZeroMemory(&sp, sizeof(sp)); }
+    n = ok ? br_ssl_client_reset(&t->cc, t->sni[0] ? t->sni : NULL, have_sess ? 1 : 0) : 0;
+    if (!n) { tls_free(t); return NULL; }
     return t;
 }
 
 void tls_free(tls *t)
 {
     certs_free(&t->certs);
+    if (t->host) HeapFree(GetProcessHeap(), 0, t->host);
     DeleteCriticalSection(&t->cs);
     SecureZeroMemory(t, sizeof(*t));                      /* (keys) */
     HeapFree(GetProcessHeap(), 0, t);
@@ -164,6 +330,7 @@ static void sizes(tls *t)
     else if (c == GCM128 || c == GCM256) { t->header += 8; t->trailer = 16; }      /* (half of the nonce is sent) */
     else t->trailer = 2 * (5 + 16 + 48 + 16);             /* CBC: IV, MAC and padding; TLS 1.0: two records */
     t->trailer += 5 + 8 + 2 + 48;                         /* ("no renegotiation" may go before it) */
+    if (t->trailer < 96) t->trailer = 96;
     br_ssl_engine_sendapp_buf(&t->cc.eng, &k);
     t->most = k && k < 16384 ? (DWORD)k : 16384;
 }
@@ -178,15 +345,24 @@ SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *u
             if (!*used) return SEC_E_INCOMPLETE_MESSAGE;
             break;                                        /* the caller gets the rest back as "extra" */
         }
-        if (!feed(t, in + *used, k) && !(br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_CLOSED)) return t->failed = SEC_E_ILLEGAL_MESSAGE;
+        if (!feed(t, in + *used, k) && !(br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_CLOSED)) {
+            if (t->resumed) sess_forget(t);
+            return t->failed = SEC_E_ILLEGAL_MESSAGE;
+        }
         *used += k;
         if (!drain(t, out, outlen)) return SEC_E_INSUFFICIENT_MEMORY;
     }
     if (!drain(t, out, outlen)) return SEC_E_INSUFFICIENT_MEMORY;
     k = br_ssl_engine_current_state(&t->cc.eng);
-    if (k & BR_SSL_CLOSED) return br_ssl_engine_last_error(&t->cc.eng) ? why(t) : (t->failed = SEC_E_ILLEGAL_MESSAGE);
+    if (k & BR_SSL_CLOSED) {
+        if (t->resumed) sess_forget(t);
+        return br_ssl_engine_last_error(&t->cc.eng) ? why(t) : (t->failed = SEC_E_ILLEGAL_MESSAGE);
+    }
     if (!(k & BR_SSL_SENDAPP)) return SEC_I_CONTINUE_NEEDED;
     sizes(t);
+    if (br_ssl_engine_get_selected_protocol(&t->cc.eng))
+        vx_strcpyn(t->selected_alpn, br_ssl_engine_get_selected_protocol(&t->cc.eng), sizeof(t->selected_alpn));
+    sess_store(t);
     t->done = TRUE;
     return SEC_E_OK;
 }
@@ -206,26 +382,33 @@ SECURITY_STATUS tls_encrypt(tls *t, SecBuffer *head, SecBuffer *data, SecBuffer 
     DWORD n = 0, left = data->cbBuffer, k;
     SECURITY_STATUS st = SEC_E_OK;
     if (!t->done) return SEC_E_INVALID_HANDLE;
+    if (t->failed || (br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_CLOSED))
+        return t->failed ? t->failed : SEC_E_CONTEXT_EXPIRED;
     if (data->cbBuffer > t->most) return SEC_E_INVALID_TOKEN;
+    if (head->cbBuffer < t->header || trail->cbBuffer < t->trailer) return SEC_E_BUFFER_TOO_SMALL;
     if (!drain(t, &out, &n)) st = SEC_E_INSUFFICIENT_MEMORY;
     do {
         size_t room;
         unsigned char *b = st ? NULL : br_ssl_engine_sendapp_buf(&t->cc.eng, &room);
         if (!b) { if (!st) st = why(t); break; }
         k = left < room ? left : (DWORD)room;
-        vx_memcpy(b, p, k);
-        if (k) br_ssl_engine_sendapp_ack(&t->cc.eng, k);
+        if (k) {
+            vx_memcpy(b, p, k);
+            br_ssl_engine_sendapp_ack(&t->cc.eng, k);
+        }
         br_ssl_engine_flush(&t->cc.eng, !k);              /* (no text: an empty record) */
         if (!drain(t, &out, &n)) st = SEC_E_INSUFFICIENT_MEMORY;
         p += k;
         left -= k;
     } while (left && !st);
-    if (!st && (n < head->cbBuffer + data->cbBuffer || n - head->cbBuffer - data->cbBuffer > trail->cbBuffer)) st = SEC_E_BUFFER_TOO_SMALL;
+    if (!st && (n < t->header + data->cbBuffer || n - t->header - data->cbBuffer > trail->cbBuffer))
+        st = n < t->header ? SEC_E_INTERNAL_ERROR : SEC_E_BUFFER_TOO_SMALL;
     if (!st) {
-        vx_memcpy(head->pvBuffer, out, head->cbBuffer);
-        vx_memcpy(data->pvBuffer, out + head->cbBuffer, data->cbBuffer);
-        trail->cbBuffer = n - head->cbBuffer - data->cbBuffer;
-        vx_memcpy(trail->pvBuffer, out + head->cbBuffer + data->cbBuffer, trail->cbBuffer);
+        head->cbBuffer = t->header;
+        vx_memcpy(head->pvBuffer, out, t->header);
+        if (data->cbBuffer) vx_memcpy(data->pvBuffer, out + t->header, data->cbBuffer);
+        trail->cbBuffer = n - t->header - data->cbBuffer;
+        if (trail->cbBuffer) vx_memcpy(trail->pvBuffer, out + t->header + data->cbBuffer, trail->cbBuffer);
     }
     if (out) HeapFree(GetProcessHeap(), 0, out);
     return st;

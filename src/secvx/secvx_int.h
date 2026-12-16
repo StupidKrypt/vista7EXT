@@ -38,13 +38,19 @@ typedef struct {
     br_ssl_client_context cc;
     br_x509_minimal_context mini;   /* (unused: br_ssl_client_init_full wants one) */
     certs certs;
-    WCHAR host[260];
-    BOOL done, closing;
+    WCHAR *host;                    /* heap-allocated full hostname (no length bypass) */
+    char sni[260];
+    char alpn_buf[256];
+    const char *alpn_ptrs[16];
+    int alpn_count;
+    char selected_alpn[64];         /* retained across resumed sessions */
+    DWORD lowest, flags;
+    BOOL done, closing, resumed;
     SECURITY_STATUS failed;
     DWORD header, trailer, most;    /* SecPkgContext_StreamSizes */
     unsigned char buf[BR_SSL_BUFSIZE_BIDI];
 } tls;
-tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual);
+tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BYTE *alpn_blob, DWORD alpn_len);
 void tls_free(tls *t);
 /* feeds whole records of in[0..n) to the handshake; *used: how much of it;
  * *out, *outlen: what goes to the server (HeapFree) */

@@ -42,6 +42,7 @@ typedef struct lookup {
     PADDRINFOEXW *result;                     /* the caller's: untouched once it is complete */
     OVERLAPPED *ov;
     lookup_done done;
+    HANDLE timer;
 } lookup;
 static lookup *g_lookups;
 static ULONG_PTR g_next_id;
@@ -50,6 +51,7 @@ static SRWLOCK g_lock = SRWLOCK_INIT;
 static void release(lookup *l)
 {
     if (InterlockedDecrement(&l->refs)) return;
+    if (l->timer) CloseHandle(l->timer);
     if (l->name) HeapFree(GetProcessHeap(), 0, l->name);
     if (l->service) HeapFree(GetProcessHeap(), 0, l->service);
     HeapFree(GetProcessHeap(), 0, l);
@@ -93,6 +95,10 @@ static void complete(lookup *l, INT err, PADDRINFOEXW answer)
     ov->Pointer = l->result;
     ov->InternalHigh = 0;
     InterlockedExchangePointer((void *volatile *)&ov->Internal, (void *)(ULONG_PTR)(DWORD)err);
+    if (l->timer) {
+        LARGE_INTEGER now = { { 0 } };
+        SetWaitableTimer(l->timer, &now, 0, NULL, NULL, FALSE);
+    }
     if (done) done((DWORD)err, 0, ov);
     else if (ev) SetEvent(ev);
 }
@@ -118,15 +124,36 @@ static DWORD WINAPI cancelled_proc(LPVOID p)
     return 0;
 }
 
+static DWORD WINAPI timeout_proc(LPVOID p)
+{
+    lookup *l = p;
+    if (WaitForSingleObject(l->timer, INFINITE) == WAIT_OBJECT_0) {
+        if (take(l, 0)) {
+            complete(l, WSAETIMEDOUT, NULL);
+            release(l);
+        }
+    }
+    release(l);
+    return 0;
+}
+
 VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LPGUID nsp, const ADDRINFOEXW *hints,
                                        PADDRINFOEXW *result, struct timeval *timeout, LPOVERLAPPED ov,
                                        lookup_done done, LPHANDLE handle)
 {
     lookup *l;
-    /* (without the timeout: with one, Vista and 7 refuse the call, WSAEINVAL) */
-    if (!ov) return GetAddrInfoExW(name, service, ns, nsp, hints, result, NULL, NULL, (void *)done, handle);
+    ADDRINFOEXW clean_hints;
+    if (!ov) {
+        INT r = GetAddrInfoExW(name, service, ns, nsp, hints, result, NULL, NULL, (void *)done, handle);
+        if (r == WSAEINVAL && hints && (hints->ai_flags & ~0x7FFu)) {
+            clean_hints = *hints;
+            clean_hints.ai_flags &= 0x7FF;
+            r = GetAddrInfoExW(name, service, ns, nsp, &clean_hints, result, NULL, NULL, (void *)done, handle);
+        }
+        return r;
+    }
     VX_TRACE("GetAddrInfoExW (overlapped)");
-    if (!result || (done && ov->hEvent)) return WSAEINVAL;
+    if (!result) return WSAEINVAL;
     if (!name && !service) return WSAHOST_NOT_FOUND;
     if (!(l = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*l)))) return WSA_NOT_ENOUGH_MEMORY;
     l->refs = 1;
@@ -136,7 +163,7 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LP
     if (hints) {
         /* only these may be set in hints (the rest is for answers) */
         l->has_hints = TRUE;
-        l->hints.ai_flags = hints->ai_flags;
+        l->hints.ai_flags = hints->ai_flags & 0x7FF;
         l->hints.ai_family = hints->ai_family;
         l->hints.ai_socktype = hints->ai_socktype;
         l->hints.ai_protocol = hints->ai_protocol;
@@ -148,13 +175,25 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LP
     *result = NULL;
     ov->Internal = VX_PENDING;
     ov->InternalHigh = 0;
-    if (ov->hEvent) ResetEvent(ov->hEvent);
+    if (ov->hEvent && !done) ResetEvent(ov->hEvent);
+    if (timeout && (timeout->tv_sec >= 0 || timeout->tv_usec > 0)) {
+        l->timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+        if (l->timer) {
+            LARGE_INTEGER due;
+            due.QuadPart = -((LONGLONG)timeout->tv_sec * 10000000LL + (LONGLONG)timeout->tv_usec * 10LL);
+            SetWaitableTimer(l->timer, &due, 0, NULL, NULL, FALSE);
+        }
+    }
     AcquireSRWLockExclusive(&g_lock);
     l->id = ++g_next_id;
     l->next = g_lookups;
     g_lookups = l;
     if (handle) *handle = (HANDLE)l->id;                /* (before it can be complete) */
     ReleaseSRWLockExclusive(&g_lock);
+    if (l->timer) {
+        InterlockedIncrement(&l->refs);
+        if (!QueueUserWorkItem(timeout_proc, l, WT_EXECUTEDEFAULT)) release(l);
+    }
     if (!QueueUserWorkItem(lookup_proc, l, WT_EXECUTELONGFUNCTION)) {
         if (handle) *handle = NULL;
         if (take(l, 0)) release(l);
@@ -182,6 +221,20 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExOverlappedResult(LPOVERLAPPED ov)
     if (!ov) return WSAEINVAL;
     e = *(volatile ULONG_PTR *)&ov->Internal;
     return e == VX_PENDING ? WSAEINPROGRESS : (INT)e;
+}
+#else
+VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LPGUID nsp, const ADDRINFOEXW *hints,
+                                       PADDRINFOEXW *result, struct timeval *timeout, LPOVERLAPPED ov,
+                                       PVOID done, LPHANDLE handle)
+{
+    ADDRINFOEXW h;
+    INT r = GetAddrInfoExW(name, service, ns, nsp, hints, result, timeout, ov, (LPLOOKUPSERVICE_COMPLETION_ROUTINE)done, handle);
+    if (r == WSAEINVAL && hints && (hints->ai_flags & ~0x7FFu)) {
+        h = *hints;
+        h.ai_flags &= 0x7FF;
+        r = GetAddrInfoExW(name, service, ns, nsp, &h, result, timeout, ov, (LPLOOKUPSERVICE_COMPLETION_ROUTINE)done, handle);
+    }
+    return r;
 }
 #endif
 
@@ -243,19 +296,462 @@ static SOCKET not_inherited(SOCKET s)
     if (s != INVALID_SOCKET) SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
     return s;
 }
+#endif
+
+/* ---- AF_UNIX (SOCK_STREAM) emulation over loopback TCP --------------------- */
+#define VX_AF_UNIX 1
+#define VX_UNIX_MAGIC 0x58555856u /* "VXUX" */
+
+typedef struct {
+    unsigned short af;
+    char sun_path[108];
+} vx_sockaddr_un;
+
+typedef struct unix_sock {
+    struct unix_sock *next;
+    SOCKET s;
+    BOOL bound;
+    char path[108];
+    WCHAR wpath[MAX_PATH];
+} unix_sock;
+
+typedef struct {
+    DWORD magic;
+    USHORT port;
+    USHORT reserved;
+    BYTE cookie[16];
+} vx_unix_file;
+
+static unix_sock *g_unix;
+static SRWLOCK g_ulock = SRWLOCK_INIT;
+
+static BOOL unix_to_wide(const char *path, WCHAR *out, DWORD cap)
+{
+    int n;
+    if (!path || !path[0]) return FALSE;
+    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, (int)cap);
+    if (!n) n = MultiByteToWideChar(CP_ACP, 0, path, -1, out, (int)cap);
+    if (n <= 0) return FALSE;
+    for (n = 0; out[n]; n++) if (out[n] == L'/') out[n] = L'\\';
+    return TRUE;
+}
+
+static BOOL unix_track(SOCKET s, const char *path, const WCHAR *wpath, BOOL bound)
+{
+    unix_sock *u = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*u));
+    if (!u) return FALSE;
+    u->s = s;
+    u->bound = bound;
+    if (path) vx_strcpyn(u->path, path, sizeof(u->path));
+    if (wpath) vx_wcscpyn(u->wpath, wpath, MAX_PATH);
+    AcquireSRWLockExclusive(&g_ulock);
+    u->next = g_unix;
+    g_unix = u;
+    ReleaseSRWLockExclusive(&g_ulock);
+    return TRUE;
+}
+
+static BOOL unix_lookup(SOCKET s, char *path_out, WCHAR *wpath_out, BOOL *bound_out)
+{
+    unix_sock *u;
+    AcquireSRWLockShared(&g_ulock);
+    for (u = g_unix; u && u->s != s; u = u->next) ;
+    if (u) {
+        if (path_out) vx_strcpyn(path_out, u->path, 108);
+        if (wpath_out) vx_wcscpyn(wpath_out, u->wpath, MAX_PATH);
+        if (bound_out) *bound_out = u->bound;
+    }
+    ReleaseSRWLockShared(&g_ulock);
+    return u != NULL;
+}
+
+static BOOL unix_update(SOCKET s, const char *path, const WCHAR *wpath, BOOL bound)
+{
+    unix_sock *u;
+    AcquireSRWLockExclusive(&g_ulock);
+    for (u = g_unix; u && u->s != s; u = u->next) ;
+    if (u) {
+        if (path) vx_strcpyn(u->path, path, sizeof(u->path));
+        if (wpath) vx_wcscpyn(u->wpath, wpath, MAX_PATH);
+        u->bound = bound;
+    }
+    ReleaseSRWLockExclusive(&g_ulock);
+    return u != NULL;
+}
+
+static void unix_forget(SOCKET s)
+{
+    unix_sock **pp, *u = NULL;
+    AcquireSRWLockExclusive(&g_ulock);
+    for (pp = &g_unix; *pp; pp = &(*pp)->next) {
+        if ((*pp)->s == s) { u = *pp; *pp = u->next; break; }
+    }
+    ReleaseSRWLockExclusive(&g_ulock);
+    if (u) {
+        if (u->bound && u->wpath[0]) DeleteFileW(u->wpath);
+        HeapFree(GetProcessHeap(), 0, u);
+    }
+}
+
+static SOCKET raw_socket(int af, int type, int proto, LPWSAPROTOCOL_INFOW info, GROUP g, DWORD flags)
+{
+    SOCKET s = WSASocketW(af, type, proto, info, g, flags);
+#if VX_OS < 602
+    if (flag_refused(s, flags)) {
+        VX_TRACE("WSASocketW: not inheritable, in two steps");
+        s = not_inherited(WSASocketW(af, type, proto, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
+    }
+#endif
+    return s;
+}
 
 VX_EXPORT SOCKET WINAPI vx_WSASocketW(int af, int type, int protocol, LPWSAPROTOCOL_INFOW info, GROUP g, DWORD flags)
 {
-    SOCKET s = WSASocketW(af, type, protocol, info, g, flags);
-    if (!flag_refused(s, flags)) return s;
-    VX_TRACE("WSASocketW: not inheritable, in two steps");
-    return not_inherited(WSASocketW(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
+    if (af == VX_AF_UNIX && (type == SOCK_STREAM || type == 0)) {
+        SOCKET s = raw_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP, info, g, flags);
+        if (s != INVALID_SOCKET && !unix_track(s, NULL, NULL, FALSE)) {
+            closesocket(s);
+            WSASetLastError(WSAENOBUFS);
+            return INVALID_SOCKET;
+        }
+        return s;
+    }
+    return raw_socket(af, type, protocol, info, g, flags);
 }
 
 VX_EXPORT SOCKET WINAPI vx_WSASocketA(int af, int type, int protocol, LPWSAPROTOCOL_INFOA info, GROUP g, DWORD flags)
 {
-    SOCKET s = WSASocketA(af, type, protocol, info, g, flags);
-    if (!flag_refused(s, flags)) return s;
-    return not_inherited(WSASocketA(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
-}
+    if (af == VX_AF_UNIX && (type == SOCK_STREAM || type == 0)) {
+        SOCKET s = WSASocketA(AF_INET, SOCK_STREAM, IPPROTO_TCP, info, g, flags);
+#if VX_OS < 602
+        if (flag_refused(s, flags)) s = not_inherited(WSASocketA(AF_INET, SOCK_STREAM, IPPROTO_TCP, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
 #endif
+        if (s != INVALID_SOCKET && !unix_track(s, NULL, NULL, FALSE)) {
+            closesocket(s);
+            WSASetLastError(WSAENOBUFS);
+            return INVALID_SOCKET;
+        }
+        return s;
+    }
+    {
+        SOCKET s = WSASocketA(af, type, protocol, info, g, flags);
+#if VX_OS < 602
+        if (flag_refused(s, flags)) s = not_inherited(WSASocketA(af, type, protocol, info, g, flags & ~WSA_FLAG_NO_HANDLE_INHERIT));
+#endif
+        return s;
+    }
+}
+
+VX_EXPORT SOCKET WINAPI vx_socket(int af, int type, int protocol)
+{
+    if (af == VX_AF_UNIX && (type == SOCK_STREAM || type == 0)) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s != INVALID_SOCKET && !unix_track(s, NULL, NULL, FALSE)) {
+            closesocket(s);
+            WSASetLastError(WSAENOBUFS);
+            return INVALID_SOCKET;
+        }
+        return s;
+    }
+    return socket(af, type, protocol);
+}
+
+VX_EXPORT int WINAPI vx_bind(SOCKET s, const struct sockaddr *name, int namelen)
+{
+    if (name && namelen >= (int)sizeof(short) + 2 && name->sa_family == VX_AF_UNIX && unix_lookup(s, NULL, NULL, NULL)) {
+        const vx_sockaddr_un *un = (const vx_sockaddr_un *)name;
+        char clean[108];
+        WCHAR wpath[MAX_PATH];
+        struct sockaddr_in sa;
+        int slen = sizeof(sa);
+        vx_unix_file uf;
+        HANDLE hf;
+        DWORD wr = 0;
+        int plen = namelen - (int)sizeof(short);
+        if (plen > 107) plen = 107;
+        vx_memcpy(clean, un->sun_path, (SIZE_T)plen);
+        clean[plen] = 0;
+        if (!unix_to_wide(clean, wpath, MAX_PATH)) { WSASetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        vx_memset(&sa, 0, sizeof(sa));
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(0x7F000001u); /* 127.0.0.1 */
+        sa.sin_port = 0;
+        if (bind(s, (const struct sockaddr *)&sa, sizeof(sa)) == SOCKET_ERROR) return SOCKET_ERROR;
+        if (getsockname(s, (struct sockaddr *)&sa, &slen) == SOCKET_ERROR) return SOCKET_ERROR;
+        vx_memset(&uf, 0, sizeof(uf));
+        uf.magic = VX_UNIX_MAGIC;
+        uf.port = sa.sin_port;
+        hf = CreateFileW(wpath, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            WSASetLastError(e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS ? WSAEADDRINUSE : WSAEACCES);
+            return SOCKET_ERROR;
+        }
+        if (!WriteFile(hf, &uf, sizeof(uf), &wr, NULL) || wr != sizeof(uf)) {
+            CloseHandle(hf);
+            DeleteFileW(wpath);
+            WSASetLastError(WSAENOBUFS);
+            return SOCKET_ERROR;
+        }
+        CloseHandle(hf);
+        unix_update(s, clean, wpath, TRUE);
+        return 0;
+    }
+    return bind(s, name, namelen);
+}
+
+VX_EXPORT int WINAPI vx_connect(SOCKET s, const struct sockaddr *name, int namelen)
+{
+    if (name && namelen >= (int)sizeof(short) + 2 && name->sa_family == VX_AF_UNIX && unix_lookup(s, NULL, NULL, NULL)) {
+        const vx_sockaddr_un *un = (const vx_sockaddr_un *)name;
+        char clean[108];
+        WCHAR wpath[MAX_PATH];
+        vx_unix_file uf;
+        HANDLE hf;
+        DWORD rd = 0;
+        struct sockaddr_in sa;
+        int plen = namelen - (int)sizeof(short);
+        if (plen > 107) plen = 107;
+        vx_memcpy(clean, un->sun_path, (SIZE_T)plen);
+        clean[plen] = 0;
+        if (!unix_to_wide(clean, wpath, MAX_PATH)) { WSASetLastError(WSAEINVAL); return SOCKET_ERROR; }
+        hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf == INVALID_HANDLE_VALUE) { WSASetLastError(WSAECONNREFUSED); return SOCKET_ERROR; }
+        if (!ReadFile(hf, &uf, sizeof(uf), &rd, NULL) || rd != sizeof(uf) || uf.magic != VX_UNIX_MAGIC) {
+            CloseHandle(hf);
+            WSASetLastError(WSAECONNREFUSED);
+            return SOCKET_ERROR;
+        }
+        CloseHandle(hf);
+        unix_update(s, clean, NULL, FALSE);
+        vx_memset(&sa, 0, sizeof(sa));
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(0x7F000001u);
+        sa.sin_port = uf.port;
+        return connect(s, (const struct sockaddr *)&sa, sizeof(sa));
+    }
+    return connect(s, name, namelen);
+}
+
+static void fill_sockaddr_un(const char *path, struct sockaddr *addr, int *addrlen)
+{
+    vx_sockaddr_un un;
+    SIZE_T plen = path ? vx_strlen(path) + 1 : 2;
+    int total;
+    vx_memset(&un, 0, sizeof(un));
+    un.af = VX_AF_UNIX;
+    if (path) vx_strcpyn(un.sun_path, path, sizeof(un.sun_path));
+    total = (int)sizeof(short) + (int)(plen < 108 ? plen : 108);
+    if (addr && addrlen && *addrlen > 0) {
+        int cp = *addrlen < total ? *addrlen : total;
+        vx_memcpy(addr, &un, (SIZE_T)cp);
+    }
+    if (addrlen) *addrlen = total;
+}
+
+VX_EXPORT SOCKET WINAPI vx_accept(SOCKET s, struct sockaddr *addr, int *addrlen)
+{
+    char path[108];
+    if (unix_lookup(s, path, NULL, NULL)) {
+        struct sockaddr_storage ss;
+        int sslen = sizeof(ss);
+        SOCKET c = accept(s, (struct sockaddr *)&ss, &sslen);
+        if (c != INVALID_SOCKET) {
+            unix_track(c, path, NULL, FALSE);
+            fill_sockaddr_un(path, addr, addrlen);
+        }
+        return c;
+    }
+    return accept(s, addr, addrlen);
+}
+
+VX_EXPORT SOCKET WINAPI vx_WSAAccept(SOCKET s, struct sockaddr *addr, LPINT addrlen, LPCONDITIONPROC cond, DWORD_PTR cbdata)
+{
+    char path[108];
+    if (unix_lookup(s, path, NULL, NULL)) {
+        struct sockaddr_storage ss;
+        int sslen = sizeof(ss);
+        SOCKET c = WSAAccept(s, (struct sockaddr *)&ss, &sslen, cond, cbdata);
+        if (c != INVALID_SOCKET) {
+            unix_track(c, path, NULL, FALSE);
+            fill_sockaddr_un(path, addr, addrlen);
+        }
+        return c;
+    }
+    return WSAAccept(s, addr, addrlen, cond, cbdata);
+}
+
+VX_EXPORT int WINAPI vx_getsockname(SOCKET s, struct sockaddr *name, int *namelen)
+{
+    char path[108];
+    if (unix_lookup(s, path, NULL, NULL)) {
+        fill_sockaddr_un(path, name, namelen);
+        return 0;
+    }
+    return getsockname(s, name, namelen);
+}
+
+VX_EXPORT int WINAPI vx_getpeername(SOCKET s, struct sockaddr *name, int *namelen)
+{
+    char path[108];
+    if (unix_lookup(s, path, NULL, NULL)) {
+        fill_sockaddr_un(path, name, namelen);
+        return 0;
+    }
+    return getpeername(s, name, namelen);
+}
+
+VX_EXPORT int WINAPI vx_closesocket(SOCKET s)
+{
+    unix_forget(s);
+    return closesocket(s);
+}
+
+/* ---- WSAIoctl (SIO_LOOPBACK_FAST_PATH) & WSAPoll fix ----------------------- */
+#define VX_SIO_LOOPBACK_FAST_PATH 0x98000010u
+
+VX_EXPORT int WINAPI vx_WSAIoctl(SOCKET s, DWORD code, LPVOID inbuf, DWORD inlen, LPVOID outbuf, DWORD outlen,
+                                 LPDWORD ret, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE done)
+{
+    int r = WSAIoctl(s, code, inbuf, inlen, outbuf, outlen, ret, ov, done);
+    if (r == SOCKET_ERROR && code == VX_SIO_LOOPBACK_FAST_PATH) {
+        int e = WSAGetLastError();
+        if (e == WSAEOPNOTSUPP || e == WSAEINVAL) {
+            if (ret) *ret = 0;
+            WSASetLastError(0);
+            return 0;
+        }
+    }
+    return r;
+}
+
+static void check_failed_connects(WSAPOLLFD *fds, ULONG nfds, fd_set *ex)
+{
+    ULONG base = 0;
+    struct timeval tv0 = { 0, 0 };
+    while (base < nfds) {
+        ULONG i, count = 0;
+        ex->fd_count = 0;
+        for (i = base; i < nfds && count < FD_SETSIZE; i++) {
+            if (fds[i].fd != INVALID_SOCKET && (fds[i].events & POLLOUT) && !(fds[i].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                ex->fd_array[ex->fd_count++] = fds[i].fd;
+                count++;
+            }
+        }
+        if (ex->fd_count) {
+            if (select(0, NULL, NULL, ex, &tv0) > 0) {
+                for (i = base; i < nfds; i++) {
+                    ULONG j;
+                    if (!(fds[i].events & POLLOUT)) continue;
+                    for (j = 0; j < ex->fd_count; j++) {
+                        if (ex->fd_array[j] == fds[i].fd) {
+                            fds[i].revents |= POLLERR | POLLHUP;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        base += FD_SETSIZE;
+    }
+}
+
+static int count_revents(const WSAPOLLFD *fds, ULONG nfds)
+{
+    ULONG i;
+    int n = 0;
+    for (i = 0; i < nfds; i++) if (fds[i].revents) n++;
+    return n;
+}
+
+VX_EXPORT int WINAPI vx_WSAPoll(WSAPOLLFD *fds, ULONG nfds, INT timeout)
+{
+    BOOL has_out = FALSE;
+    ULONG i;
+    fd_set *sets;
+    if (!fds || !nfds) return WSAPoll(fds, nfds, timeout);
+    for (i = 0; i < nfds; i++) {
+        fds[i].revents = 0;
+        if (fds[i].fd != INVALID_SOCKET && (fds[i].events & POLLOUT)) has_out = TRUE;
+    }
+    if (!has_out) return WSAPoll(fds, nfds, timeout);
+    /* Wait via select() when <= FD_SETSIZE so failed non-blocking connect()
+     * wakes immediately in exceptfds instead of hanging until timeout. */
+    sets = HeapAlloc(GetProcessHeap(), 0, 3 * sizeof(fd_set));
+    if (!sets) return WSAPoll(fds, nfds, timeout);
+    if (nfds <= FD_SETSIZE) {
+        fd_set *rfds = &sets[0], *wfds = &sets[1], *efds = &sets[2];
+        struct timeval tv, *ptv = NULL;
+        int sr;
+        rfds->fd_count = 0; wfds->fd_count = 0; efds->fd_count = 0;
+        for (i = 0; i < nfds; i++) {
+            if (fds[i].fd == INVALID_SOCKET) {
+                /* Force immediate WSAPoll fallback so POLLNVAL is reported without waiting */
+                HeapFree(GetProcessHeap(), 0, sets);
+                return WSAPoll(fds, nfds, 0);
+            }
+            if (fds[i].events & POLLIN) rfds->fd_array[rfds->fd_count++] = fds[i].fd;
+            if (fds[i].events & POLLOUT) {
+                wfds->fd_array[wfds->fd_count++] = fds[i].fd;
+                efds->fd_array[efds->fd_count++] = fds[i].fd;
+            }
+        }
+        if (timeout >= 0) {
+            tv.tv_sec = timeout / 1000;
+            tv.tv_usec = (timeout % 1000) * 1000;
+            ptv = &tv;
+        }
+        sr = select(0, rfds->fd_count ? rfds : NULL, wfds->fd_count ? wfds : NULL, efds->fd_count ? efds : NULL, ptv);
+        if (sr < 0) {
+            HeapFree(GetProcessHeap(), 0, sets);
+            return WSAPoll(fds, nfds, timeout);
+        }
+        if (sr == 0) {
+            HeapFree(GetProcessHeap(), 0, sets);
+            return 0;
+        }
+        WSAPoll(fds, nfds, 0);
+        for (i = 0; i < nfds; i++) {
+            ULONG j;
+            if (!(fds[i].events & POLLOUT)) continue;
+            for (j = 0; j < efds->fd_count; j++) {
+                if (efds->fd_array[j] == fds[i].fd) {
+                    fds[i].revents |= POLLERR | POLLHUP;
+                    break;
+                }
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, sets);
+        return count_revents(fds, nfds);
+    }
+    /* > FD_SETSIZE: slice wait so failed connect()s surface within 50 ms */
+    {
+        DWORD start = GetTickCount();
+        for (;;) {
+            int rem = timeout < 0 ? 50 : (timeout - (int)(GetTickCount() - start));
+            int slice = (rem < 0 || rem > 50) ? (timeout < 0 ? 50 : rem) : rem;
+            int r;
+            if (timeout >= 0 && rem <= 0) slice = 0;
+            r = WSAPoll(fds, nfds, slice);
+            if (r < 0) { HeapFree(GetProcessHeap(), 0, sets); return r; }
+            check_failed_connects(fds, nfds, &sets[0]);
+            r = count_revents(fds, nfds);
+            if (r > 0 || (timeout >= 0 && (int)(GetTickCount() - start) >= timeout)) {
+                HeapFree(GetProcessHeap(), 0, sets);
+                return r;
+            }
+        }
+    }
+}
+
+VX_EXPORT INT WINAPI vx_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW *hints, PADDRINFOW *res)
+{
+    ADDRINFOW h;
+    INT r = GetAddrInfoW(node, service, hints, res);
+    if (r == WSAEINVAL && hints && (hints->ai_flags & ~0x7FFu)) {
+        h = *hints;
+        h.ai_flags &= 0x7FF;
+        r = GetAddrInfoW(node, service, &h, res);
+    }
+    return r;
+}

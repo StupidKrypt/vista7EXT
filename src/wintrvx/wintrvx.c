@@ -59,22 +59,28 @@ static BOOL matches(HANDLE f, ALG_ID alg, const CRYPT_HASH_BLOB *want)
     HCRYPTPROV prov = 0;
     HCRYPTHASH h = 0;
     BYTE got[64];
-    DWORD n = sizeof(got), nt, sum, dir, tab = 0, len = 0, i, diff = 1;
-    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0x400 || !(map = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) return FALSE;
-    if ((v = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0x400))) {
-        nt = *(const DWORD *)(v + 0x3C);
-        if (v[0] == 'M' && v[1] == 'Z' && nt <= 0x400 - 0x100 && *(const DWORD *)(v + nt) == IMAGE_NT_SIGNATURE) {
-            WORD magic = *(const WORD *)(v + nt + 24);
-            sum = nt + 24 + 64;
-            dir = nt + 24 + (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 112 : 96) + 8 * IMAGE_DIRECTORY_ENTRY_SECURITY;
-            tab = *(const DWORD *)(v + dir);
-            len = *(const DWORD *)(v + dir + 4);
-            if (tab < dir + 8 || len < 8 || (ULONGLONG)tab + len != (ULONGLONG)size.QuadPart) tab = 0;
+    DWORD n = sizeof(got), nt = 0, sum = 0, dir = 0, tab = 0, len = 0, i, diff = 1, maplen;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0x100 || !(map = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) return FALSE;
+    maplen = size.QuadPart > 0x10000 ? 0x10000 : (DWORD)size.QuadPart;
+    if ((v = MapViewOfFile(map, FILE_MAP_READ, 0, 0, maplen))) {
+        if (v[0] == 'M' && v[1] == 'Z') {
+            nt = *(const DWORD *)(v + 0x3C);
+            if (nt >= 0x40 && (ULONGLONG)nt + 0x100 <= (ULONGLONG)maplen && *(const DWORD *)(v + nt) == IMAGE_NT_SIGNATURE) {
+                WORD magic = *(const WORD *)(v + nt + 24);
+                sum = nt + 24 + 64;
+                dir = nt + 24 + (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 112 : 96) + 8 * IMAGE_DIRECTORY_ENTRY_SECURITY;
+                if (dir + 8 <= maplen) {
+                    tab = *(const DWORD *)(v + dir);
+                    len = *(const DWORD *)(v + dir + 4);
+                    if (tab < dir + 8 || len < 8 || (ULONGLONG)tab + len > (ULONGLONG)size.QuadPart) tab = 0;
+                }
+            }
         }
         UnmapViewOfFile(v);
     }
     if (tab && CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) && CryptCreateHash(prov, alg, 0, 0, &h) &&
         hash_part(h, map, 0, sum) && hash_part(h, map, sum + 4, dir) && hash_part(h, map, dir + 8, tab) &&
+        hash_part(h, map, (ULONGLONG)tab + len, (ULONGLONG)size.QuadPart) &&
         CryptGetHashParam(h, HP_HASHVAL, got, &n, 0) && n == want->cbData)
         for (diff = 0, i = 0; i < n; i++) diff |= got[i] ^ want->pbData[i];
     if (h) CryptDestroyHash(h);
@@ -104,16 +110,41 @@ static BOOL WINAPI sip_verify(SIP_SUBJECTINFO *s, SIP_INDIRECT_DATA *d)
     return ok;
 }
 
-static void sha2(void)
+static BOOL CALLBACK sha2_init(PINIT_ONCE once, PVOID unused, PVOID *ctx)
 {
     static const char guid[] = "{C689AAB8-8E78-11D0-8C47-00C04FC295EE}";
     static const CRYPT_OID_FUNC_ENTRY e = { guid, (void *)sip_verify };
-    static volatile LONG once;
-    if (InterlockedCompareExchange(&once, 1, 0)) return;
     if (!(g_sip = (sip_verify_fn)(void *)GetProcAddress(GetModuleHandleW(L"wintrust.dll"), "CryptSIPVerifyIndirectData")) ||
         !CryptInstallOIDFunctionAddress(NULL, 0, "CryptSIPDllVerifyIndirectData", 1, &e,
                                         CRYPT_INSTALL_OID_FUNC_BEFORE_FLAG))
         vx_trace("WinVerifyTrust: SHA-256 could not be added");
+    return TRUE;
+}
+
+static void sha2(void)
+{
+    static INIT_ONCE g_sha2_once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&g_sha2_once, sha2_init, NULL, NULL);
+}
+
+typedef struct {
+    DWORD cbSize;
+    DWORD dwFlags;
+    DWORD dwReserved;
+    BOOL fOk;
+} VX_SIP_CAPSET_V2;
+
+VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
+{
+    VX_SIP_CAPSET_V2 *c = (VX_SIP_CAPSET_V2 *)caps;
+    if (!s || !c || c->cbSize < sizeof(VX_SIP_CAPSET_V2)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    c->dwFlags = 0;
+    c->dwReserved = 0;
+    c->fOk = TRUE;
+    return TRUE;
 }
 
 VX_EXPORT LONG WINAPI vx_WinVerifyTrust(HWND w, GUID *action, LPVOID data) { sha2(); return WinVerifyTrust(w, action, data); }
@@ -143,3 +174,12 @@ VX_EXPORT BOOL WINAPI vx_CryptCATAdminCalcHashFromFileHandle2(HCATADMIN admin, H
     return CryptCATAdminCalcHashFromFileHandle(file, cb, hash, flags);
 }
 #endif
+
+VX_EXPORT HRESULT WINAPI vx_WTGetSignatureInfo(PCWSTR file, HANDLE f, DWORD flags, PVOID info, PVOID extra, PVOID *cert)
+{
+    VX_NATIVE_UPDATE(L"wintrust.dll", WTGetSignatureInfo, HRESULT,
+                     (PCWSTR file, HANDLE f, DWORD flags, PVOID info, PVOID extra, PVOID *cert),
+                     (file, f, flags, info, extra, cert));
+    if (cert) *cert = NULL;
+    return E_NOTIMPL;
+}

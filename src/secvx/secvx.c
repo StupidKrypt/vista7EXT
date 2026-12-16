@@ -204,8 +204,13 @@ static SECURITY_STATUS handshake(cred *c, PCtxtHandle h, const WCHAR *host, ULON
     SecBuffer *tok = t ? find(in, SECBUFFER_TOKEN) : NULL, *rest;
     BOOL first = !t;
     if (first) {
+        SecBuffer *alpn = find(in, SECBUFFER_APPLICATION_PROTOCOLS);
+        const BYTE *ab = (alpn && alpn->pvBuffer && alpn->cbBuffer >= 10) ? (const BYTE *)alpn->pvBuffer : NULL;
         if (!nh) return SEC_E_INVALID_HANDLE;
-        if (!(t = tls_new(host, c->lowest, c->flags, (c->flags & SCH_CRED_MANUAL_CRED_VALIDATION) || (req & ISC_REQ_MANUAL_CRED_VALIDATION)))) return SEC_E_INTERNAL_ERROR;
+        if (!(t = tls_new(host, c->lowest, c->flags,
+                          (c->flags & SCH_CRED_MANUAL_CRED_VALIDATION) || (req & ISC_REQ_MANUAL_CRED_VALIDATION),
+                          ab, ab ? alpn->cbBuffer : 0)))
+            return SEC_E_INTERNAL_ERROR;
     }
     EnterCriticalSection(&t->cs);
     if (!first && req & ISC_REQ_MANUAL_CRED_VALIDATION) t->certs.manual = TRUE;
@@ -243,10 +248,25 @@ static SECURITY_STATUS WINAPI my_InitializeSecurityContextW(PCredHandle c, PCtxt
 static SECURITY_STATUS WINAPI my_InitializeSecurityContextA(PCredHandle c, PCtxtHandle h, LPSTR host, ULONG req, ULONG r1, ULONG rep, PSecBufferDesc in,
                                                             ULONG r2, PCtxtHandle nh, PSecBufferDesc out, ULONG *attr, PTimeStamp life)
 {
-    WCHAR w[260];
+    WCHAR w[260], *dyn = NULL;
+    const WCHAR *use_host = NULL;
+    SECURITY_STATUS st;
     if (my_ctx(h) || (my_cred(c) && !h)) {
-        if (!host || !MultiByteToWideChar(CP_ACP, 0, host, -1, w, 260)) w[0] = 0;
-        return handshake(my_cred(c), h, w, req, in, nh, out, attr, life);
+        if (host && host[0]) {
+            if (MultiByteToWideChar(CP_ACP, 0, host, -1, w, 260)) use_host = w;
+            else {
+                int need = MultiByteToWideChar(CP_ACP, 0, host, -1, NULL, 0);
+                if (need <= 0 || !(dyn = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)need * sizeof(WCHAR))) ||
+                    !MultiByteToWideChar(CP_ACP, 0, host, -1, dyn, need)) {
+                    if (dyn) HeapFree(GetProcessHeap(), 0, dyn);
+                    return SEC_E_INVALID_TOKEN;
+                }
+                use_host = dyn;
+            }
+        }
+        st = handshake(my_cred(c), h, use_host ? use_host : L"", req, in, nh, out, attr, life);
+        if (dyn) HeapFree(GetProcessHeap(), 0, dyn);
+        return st;
     }
     if (my_cred(c)) return SEC_E_INVALID_HANDLE;
     return g_real.InitializeSecurityContextA(c, h, host, req, r1, rep, in, r2, nh, out, attr, life);
@@ -257,6 +277,8 @@ static SECURITY_STATUS WINAPI my_DeleteSecurityContext(PCtxtHandle h)
     tls *t = my_ctx(h);
     if (!t) return g_real.DeleteSecurityContext(h);
     h->dwLower = h->dwUpper = 0;
+    EnterCriticalSection(&t->cs);
+    LeaveCriticalSection(&t->cs);
     tls_free(t);
     return SEC_E_OK;
 }
@@ -267,7 +289,9 @@ static SECURITY_STATUS WINAPI my_ApplyControlToken(PCtxtHandle h, PSecBufferDesc
     SecBuffer *b;
     if (!t) return g_real.ApplyControlToken(h, in);
     if (!(b = find(in, SECBUFFER_TOKEN)) || b->cbBuffer < sizeof(DWORD) || !b->pvBuffer) return SEC_E_INVALID_TOKEN;
+    EnterCriticalSection(&t->cs);
     if (*(DWORD *)b->pvBuffer == SCHANNEL_SHUTDOWN) t->closing = TRUE;      /* the next InitializeSecurityContext gives the message */
+    LeaveCriticalSection(&t->cs);
     return SEC_E_OK;                                      /* (alerts and session settings: nothing to do) */
 }
 
@@ -288,9 +312,11 @@ static SECURITY_STATUS WINAPI my_EncryptMessage(PCtxtHandle h, ULONG qop, PSecBu
     if (b && !a && b > d->pBuffers && (b[-1].BufferType & ~SECBUFFER_ATTRMASK) == SECBUFFER_TOKEN) a = b - 1;
     if (b && !c && b + 1 < d->pBuffers + d->cBuffers && (b[1].BufferType & ~SECBUFFER_ATTRMASK) == SECBUFFER_TOKEN) c = b + 1;
     if (!a || !b || !c) return SEC_E_INVALID_TOKEN;
-    if (a->cbBuffer < t->header || c->cbBuffer < t->trailer) return SEC_E_BUFFER_TOO_SMALL;
-    a->cbBuffer = t->header;
     EnterCriticalSection(&t->cs);
+    if (a->cbBuffer < t->header || c->cbBuffer < t->trailer) {
+        LeaveCriticalSection(&t->cs);
+        return SEC_E_BUFFER_TOO_SMALL;
+    }
     st = tls_encrypt(t, a, b, c);
     LeaveCriticalSection(&t->cs);
     return st;
@@ -364,9 +390,62 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
         SecPkgContext_Lifespan *l = out;
         l->tsStart.LowPart = 0; l->tsStart.HighPart = 0; l->tsExpiry.LowPart = 0xFFFFFFFF; l->tsExpiry.HighPart = 0x7FFFFFFF;
         return SEC_E_OK; }
-    case 35:                                              /* SECPKG_ATTR_APPLICATION_PROTOCOL: none was offered */
-        vx_memset(out, 0, sizeof(alpn_answer));
-        return SEC_E_OK;
+    case 26: {                                            /* SECPKG_ATTR_ENDPOINT_BINDINGS (RFC 5929 tls-server-end-point) */
+        SecPkgContext_Bindings *b = out;
+        static const char prefix[] = "tls-server-end-point:";
+        const char *oid;
+        BYTE digest[64];
+        DWORD dlen = 32, total;
+        BYTE *buf;
+        SEC_CHANNEL_BINDINGS *cb;
+        if (!t->certs.leaf) return SEC_E_UNSUPPORTED_FUNCTION;
+        oid = t->certs.leaf->pCertInfo->SignatureAlgorithm.pszObjId;
+        if (oid && (!vx_strcmp(oid, "1.2.840.113549.1.1.12") || !vx_strcmp(oid, "1.2.840.10045.4.3.3"))) {
+            br_sha384_context sc;
+            br_sha384_init(&sc);
+            br_sha384_update(&sc, t->certs.leaf->pbCertEncoded, t->certs.leaf->cbCertEncoded);
+            br_sha384_out(&sc, digest);
+            dlen = 48;
+        } else if (oid && (!vx_strcmp(oid, "1.2.840.113549.1.1.13") || !vx_strcmp(oid, "1.2.840.10045.4.3.4"))) {
+            br_sha512_context sc;
+            br_sha512_init(&sc);
+            br_sha512_update(&sc, t->certs.leaf->pbCertEncoded, t->certs.leaf->cbCertEncoded);
+            br_sha512_out(&sc, digest);
+            dlen = 64;
+        } else {
+            br_sha256_context sc;
+            br_sha256_init(&sc);
+            br_sha256_update(&sc, t->certs.leaf->pbCertEncoded, t->certs.leaf->cbCertEncoded);
+            br_sha256_out(&sc, digest);
+            dlen = 32;
+        }
+        total = sizeof(*cb) + 21 + dlen;
+        if (!(buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total))) return SEC_E_INSUFFICIENT_MEMORY;
+        cb = (SEC_CHANNEL_BINDINGS *)buf;
+        cb->cbApplicationDataLength = 21 + dlen;
+        cb->dwApplicationDataOffset = sizeof(*cb);
+        vx_memcpy(buf + sizeof(*cb), prefix, 21);
+        vx_memcpy(buf + sizeof(*cb) + 21, digest, dlen);
+        b->Bindings = give(buf, total);
+        HeapFree(GetProcessHeap(), 0, buf);
+        if (!b->Bindings) return SEC_E_INSUFFICIENT_MEMORY;
+        b->BindingsLength = total;
+        return SEC_E_OK; }
+    case 35: {                                            /* SECPKG_ATTR_APPLICATION_PROTOCOL */
+        alpn_answer *a = out;
+        const char *sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);
+        if (!sel && t->selected_alpn[0]) sel = t->selected_alpn;
+        vx_memset(a, 0, sizeof(*a));
+        if (sel && sel[0]) {
+            SIZE_T sl = vx_strlen(sel);
+            if (sl <= 255) {
+                a->status = 1;                            /* SecApplicationProtocolNegotiationStatus_Success */
+                a->extension = 2;                         /* SecApplicationProtocolNegotiationExt_ALPN */
+                a->size = (BYTE)sl;
+                vx_memcpy(a->id, sel, sl);
+            }
+        }
+        return SEC_E_OK; }
     }
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
@@ -374,13 +453,23 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
 static SECURITY_STATUS WINAPI my_QueryContextAttributesA(PCtxtHandle h, ULONG attr, PVOID out)
 {
     tls *t = my_ctx(h);
-    return t ? ctx_attr(t, attr, out) : g_real.QueryContextAttributesA(h, attr, out);
+    SECURITY_STATUS st;
+    if (!t) return g_real.QueryContextAttributesA(h, attr, out);
+    EnterCriticalSection(&t->cs);
+    st = ctx_attr(t, attr, out);
+    LeaveCriticalSection(&t->cs);
+    return st;
 }
 
 static SECURITY_STATUS WINAPI my_QueryContextAttributesW(PCtxtHandle h, ULONG attr, PVOID out)
 {
     tls *t = my_ctx(h);
-    return t ? ctx_attr(t, attr, out) : g_real.QueryContextAttributesW(h, attr, out);
+    SECURITY_STATUS st;
+    if (!t) return g_real.QueryContextAttributesW(h, attr, out);
+    EnterCriticalSection(&t->cs);
+    st = ctx_attr(t, attr, out);
+    LeaveCriticalSection(&t->cs);
+    return st;
 }
 
 #if VX_OS >= 602
