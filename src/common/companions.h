@@ -110,7 +110,10 @@
     VX_COMPANION(winhttp,    winhtvx,  0) \
     VX_COMPANION(userenv,    uenvvx,   0) \
     VX_COMPANION(wintrust,   wintrvx,  0) \
-    VX_COMPANION(ncrypt,     ncryvx,   0)
+    VX_COMPANION(ncrypt,     ncryvx,   0) \
+    VX_COMPANION(mfplat,     mfpvx,    0) \
+    VX_COMPANION(mf,         mx,       0) \
+    VX_COMPANION(uxtheme,    uxtvx,    VX_NUMBERS)
 
 /* DLLs Windows does not have (on this build's Windows), which VistaExt
  * provides under names of its own, so that programs VistaExt does not run
@@ -132,7 +135,7 @@
 #define VX_NEWDLL_VISTA
 #endif
 #if VX_OS < 602
-#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcmpvx)
+#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcmpvx) VX_NEWDLL(xinput1_4, xinpvx)
 #else
 #define VX_NEWDLL_COMBASE
 #endif
@@ -141,6 +144,7 @@
     VX_NEWDLL_COMBASE \
     VX_NEWDLL_SHCORE \
     VX_NEWDLL(d3d12,  d3dvx) \
+    VX_NEWDLL(dxcore, dxcrvx) \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

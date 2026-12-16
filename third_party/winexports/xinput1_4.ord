@@ -1,0 +1,3 @@
+# xinput1_4.dll undocumented ordinal exports kept for Vista/7 compatibility.
+# #100 is XInputGetStateEx (identical to XInputGetState plus the Guide button bit).
+100 XInputGetStateEx

@@ -54,6 +54,8 @@ priv_name() {
         *:dcomp)                    echo dcmpvx ;;
         *:shcore)                   echo shcrvx ;;
         *:d3d12)                    echo d3dvx ;;
+        *:dxcore)                   echo dxcrvx ;;
+        vista:xinput1_4|win7:xinput1_4) echo xinpvx ;;
         *:icuuc)                    echo icuvx ;;
         vista:kernelbase)           echo kernelvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
@@ -140,10 +142,16 @@ build_arch() {
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
         "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32"
+        # Media Foundation, UxTheme (OpenThemeDataForDpi), DXCore (DXGI-backed)
+        "mfpvx:src/mfpvx/mfpvx.c::-lkernel32 -ladvapi32 -lole32"
+        "mx:src/mx/mx.c::-lkernel32 -ladvapi32 -lole32"
+        "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
+        "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase and tbs
+    # Windows 8 has its own combase, tbs, and xinput1_4
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
-        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32")
+        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
+        "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
