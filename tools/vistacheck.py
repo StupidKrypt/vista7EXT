@@ -3,7 +3,7 @@ Windows Vista SP2 (or 7 SP1), according to third_party/winexports.
 
     python3 tools/vistacheck.py <file.exe> ...
 """
-import os, sys
+import argparse, os, sys
 sys.path.insert(0, os.path.dirname(__file__))
 from peexp import PE
 
@@ -23,14 +23,22 @@ def table(dll):
     return t
 
 
+ap = argparse.ArgumentParser(description=__doc__)
+ap.add_argument('--os', choices=('vista', 'win7', 'win8'), help='Check only against this Windows version')
+ap.add_argument('files', nargs='+')
+args = ap.parse_args()
+
 # every program must run on every Windows VistaExt supports (the tools are
 # shared code); Windows 8 counts once its export lists are there
-OSES = ['vista', 'win7']
-if any('win8' in v for vs in (table('kernel32') or {}).values() for v in vs):
-    OSES.append('win8')
+if args.os:
+    OSES = [args.os]
+else:
+    OSES = ['vista', 'win7']
+    if any(v == 'win8' or v.startswith('win8-') for vs in (table('kernel32') or {}).values() for v in vs):
+        OSES.append('win8')
 
 bad = 0
-for f in sys.argv[1:]:
+for f in args.files:
     pe = PE(f)
     bits = '64' if pe.is64 else '32'
     for dll, names in pe.imports() + pe.delay_imports():

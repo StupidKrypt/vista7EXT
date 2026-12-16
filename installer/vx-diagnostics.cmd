@@ -22,11 +22,15 @@ rem   logs\                 VistaExt's logs, each user's crash logs
 rem   wer\                  Windows Error Reporting's reports (last 14 days)
 rem   dumps\                crash dumps of the last 14 days: Windows' own and
 rem                         those of Chromium/Electron programs (Crashpad)
-setlocal enableextensions enabledelayedexpansion
+setlocal enableextensions disabledelayedexpansion
 rem the 64-bit command prompt on 64-bit Windows (System32, registry view)
 if defined PROCESSOR_ARCHITEW6432 (
     "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
-    exit /b !errorlevel!
+    exit /b %errorlevel%
+)
+setlocal enabledelayedexpansion
+if defined ProgramW6432 (set "ProgramFiles=%ProgramW6432%") else if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+    for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir 2^>nul ^| find "ProgramFilesDir"') do set "ProgramFiles=%%b"
 )
 set "VX=%ProgramFiles%\VistaExt"
 rem the folder and a new report folder in it, from VistaExt itself (Windows'
@@ -92,7 +96,7 @@ echo   - VistaExt's files
     echo.
     echo Files with a Windows name that carry VistaExt's marker ^(this version puts none there^):
     for %%d in ("%windir%\System32" "%windir%\SysWOW64") do if exist "%%~d" (
-        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
+        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
             findstr /m /l /c:"VistaExt-owned-file" "%%~f" >nul 2>&1 && echo   %%~f
         )
     )
@@ -132,11 +136,10 @@ for /d %%u in ("%SystemDrive%\Users\*") do (
     if exist "%%~u\AppData\Local\Microsoft\Windows\WER" robocopy "%%~u\AppData\Local\Microsoft\Windows\WER" "%R%\wer\%%~nxu" *.wer *.txt *.mdmp %RC% >nul 2>&1
     if exist "%%~u\AppData\Local\CrashDumps" robocopy "%%~u\AppData\Local\CrashDumps" "%R%\dumps\%%~nxu\windows" *.dmp %RC% >nul 2>&1
     for %%r in ("%%~u\AppData\Local" "%%~u\AppData\Roaming") do if exist "%%~r" (
-        for /f "delims=" %%c in ('dir /s /b /ad "%%~r\Crashpad" 2^>nul') do (
-            set "CP=%%c"
-            set "NAME=!CP:%%~r\=!"
-            set "NAME=!NAME:\=_!"
-            robocopy "%%c" "%R%\dumps\%%~nxu\!NAME!" *.dmp %RC% >nul 2>&1
+        for /d %%a in ("%%~r\*") do (
+            if exist "%%~a\Crashpad" robocopy "%%~a\Crashpad" "%R%\dumps\%%~nxu\%%~nxa_Crashpad" *.dmp %RC% >nul 2>&1
+            if exist "%%~a\User Data\Crashpad" robocopy "%%~a\User Data\Crashpad" "%R%\dumps\%%~nxu\%%~nxa_UserData_Crashpad" *.dmp %RC% >nul 2>&1
+            for /d %%b in ("%%~a\*") do if exist "%%~b\Crashpad" robocopy "%%~b\Crashpad" "%R%\dumps\%%~nxu\%%~nxa_%%~nxb_Crashpad" *.dmp %RC% >nul 2>&1
         )
     )
 )

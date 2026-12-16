@@ -43,6 +43,30 @@ def u16(d, off, ln):
     return d[off:off + ln].decode('utf-16-le')
 
 
+def _pick_default_host_v2(d, do):
+    vc = struct.unpack_from('<I', d, do)[0]
+    host = ''
+    for j in range(vc):
+        _, nl, vo, vl = struct.unpack_from('<IIII', d, do + 4 + 16 * j)
+        if nl == 0 and vl:
+            return u16(d, vo, vl).lower()
+        if not host and vl:
+            host = u16(d, vo, vl).lower()
+    return host
+
+
+def _pick_default_host_v4_v6(d, do, start, stride):
+    vc = struct.unpack_from('<I', d, do + start)[0]
+    host = ''
+    for j in range(vc):
+        _, _, nl, vo, vl = struct.unpack_from('<IIIII', d, do + start + 4 + stride * j)
+        if nl == 0 and vl:
+            return u16(d, vo, vl).lower()
+        if not host and vl:
+            host = u16(d, vo, vl).lower()
+    return host
+
+
 def schema(path):
     d = section(path)
     ver = struct.unpack_from('<I', d, 0)[0]
@@ -51,14 +75,10 @@ def schema(path):
         count = struct.unpack_from('<I', d, 4)[0]
         for i in range(count):
             no, nl, do = struct.unpack_from('<III', d, 8 + 12 * i)
-            name = 'api-' + u16(d, no, nl).lower()
-            vc = struct.unpack_from('<I', d, do)[0]
-            host = ''
-            for j in range(vc):
-                _, _, vo, vl = struct.unpack_from('<IIII', d, do + 4 + 16 * j)
-                if vl:
-                    host = u16(d, vo, vl).lower()
-            out[name] = host
+            name = u16(d, no, nl).lower()
+            if not name.startswith(('api-', 'ext-')):
+                name = 'api-' + name
+            out[name] = _pick_default_host_v2(d, do)
     elif ver == 4:
         count = struct.unpack_from('<I', d, 12)[0]
         for i in range(count):
@@ -66,12 +86,22 @@ def schema(path):
             name = u16(d, no, nl).lower()
             if not name.startswith(('api-', 'ext-')):
                 name = ('ext-' if fl & 2 else 'api-') + name      # flag 2: an ext- set
-            vc = struct.unpack_from('<I', d, do + 4)[0]
+            out[name] = _pick_default_host_v4_v6(d, do, 4, 20)
+    elif ver == 6:
+        count, entry_off = struct.unpack_from('<II', d, 12)
+        for i in range(count):
+            _, no, nl, _, vo, vc = struct.unpack_from('<IIIIII', d, entry_off + 24 * i)
+            name = u16(d, no, nl).lower()
+            if not name.startswith(('api-', 'ext-')):
+                name = 'api-' + name
             host = ''
             for j in range(vc):
-                _, _, _, vo, vl = struct.unpack_from('<IIIII', d, do + 8 + 20 * j)
-                if vl:
-                    host = u16(d, vo, vl).lower()
+                _, _, anl, avo, avl = struct.unpack_from('<IIIII', d, vo + 20 * j)
+                if anl == 0 and avl:
+                    host = u16(d, avo, avl).lower()
+                    break
+                if not host and avl:
+                    host = u16(d, avo, avl).lower()
             out[name] = host
     else:
         raise ValueError('%s: schema version %d not handled' % (path, ver))
@@ -87,6 +117,26 @@ def lookup(sch, dll):
         n = n[:-4]
     if n in sch:
         return sch[n]
+    # v2 schema (Win8 RTM) omits the api-/ext- prefix so ext- entries are stored as api-
+    if n.startswith('ext-') and not any(k.startswith('ext-') for k in sch):
+        alt = 'api-' + n[4:]
+        if alt in sch:
+            return sch[alt]
+        n = alt
+    base, sep, minor = n.rpartition('-')
+    if sep and minor.isdigit():
+        want = int(minor)
+        prefix = base + '-'
+        best = None
+        best_ver = -1
+        for k in sch:
+            if k.startswith(prefix):
+                tail = k[len(prefix):]
+                if tail.isdigit() and int(tail) >= want and int(tail) > best_ver:
+                    best_ver = int(tail)
+                    best = sch[k]
+        if best is not None:
+            return best
     return None
 
 

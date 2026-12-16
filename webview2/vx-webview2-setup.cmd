@@ -9,22 +9,38 @@ rem a "Fixed Version" runtime (a plain folder, downloaded from Microsoft and
 rem extracted with: expand <file>.cab -F:* <folder>). This script copies it to
 rem Program Files, patches it with VistaExt and tells VistaExt where it is.
 rem Then, in the VistaExt window, tick "Uses Microsoft WebView2" for the program.
-setlocal
+setlocal enableextensions disabledelayedexpansion
+if defined PROCESSOR_ARCHITEW6432 (
+    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
+    exit /b %errorlevel%
+)
 set "ADMIN="
 net session >nul 2>&1 && set "ADMIN=1"
 if not defined ADMIN fltmc >nul 2>&1 && set "ADMIN=1"
 if not defined ADMIN (echo Please run this from an administrator command prompt. & exit /b 1)
 if "%~1"=="" (findstr /b "rem" "%~f0" & exit /b 1)
 set "SRC=%~f1"
+set "SRCN=%~nx1"
 set "ARCH=%~2"
-if "%ARCH%"=="" echo %SRC% | find /i "x64" >nul && set ARCH=x64
-if "%ARCH%"=="" echo %SRC% | find /i "x86" >nul && set ARCH=x86
-if "%ARCH%"=="" (echo Add x86 or x64 after the folder name. & exit /b 1)
+if not defined ARCH (
+    echo "%SRCN%" | find /i "x64" >nul && set "ARCH=x64"
+)
+if not defined ARCH (
+    echo "%SRCN%" | find /i "x86" >nul && set "ARCH=x86"
+)
+if /i not "%ARCH%"=="x86" if /i not "%ARCH%"=="x64" (
+    echo Add x86 or x64 after the folder name.
+    exit /b 1
+)
 if not exist "%SRC%\msedgewebview2.exe" (echo "%SRC%" does not contain msedgewebview2.exe & exit /b 1)
 
+if defined ProgramW6432 (set "ProgramFiles=%ProgramW6432%") else if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+    for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir 2^>nul ^| find "ProgramFilesDir"') do set "ProgramFiles=%%b"
+)
 set "VX=%ProgramFiles%\VistaExt"
 if not exist "%VX%\vxpatch.exe" (echo VistaExt is not installed. Run install.cmd first. & exit /b 1)
 set "DEST=%VX%\WebView2\%ARCH%"
+if exist "%DEST%" rd /s /q "%DEST%" >nul 2>&1
 echo Copying the runtime to %DEST% ...
 xcopy "%SRC%" "%DEST%\" /e /i /q /y >nul || (echo Copy failed. & exit /b 1)
 

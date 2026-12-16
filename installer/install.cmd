@@ -77,7 +77,9 @@ rem every language: 0x200 is Service Pack 2)
 set "SP="
 for /f "tokens=3" %%a in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Windows" /v CSDVersion 2^>nul ^| find "CSDVersion"') do set "SP=%%a"
 set "NEEDSP="
+if "!WINVER!"=="6.0" if not defined SP set "NEEDSP=Windows Vista needs Service Pack 2 (KB948465, after Service Pack 1)"
 if "!WINVER!"=="6.0" for %%s in (0x0 0x100) do if "!SP!"=="%%s" set "NEEDSP=Windows Vista needs Service Pack 2 (KB948465, after Service Pack 1)"
+if "!WINVER!"=="6.1" if not defined SP set "NEEDSP=Windows 7 needs Service Pack 1 (KB976932)"
 if "!WINVER!"=="6.1" if "!SP!"=="0x0" set "NEEDSP=Windows 7 needs Service Pack 1 (KB976932)"
 if defined NEEDSP (
     echo !NEEDSP! before VistaExt can be installed. Nothing was changed.
@@ -92,7 +94,9 @@ if "!WINVER!"=="6.1" set "OSB=win7"
 if "!OSB!"=="win8" if not exist "win8" if not defined KNOWN set "OSB=win7"
 set "HERE=.\"
 set "SRC=.\!OSB!"
-if defined ProgramW6432 set "ProgramFiles=%ProgramW6432%"
+if defined ProgramW6432 (set "ProgramFiles=%ProgramW6432%") else if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+    for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir 2^>nul ^| find "ProgramFilesDir"') do set "ProgramFiles=%%b"
+)
 set "VX=%ProgramFiles%\VistaExt"
 set "LIST=%VX%\installed.txt"
 set "NATIVE=x86"
@@ -130,7 +134,7 @@ rem there if this install is interrupted. An update keeps the earlier choice:
 rem installed without the service, it stays without. (Without its settings
 rem VistaExt was removed, and this file waits for the restart.)
 if exist "%VX%\vxauto.exe" (
-    sc query VistaExtAuto >nul 2>&1 || (reg query "HKLM\SOFTWARE\VistaExt" >nul 2>&1 && set "NOAUTO=1")
+    sc query VistaExtAuto >nul 2>&1 || (reg query "HKLM\SOFTWARE\VistaExt" /v Build >nul 2>&1 && reg query "HKLM\SOFTWARE\VistaExt" /v Version >nul 2>&1 && set "NOAUTO=1")
     net stop VistaExtAuto >nul 2>&1
     if defined NOAUTO "%VX%\vxauto.exe" /uninstall >nul 2>&1
 )

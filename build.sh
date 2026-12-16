@@ -28,17 +28,49 @@ delay_libs() {
         llvm-dlltool -m "$machine" -k -d "$to/$d.def" -l "$to/lib$d.a"
     done
 }
-delay() { local d; echo "-L$OBJ/delay"; for d; do echo "-Wl,--delayload=$d.dll"; done; }
+delay() { local d; echo "-L$DELAY_DIR"; for d; do echo "-Wl,--delayload=$d.dll"; done; }
+
+build_bearssl() {
+    local arch=$1
+    local BDIR=$ROOT/out/obj/bearssl-$arch
+    mkdir -p "$BDIR"
+    if [ ! -f "$BDIR/libbearssl.a" ] || [ third_party/bearssl/README.vistaext -nt "$BDIR/libbearssl.a" ] || \
+       [ -n "$(find third_party/bearssl/src third_party/bearssl/inc -newer "$BDIR/libbearssl.a" -print -quit)" ]; then
+        rm -f "$BDIR/libbearssl.a"
+        local CFLAGS=(--target=$arch-w64-windows-gnu -O2 -w -fno-builtin -ffreestanding -fno-stack-protector
+            -ffunction-sections -fdata-sections -I"$WINEINC/windows" -I"$WINEINC/msvcrt"
+            -D_ACRTIMP= -D_ACRTIMP_ALT= -DBR_USE_WIN32_RAND=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_UNIX_TIME=0
+            -Ithird_party/bearssl/inc -Ithird_party/bearssl/src)
+        [ "$arch" = x86_64 ] && CFLAGS+=(-fasynchronous-unwind-tables)
+        find third_party/bearssl/src -name '*.c' ! -name settings.c | xargs -P "$(nproc)" -I{} sh -c 'o=$1/$(basename "$2" .c).o; shift 2; clang "$@" -c "{}" -o "$o"' _ \
+            "$BDIR" {} "${CFLAGS[@]}"
+        llvm-ar rcs "$BDIR/libbearssl.a" "$BDIR"/*.o
+    fi
+}
+
+priv_name() {
+    case "$1:$2" in
+        vista:combase|win7:combase) echo combvx ;;
+        vista:dcomp|win7:dcomp)     echo dcmpvx ;;
+        *:shcore)                   echo shcrvx ;;
+        *:d3d12)                    echo d3dvx ;;
+        *:icuuc)                    echo icuvx ;;
+        vista:kernelbase)           echo kernelvx ;;
+        vista:bcryptprimitives)     echo bcryptprimvx ;;
+        *)                          echo "$2" ;;
+    esac
+}
 
 build_arch() {
     local os=$1 arch=$2 winarch=$3 archname=$4
     local OUT=$ROOT/out/$os-$archname OBJ=$ROOT/out/obj/$os-$archname
+    local DELAY_DIR=$ROOT/out/obj/delay-$arch
     local vxos; case $os in vista) vxos=600 ;; win7) vxos=601 ;; win8) vxos=602 ;; esac
     local LIB=/usr/lib/wine/$winarch-windows
     local entry=DllMainCRTStartup cmain=mainCRTStartup wmain=wWinMainCRTStartup
     [ "$arch" = i686 ] && entry=DllMainCRTStartup@12
     mkdir -p "$OUT" "$OBJ"
-    rm -f "$OUT"/*.dll        # no DLL an earlier build made under another name
+    rm -f "$OUT"/*.dll "$OBJ"/*.def        # no stale DLL or .def from an earlier build
     local CFLAGS=(--target=$arch-w64-windows-gnu -O2 -Wall -Wno-unused-parameter -Wno-unused-variable
         -Wno-missing-braces -Wno-unused-function -fno-builtin -ffreestanding -fno-stack-protector
         -ffunction-sections -fdata-sections
@@ -51,8 +83,9 @@ build_arch() {
     local LDFLAGS=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L"$LIB"
         -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0
         -Wl,--major-os-version,6 -Wl,--minor-os-version,0 -Wl,--dynamicbase,--nxcompat
-        -Wl,--gc-sections)    # only the code a DLL uses (the API-set stubs: forwarders, and DllMain)
+        -Wl,--gc-sections -Wl,-s -Wl,--icf=safe)    # strip debug/symtab + ICF + gc-sections
     [ "$arch" = x86_64 ] && LDFLAGS+=(-Wl,--high-entropy-va)
+    [ "$arch" = i686 ] && LDFLAGS+=(-Wl,--no-seh)
 
     # only programs get the stack probe: a DLL runs on its host program's
     # threads, whose stack may be small, so a function of a DLL with 4 KB or
@@ -60,6 +93,7 @@ build_arch() {
     # "__alloca": use the heap there)
     clang --target=$arch-w64-windows-gnu -c src/common/chkstk.S -o "$OBJ/chkstk.o"
     local EXEFLAGS=("$OBJ/chkstk.o")
+    [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
     for f in common realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery; do
@@ -118,13 +152,9 @@ build_arch() {
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
     fi
-    # DLLs Windows lacks get a name of VistaExt's own (VX_NEWDLLS in
-    # src/common/companions.h, PRIVATE in tools/gen.py): programs VistaExt
-    # does not run never find a "shcore.dll" in System32 that Windows lacks
-    priv() { python3 -I tools/gen.py private --os $os "$1"; }
     for c in "${comps[@]}"; do
         IFS=: read -r name srcs extra libs <<<"$c"
-        local file=$(priv "$name")
+        local file=$(priv_name "$os" "$name")
         local objs=()
         for s in $srcs; do
             local o="$OBJ/${name}_$(basename "${s%.c}").o"
@@ -144,24 +174,26 @@ build_arch() {
     clang "${LDFLAGS[@]}" -shared -o "$OUT/vxapi.dll" "$OBJ/vxapi.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxapi.def" \
         -Wl,--entry=$entry -lkernel32
 
-    # Vista: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
-    # It has the stack probe: big numbers are worked out on the stack.
-    if [ "$os" = vista ]; then
-        mkdir -p "$OBJ/bearssl"
-        if [ ! -f "$OBJ/libbearssl.a" ] || [ third_party/bearssl/README.vistaext -nt "$OBJ/libbearssl.a" ]; then
-            rm -f "$OBJ/libbearssl.a"
-            find third_party/bearssl/src -name '*.c' ! -name settings.c | xargs -P "$(nproc)" -I{} sh -c 'o=$1/$(basename "$2" .c).o; shift 2; clang "$@" -w -O2 -c "{}" -o "$o"' _ \
-                "$OBJ/bearssl" {} "${CFLAGS[@]}" -DBR_USE_WIN32_RAND=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_UNIX_TIME=0 -Ithird_party/bearssl/inc -Ithird_party/bearssl/src
-            llvm-ar rcs "$OBJ/libbearssl.a" "$OBJ"/bearssl/*.o
+    # Vista and Windows 8.0: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
+    # Win8 links newcred.c inside secvx.dll (-DVX_SECVX_INNER) so 8.0 gets BearSSL
+    # and 8.1+ gets Windows' own SChannel with newcred translation.
+    local BDIR=$ROOT/out/obj/bearssl-$arch
+    printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
+    if [ "$os" = vista ] || [ "$os" = win8 ]; then
+        local secobjs=()
+        for f in secvx tls certs; do
+            clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"
+            secobjs+=("$OBJ/secvx_$f.o")
+        done
+        if [ "$os" = win8 ]; then
+            clang "${CFLAGS[@]}" -DVX_SECVX_INNER -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
+            secobjs+=("$OBJ/secvx_newcred.o")
         fi
-        for f in secvx tls certs; do clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"; done
-        printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ"/secvx_{secvx,tls,certs}.o "$OBJ/chkstk.o" "$OBJ/libbearssl.a" "$OBJ/libvxcommon.a" \
+        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "${secobjs[@]}" "$OBJ/chkstk.o" "$BDIR/libbearssl.a" "$OBJ/libvxcommon.a" \
             "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
     else
-        # Windows 7 and 8: their own TLS, asked for the Windows 10 way
+        # Windows 7: its own TLS, asked for the Windows 10 way
         clang "${CFLAGS[@]}" -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
-        printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
         clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ/secvx_newcred.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/secvx.def" \
             -Wl,--entry=$entry -lkernel32 -ladvapi32
     fi
@@ -180,8 +212,6 @@ build_arch() {
 
     # tools
     local main=mainCRTStartup wmainw=WinMainCRTStartup
-    delay_libs "$OBJ/delay" "$LIB" $([ $arch = i686 ] && echo i386 || echo i386:x86-64) advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 \
-        crypt32 wintrust version
     local pl=()
     for f in pefile exports imports native register putback folders recommend explorer; do
         clang "${CFLAGS[@]}" -c src/vxpatch/$f.c -o "$OBJ/patch_$f.o"
@@ -215,8 +245,8 @@ build_arch() {
     clang $(delay crypt32 wintrust version) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxauto.exe" "$OBJ/vxauto.o" "${svc[@]}" "$OBJ/vxauto.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv \
         -lcrypt32 -lwintrust -lversion -lole32 -luuid -lntdll
-    # the setup program: one for all four builds (32-bit, so it runs on every
-    # Vista/7); it picks the build to install (src/setup/vxsetup.c)
+    # the setup program: one for all six builds (32-bit, so it runs on every
+    # Vista/7/8); it picks the build to install (src/setup/vxsetup.c)
     if [ "$arch" = i686 ] && [ "$os" = vista ]; then
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
@@ -269,10 +299,22 @@ if python3 -I -c 'import sys; sys.path.insert(0, "tools"); import gen; sys.exit(
 else
     echo "note: no Windows 8 export lists in third_party/winexports yet: the Windows 8 build is skipped"
 fi
+build_bearssl i686
+build_bearssl x86_64
+if [ "$ONLY" != dlls ]; then
+    delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
+    delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
+fi
+pids=()
 for os in $OSES; do
-    build_arch $os i686 i386 x86
-    build_arch $os x86_64 x86_64 x64
+    build_arch $os i686 i386 x86 & pids+=($!)
+    build_arch $os x86_64 x86_64 x64 & pids+=($!)
 done
+fail=0
+for pid in "${pids[@]}"; do
+    wait "$pid" || fail=1
+done
+[ $fail = 0 ] || exit 1
 
 big=0
 for f in $(for os in $OSES; do echo out/$os-x64/*.dll out/$os-x64/*.exe; done); do      # (see CFLAGS)
@@ -288,4 +330,8 @@ done
 python3 -I tools/vistacheck.py $(for os in $OSES; do echo out/$os-{x86,x64}/*.exe out/$os-{x86,x64}/vxload.dll; done) \
     out/obj/VistaExtSetup-stub.exe || {
     echo "error: a program imports something Windows Vista or 7 lacks (link order?)"; exit 1; }
+for os in $OSES; do
+    python3 -I tools/vistacheck.py --os $os out/$os-{x86,x64}/*.dll || {
+        echo "error: a $os DLL imports something $os lacks"; exit 1; }
+done
 echo "done: $(for os in $OSES; do echo -n "out/$os-x86 out/$os-x64 "; done)"
