@@ -71,6 +71,16 @@ static BOOL prereq_file(const WCHAR *dll)
     return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* a font file in %windir%\Fonts */
+static BOOL prereq_font(const WCHAR *font)
+{
+    WCHAR p[MAX_PATH];
+    if (!GetWindowsDirectoryW(p, MAX_PATH - 40)) return TRUE;
+    vx_wcscatn(p, L"\\Fonts\\", MAX_PATH);
+    vx_wcscatn(p, font, MAX_PATH);
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
 static DWORD prereq_dword(const WCHAR *key, const WCHAR *value, REGSAM view)
 {
     DWORD v = 0, t = 0, n = sizeof(v);
@@ -106,7 +116,19 @@ static BOOL prereq_package(const WCHAR *kb)
         WCHAR *c;
         n = 300;
         if (RegEnumKeyExW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
-        for (c = name; *c && !found; c++) if (!vx_wcsnicmp(c, kb, kl)) found = TRUE;
+        for (c = name; *c && !found; c++) {
+            if (!vx_wcsnicmp(c, kb, kl)) {
+                HKEY sub;
+                DWORD st = 0x70, ty = 0, cb = sizeof(st);
+                if (!RegOpenKeyExW(k, name, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &sub)) {
+                    if (!RegQueryValueExW(sub, L"CurrentState", NULL, &ty, (BYTE *)&st, &cb) && ty == REG_DWORD) {
+                        if (st == 0x50 || st == 0x60 || st == 0x70 || st == 0x80) found = TRUE;
+                    } else found = TRUE;
+                    RegCloseKey(sub);
+                }
+                break;
+            }
+        }
     }
     RegCloseKey(k);
     return found || i < 20;                 /* (hardly any packages: not a normal Windows, not judged) */
@@ -115,14 +137,15 @@ static BOOL prereq_package(const WCHAR *kb)
 /* the file version of a file in the real System32 (0: none) */
 static ULONGLONG prereq_version(const WCHAR *file)
 {
-    static DWORD (WINAPI *size_fn)(LPCWSTR, LPDWORD);
-    static BOOL (WINAPI *info_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
-    static BOOL (WINAPI *query_fn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+    static DWORD (WINAPI * volatile size_fn)(LPCWSTR, LPDWORD);
+    static BOOL (WINAPI * volatile info_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
+    static BOOL (WINAPI * volatile query_fn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
     WCHAR p[MAX_PATH];
-    BYTE buf[8192];
+    BYTE stack_buf[4096], *buf = stack_buf;
     VS_FIXEDFILEINFO *f;
     UINT n = 0;
     DWORD h = 0, need;
+    ULONGLONG ver = 0;
     if (!size_fn) {
         HMODULE v = LoadLibraryW(L"version.dll");
         if (!v) return 0;
@@ -135,9 +158,15 @@ static ULONGLONG prereq_version(const WCHAR *file)
     vx_wcscatn(p, prereq_wow() ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
     vx_wcscatn(p, file, MAX_PATH);
     need = size_fn(p, &h);
-    if (!need || need > sizeof(buf) || !info_fn(p, 0, need, buf) || !query_fn(buf, L"\\", (void **)&f, &n) || n < sizeof(*f))
-        return 0;
-    return ((ULONGLONG)f->dwFileVersionMS << 32) | f->dwFileVersionLS;
+    if (!need) return 0;
+    if (need > sizeof(stack_buf)) {
+        buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, need);
+        if (!buf) return 0;
+    }
+    if (info_fn(p, 0, need, buf) && query_fn(buf, L"\\", (void **)&f, &n) && n >= sizeof(*f))
+        ver = ((ULONGLONG)f->dwFileVersionMS << 32) | f->dwFileVersionLS;
+    if (buf != stack_buf) HeapFree(GetProcessHeap(), 0, buf);
+    return ver;
 }
 #define PREREQ_V(a, b, c, d) (((ULONGLONG)(a) << 48) | ((ULONGLONG)(b) << 32) | ((ULONGLONG)(c) << 16) | (ULONGLONG)(d))
 
@@ -227,7 +256,7 @@ static void prereq_add2(WCHAR *out, SIZE_T cch, int *n, BOOL links, const WCHAR 
         prereq_url(out, cch, url2);
         if (links) {
             vx_wcscatn(out, L"\">", cch);
-            vx_wcscatn(out, l2, cch);
+            vx_wcscatn(out, l2 ? l2 : L"Download from Microsoft", cch);
             vx_wcscatn(out, L"</a>", cch);
         }
     }
@@ -378,8 +407,18 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
             L"Launcher cannot start without it.",
             CAT L"msdownload/update/software/updt/2009/10/windows6.0-kb971512-x86_370c3e41e1c161ddce29676e9273e4b8bb7ba3eb.msu",
             CAT L"msdownload/update/software/updt/2009/10/windows6.0-kb971512-x64_0b329b985437c6c572529e5fd0042b9d54aeaa0c.msu");
-    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
-        ADD(L"DirectX End-User Runtimes (June 2010)\nGames and some programs stay black without its shader compiler.",
+    if (min == 1 && (!prereq_file(L"d2d1.dll") || prereq_version(L"dwrite.dll") < PREREQ_V(6, 2, 0, 0)))
+        ADD(L"Platform Update for Windows 7 (KB2670838)\nModern browsers, Electron, Discord and GPU-accelerated apps need its "
+            L"DXGI 1.2, Direct3D 11.1 and DirectWrite 1.1 updates.",
+            L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2670838",
+            L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2670838");
+    if (min == 1 && !prereq_font(L"seguiemj.ttf"))
+        ADD(L"Segoe UI Emoji and Symbol fonts update (KB2729094)\nPrevents missing emoji/symbol glyphs in browsers and modern apps.",
+            L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094",
+            L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094");
+    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll"))
+        ADD(L"DirectX Shader Compiler (D3DCompiler_47.dll) / DirectX End-User Runtimes (June 2010)\n"
+            L"Games, Flutter and GPU-accelerated browsers stay black without d3dcompiler_47.dll.",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe");
     if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll")) {
@@ -401,6 +440,10 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                 L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623",
                 L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623");
     }
+    if (!prereq_file(L"vcruntime140.dll") || (x64 && !prereq_file(L"vcruntime140_1.dll")))
+        ADD(L"Microsoft Visual C++ 2015-2022 Redistributable\nMost modern applications require vcruntime140.dll and msvcp140.dll.",
+            L"https://aka.ms/vs/17/release/vc_redist.x86.exe",
+            L"https://aka.ms/vs/17/release/vc_redist.x64.exe");
     if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {
         static const WCHAR ndp46[] = DLC L"6/F/9/6F9673B1-87D1-46C4-BF04-95F24C3EB9DA/enu_netfx/NDP46-KB3045557-x86-x64-AllOS-ENU_exe/"
                                          L"NDP46-KB3045557-x86-x64-AllOS-ENU.exe";
