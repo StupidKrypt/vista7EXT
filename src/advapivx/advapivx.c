@@ -1,12 +1,15 @@
 /* advapivx.dll - advapi32 companion for Windows Vista (event tracing, 7/8). */
 #include "../common/vx.h"
 #include <evntprov.h>
+#include <wincrypt.h>
 
+#if VX_OS < 602
 VX_EXPORT ULONG WINAPI vx_EventSetInformation(REGHANDLE h, int cls, PVOID info, ULONG len)
 {
     VX_TRACE("EventSetInformation");
     return ERROR_NOT_SUPPORTED;   /* provider traits etc.: callers ignore this */
 }
+#endif
 
 #if VX_OS < 602
 /* RegNotifyChangeKeyValue with REG_NOTIFY_THREAD_AGNOSTIC: "the lifetime of the
@@ -133,7 +136,9 @@ VX_EXPORT ULONG WINAPI vx_EnableTraceEx2(ULONG64 h, const GUID *provider, ULONG 
     return EnableTraceEx(provider, p ? &p->SourceId : NULL, h, code, level, any, all, p ? p->EnableProperty & 3 : 0, filter);
 }
 #endif
+#if VX_OS < 602
 VX_EXPORT ULONG WINAPI vx_TraceQueryInformation(ULONG64 h, int cls, PVOID info, ULONG len, PULONG ret) { VX_TRACE("TraceQueryInformation"); return ERROR_NOT_SUPPORTED; }
+#endif
 
 /* ---- drivers that start with Windows -------------------------------------------
  * A setup told another Windows version (VistaExt's setting) may pick files
@@ -222,6 +227,7 @@ static BOOL refuse_driver(const WCHAR *service)
         vx_wcscatn(m, exe, 1200);
         if (mb && !GetEnvironmentVariableW(L"VX_NO_DIALOGS", NULL, 0) && somebody_there(u))
             mb(NULL, m, L"VistaExt", 0x30 | 0x10000 /* MB_ICONWARNING | MB_SETFOREGROUND */);
+        if (u) FreeLibrary(u);
     }
     SetLastError(ERROR_ACCESS_DENIED);
     return TRUE;
@@ -266,6 +272,138 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR 
         p = f ? f : CreateProcessAsUserW;
     }
     return p(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+}
+
+VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserA(HANDLE token, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                              LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
+                                              LPCSTR dir, LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi)
+{
+    WCHAR *wapp = NULL, *wcmd = NULL, *wdir = NULL;
+    BOOL r;
+    if (!(flags & EXTENDED_STARTUPINFO_PRESENT))
+        return CreateProcessAsUserA(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+    if (app) {
+        int n = MultiByteToWideChar(CP_ACP, 0, app, -1, NULL, 0);
+        if (n > 0 && (wapp = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
+            MultiByteToWideChar(CP_ACP, 0, app, -1, wapp, n);
+    }
+    if (cmd) {
+        int n = MultiByteToWideChar(CP_ACP, 0, cmd, -1, NULL, 0);
+        if (n > 0 && (wcmd = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
+            MultiByteToWideChar(CP_ACP, 0, cmd, -1, wcmd, n);
+    }
+    if (dir) {
+        int n = MultiByteToWideChar(CP_ACP, 0, dir, -1, NULL, 0);
+        if (n > 0 && (wdir = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
+            MultiByteToWideChar(CP_ACP, 0, dir, -1, wdir, n);
+    }
+    {
+        typedef struct { STARTUPINFOA si; LPPROC_THREAD_ATTRIBUTE_LIST attrs; } siex_a;
+        typedef struct { STARTUPINFOW si; LPPROC_THREAD_ATTRIBUTE_LIST attrs; } siex_w;
+        siex_w wex;
+        vx_memset(&wex, 0, sizeof(wex));
+        wex.si.cb = sizeof(wex);
+        if (si) {
+            wex.si.dwX = si->dwX; wex.si.dwY = si->dwY;
+            wex.si.dwXSize = si->dwXSize; wex.si.dwYSize = si->dwYSize;
+            wex.si.dwXCountChars = si->dwXCountChars; wex.si.dwYCountChars = si->dwYCountChars;
+            wex.si.dwFillAttribute = si->dwFillAttribute; wex.si.dwFlags = si->dwFlags;
+            wex.si.wShowWindow = si->wShowWindow;
+            wex.si.hStdInput = si->hStdInput; wex.si.hStdOutput = si->hStdOutput; wex.si.hStdError = si->hStdError;
+            if (si->cb >= sizeof(siex_a)) wex.attrs = ((const siex_a *)si)->attrs;
+        }
+        r = vx_CreateProcessAsUserW(token, wapp, wcmd, pa, ta, inherit, flags, env, wdir, &wex.si, pi);
+    }
+    if (wapp) HeapFree(GetProcessHeap(), 0, wapp);
+    if (wcmd) HeapFree(GetProcessHeap(), 0, wcmd);
+    if (wdir) HeapFree(GetProcessHeap(), 0, wdir);
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetTokenInformation(HANDLE tok, TOKEN_INFORMATION_CLASS cls, LPVOID info, DWORD len, PDWORD ret)
+{
+    BOOL ok = GetTokenInformation(tok, cls, info, len, ret);
+    DWORD err;
+    if (ok) return TRUE;
+    err = GetLastError();
+    if (err != ERROR_INVALID_PARAMETER && err != ERROR_INVALID_FUNCTION) return FALSE;
+    if ((DWORD)cls == 29 /* TokenIsAppContainer */ || (DWORD)cls == 32 /* TokenAppContainerNumber */ ||
+        (DWORD)cls == 44 /* TokenPrivateNameSpace */ || (DWORD)cls == 46 /* TokenIsLessPrivilegedAppContainer */ ||
+        (DWORD)cls == 30 /* TokenCapabilities */) {
+        if (ret) *ret = sizeof(DWORD);
+        if (!info || len < sizeof(DWORD)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        *(DWORD *)info = 0;
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    if ((DWORD)cls == 31 /* TokenAppContainerSid */) {
+        if (ret) *ret = sizeof(PSID);
+        if (!info || len < sizeof(PSID)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        *(PSID *)info = NULL;
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    SetLastError(err);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_DeriveCapabilitySidsFromName(LPCWSTR cap_name, PSID **group_sids, DWORD *group_cnt,
+                                                     PSID **cap_sids, DWORD *cap_cnt)
+{
+    HCRYPTPROV prov = 0;
+    HCRYPTHASH h = 0;
+    BYTE hash[32];
+    DWORD hlen = 32, i;
+    DWORD *sid_cap, *sid_grp;
+    PSID *arr_cap, *arr_grp;
+    SID_IDENTIFIER_AUTHORITY app_auth = { { 0, 0, 0, 0, 0, 15 } };
+    SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
+    VX_NATIVE_UPDATE(L"advapi32.dll", DeriveCapabilitySidsFromName, BOOL,
+                     (LPCWSTR cap_name, PSID **group_sids, DWORD *group_cnt, PSID **cap_sids, DWORD *cap_cnt),
+                     (cap_name, group_sids, group_cnt, cap_sids, cap_cnt));
+    if (!cap_name || !cap_name[0] || !group_sids || !group_cnt || !cap_sids || !cap_cnt) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) ||
+        !CryptCreateHash(prov, CALG_SHA_256, 0, 0, &h) ||
+        !CryptHashData(h, (const BYTE *)cap_name, (DWORD)(vx_wcslen(cap_name) * sizeof(WCHAR)), 0) ||
+        !CryptGetHashParam(h, HP_HASHVAL, hash, &hlen, 0)) {
+        if (h) CryptDestroyHash(h);
+        if (prov) CryptReleaseContext(prov, 0);
+        return FALSE;
+    }
+    CryptDestroyHash(h);
+    CryptReleaseContext(prov, 0);
+    sid_cap = LocalAlloc(LPTR, GetSidLengthRequired(10));
+    sid_grp = LocalAlloc(LPTR, GetSidLengthRequired(10));
+    arr_cap = LocalAlloc(LPTR, sizeof(PSID));
+    arr_grp = LocalAlloc(LPTR, sizeof(PSID));
+    if (!sid_cap || !sid_grp || !arr_cap || !arr_grp) {
+        if (sid_cap) LocalFree(sid_cap);
+        if (sid_grp) LocalFree(sid_grp);
+        if (arr_cap) LocalFree(arr_cap);
+        if (arr_grp) LocalFree(arr_grp);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    InitializeSid(sid_cap, &app_auth, 10);
+    *GetSidSubAuthority(sid_cap, 0) = 3;
+    *GetSidSubAuthority(sid_cap, 1) = 1024;
+    for (i = 0; i < 8; i++)
+        *GetSidSubAuthority(sid_cap, 2 + i) = ((const DWORD *)hash)[i];
+    InitializeSid(sid_grp, &nt_auth, 10);
+    *GetSidSubAuthority(sid_grp, 0) = 32;
+    *GetSidSubAuthority(sid_grp, 1) = 0x10000;
+    for (i = 0; i < 8; i++)
+        *GetSidSubAuthority(sid_grp, 2 + i) = ((const DWORD *)hash)[i];
+    arr_cap[0] = sid_cap;
+    arr_grp[0] = sid_grp;
+    *cap_sids = arr_cap;
+    *cap_cnt = 1;
+    *group_sids = arr_grp;
+    *group_cnt = 1;
+    return TRUE;
 }
 
 VX_EXPORT SC_HANDLE WINAPI vx_CreateServiceW(SC_HANDLE m, LPCWSTR name, LPCWSTR disp, DWORD access, DWORD type, DWORD start,

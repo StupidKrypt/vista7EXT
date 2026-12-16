@@ -45,6 +45,11 @@ static void end_cert(const br_x509_class **c)
     if (!x->der || x->got != x->len || !x->store ||
         !CertAddEncodedCertificateToStore(x->store, X509_ASN_ENCODING, x->der, x->len, CERT_STORE_ADD_ALWAYS, leaf))
         if (!x->status) x->status = SEC_E_CERT_UNKNOWN;
+    if (x->der) {
+        HeapFree(GetProcessHeap(), 0, x->der);
+        x->der = NULL;
+    }
+    x->len = x->got = 0;
     x->first = FALSE;
 }
 

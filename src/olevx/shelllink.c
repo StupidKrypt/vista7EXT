@@ -30,13 +30,41 @@ typedef HRESULT (STDMETHODCALLTYPE *set_fn)(IPropertyStore *, REFPROPERTYKEY, RE
 typedef HRESULT (STDMETHODCALLTYPE *commit_fn)(IPropertyStore *);
 static set_fn volatile g_set;
 static commit_fn volatile g_commit;
-static IPropertyStore *volatile g_with_id;      /* the store that was last given an ID */
+#define MAX_PS 64
+static IPropertyStore *g_with_id[MAX_PS];
+static SRWLOCK g_ps_lock = SRWLOCK_INIT;
+static INIT_ONCE g_link_once = INIT_ONCE_STATIC_INIT;
+
+static void track_ps(IPropertyStore *ps)
+{
+    int i, free_i = -1;
+    AcquireSRWLockExclusive(&g_ps_lock);
+    for (i = 0; i < MAX_PS; i++) {
+        if (g_with_id[i] == ps) { ReleaseSRWLockExclusive(&g_ps_lock); return; }
+        if (!g_with_id[i] && free_i < 0) free_i = i;
+    }
+    if (free_i < 0) free_i = 0;
+    g_with_id[free_i] = ps;
+    ReleaseSRWLockExclusive(&g_ps_lock);
+}
+
+static BOOL take_ps(IPropertyStore *ps)
+{
+    int i;
+    BOOL found = FALSE;
+    AcquireSRWLockExclusive(&g_ps_lock);
+    for (i = 0; i < MAX_PS; i++) {
+        if (g_with_id[i] == ps) { g_with_id[i] = NULL; found = TRUE; break; }
+    }
+    ReleaseSRWLockExclusive(&g_ps_lock);
+    return found;
+}
 
 static HRESULT STDMETHODCALLTYPE set_value(IPropertyStore *ps, REFPROPERTYKEY key, REFPROPVARIANT v)
 {
     if (key && IsEqualGUID(&key->fmtid, &g_appusermodel)) {
         vx_trace("shortcut: application ID accepted, not kept");
-        g_with_id = ps;
+        track_ps(ps);
         return S_OK;
     }
     return g_set(ps, key, v);
@@ -45,7 +73,7 @@ static HRESULT STDMETHODCALLTYPE set_value(IPropertyStore *ps, REFPROPERTYKEY ke
 static HRESULT STDMETHODCALLTYPE commit(IPropertyStore *ps)
 {
     HRESULT hr = g_commit(ps);
-    if (hr == E_INVALIDARG && g_with_id == ps) hr = S_OK;
+    if (take_ps(ps) && hr == E_INVALIDARG) hr = S_OK;
     return hr;
 }
 
@@ -60,16 +88,22 @@ BOOL point_at(void *const *slot, void *to, void *volatile *was)
     return TRUE;
 }
 
-void link_made(REFCLSID clsid, IUnknown *link)
+static BOOL CALLBACK link_once_fn(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
-    static const CLSID cls = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };       /* CLSID_ShellLink */
-    static volatile LONG once;
+    IUnknown *link = (IUnknown *)param;
     IPropertyStore *ps;
-    if (g_set || !IsEqualCLSID(clsid, &cls) || InterlockedExchange(&once, 1)) return;
     if (SUCCEEDED(link->lpVtbl->QueryInterface(link, &IID_IPropertyStore, (void **)&ps))) {
         if (point_at((void *const *)&ps->lpVtbl->Commit, (void *)commit, (void *volatile *)&g_commit))
             point_at((void *const *)&ps->lpVtbl->SetValue, (void *)set_value, (void *volatile *)&g_set);
         ps->lpVtbl->Release(ps);
     }
+    return TRUE;
+}
+
+void link_made(REFCLSID clsid, IUnknown *link)
+{
+    static const CLSID cls = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };       /* CLSID_ShellLink */
+    if (g_set || !IsEqualCLSID(clsid, &cls)) return;
+    InitOnceExecuteOnce(&g_link_once, link_once_fn, link, NULL);
 }
 #endif

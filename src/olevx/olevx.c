@@ -27,18 +27,27 @@ VX_EXPORT HRESULT WINAPI vx_CoGetApartmentType(APTTYPE *type, APTTYPEQUALIFIER *
 /* A function of Windows' combase (8 and later), else of VistaExt's (combvx,
  * see companions.h): both from System32 only, never a same-named file from
  * the program's folder or the PATH */
-static FARPROC in_combase(const char *name)
+static HMODULE g_combase_mod;
+static INIT_ONCE g_combase_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK load_combase_once(PINIT_ONCE once, PVOID p, PVOID *ctx)
 {
     WCHAR sys[MAX_PATH], path[MAX_PATH];
-    HMODULE h;
     UINT n = GetSystemDirectoryW(sys, MAX_PATH);
-    if (!n || n >= MAX_PATH - 16) return NULL;
+    if (!n || n >= MAX_PATH - 16) return TRUE;
     vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combase.dll", MAX_PATH);
-    if (!(h = LoadLibraryW(path))) {
+    g_combase_mod = LoadLibraryW(path);
+    if (!g_combase_mod) {
         vx_wcscpyn(path, sys, MAX_PATH); vx_wcscatn(path, L"\\combvx.dll", MAX_PATH);
-        h = LoadLibraryW(path);
+        g_combase_mod = LoadLibraryW(path);
     }
-    return h ? GetProcAddress(h, name) : NULL;
+    return TRUE;
+}
+
+static FARPROC in_combase(const char *name)
+{
+    InitOnceExecuteOnce(&g_combase_once, load_combase_once, NULL, NULL);
+    return g_combase_mod ? GetProcAddress(g_combase_mod, name) : NULL;
 }
 
 VX_EXPORT HRESULT WINAPI vx_RoGetAgileReference(int options, REFIID riid, IUnknown *unk, void **ref)
@@ -71,7 +80,7 @@ VX_EXPORT BOOL WINAPI vx_RoOriginateLanguageException(HRESULT hr, void *msg, IUn
  * Windows 10 added (UISettings without IUISettings3, src/combase/uisettings.c:
  * VistaExt's comes first) */
 HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
-HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
+HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);   /* src/combase/analytics.c */
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
@@ -86,12 +95,15 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void 
     if (f && cls) {
         const WCHAR *s = text(cls, &n);
         *f = NULL;
-        if (uisettings_factory(s, n, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+        if (s && n == 36 && !vx_wcsicmp(s, L"Windows.UI.ViewManagement.UISettings") &&
+            uisettings_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString")) != REGDB_E_CLASSNOTREG)
+            return *f ? S_OK : E_NOINTERFACE;
     }
     hr = own(cls, riid, f);
     if (hr == REGDB_E_CLASSNOTREG && f && cls) {
         const WCHAR *s = text(cls, &n);
         hr = apiinfo_factory(s, n, riid, f);
+        if (hr == REGDB_E_CLASSNOTREG) hr = uisettings_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString"));
         if (hr == REGDB_E_CLASSNOTREG) hr = analytics_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString"));
         return hr == REGDB_E_CLASSNOTREG || *f ? hr : E_NOINTERFACE;
     }

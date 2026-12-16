@@ -150,8 +150,8 @@ VX_EXPORT HRESULT WINAPI vx_WindowsPreallocateStringBuffer(UINT32 len, WCHAR **b
     WCHAR *d;
     HSTR s;
     if (!buf || !handle) return E_POINTER;
-    if (!len) { *buf = (WCHAR *)g_empty; *handle = NULL; return S_OK; }
     if (len > HS_MAX) return (HRESULT)0x80080011;      /* MEM_E_INVALID_SIZE */
+    /* Allocate writable storage even for len == 0 so callers never write to .rdata */
     if (!(s = alloc_str(len, &d))) return E_OUTOFMEMORY;
     *buf = d;
     *handle = s;
@@ -196,7 +196,7 @@ static void trace_class(const char *what, HSTR cls)
 }
 
 HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);        /* apiinfo.c */
-HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);     /* uisettings.c */
+HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);     /* uisettings.c */
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);  /* analytics.c */
 
@@ -206,7 +206,7 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void *
     if (!f) return E_POINTER;
     *f = NULL;
     if (cls && apiinfo_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
-    if (cls && uisettings_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+    if (cls && uisettings_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     if (cls && analytics_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG)
         return *f ? S_OK : E_NOINTERFACE;
     return json_factory(cls, riid, f);
@@ -293,9 +293,12 @@ static IGlobalInterfaceTable *git(void)
     return g;
 }
 
+static const IID IID_vx_IAgileObject = { 0x94EA2B94, 0xE9CC, 0x49E0, { 0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90 } };
+
 static HRESULT STDMETHODCALLTYPE ag_qi(agile *a, REFIID riid, void **out)
 {
-    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_vx_IAgileReference)) {
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_vx_IAgileReference) || IsEqualIID(riid, &IID_vx_IAgileObject)) {
         *out = a;
         InterlockedIncrement(&a->ref);
         return S_OK;
@@ -362,55 +365,59 @@ VX_EXPORT HRESULT WINAPI vx_RoRegisterForApartmentShutdown(IUnknown *cb, UINT64 
 }
 VX_EXPORT HRESULT WINAPI vx_RoUnregisterForApartmentShutdown(HANDLE cookie) { return cookie ? S_OK : E_INVALIDARG; }
 
-/* ---- CoIncrementMTAUsage (Windows 8): keep the MTA alive with a thread
- * that sits in it until the cookie is released. The cookie is a record of
- * VistaExt's (never a bare handle, which a stale cookie could find reused):
- * CoDecrementMTAUsage takes only records it handed out. -------------------- */
-typedef struct mta_ref { struct mta_ref *next; HANDLE quit; } mta_ref;
+/* ---- CoIncrementMTAUsage (Windows 8): one shared refcounted MTA keeper thread
+ * instead of spawning one thread per increment call. ----------------------- */
+typedef struct mta_ref { struct mta_ref *next; DWORD tag; } mta_ref;
 static mta_ref *g_mta;
-static SRWLOCK g_mta_lock = SRWLOCK_INIT;
-typedef struct { HANDLE ready, quit; } mta_ctx;
+static LONG g_mta_count;
+static HANDLE g_mta_thread, g_mta_quit, g_mta_ready;
+static CRITICAL_SECTION g_mta_cs;
+static INIT_ONCE g_mta_once = INIT_ONCE_STATIC_INIT;
 
-static DWORD WINAPI mta_thread(LPVOID p)
+static BOOL CALLBACK init_mta_cs(PINIT_ONCE once, PVOID p, PVOID *ctx)
 {
-    mta_ctx *c = p;
-    HANDLE quit = c->quit;
+    InitializeCriticalSection(&g_mta_cs);
+    return TRUE;
+}
+
+static DWORD WINAPI mta_thread(LPVOID unused)
+{
+    HANDLE quit = g_mta_quit;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    SetEvent(c->ready);                 /* c is gone after this */
+    SetEvent(g_mta_ready);
     WaitForSingleObject(quit, INFINITE);
-    CloseHandle(quit);
     CoUninitialize();
     return 0;
 }
 
 VX_EXPORT HRESULT WINAPI vx_CoIncrementMTAUsage(HANDLE *cookie)
 {
-    mta_ctx c;
     mta_ref *r;
-    HANDLE t, mine;
     if (!cookie) return E_INVALIDARG;
     *cookie = NULL;
     if (!(r = HeapAlloc(GetProcessHeap(), 0, sizeof(*r)))) return E_OUTOFMEMORY;
-    c.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
-    c.quit = CreateEventW(NULL, TRUE, FALSE, NULL);
-    /* the thread closes its handle of "quit": this record keeps its own */
-    if (!c.ready || !c.quit || !DuplicateHandle(GetCurrentProcess(), c.quit, GetCurrentProcess(), &mine, 0, FALSE,
-                                                DUPLICATE_SAME_ACCESS)) {
-        if (c.ready) CloseHandle(c.ready);
-        if (c.quit) CloseHandle(c.quit);
-        HeapFree(GetProcessHeap(), 0, r);
-        return E_OUTOFMEMORY;
+    r->tag = 0x41544D56u; /* "VMTA" */
+    InitOnceExecuteOnce(&g_mta_once, init_mta_cs, NULL, NULL);
+    EnterCriticalSection(&g_mta_cs);
+    if (g_mta_count == 0) {
+        g_mta_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+        g_mta_quit = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!g_mta_ready || !g_mta_quit ||
+            !(g_mta_thread = CreateThread(NULL, 64 * 1024, mta_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) {
+            if (g_mta_ready) { CloseHandle(g_mta_ready); g_mta_ready = NULL; }
+            if (g_mta_quit) { CloseHandle(g_mta_quit); g_mta_quit = NULL; }
+            LeaveCriticalSection(&g_mta_cs);
+            HeapFree(GetProcessHeap(), 0, r);
+            return E_OUTOFMEMORY;
+        }
+        WaitForSingleObject(g_mta_ready, INFINITE);
+        CloseHandle(g_mta_ready);
+        g_mta_ready = NULL;
     }
-    t = CreateThread(NULL, 0, mta_thread, &c, 0, NULL);
-    if (!t) { CloseHandle(c.ready); CloseHandle(c.quit); CloseHandle(mine); HeapFree(GetProcessHeap(), 0, r); return E_OUTOFMEMORY; }
-    WaitForSingleObject(c.ready, INFINITE);
-    CloseHandle(c.ready);
-    CloseHandle(t);
-    r->quit = mine;
-    AcquireSRWLockExclusive(&g_mta_lock);
+    g_mta_count++;
     r->next = g_mta;
     g_mta = r;
-    ReleaseSRWLockExclusive(&g_mta_lock);
+    LeaveCriticalSection(&g_mta_cs);
     *cookie = (HANDLE)r;
     return S_OK;
 }
@@ -418,13 +425,23 @@ VX_EXPORT HRESULT WINAPI vx_CoIncrementMTAUsage(HANDLE *cookie)
 VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
 {
     mta_ref **pp, *r = NULL;
-    AcquireSRWLockExclusive(&g_mta_lock);
+    HANDLE th = NULL, qt = NULL;
+    if (!cookie) return E_INVALIDARG;
+    InitOnceExecuteOnce(&g_mta_once, init_mta_cs, NULL, NULL);
+    EnterCriticalSection(&g_mta_cs);
     for (pp = &g_mta; *pp; pp = &(*pp)->next)
         if (*pp == (mta_ref *)cookie) { r = *pp; *pp = r->next; break; }
-    ReleaseSRWLockExclusive(&g_mta_lock);
+    if (r && --g_mta_count == 0) {
+        qt = g_mta_quit; g_mta_quit = NULL;
+        th = g_mta_thread; g_mta_thread = NULL;
+    }
+    LeaveCriticalSection(&g_mta_cs);
     if (!r) return E_INVALIDARG;
-    SetEvent(r->quit);
-    CloseHandle(r->quit);
+    if (qt) {
+        SetEvent(qt);
+        if (th) { WaitForSingleObject(th, 200); CloseHandle(th); }
+        CloseHandle(qt);
+    }
     HeapFree(GetProcessHeap(), 0, r);
     return S_OK;
 }
