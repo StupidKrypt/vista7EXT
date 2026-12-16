@@ -37,7 +37,7 @@
 #define VX_FEW 4
 #define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
-#define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80)
+#define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80) VX_COMPANION(dcomp, dcmpvx, 0)
 #define VX_NEWDLL_SHCORE
 #else
 #define VX_COMPANION_SHCORE
@@ -47,7 +47,7 @@
 #if VX_OS < 602
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0) VX_COMPANION(tbs, tbx, 0)
 #else
-#define VX_COMPANION_GDI
+#define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0)
 #endif
 
 /* Windows 8 moved most of ole32 into combase.dll, which programs also reach
@@ -66,12 +66,12 @@
  * whoever looks them up with GetProcAddress gets Windows' answer. */
 #define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW)
 /* what the companions of all three add */
-#define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent"
+#define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
+                         "UiaRaiseTextEditTextChangedEvent", "UiaRaiseChangesEvent", "UiaRaiseActiveTextPositionChangedEvent"
 #if VX_OS < 601
-#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(dwmapi, dwmvx, VX_FEW | VX_NUMBERS) \
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
-                       "DwmInvalidateIconicBitmaps", "DwmSetIconicThumbnail", "DwmSetIconicLivePreviewBitmap", \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
@@ -98,6 +98,7 @@
     VX_COMPANION_COMBASE \
     VX_COMPANION(version,    versvx,   1) \
     VX_COMPANION(msi,        mvx,      1) \
+    VX_COMPANION(dwmapi,     dwmvx,    VX_NUMBERS) \
     VX_COMPANION(dxgi,       dxvx,     0) \
     VX_COMPANION(d3d11,      d11vx,    0) \
     VX_COMPANION(bcrypt,     bcryvx,   0) \

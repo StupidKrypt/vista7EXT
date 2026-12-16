@@ -72,6 +72,21 @@ static const vx_osver *as_old_as(DWORD v, const WCHAR *file)
     return NULL;
 }
 
+static const WCHAR *chromium_args(void)
+{
+    WCHAR e[8], sys[MAX_PATH];
+    BOOL gpu = vx_setting(L"EnableGpu", 0) != 0;
+    if (!gpu && GetEnvironmentVariableW(L"VX_GPU", e, 8) && e[0] == '1') gpu = TRUE;
+    if (gpu) {
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n && n < MAX_PATH - 24) {
+            vx_wcscatn(sys, L"\\d3dcompiler_47.dll", MAX_PATH);
+            if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES) return VX_CHROMIUM_GPU_ARGS;
+        }
+    }
+    return VXP_CHROMIUM_ARGS;
+}
+
 BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch)
 {
     WCHAR dir[MAX_PATH], pat[MAX_PATH];
@@ -111,7 +126,7 @@ BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch)
      * and one made for an older Windows that one */
     if ((!(a & FILE_ATTRIBUTE_DIRECTORY) ? !is_setup(path) : TRUE) && chromium_in(dir, 0)) {
         WCHAR g[64];
-        vx_make_layer(layer, cch, vx_global_version(g, 64) ? NULL : vx_find_osver(L"WIN10"), FALSE, VXP_CHROMIUM_ARGS);
+        vx_make_layer(layer, cch, vx_global_version(g, 64) ? NULL : vx_find_osver(L"WIN10"), FALSE, chromium_args());
         return TRUE;
     }
     if (win10) {

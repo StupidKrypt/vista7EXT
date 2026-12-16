@@ -1,0 +1,4 @@
+# dcomp.dll export names; Windows 8 RTM (6.2.9200), x86 and x64 (no Vista or 7).
+# Each line: name, then where it exists (<windows>-<32/64>).
+DCompositionCreateDevice win8-32,win8-64
+DCompositionCreateSurfaceHandle win8-32,win8-64

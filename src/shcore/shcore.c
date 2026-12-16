@@ -12,18 +12,35 @@
 #define OWN(name, rettype, params, args) VX_TRACE(#name)
 #endif
 
+static volatile LONG g_dpi_awareness = -1; /* -1 unset; 0 unaware, 1 system, 2 pm, 3 pmv2 */
+
+static int current_awareness(void)
+{
+    LONG v = g_dpi_awareness;
+    if (v >= 0) return (int)v;
+    return IsProcessDPIAware() ? 1 : 0;
+}
+
 VX_EXPORT HRESULT WINAPI vx_GetDpiForMonitor(HMONITOR m, int type, UINT *x, UINT *y)
 {
+    MONITORINFO mi;
     OWN(GetDpiForMonitor, HRESULT, (HMONITOR m, int type, UINT *x, UINT *y), (m, type, x, y));
-    if (!x || !y) return E_INVALIDARG;
-    *x = *y = system_dpi();      /* Vista has one DPI for every monitor */
+    if (!x || !y || type < 0 || type > 2) return E_INVALIDARG;
+    mi.cbSize = sizeof(mi);
+    if (!m || !GetMonitorInfoW(m, &mi)) return E_INVALIDARG;
+    *x = *y = current_awareness() == 0 ? 96 : system_dpi();
     return S_OK;
 }
 
 VX_EXPORT HRESULT WINAPI vx_SetProcessDpiAwareness(int v)
 {
+    LONG prev;
     OWN(SetProcessDpiAwareness, HRESULT, (int v), (v));
     if (v < 0 || v > 2) return E_INVALIDARG;
+    if (g_dpi_awareness >= 0) return E_ACCESSDENIED;
+    if (IsProcessDPIAware() && v == 0) return E_ACCESSDENIED;
+    prev = InterlockedCompareExchange(&g_dpi_awareness, v, -1);
+    if (prev >= 0) return E_ACCESSDENIED;
     if (v) SetProcessDPIAware();
     return S_OK;
 }
@@ -32,7 +49,7 @@ VX_EXPORT HRESULT WINAPI vx_GetProcessDpiAwareness(HANDLE p, int *v)
 {
     OWN(GetProcessDpiAwareness, HRESULT, (HANDLE p, int *v), (p, v));
     if (!v) return E_INVALIDARG;
-    *v = IsProcessDPIAware() ? 1 : 0;
+    *v = current_awareness();
     return S_OK;
 }
 
@@ -62,6 +79,7 @@ VX_EXPORT UINT WINAPI vx_GetDpiForShellUIComponent(int c)
 VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeEvent(HANDLE ev, DWORD_PTR *cookie)
 {
     OWN(RegisterScaleChangeEvent, HRESULT, (HANDLE ev, DWORD_PTR *cookie), (ev, cookie));
+    if (cookie) *cookie = 0;
     return E_NOTIMPL;
 }
 VX_EXPORT HRESULT WINAPI vx_UnregisterScaleChangeEvent(DWORD_PTR cookie)
@@ -70,7 +88,7 @@ VX_EXPORT HRESULT WINAPI vx_UnregisterScaleChangeEvent(DWORD_PTR cookie)
     return E_NOTIMPL;
 }
 #if VX_OS < 602   /* Windows 8.0 has these (third_party/winexports/shcore.txt) */
-VX_EXPORT int WINAPI vx_GetScaleFactorForDevice(int dev) { return scale_factor(); }
-VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeNotifications(int dev, HWND h, UINT msg, DWORD *cookie) { return E_NOTIMPL; }
-VX_EXPORT HRESULT WINAPI vx_RevokeScaleChangeNotifications(int dev, DWORD cookie) { return E_NOTIMPL; }
+VX_EXPORT int WINAPI vx_GetScaleFactorForDevice(int dev) { VX_TRACE("GetScaleFactorForDevice"); return scale_factor(); }
+VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeNotifications(int dev, HWND h, UINT msg, DWORD *cookie) { VX_TRACE("RegisterScaleChangeNotifications"); if (cookie) *cookie = 0; return E_NOTIMPL; }
+VX_EXPORT HRESULT WINAPI vx_RevokeScaleChangeNotifications(int dev, DWORD cookie) { VX_TRACE("RevokeScaleChangeNotifications"); return E_NOTIMPL; }
 #endif
