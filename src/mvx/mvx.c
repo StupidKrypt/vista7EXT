@@ -105,6 +105,20 @@ VX_EXPORT UINT WINAPI vx_MsiInstallProductA(LPCSTR package, LPCSTR args)
     return MsiInstallProductA(package, args);
 }
 
+VX_EXPORT UINT WINAPI vx_MsiOpenPackageW(LPCWSTR package, MSIHANDLE *prod)
+{
+    WCHAR fixed[MAX_PATH + 16];
+    VX_TRACE("MsiOpenPackageW");
+    return MsiOpenPackageW(package && package[0] && prepare(package, fixed) ? fixed : package, prod);
+}
+
+VX_EXPORT UINT WINAPI vx_MsiOpenPackageExW(LPCWSTR package, DWORD opts, MSIHANDLE *prod)
+{
+    WCHAR fixed[MAX_PATH + 16];
+    VX_TRACE("MsiOpenPackageExW");
+    return MsiOpenPackageExW(package && package[0] && prepare(package, fixed) ? fixed : package, opts, prod);
+}
+
 /* ---- "msiexec /i <package>" ------------------------------------------------------- */
 typedef struct { const WCHAR *from, *to; } span;
 

@@ -89,14 +89,14 @@ typedef struct {
     const WCHAR *path;
     BOOL survey;        /* first pass: only find out which DLLs need a companion */
     BOOL all;           /* last pass of a rewritten program: every DLL that has one */
-    DWORD need;         /* bit per g_map entry: some import table of it needs one */
+    ULONGLONG need;     /* bit per g_map entry: some import table of it needs one */
     BOOL windows_only;  /* "does it run without VistaExt?": VistaExt's own files count as absent */
 } job;
 #define MAXNAMES 4096
 extern const char *g_names[MAXNAMES];
 expset *locate(job *j, const char *dll);
 BOOL resolves(job *j, const char *dll, const char *name, int depth);
-int windows_apiset_has(const char *dll, const char *name);
+int windows_apiset_has(const WCHAR *sysdir, const char *dll, const char *name);
 DWORD thunk_names(pe *p, DWORD rva, const char **names, DWORD max, DWORD *ordinals);
 
 /* ---- register.c ---- */

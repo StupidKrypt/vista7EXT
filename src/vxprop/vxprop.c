@@ -354,6 +354,21 @@ static HRESULT STDMETHODCALLTYPE sheet_qi(IShellPropSheetExt *s, REFIID riid, vo
 static ULONG STDMETHODCALLTYPE sheet_addref(IShellPropSheetExt *s) { return (ULONG)InterlockedIncrement(&FROM_SHEET(s)->refs); }
 static ULONG STDMETHODCALLTYPE sheet_release(IShellPropSheetExt *s) { return release(FROM_SHEET(s)); }
 
+static void ensure_actctx(void)
+{
+    static volatile LONG done;
+    ACTCTXW ac;
+    if (done || !g_inst) return;
+    if (InterlockedCompareExchange(&done, 1, 0) == 0) {
+        vx_memset(&ac, 0, sizeof(ac));
+        ac.cbSize = sizeof(ac);
+        ac.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+        ac.hModule = g_inst;
+        ac.lpResourceName = MAKEINTRESOURCEW(2);
+        g_actctx = CreateActCtxW(&ac);
+    }
+}
+
 static HRESULT STDMETHODCALLTYPE sheet_add(IShellPropSheetExt *s, LPFNSVADDPROPSHEETPAGE add, LPARAM lp)
 {
     ext *e = FROM_SHEET(s);
@@ -361,6 +376,7 @@ static HRESULT STDMETHODCALLTYPE sheet_add(IShellPropSheetExt *s, LPFNSVADDPROPS
     HPROPSHEETPAGE h;
     page *p;
     if (!e->path[0] || !(p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(page)))) return E_FAIL;
+    ensure_actctx();
     vx_wcscpyn(p->path, e->path, MAX_PATH);
     vx_memset(&psp, 0, sizeof(psp));
     psp.dwSize = sizeof(psp);
@@ -429,15 +445,11 @@ HRESULT WINAPI DllCanUnloadNow(void) { return g_refs ? S_FALSE : S_OK; }
 BOOL WINAPI DllMainCRTStartup(HINSTANCE h, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
-        ACTCTXW ac;
         g_inst = h;
         DisableThreadLibraryCalls(h);
-        vx_memset(&ac, 0, sizeof(ac));
-        ac.cbSize = sizeof(ac);
-        ac.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
-        ac.hModule = h;
-        ac.lpResourceName = MAKEINTRESOURCEW(2);
-        g_actctx = CreateActCtxW(&ac);
-    } else if (reason == DLL_PROCESS_DETACH && g_actctx != INVALID_HANDLE_VALUE && !reserved) ReleaseActCtx(g_actctx);
+    } else if (reason == DLL_PROCESS_DETACH && g_actctx && g_actctx != INVALID_HANDLE_VALUE && !reserved) {
+        ReleaseActCtx(g_actctx);
+        g_actctx = INVALID_HANDLE_VALUE;
+    }
     return TRUE;
 }

@@ -90,21 +90,36 @@ BOOL env_set(const WCHAR *name)
     return FALSE;
 }
 
-/* write into a (read-only, copy-on-write) page of a loaded image; its own
- * protection is put back afterwards */
+/* Write into a read-only or copy-on-write page of a loaded image, then
+ * restore original page protection and flush the instruction cache. */
 void poke(void *dst, const void *src, SIZE_T n)
 {
+    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
     void *p = dst;
     SIZE_T sz = n;
     ULONG old;
     SIZE_T i;
-    /* writable AND executable while it is written: the page may hold code
-     * that runs meanwhile - ntdll's stub for NtProtectVirtualMemory itself
-     * sits next to NtQueryValueKey's */
-    if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &old) < 0) return;
-    for (i = 0; i < n; i++) ((BYTE *)dst)[i] = ((const BYTE *)src)[i];
+    if (!n) return;
+    RtlAcquireSRWLockExclusive(&lock);
+    /* Try RWX first (code may execute concurrently on another thread); fall
+     * back to RW when ACG blocks RWX page transitions on data/IAT pages. */
+    if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &old) < 0) {
+        p = dst; sz = n;
+        if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_READWRITE, &old) < 0) {
+            RtlReleaseSRWLockExclusive(&lock);
+            return;
+        }
+    }
+    if (n == 8 && !((ULONG_PTR)dst & 7))
+        *(volatile ULONGLONG *)dst = *(const ULONGLONG *)src;
+    else if (n == 4 && !((ULONG_PTR)dst & 3))
+        *(volatile ULONG *)dst = *(const ULONG *)src;
+    else
+        for (i = 0; i < n; i++) ((volatile BYTE *)dst)[i] = ((const BYTE *)src)[i];
     p = dst; sz = n;
     NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, old, &old);
+    NtFlushInstructionCache(NtCurrentProcess(), dst, n);
+    RtlReleaseSRWLockExclusive(&lock);
 }
 
 LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name)
@@ -146,7 +161,7 @@ HANDLE key_open(const WCHAR *path)
     HANDLE k;
     ustr(&us, path, wlen(path));
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    return NtOpenKey(&k, KEY_QUERY_VALUE, &oa) < 0 ? NULL : k;
+    return NtOpenKey(&k, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &oa) < 0 ? NULL : k;
 }
 
 BOOL key_dword(HANDLE k, const WCHAR *name, ULONG *v)

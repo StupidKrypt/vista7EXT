@@ -204,7 +204,11 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS *ep)
      * is made now. Chrome and Electron programs have a handler of their own
      * around their scripts, which ends the program before the filter below is
      * asked. (Other crashes inside their scripts have a place, but no dump.) */
-    now = fast || (c == 0xC0000005 && in_vistaext(g_watch->where));
+    /* Trigger synchronous dump from VEH only for __fastfail (int 29h): normal
+     * first-chance AVs (including inside VistaExt DLLs under __try/__except)
+     * must not block the thread for 30s before SEH runs; truly unhandled AVs
+     * are captured by unhandled_filter (catch_unhandled) instead. */
+    now = fast;
     InterlockedExchange(&g_busy, 0);
     if (now) ask_for_dump(ep);
     return EXCEPTION_CONTINUE_SEARCH;

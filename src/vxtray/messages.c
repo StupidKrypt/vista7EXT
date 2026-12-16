@@ -62,12 +62,21 @@ static BOOL acc_ready(void)
 }
 
 /* static texts only: not the buttons (they are windows) nor anything typed */
+static void free_variant_fields(VARIANT *v)
+{
+    if (V_VT(v) == VT_BSTR && V_BSTR(v)) { g_acc.free_string(V_BSTR(v)); V_BSTR(v) = NULL; }
+    else if (V_VT(v) == VT_DISPATCH && V_DISPATCH(v)) { IDispatch_Release(V_DISPATCH(v)); V_DISPATCH(v) = NULL; }
+    V_VT(v) = VT_EMPTY;
+}
+
 static void acc_text(IAccessible *a, VARIANT self, box *b)
 {
     VARIANT role;
     BSTR s = NULL;
     vx_memset(&role, 0, sizeof(role));
-    if (IAccessible_get_accRole(a, self, &role) != S_OK || V_VT(&role) != VT_I4 || V_I4(&role) != ROLE_SYSTEM_STATICTEXT) return;
+    if (IAccessible_get_accRole(a, self, &role) != S_OK) { free_variant_fields(&role); return; }
+    if (V_VT(&role) != VT_I4 || V_I4(&role) != ROLE_SYSTEM_STATICTEXT) { free_variant_fields(&role); return; }
+    free_variant_fields(&role);
     if (IAccessible_get_accName(a, self, &s) == S_OK && s && s[0]) { vx_wcscatn(b->t, s, TEXTS); vx_wcscatn(b->t, L"\n", TEXTS); }
     if (s) g_acc.free_string(s);
 }
@@ -89,6 +98,8 @@ static void acc_walk(IAccessible *a, box *b, int depth)
                 IAccessible_Release(c);
             }
             IDispatch_Release(V_DISPATCH(&v[i]));
+        } else if (V_VT(&v[i]) == VT_BSTR && V_BSTR(&v[i])) {
+            g_acc.free_string(V_BSTR(&v[i]));
         }
     }
 }

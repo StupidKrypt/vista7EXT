@@ -162,7 +162,7 @@ static void file_again(const pfile *f)
  * Explorer's download cache ("Run" starts the file from there) */
 static BOOL loose_place(const root *r, const WCHAR *rel)
 {
-    static const WCHAR *pl[] = { L"Temp\\", L"Microsoft\\Windows\\Temporary Internet Files\\" };
+    static const WCHAR *pl[] = { L"Temp\\", L"Microsoft\\Windows\\Temporary Internet Files\\", L"Microsoft\\Windows\\INetCache\\" };
     unsigned i;
     if (!r->local) return FALSE;
     for (i = 0; i < sizeof(pl) / sizeof(pl[0]); i++) if (!vx_wcsnicmp(rel, pl[i], vx_wcslen(pl[i]))) return TRUE;
@@ -209,7 +209,29 @@ static BOOL watch_start(root *r)
 static void watch_handle(root *r, DWORD got)
 {
     FILE_NOTIFY_INFORMATION *fi = (FILE_NOTIFY_INFORMATION *)r->buf;
-    if (!got) { if (!r->loose) queue_recent(r); return; }                 /* overflow */
+    if (!got) {
+        if (!r->loose) queue_recent(r);
+        else {
+            WCHAR pat[MAX_PATH];
+            WIN32_FIND_DATAW fd;
+            HANDLE h;
+            vx_wcscpyn(pat, r->path, MAX_PATH);
+            vx_wcscatn(pat, L"\\*.exe", MAX_PATH);
+            if ((h = FindFirstFileW(pat, &fd)) != INVALID_HANDLE_VALUE) {
+                do {
+                    WCHAR full[MAX_PATH];
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    vx_wcscpyn(full, r->path, MAX_PATH);
+                    vx_wcscatn(full, L"\\", MAX_PATH);
+                    vx_wcscatn(full, fd.cFileName, MAX_PATH);
+                    if (auto_on()) vxp_arrive(full, TRUE);
+                    queue_file(full, r, FALSE);
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+        }
+        return;
+    }                 /* overflow */
     for (;;) {
         WCHAR rel[MAX_PATH], app[MAX_PATH];
         SIZE_T n = fi->FileNameLength / sizeof(WCHAR);
@@ -305,7 +327,12 @@ static DWORD WINAPI watcher(LPVOID p)
             n--;
         }
     }
-    for (i = 0; i < n; i++) CancelIo(rs[i]->dir);
+    for (i = 0; i < n; i++) {
+        DWORD x;
+        CancelIo(rs[i]->dir);
+        GetOverlappedResult(rs[i]->dir, &rs[i]->ov, &x, TRUE);
+        watch_end(rs[i]);
+    }
     return 0;
 }
 

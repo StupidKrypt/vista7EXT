@@ -49,34 +49,150 @@ expset *locate(job *j, const char *dll)
     return s && s->found ? s : NULL;
 }
 
-/* An API set Windows itself provides (Windows 7 and 8 have them built into
- * the loader, without a file): asked of Windows directly. Only ever from
- * System32 (LOAD_LIBRARY_SEARCH_SYSTEM32): the service runs as SYSTEM, and
- * a name Windows lacks must never make it load a same-named file from the
- * PATH, where users can put files. Returns 1: has it, 0: lacks it, -1:
- * cannot tell (Vista has no API-set table at all: there only the file in
- * System32 counts, which locate() has looked for already; Windows 7 without
- * update KB2533623 has no LOAD_LIBRARY_SEARCH_SYSTEM32). */
-int windows_apiset_has(const char *dll, const char *name)
+static BOOL apiset_lookup_v2(const BYTE *sec, DWORD ssz, const char *short_name, char *host, DWORD hcap)
 {
-    WCHAR w[128];
-    HMODULE h;
+    typedef struct { DWORD NameOffset, NameLength, DataOffset; } e2_t;
+    typedef struct { DWORD NameOffset, NameLength, ValueOffset, ValueLength; } v2_t;
+    DWORD count = ssz >= 8 ? *(const DWORD *)(sec + 4) : 0, lo = 0, hi = count;
+    const e2_t *ents = (const e2_t *)(sec + 8);
+    if (8 + (ULONGLONG)count * sizeof(e2_t) > ssz) return FALSE;
+    while (lo < hi) {
+        DWORD mid = (lo + hi) / 2, k, n;
+        const WCHAR *a;
+        int cmp = 0;
+        if (ents[mid].NameOffset + ents[mid].NameLength > ssz) return FALSE;
+        a = (const WCHAR *)(sec + ents[mid].NameOffset);
+        n = ents[mid].NameLength / sizeof(WCHAR);
+        for (k = 0; k < n && short_name[k]; k++) {
+            WCHAR x = a[k] >= 'a' && a[k] <= 'z' ? (WCHAR)(a[k] - 32) : a[k];
+            WCHAR y = (WCHAR)(unsigned char)(short_name[k] >= 'a' && short_name[k] <= 'z' ? short_name[k] - 32 : short_name[k]);
+            if (x != y) { cmp = x < y ? -1 : 1; break; }
+        }
+        if (!cmp && k < n) cmp = 1;
+        else if (!cmp && short_name[k]) cmp = -1;
+        if (!cmp) {
+            DWORD doff = ents[mid].DataOffset, vc, k2, best = 0;
+            const v2_t *vs;
+            if (doff + 4 > ssz) return FALSE;
+            vc = *(const DWORD *)(sec + doff);
+            vs = (const v2_t *)(sec + doff + 4);
+            if (!vc || doff + 4 + vc * sizeof(v2_t) > ssz) return FALSE;
+            for (k2 = 0; k2 < vc; k2++) if (!vs[k2].NameLength) { best = k2; break; }
+            if (vs[best].ValueOffset + vs[best].ValueLength > ssz) return FALSE;
+            n = vs[best].ValueLength / sizeof(WCHAR);
+            if (!n || n >= hcap) return FALSE;
+            a = (const WCHAR *)(sec + vs[best].ValueOffset);
+            for (k2 = 0; k2 < n; k2++) host[k2] = (char)a[k2];
+            host[n] = 0;
+            return TRUE;
+        }
+        if (cmp < 0) lo = mid + 1; else hi = mid;
+    }
+    return FALSE;
+}
+
+static BOOL apiset_lookup_v4(const BYTE *sec, DWORD ssz, const char *short_name, char *host, DWORD hcap)
+{
+    typedef struct { DWORD Flags, NameOffset, NameLength, AliasOffset, AliasLength, DataOffset; } e4_t;
+    typedef struct { DWORD Flags, NameOffset, NameLength, ValueOffset, ValueLength; } v4_t;
+    DWORD count = ssz >= 16 ? *(const DWORD *)(sec + 12) : 0, lo = 0, hi = count;
+    const e4_t *ents = (const e4_t *)(sec + 16);
+    if (16 + (ULONGLONG)count * sizeof(e4_t) > ssz) return FALSE;
+    while (lo < hi) {
+        DWORD mid = (lo + hi) / 2, k, n;
+        const WCHAR *a;
+        int cmp = 0;
+        if (ents[mid].NameOffset + ents[mid].NameLength > ssz) return FALSE;
+        a = (const WCHAR *)(sec + ents[mid].NameOffset);
+        n = ents[mid].NameLength / sizeof(WCHAR);
+        for (k = 0; k < n && short_name[k]; k++) {
+            WCHAR x = a[k] >= 'a' && a[k] <= 'z' ? (WCHAR)(a[k] - 32) : a[k];
+            WCHAR y = (WCHAR)(unsigned char)(short_name[k] >= 'a' && short_name[k] <= 'z' ? short_name[k] - 32 : short_name[k]);
+            if (x != y) { cmp = x < y ? -1 : 1; break; }
+        }
+        if (!cmp && k < n) cmp = 1;
+        else if (!cmp && short_name[k]) cmp = -1;
+        if (!cmp) {
+            DWORD doff = ents[mid].DataOffset, vc, k2, best = 0;
+            const v4_t *vs;
+            if (doff + 8 > ssz) return FALSE;
+            vc = *(const DWORD *)(sec + doff + 4);
+            vs = (const v4_t *)(sec + doff + 8);
+            if (!vc || doff + 8 + vc * sizeof(v4_t) > ssz) return FALSE;
+            for (k2 = 0; k2 < vc; k2++) if (!vs[k2].NameLength) { best = k2; break; }
+            if (vs[best].ValueOffset + vs[best].ValueLength > ssz) return FALSE;
+            n = vs[best].ValueLength / sizeof(WCHAR);
+            if (!n || n >= hcap) return FALSE;
+            a = (const WCHAR *)(sec + vs[best].ValueOffset);
+            for (k2 = 0; k2 < n; k2++) host[k2] = (char)a[k2];
+            host[n] = 0;
+            return TRUE;
+        }
+        if (cmp < 0) lo = mid + 1; else hi = mid;
+    }
+    return FALSE;
+}
+
+static BOOL apiset_host_from_schema(const WCHAR *sysdir, const char *dll, char *host, DWORD hcap)
+{
+    WCHAR pth[MAX_PATH], *f;
+    static const BYTE *g_schema;
+    static DWORD g_sc_sz;
+    static BOOL g_sc_done;
+    pe spe;
+    BYTE *sec = NULL;
+    DWORD ssz = 0, i, ver;
+    char sname[128];
+    const char *p = dll;
+    SIZE_T l;
+    if (!sysdir) return FALSE;
+    if (!g_sc_done) {
+        join(pth, sysdir, "apisetschema.dll");
+        g_schema = read_file(pth, &g_sc_sz);
+        g_sc_done = TRUE;
+    }
+    if (!g_schema || !pe_open(&spe, (BYTE *)g_schema, g_sc_sz)) return FALSE;
+    for (i = 0; i < spe.nsec; i++) {
+        IMAGE_SECTION_HEADER *sh = &spe.sec[i];
+        if (sh->Name[0] == '.' && sh->Name[1] == 'a' && sh->Name[2] == 'p' && sh->Name[3] == 'i' &&
+            sh->Name[4] == 's' && sh->Name[5] == 'e' && sh->Name[6] == 't' && !sh->Name[7]) {
+            if (sh->PointerToRawData + sh->SizeOfRawData <= g_sc_sz) {
+                sec = (BYTE *)g_schema + sh->PointerToRawData;
+                ssz = sh->SizeOfRawData;
+            }
+            break;
+        }
+    }
+    (void)f;
+    if (!sec || ssz < 16) return FALSE;
+    if ((p[0] == 'a' || p[0] == 'A') && (p[1] == 'p' || p[1] == 'P') && (p[2] == 'i' || p[2] == 'I') && p[3] == '-') p += 4;
+    else if ((p[0] == 'e' || p[0] == 'E') && (p[1] == 'x' || p[1] == 'X') && (p[2] == 't' || p[2] == 'T') && p[3] == '-') p += 4;
+    l = vx_strlen(p);
+    if (l >= sizeof(sname)) return FALSE;
+    vx_memcpy(sname, p, l + 1);
+    if (l > 4 && !vx_stricmp(sname + l - 4, ".dll")) sname[l - 4] = 0;
+    ver = *(const DWORD *)sec;
+    if (ver == 2) return apiset_lookup_v2(sec, ssz, sname, host, hcap);
+    if (ver == 4) return apiset_lookup_v4(sec, ssz, sname, host, hcap);
+    return FALSE;
+}
+
+/* Check whether Windows resolves <dll>!<name> for target bitness (via sysdir)
+ * by parsing apisetschema.dll and inspecting the host DLL's export table —
+ * never executing LoadLibraryExW on host DLLs from inside LocalSystem vxauto. */
+int windows_apiset_has(const WCHAR *sysdir, const char *dll, const char *name)
+{
+    char host[128];
+    WCHAR hpath[MAX_PATH];
+    expset *e;
     DWORD maj = 0, min = 0;
-    int i;
     vx_real_version(&maj, &min);
     if (maj == 6 && min == 0) return 0;
-    /* a plain file name only: the name comes from the program's file, and
-     * "api-x\..\..\..\Users\..." would lead out of System32 */
-    for (i = 0; dll[i]; i++) {
-        char c = dll[i];
-        if (i >= 127 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                          c == '-' || c == '_' || c == '.')) return 0;
-        w[i] = (WCHAR)c;
-    }
-    w[i] = 0;
-    if (!(h = GetModuleHandleW(w)) && !(h = LoadLibraryExW(w, NULL, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */)))
-        return GetLastError() == ERROR_INVALID_PARAMETER ? -1 : 0;
-    return GetProcAddress(h, name) != NULL;
+    if (!apiset_host_from_schema(sysdir, dll, host, sizeof(host))) return 0;
+    join(hpath, sysdir, host);
+    e = get_exports(hpath);
+    if (!e || !e->found) return 0;
+    return find(e, name) >= 0 ? 1 : 0;
 }
 
 /* Does <dll>!<name> exist for this program? Follows forwarders, so a name a
@@ -108,7 +224,7 @@ BOOL resolves(job *j, const char *dll, const char *name, int depth)
         /* The loader takes an API set's functions from the DLL behind it, which
          * has more than the set's own file says. Windows 8's kernel32 relies on
          * it (InitOnceComplete, SleepConditionVariableSRW...). */
-        int has = is_apiset(buf) && !e->vistaext && in_windows_dir(e->path) ? windows_apiset_has(buf, name) : 0;
+        int has = is_apiset(buf) && !e->vistaext && in_windows_dir(e->path) ? windows_apiset_has(j->sysdir, buf, name) : 0;
         return has > 0 || (has < 0 && depth > 0);
     }
     if (!(f = e->fwd[i])) return TRUE;
@@ -281,7 +397,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
          * LoadLibraryEx and version functions whichever table they are in. */
         if (m >= 0 && real && real->found) {
             n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
-            for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) { j->need |= 1u << m; break; }
+            for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) { j->need |= 1ULL << m; break; }
         }
         return;
     }
@@ -313,7 +429,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         return;
     }
 
-    if (!missing && !j->all && !(j->need & (1u << m)) && !((j->flags & VXP_FORCE) && !vx_stricmp(dll, "kernel32.dll")) &&
+    if (!missing && !j->all && !(j->need & (1ULL << m)) && !((j->flags & VXP_FORCE) && !vx_stricmp(dll, "kernel32.dll")) &&
         !((j->flags & VXP_LAYER) && !vx_stricmp(dll, "version.dll"))) return;
 
     {
@@ -325,7 +441,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         comp = get_exports(path);
         if (!comp || !comp->found) {
             /* (a file can name the DLL twice: the part that lacks nothing says nothing) */
-            if (!missing && (j->need & (1u << m))) return;
+            if (!missing && (j->need & (1ULL << m))) return;
             header(j);
             if (missing) vxlog(j->log, L"  %s: %d function(s) missing, but VistaExt's %s is not installed", wdll, (int)missing, cdll);
             else vxlog(j->log, L"  %s: VistaExt's %s is not installed", wdll, cdll);
@@ -357,7 +473,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         if (missing)
             vxlog(j->log, L"  %s -> %s (%d of %d functions added by VistaExt%s)", wdll, cdll,
                  (int)(missing - uncovered), (int)missing, delay ? L", loaded on demand" : L"");
-        else if (j->need & (1u << m))
+        else if (j->need & (1ULL << m))
             vxlog(j->log, L"  %s -> %s (more functions from %s, switched along)", wdll, cdll, wdll);
         else
             vxlog(j->log, L"  %s -> %s (for the settings of this program)", wdll, cdll);

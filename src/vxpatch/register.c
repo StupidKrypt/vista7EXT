@@ -175,7 +175,19 @@ static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner
     vx_wcscatn(key, exe, MAX_PATH + 100);
     if (on) {
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, NULL)) return;
-        if (qdword(k, L"VistaExt", &v)) {                                 /* already set up */
+        if (qdword(k, L"VistaExt", &v)) {                                 /* verify/repair IFEO verifier flags if stripped */
+            if (!qdword(k, L"GlobalFlag", &v) || !(v & FLG_APPLICATION_VERIFIER))
+                sdword(k, L"GlobalFlag", (qdword(k, L"GlobalFlag", &v) ? v : 0) | FLG_APPLICATION_VERIFIER);
+            cb = sizeof(dl) - 2 * sizeof(WCHAR);
+            if (RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb) || type != REG_SZ)
+                RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)L"vxload.dll", sizeof(L"vxload.dll"));
+            else {
+                dl[cb / sizeof(WCHAR)] = 0;
+                if (!list_drop(dl, L"vxload.dll", FALSE)) {
+                    vx_wcscatn(dl, dl[0] ? L" vxload.dll" : L"vxload.dll", 600);
+                    RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)dl, (DWORD)((vx_wcslen(dl) + 1) * sizeof(WCHAR)));
+                }
+            }
             if (runner) runner_set(k, runner);
             RegCloseKey(k);
             return;

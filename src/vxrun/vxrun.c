@@ -259,7 +259,11 @@ static DWORD run(void)
     hook_import(L"kernelbase.dll");
     if (!g_real) { say_error(path, ERROR_NOT_SUPPORTED); return ERROR_NOT_SUPPORTED; }       /* (without it: vxrun again, and so on) */
     line = quote ? copy_line(L"\"", path, L"\"") : copy_line(c, L"", L"");
-    if (quote && line) line = copy_line(line, args, L"");
+    if (quote && line) {
+        WCHAR *full_line = copy_line(line, args, L"");
+        HeapFree(GetProcessHeap(), 0, line);
+        line = full_line;
+    }
     if (!line) return ERROR_NOT_ENOUGH_MEMORY;
 
     /* what this process was given goes on: the start information as it is
@@ -271,6 +275,7 @@ static DWORD run(void)
         SetConsoleCtrlHandler(on_ctrl, TRUE);
     }
     if (!CreateProcessW(path, line, NULL, NULL, TRUE, flags, NULL, NULL, &si, &pi)) {
+        HeapFree(GetProcessHeap(), 0, line);
         err = GetLastError();
         if (err == ERROR_ELEVATION_REQUIRED)
             err = start_elevated(path, args, si.dwFlags & STARTF_USESHOWWINDOW ? si.wShowWindow : SW_SHOWNORMAL);
@@ -280,6 +285,7 @@ static DWORD run(void)
         }
         if (!g_child) return 0;                    /* (handed to a running program) */
     } else {
+        HeapFree(GetProcessHeap(), 0, line);
         g_child = pi.hProcess;
         if (!g_console) AllowSetForegroundWindow(pi.dwProcessId);
         CloseHandle(pi.hThread);
@@ -289,7 +295,9 @@ static DWORD run(void)
         HANDLE h[3];
         int i;
         h[0] = si.hStdInput; h[1] = si.hStdOutput; h[2] = si.hStdError;
-        for (i = 0; i < 3; i++) if (h[i] && h[i] != INVALID_HANDLE_VALUE && (i < 2 || h[2] != h[1])) CloseHandle(h[i]);
+        for (i = 0; i < 3; i++)
+            if (h[i] && h[i] != INVALID_HANDLE_VALUE && (i < 1 || h[i] != h[0]) && (i < 2 || h[i] != h[1]))
+                CloseHandle(h[i]);
     }
     wait_for_child();
     GetExitCodeProcess(g_child, &code);

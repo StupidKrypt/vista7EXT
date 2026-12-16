@@ -12,9 +12,9 @@ BOOL has_marker(const WCHAR *path)
     const BYTE *d;
     DWORD size, i, ml = sizeof(mark) - 1;
     BOOL r = FALSE;
+    LARGE_INTEGER fs;
     if (f == INVALID_HANDLE_VALUE) return FALSE;
-    size = GetFileSize(f, NULL);
-    if (size != INVALID_FILE_SIZE && size > ml && (m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) {
+    if (GetFileSizeEx(f, &fs) && !fs.HighPart && fs.LowPart > ml && (m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) {
         if ((d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0))) {
             for (i = 0; i + ml <= size && !r; i++) if (d[i] == 'V' && !memcmp(d + i, mark, ml)) r = TRUE;
             UnmapViewOfFile(d);

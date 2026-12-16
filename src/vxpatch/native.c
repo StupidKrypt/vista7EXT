@@ -11,14 +11,29 @@
  * earlier version changed is judged by its original (.vxorig). */
 #include "patch_int.h"
 
+#include "../common/companions.h"
+
 static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 
-#define NATIVE_FILES 96
 typedef struct {
     WCHAR appdir[MAX_PATH];
     WCHAR (*seen)[MAX_PATH];
     int nseen;
+    int cap;
 } natctx;
+
+static BOOL is_absent_newdll(const char *dll)
+{
+    static const char *const newdlls[] = {
+#define VX_NEWDLL(d, priv) #d ".dll",
+        VX_NEWDLLS
+#undef VX_NEWDLL
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(newdlls) / sizeof(newdlls[0]); i++)
+        if (!vx_stricmp(dll, newdlls[i])) return TRUE;
+    return FALSE;
+}
 
 /* The reason in words, cut to the caller's buffer. Names in it come from any
  * file and can be of any length: wvsprintf stops at 1024 characters. */
@@ -49,7 +64,15 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
     BOOL ok = TRUE;
     int k;
     for (k = 0; k < nc->nseen; k++) if (!vx_wcsicmp(nc->seen[k], path)) return TRUE;
-    if (nc->nseen >= NATIVE_FILES) return TRUE;
+    if (nc->nseen >= nc->cap) {
+        int newcap = nc->cap ? nc->cap * 2 : 128;
+        WCHAR (*ns)[MAX_PATH];
+        if (newcap > 1024) return TRUE;
+        ns = HeapReAlloc(GetProcessHeap(), 0, nc->seen, (SIZE_T)newcap * sizeof(*nc->seen));
+        if (!ns) return TRUE;
+        nc->seen = ns;
+        nc->cap = newcap;
+    }
     vx_wcscpyn(nc->seen[nc->nseen++], path, MAX_PATH);
     backup_name(path, src);
     if (!file_exists(src)) vx_wcscpyn(src, path, MAX_PATH + 8);
@@ -95,9 +118,12 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         }
         n = thunk_names(&p, thunk, g_names, MAXNAMES, &ord);
         if (!e) {
-            if (!is_apiset(dll)) continue;          /* side-by-side, PATH...: cannot tell */
+            if (!is_apiset(dll)) {
+                if (is_absent_newdll(dll) && n) { why_missing(why, cch, path, dll, g_names[0], n - 1); ok = FALSE; break; }
+                continue;          /* side-by-side, PATH...: cannot tell */
+            }
             for (i = 0; i < n; i++)
-                if (!windows_apiset_has(dll, g_names[i])) { why_missing(why, cch, path, dll, g_names[i], n - i - 1); ok = FALSE; break; }
+                if (!windows_apiset_has(sysdir, dll, g_names[i])) { why_missing(why, cch, path, dll, g_names[i], n - i - 1); ok = FALSE; break; }
             continue;          /* (-1, cannot tell: given the benefit of the doubt) */
         }
         for (i = 0; i < n; i++)
@@ -297,7 +323,8 @@ static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
     BOOL r;
     if (why && cch) why[0] = 0;
     vx_memset(&nc, 0, sizeof(nc));
-    if (!(nc.seen = xalloc(NATIVE_FILES * sizeof(*nc.seen)))) return TRUE;
+    nc.cap = 128;
+    if (!(nc.seen = xalloc((SIZE_T)nc.cap * sizeof(*nc.seen)))) return TRUE;
     vx_wcscpyn(nc.appdir, exe, MAX_PATH);
     n = vx_wcslen(nc.appdir);
     while (n && nc.appdir[n - 1] != '\\') n--;

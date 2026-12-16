@@ -86,12 +86,37 @@ BOOL client_runs_with_vistaext(HANDLE pipe)
     return client_is(pipe, NULL, &itself, &told);
 }
 
+static BOOL client_is_low_integrity(HANDLE pipe)
+{
+    HANDLE tok = NULL;
+    BYTE buf[128];
+    DWORD got = 0;
+    BOOL low = FALSE;
+    if (!ImpersonateNamedPipeClient(pipe)) return FALSE;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &tok)) {
+        if (GetTokenInformation(tok, TokenIntegrityLevel, buf, sizeof(buf), &got)) {
+            PSID sid = ((TOKEN_MANDATORY_LABEL *)buf)->Label.Sid;
+            PUCHAR cnt = sid ? GetSidSubAuthorityCount(sid) : NULL;
+            if (cnt && *cnt > 0 && *GetSidSubAuthority(sid, (DWORD)(*cnt - 1)) < SECURITY_MANDATORY_MEDIUM_RID)
+                low = TRUE;
+        }
+        CloseHandle(tok);
+    }
+    RevertToSelf();
+    return low;
+}
+
 static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
 {
     WCHAR *arg = req;
     while (*arg && *arg != ' ') arg++;
     if (*arg) *arg++ = 0;
     if (!vx_wcsicmp(req, L"STATUS")) { status_text(rep, cch); return; }
+    if (reports_request(pipe, req, arg, rep, cch)) return;
+    if (client_is_low_integrity(pipe)) {
+        vx_wcscpyn(rep, L"error=access denied at low integrity\n", cch);
+        return;
+    }
     if (!vx_wcsicmp(req, L"PREPARE")) {
         /* "PREPARE [setup ]<path>": "setup" when the program asking was
          * registered as a setup program */
@@ -127,7 +152,8 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         wsprintfW(rep, L"0\n");
         return;
     }
-    if (reports_request(pipe, req, arg, rep, cch)) return;
+    if (reports_request(pipe, req, arg, rep, cch)) return; /* handled above for low-integrity too */
+    if (0) {}
     if (!vx_wcsicmp(req, L"ENABLE") || !vx_wcsicmp(req, L"DISABLE") || !vx_wcsicmp(req, L"SETVER") ||
         !vx_wcsicmp(req, L"SETUPS") || !vx_wcsicmp(req, L"REPORTS") || !vx_wcsicmp(req, L"OPENWITH")) {
         if (!client_is_admin(pipe)) { vx_wcscpyn(rep, L"error=only an administrator can change this\n", cch); return; }
@@ -233,8 +259,9 @@ DWORD WINAPI pipe_server(LPVOID unused)
     int i;
     /* owned by SYSTEM (clients check that before they send anything, see
      * src/common/pipeclient.c); SYSTEM and administrators; any signed-in
-     * user may ask (the requests check who is asking) */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)", SDDL_REVISION_1,
+     * user may ask (the requests check who is asking), including low-integrity
+     * Chromium/Electron children via S:(ML;;NW;;;LW). */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;LW)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL)) return 0;
     vx_memset(l, 0, sizeof(l));
     hs[LISTENING] = g_stop;

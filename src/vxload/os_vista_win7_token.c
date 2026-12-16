@@ -20,9 +20,12 @@ static NTSTATUS NTAPI hook_qit(HANDLE token, ULONG cls, PVOID buf, ULONG len, PU
 {
     qit_fn real = (qit_fn)g_real_qit;
     NTSTATUS st = real(token, cls, buf, len, ret);
-    ULONG type, got, need = cls == 31 /* TokenAppContainerSid */ ? sizeof(PVOID) : sizeof(ULONG), i;
-    if (st != (NTSTATUS)0xC0000003 /* STATUS_INVALID_INFO_CLASS */ ||
-        (cls != 29 /* TokenIsAppContainer */ && cls != 31 && cls != 32 /* TokenAppContainerNumber */)) return st;
+    ULONG type, got, need, i;
+    if (st != (NTSTATUS)0xC0000003 /* STATUS_INVALID_INFO_CLASS */) return st;
+    if (cls == 31 /* TokenAppContainerSid */ || cls == 41 /* TokenProcessTrustLevel */) need = sizeof(PVOID);
+    else if (cls == 29 /* TokenIsAppContainer */ || cls == 32 /* TokenAppContainerNumber */ ||
+             cls == 40 /* TokenIsRestricted */) need = sizeof(ULONG);
+    else return st;
     /* a real token, that may be asked? (Windows looks at the question first) */
     if ((st = real(token, 8 /* TokenType */, &type, sizeof(type), &got)) < 0) return st;
     if (ret) *ret = need;

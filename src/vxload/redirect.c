@@ -11,21 +11,23 @@
 static void *jump_near(BYTE *base, SIZE_T size, void *target)
 {
 #ifdef _WIN64
-    enum { DLLS = 8 };                                             /* (four at most are known) */
+    enum { DLLS = 16 };
+    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
     static BYTE *pages[DLLS], *owner[DLLS];
     static SIZE_T used[DLLS];
     unsigned i;
     BYTE *p = NULL;
     BYTE code[16] = { 0xFF, 0x25, 0, 0, 0, 0 };                    /* jmp [rip+0] */
+    RtlAcquireSRWLockExclusive(&lock);
     for (i = 0; i < DLLS && owner[i] && owner[i] != base; i++) ;
-    if (i == DLLS) return NULL;
-    for (p = pages[i]; p && p < pages[i] + used[i]; p += 16) if (*(void **)(p + 6) == target) return p;
+    if (i == DLLS) { RtlReleaseSRWLockExclusive(&lock); return NULL; }
+    for (p = pages[i]; p && p < pages[i] + used[i]; p += 16)
+        if (*(void **)(p + 6) == target) { RtlReleaseSRWLockExclusive(&lock); return p; }
     if (!owner[i]) {
-        /* read and execute only: each jump is written through poke(), like
-         * changes to Windows' own code (another thread may already run an
-         * earlier jump on this page while one is added) */
         ULONG_PTR a = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
-        for (; a < (ULONG_PTR)base + 0x7FFF0000; a += 0x10000) {
+        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000;
+        ULONG_PTR lo = (ULONG_PTR)base > 0x7FFF0000 ? (ULONG_PTR)base - 0x7FFF0000 : 0x10000;
+        for (; a < hi; a += 0x10000) {
             void *q = (void *)a;
             SIZE_T sz = 4096;
             if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
@@ -34,13 +36,26 @@ static void *jump_near(BYTE *base, SIZE_T size, void *target)
                 break;
             }
         }
-        if (!owner[i]) return NULL;
+        if (!owner[i] && (ULONG_PTR)base > 0x20000) {
+            for (a = ((ULONG_PTR)base - 0x10000) & ~(ULONG_PTR)0xFFFF; a >= lo; a -= 0x10000) {
+                void *q = (void *)a;
+                SIZE_T sz = 4096;
+                if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
+                    pages[i] = q;
+                    owner[i] = base;
+                    break;
+                }
+                if (a < 0x10000) break;
+            }
+        }
+        if (!owner[i]) { RtlReleaseSRWLockExclusive(&lock); return NULL; }
     }
-    if (used[i] + 16 > 4096) return NULL;
+    if (used[i] + 16 > 4096) { RtlReleaseSRWLockExclusive(&lock); return NULL; }
     p = pages[i] + used[i];
     used[i] += 16;
     *(void **)(code + 6) = target;
     poke(p, code, 14);
+    RtlReleaseSRWLockExclusive(&lock);
     return p;
 #else
     (void)base; (void)size;
@@ -144,7 +159,7 @@ static SIZE_T stub_length(const BYTE *p)
     if (p[0] == 0x4C && p[1] == 0x8B && p[2] == 0xD1 && p[3] == 0xB8 && p[8] == 0x0F && p[9] == 0x05 && p[10] == 0xC3) return 11;
 #else
     if (p[0] != 0xB8) return 0;
-    if (p[5] == 0xBA && p[10] == 0xFF && p[11] == 0x12 && p[12] == 0xC2) return 15;               /* native */
+    if (p[5] == 0xBA && p[10] == 0xFF && (p[11] == 0x12 || p[11] == 0xD2) && p[12] == 0xC2) return 15; /* native x86 (Vista/7 call [edx], 8.0 call edx) */
     if (p[5] == 0xB9 && p[10] == 0x8D && p[11] == 0x54 && p[12] == 0x24 && p[13] == 0x04 && p[14] == 0x64 &&
         p[15] == 0xFF && p[16] == 0x15 && p[21] == 0x83 && p[22] == 0xC4 && p[23] == 0x04 && p[24] == 0xC2) return 27;
     if (p[5] == 0x33 && p[6] == 0xC9 && p[7] == 0x8D && p[8] == 0x54 && p[9] == 0x24 && p[10] == 0x04 && p[11] == 0x64 &&

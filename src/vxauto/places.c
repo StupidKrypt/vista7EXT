@@ -220,6 +220,7 @@ void find_roots(void)
     if (GetEnvironmentVariableW(L"ProgramFiles", p, MAX_PATH)) add_root(p, NULL, FALSE);
     if (GetEnvironmentVariableW(L"ProgramFiles(x86)", p, MAX_PATH)) add_root(p, NULL, FALSE);
     if (GetEnvironmentVariableW(L"ProgramW6432", p, MAX_PATH)) add_root(p, NULL, FALSE);
+    if (GetWindowsDirectoryW(p, MAX_PATH)) { vx_wcscatn(p, L"\\Temp", MAX_PATH); add_root(p, NULL, TRUE); }
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0,
                       KEY_READ | VX_REG_VIEW, &pl)) return;
     for (i = 0; ; i++) {
