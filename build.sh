@@ -51,7 +51,7 @@ build_bearssl() {
 priv_name() {
     case "$1:$2" in
         vista:combase|win7:combase) echo combvx ;;
-        vista:dcomp|win7:dcomp)     echo dcmpvx ;;
+        *:dcomp)                    echo dcmpvx ;;
         *:shcore)                   echo shcrvx ;;
         *:d3d12)                    echo d3dvx ;;
         *:icuuc)                    echo icuvx ;;
@@ -133,21 +133,23 @@ build_arch() {
         "netvx:src/netvx/netvx.c::-lkernel32 -ladvapi32"
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
+        # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
+        "gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "dcomp:src/dcomp/dcomp.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32"
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase, a gdi32 that lacks nothing VistaExt has, and
-    # powrprof's suspend/resume calls
-    [ "$os" != win8 ] && comps+=("gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32" "combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
+    # Windows 8 has its own combase, tbs, and powrprof's suspend/resume calls
+    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
-        "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32" \
-        "dcomp:src/dcomp/dcomp.c::-lkernel32 -ladvapi32")        # (DirectComposition: Windows 8 and later)
+        "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
-        comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32" "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32")
+        comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")

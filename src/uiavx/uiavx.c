@@ -44,3 +44,21 @@ VX_EXPORT HRESULT WINAPI vx_UiaRaiseNotificationEvent(PVOID provider, int kind, 
     VX_TRACE("UiaRaiseNotificationEvent");
     return provider ? S_OK : E_INVALIDARG;
 }
+
+VX_EXPORT HRESULT WINAPI vx_UiaRaiseTextEditTextChangedEvent(PVOID provider, int type, PVOID ranges)
+{
+    VX_TRACE("UiaRaiseTextEditTextChangedEvent");
+    return provider ? S_OK : E_INVALIDARG;
+}
+
+VX_EXPORT HRESULT WINAPI vx_UiaRaiseChangesEvent(PVOID provider, int count, PVOID changes)
+{
+    VX_TRACE("UiaRaiseChangesEvent");
+    return provider ? S_OK : E_INVALIDARG;
+}
+
+VX_EXPORT HRESULT WINAPI vx_UiaRaiseActiveTextPositionChangedEvent(PVOID provider, PVOID range)
+{
+    VX_TRACE("UiaRaiseActiveTextPositionChangedEvent");
+    return provider ? S_OK : E_INVALIDARG;
+}

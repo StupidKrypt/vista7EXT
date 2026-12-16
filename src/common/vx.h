@@ -82,8 +82,10 @@ void vx_cat_num(WCHAR *out, SIZE_T cch, ULONG_PTR v);
  * (Windows has restarted since: done), 0 never */
 int vx_restart_state(void);
 /* The Chromium setting: start-up options Chromium and Electron programs get
- * (src/vxpatch/patchlib.h says why each) */
-#define VX_CHROMIUM_ARGS L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
+ * (src/vxpatch/patchlib.h says why each). VX_CHROMIUM_GPU_ARGS omits the
+ * GPU-disable flags when opt-in hardware GPU acceleration is active. */
+#define VX_CHROMIUM_ARGS     L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
+#define VX_CHROMIUM_GPU_ARGS L"--no-sandbox=1"
 /* The program's own setting, with the global version filled in when it has
  * none (and is not "REAL"); on Vista and 7 a program with the Chromium setting
  * is told Windows 10 when the global version is 11 (common.c says why). FALSE if

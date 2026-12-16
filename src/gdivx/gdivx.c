@@ -52,6 +52,7 @@ static BOOL next_output(DWORD *i, kmt_by_name *o)
 
 static BOOL same_luid(const LUID *a, const LUID *b) { return a->LowPart == b->LowPart && a->HighPart == b->HighPart; }
 
+#if VX_OS < 602
 VX_EXPORT LONG WINAPI vx_D3DKMTOpenAdapterFromLuid(kmt_by_luid *a)
 {
     kmt_by_name o;
@@ -70,22 +71,81 @@ VX_EXPORT LONG WINAPI vx_D3DKMTEnumAdapters(kmt_enum *e)
     kmt_by_name o;
     DWORD i = 0;
     ULONG n = 0, k;
+    UINT seen_vidpn[MAX_CARDS];
     VX_TRACE("D3DKMTEnumAdapters");
     if (!e) return VX_STATUS_INVALID_PARAMETER;
     ZeroMemory(e->Adapters, sizeof(e->Adapters));
+    ZeroMemory(seen_vidpn, sizeof(seen_vidpn));
     while (next_output(&i, &o)) {
         for (k = 0; k < n && !same_luid(&e->Adapters[k].AdapterLuid, &o.AdapterLuid); k++) ;
         if (k < n || n == MAX_CARDS) {          /* another output of a card already listed */
             close_card(o.hAdapter);
-            if (k < n) e->Adapters[k].NumOfSources++;
+            if (k < n && o.VidPnSourceId < 32 && !(seen_vidpn[k] & (1u << o.VidPnSourceId))) {
+                seen_vidpn[k] |= (1u << o.VidPnSourceId);
+                e->Adapters[k].NumOfSources++;
+            } else if (k < n && o.VidPnSourceId >= 32) {
+                e->Adapters[k].NumOfSources++;
+            }
             continue;
         }
         e->Adapters[n].hAdapter = o.hAdapter;
         e->Adapters[n].AdapterLuid = o.AdapterLuid;
         e->Adapters[n].NumOfSources = 1;
+        if (o.VidPnSourceId < 32) seen_vidpn[n] = (1u << o.VidPnSourceId);
         n++;
     }
     e->NumAdapters = n;
+    return 0;
+}
+#endif
+
+/* D3DKMT_ENUMADAPTERS2 (Windows 10 1507): dynamic-length adapter array.
+ * D3DKMT_ADAPTERINFO2 has { hAdapter, AdapterLuid, NumOfSources, bPrecisePresentRegionsPreferred }
+ * (identical layout to kmt_info). */
+typedef struct { ULONG NumAdapters; kmt_info *pAdapters; } kmt_enum2;
+
+VX_EXPORT LONG WINAPI vx_D3DKMTEnumAdapters2(kmt_enum2 *e)
+{
+    kmt_by_name o;
+    DWORD i = 0;
+    kmt_info tmp[MAX_CARDS];
+    UINT seen_vidpn[MAX_CARDS];
+    ULONG n = 0, k, copy_n;
+    VX_TRACE("D3DKMTEnumAdapters2");
+    if (!e) return VX_STATUS_INVALID_PARAMETER;
+    ZeroMemory(tmp, sizeof(tmp));
+    ZeroMemory(seen_vidpn, sizeof(seen_vidpn));
+    while (next_output(&i, &o)) {
+        for (k = 0; k < n && !same_luid(&tmp[k].AdapterLuid, &o.AdapterLuid); k++) ;
+        if (k < n || n == MAX_CARDS) {
+            close_card(o.hAdapter);
+            if (k < n && o.VidPnSourceId < 32 && !(seen_vidpn[k] & (1u << o.VidPnSourceId))) {
+                seen_vidpn[k] |= (1u << o.VidPnSourceId);
+                tmp[k].NumOfSources++;
+            } else if (k < n && o.VidPnSourceId >= 32) {
+                tmp[k].NumOfSources++;
+            }
+            continue;
+        }
+        tmp[n].hAdapter = o.hAdapter;
+        tmp[n].AdapterLuid = o.AdapterLuid;
+        tmp[n].NumOfSources = 1;
+        if (o.VidPnSourceId < 32) seen_vidpn[n] = (1u << o.VidPnSourceId);
+        n++;
+    }
+    if (!e->pAdapters) {
+        for (k = 0; k < n; k++) close_card(tmp[k].hAdapter);
+        e->NumAdapters = n;
+        return 0;
+    }
+    if (e->NumAdapters < n) {
+        for (k = 0; k < n; k++) close_card(tmp[k].hAdapter);
+        e->NumAdapters = n;
+        return (LONG)0xC0000023L; /* STATUS_BUFFER_TOO_SMALL */
+    }
+    copy_n = n;
+    for (k = 0; k < copy_n; k++) e->pAdapters[k] = tmp[k];
+    e->NumAdapters = copy_n;
     return 0;
 }
 

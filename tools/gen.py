@@ -25,7 +25,7 @@ SPEC_ARCH = {'i686': 'i386', 'x86_64': 'x86_64'}
 TARGET_MAP = {'kernel32': 'kernelvx', 'kernelex': 'kernelvx', 'kernelbase': 'kernelvx',
               'advapi32': 'advapivx', 'advapinew': 'advapivx',
               'user32': 'uservx', 'shell32': 'shellvx', 'd3dkmt': 'gdivx',
-              'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx',
+              'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx', 'dcomp': 'dcmpvx',
               'ntdll': 'ntvx', 'ws2_32': 'ws2vx', 'cfgmgr32': 'cfgmgrvx', 'ole32': 'olevx'}
 # functions One-Core-API's specs leave out of a contract
 APISET_EXTRA = {
@@ -78,7 +78,7 @@ PRIVATE = {
     'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx',
               'bcryptprimitives': 'bcryptprimvx'},
     'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
-    'win8': {'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
+    'win8': {'shcore': 'shcrvx', 'dcomp': 'dcmpvx', 'd3d12': 'd3dvx', 'icuuc': 'icuvx'},
 }
 _OS = None      # this run's Windows (set from --os)
 
@@ -298,7 +298,8 @@ WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'},
            'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
                         'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
                         'CreateFileMappingFromApp'},
-           'versvx': {'GetFileVersionInfoExA'}}
+           'versvx': {'GetFileVersionInfoExA'},
+           'uservx': {'SetWindowCompositionAttribute', 'GetWindowCompositionAttribute'}}
 
 
 def has_os_data(os_):
@@ -393,6 +394,9 @@ def forwards_all(comp, arch, outdir):
         # not from VistaExt's own file, which stands in for it by name)
         for n in real_exports('shcore', _OS) if _OS == 'win8' else ():
             f[n] = '!shcore.' + n
+    elif comp == 'dcomp':
+        for n in real_exports('dcomp', _OS) if _OS == 'win8' else ():
+            f[n] = '!dcomp.' + n
     return f
 
 
