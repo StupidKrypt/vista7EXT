@@ -24,7 +24,8 @@ SPEC_ARCH = {'i686': 'i386', 'x86_64': 'x86_64'}
 # where api-set forwards point on Vista
 TARGET_MAP = {'kernel32': 'kernelvx', 'kernelex': 'kernelvx', 'kernelbase': 'kernelvx',
               'advapi32': 'advapivx', 'advapinew': 'advapivx',
-              'user32': 'uservx', 'shell32': 'shellvx', 'd3dkmt': 'gdi32',
+              'user32': 'uservx', 'shell32': 'shellvx', 'd3dkmt': 'gdivx',
+              'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx',
               'ntdll': 'ntvx', 'ws2_32': 'ws2vx', 'cfgmgr32': 'cfgmgrvx', 'ole32': 'olevx'}
 # functions One-Core-API's specs leave out of a contract
 APISET_EXTRA = {
@@ -66,7 +67,7 @@ APISET_EXTRA_OLD = {
                                      'PowerUnregisterSuspendResumeNotification': 'powrvx'},
 }
 SKIP_TARGETS = {'ole'}
-COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore', 'gdi32'}
+COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore'}
 
 # DLLs this Windows does not have, which VistaExt builds under names of its
 # own (src/common/companions.h, VX_NEWDLLS): programs VistaExt does not run
@@ -126,10 +127,11 @@ def spec_entries(path, arch):
         if not ok or not rest:
             continue
         name = rest[0].split('(')[0]
-        fwd = rest[-1] if '(' in rest[0] and ')' in ' '.join(rest) else None
-        # the forward target is the token after the closing paren
         joined = ' '.join(rest)
-        after = joined[joined.find(')') + 1:].strip() if ')' in joined else ''
+        if ')' in joined:
+            after = joined[joined.find(')') + 1:].strip()
+        else:
+            after = ''
         if not after or '.' not in after:
             continue
         dll, func = after.split('.', 1)
@@ -173,16 +175,22 @@ def oca_refs(dlls, arch):
 
 
 def real_exports(dll, where=None):
-    """Names the real Windows DLL exports; where = 'vista' or 'win7' to limit."""
+    """Names the real Windows DLL exports; where = 'vista', 'win7', 'win8', 'win8-64', etc."""
     p = os.path.join(WINEXPORTS, dll + '.txt')
     out = set()
+    bare = where.split('-', 1)[0] if where and '-' in where else None
     if os.path.exists(p):
         for line in open(p):
             if line.startswith('#') or not line.strip():
                 continue
             parts = line.split()
-            name, on = parts[0], parts[1] if len(parts) > 1 else ''
-            if not where or where in on:
+            name, on = parts[0], parts[1].split(',') if len(parts) > 1 else []
+            if not where:
+                out.add(name)
+            elif bare:
+                if where in on or bare in on:
+                    out.add(name)
+            elif any(t == where or t.startswith(where + '-') for t in on):
                 out.add(name)
     return out
 
@@ -287,7 +295,10 @@ OLDEST = 'vista'
 # longer list of protections and their thread form, which 8 refuses and
 # Chromium's sandbox must not see refused, process.c)
 WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi'},
-           'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation'}}
+           'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
+                        'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
+                        'CreateFileMappingFromApp'},
+           'versvx': {'GetFileVersionInfoExA'}}
 
 
 def has_os_data(os_):
@@ -444,21 +455,28 @@ def forward_fixes(fname):
     return _FIXES.get(fname.lower(), {})
 
 
+def apply_forward_fixes(libname, impl, fwd, sure=()):
+    base, ext = os.path.splitext(libname)
+    fix = forward_fixes(private(base) + ext)
+    if not fix:
+        return fwd
+    fwd = dict(fwd)
+    for n, t in fix.items():
+        if n in impl or n not in fwd or n in sure:
+            continue
+        if t is None:
+            del fwd[n]
+        else:
+            fwd[n] = '!' + t             # Windows' own DLL: never VistaExt's private name
+    return fwd
+
+
 def write_def(path, libname, impl, fwd, ords=None, by_number=None, sure=()):
     """by_number: {ordinal: 'dll.#ordinal'} exported without a name.
     sure: forwarders that need no correcting (forward_fixes)."""
     ords = ords or {}
     base, ext = os.path.splitext(libname)
-    fix = forward_fixes(private(base) + ext)
-    if fix:
-        fwd = dict(fwd)
-        for n, t in fix.items():
-            if n in impl or n not in fwd or n in sure:
-                continue
-            if t is None:
-                del fwd[n]
-            else:
-                fwd[n] = '!' + t             # Windows' own DLL: never VistaExt's private name
+    fwd = apply_forward_fixes(libname, impl, fwd, sure)
     with open(path, 'w') as o:
         o.write('LIBRARY %s\nEXPORTS\n' % (private(base) + ext))
         for n in sorted(impl):
@@ -500,6 +518,7 @@ def cmd_component(a):
     if a.comp == 'ws2vx':
         for n in ords:
             fwd.setdefault(n, 'ws2_32.' + n)
+    fwd = apply_forward_fixes(a.comp + '.dll', impl, fwd)
     by_number = {}
     if a.comp in ORDINAL_DLL:
         ords, by_number = keep_ordinals(a.comp, a.arch, impl, fwd, a.os)
@@ -579,8 +598,11 @@ def seen_host(func, hosts, code, os_, bits, outbin):
         real = BASE.get(real, real)
         if func in real_exports(real, '%s-%s' % (os_, bits)):
             target = TARGET_MAP.get(real, real)
-            if target in COMPANIONS and func not in host_exports(outbin, target):
-                continue
+            if target in COMPANIONS:
+                if not os.path.exists(os.path.join(outbin, private(target) + '.dll')):
+                    target = BASE.get(target, target)
+                elif func not in host_exports(outbin, target):
+                    continue
             return '%s.%s' % (target, func)
     return None
 
@@ -593,6 +615,7 @@ def set_family(name):
 
 def cmd_apisets(a):
     outbin = a.bindir
+    code = own_code(outbin)
     kvx = PE(os.path.join(outbin, 'kernelvx.dll')).exports()
     sets = {}
     for p in sorted(glob.glob(os.path.join(SPECS, '*.spec'))):
@@ -604,10 +627,14 @@ def cmd_apisets(a):
             if dll in SKIP_TARGETS:
                 continue
             target = TARGET_MAP.get(dll, dll)
+            if target in COMPANIONS and not os.path.exists(os.path.join(outbin, private(target) + '.dll')):
+                target = BASE.get(target, dll)
             if target == 'combase' and a.os == 'win8':
                 target = 'olevx'        # Windows 8 has a combase: olevx is the companion of both
             if target == 'kernelvx':
                 target = kernel_host(func, kvx, a.os)
+            elif target not in COMPANIONS and func in code:
+                target = code[func]     # a newer function of another system DLL that a companion adds
             elif target not in COMPANIONS and kvx.get(func, 'x') is None:
                 target = 'kernelvx'     # a newer function of another system DLL (powrprof) that kernelvx adds
             fwd[exp] = '%s.%s' % (target, func)
@@ -629,7 +656,7 @@ def cmd_apisets(a):
             if exp in fwd:
                 continue
             for h in hosts:
-                have = host_exports(outbin, h) if h in COMPANIONS else real_exports(h, a.os)
+                have = host_exports(outbin, h) if (h in COMPANIONS and os.path.exists(os.path.join(outbin, private(h) + '.dll'))) else real_exports(BASE.get(h, h), a.os)
                 if exp in have:
                     fwd[exp] = '%s.%s' % (h, exp)
                     break
@@ -650,7 +677,6 @@ def cmd_apisets(a):
     # its name would tell programs that ask (IsApiSetImplemented, LoadLibrary)
     # that all of it is there, when only what the scans saw is; vxload
     # rewrites an import to vxapi by its functions, not by the set's name.
-    code = own_code(outbin)
     bits = '64' if '64' in a.arch else '32'
     have = {}
     for fwd in sets.values():
