@@ -43,8 +43,8 @@ A full line-by-line audit of all ~36,250 lines of C in `src/`, build/codegen too
 ## Implementation Phases
 
 - [x] **Phase 0**: Salvage uncommitted fixes from `.claude/worktrees/agent-*` (`PackageIdFromFullName`/`PackageFamilyNameFromFullName`, Edge 157 Omaha custom action fix, Win8.1 32-to-64 child & cookie-less DLL lowering, `AnalyticsInfo`, `versvx` `StringFileInfo`, `NtEnumerateValueKey`, `tell_newer`, Win8.0 BearSSL TLS 1.2), remove stray `-h` file, fix `tools/gapscan.py` CLI parsing, prune stale worktrees, and add `REWRITE_PLAN.md`.
-- [ ] **Phase 1**: Build system, codegen (`gen.py`, `apiset.py`, `overlaps.py`, `vistacheck.py`), and installer/script fixes (`uninstall.cmd`, `install.cmd`, `vx-diagnostics.cmd`, `vx-webview2-setup.cmd`, `package.sh`, `mkpayload.py`).
-- [ ] **Phase 2**: DirectWrite (`dwrvx`) full `IDWriteFactory1`–`5` & font-set/in-memory-loader rewrite + font family aliasing (`dwrvx`, `gdivx`) + prerequisite updates (`prereq.h`).
+- [x] **Phase 1**: Build system, codegen (`gen.py`, `apiset.py`, `overlaps.py`, `vistacheck.py`), and installer/script fixes (`uninstall.cmd`, `install.cmd`, `vx-diagnostics.cmd`, `vx-webview2-setup.cmd`, `package.sh`, `mkpayload.py`).
+- [x] **Phase 2**: DirectWrite (`dwrvx`) full `IDWriteFactory1`–`5` & font-set/in-memory-loader rewrite + font family aliasing (`dwrvx`, `gdivx`) + prerequisite updates (`prereq.h`).
 - [ ] **Phase 3**: GPU & graphics stack rewrite (`dxvx` DXGI 1.2–1.6, `d11vx` D3D11.1–11.4 + feature-level capping + `ID3D11Multithread`, `dcomp` Win8.0 + D3D11 bridge, `d3d12` ABI fix, `dwmvx`, `gdivx`, `uservx`, `shcore`, `uiavx`).
 - [ ] **Phase 4**: Loader (`vxload`), launcher (`vxrun`), patcher (`vxpatch`), service (`vxauto`), MSI (`msifix`/`mvx`), setup & UX tools hardening.
 - [ ] **Phase 5**: Kernel (`kernelvx`), NTDLL (`ntvx`), `powrvx`, `cfgmgrvx`, `versvx`, `dbghvx` bugfixes, hot-path optimizations & Win10/11 APIs.

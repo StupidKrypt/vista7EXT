@@ -12,6 +12,7 @@
  * Microsoft Learn: d3dkmthk.h, the three functions and their structures.
  * Everything else is forwarded to gdi32. */
 #include "../common/vx.h"
+#include "../common/fontalias.h"
 
 typedef UINT kmt_handle;
 typedef struct { WCHAR DeviceName[32]; kmt_handle hAdapter; LUID AdapterLuid; UINT VidPnSourceId; } kmt_by_name;
@@ -86,4 +87,128 @@ VX_EXPORT LONG WINAPI vx_D3DKMTEnumAdapters(kmt_enum *e)
     }
     e->NumAdapters = n;
     return 0;
+}
+
+/* ---- GDI font family aliasing for Win10/11 fonts missing on Vista/7/8 ---- */
+static SRWLOCK g_font_cache_lock = SRWLOCK_INIT;
+static const WCHAR *g_font_resolved[sizeof(g_vx_font_aliases) / sizeof(g_vx_font_aliases[0])];
+static BYTE g_font_checked[sizeof(g_vx_font_aliases) / sizeof(g_vx_font_aliases[0])];
+
+static int CALLBACK font_enum_cb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM lp)
+{
+    *(BOOL *)lp = TRUE;
+    return 0;
+}
+
+static BOOL gdi_font_exists(HDC hdc, const WCHAR *name)
+{
+    LOGFONTW lf;
+    BOOL found = FALSE;
+    ZeroMemory(&lf, sizeof(lf));
+    lf.lfCharSet = DEFAULT_CHARSET;
+    vx_wcscpyn(lf.lfFaceName, name, LF_FACESIZE);
+    EnumFontFamiliesExW(hdc, &lf, (FONTENUMPROCW)font_enum_cb, (LPARAM)&found, 0);
+    return found;
+}
+
+static const WCHAR *resolve_gdi_font(const WCHAR *face)
+{
+    const vx_font_alias_entry *al = vx_find_font_alias(face);
+    UINT idx;
+    const WCHAR *res;
+    if (!al) return face;
+    idx = (UINT)(al - g_vx_font_aliases);
+    AcquireSRWLockShared(&g_font_cache_lock);
+    if (g_font_checked[idx]) {
+        res = g_font_resolved[idx];
+        ReleaseSRWLockShared(&g_font_cache_lock);
+        return res ? res : face;
+    }
+    ReleaseSRWLockShared(&g_font_cache_lock);
+
+    AcquireSRWLockExclusive(&g_font_cache_lock);
+    if (!g_font_checked[idx]) {
+        HDC hdc = GetDC(NULL);
+        const WCHAR *picked = NULL;
+        if (hdc) {
+            if (gdi_font_exists(hdc, al->want)) picked = al->want;
+            else if (al->fallback1 && gdi_font_exists(hdc, al->fallback1)) picked = al->fallback1;
+            else if (al->fallback2 && gdi_font_exists(hdc, al->fallback2)) picked = al->fallback2;
+            else picked = L"Segoe UI";
+            ReleaseDC(NULL, hdc);
+        }
+        g_font_resolved[idx] = picked;
+        g_font_checked[idx] = 1;
+    }
+    res = g_font_resolved[idx];
+    ReleaseSRWLockExclusive(&g_font_cache_lock);
+    return res ? res : face;
+}
+
+VX_EXPORT HFONT WINAPI vx_CreateFontIndirectW(const LOGFONTW *lf)
+{
+    LOGFONTW copy;
+    const WCHAR *mapped;
+    if (lf && lf->lfFaceName[0]) {
+        mapped = resolve_gdi_font(lf->lfFaceName);
+        if (mapped != lf->lfFaceName && vx_wcsicmp(mapped, lf->lfFaceName)) {
+            copy = *lf;
+            vx_wcscpyn(copy.lfFaceName, mapped, LF_FACESIZE);
+            return CreateFontIndirectW(&copy);
+        }
+    }
+    return CreateFontIndirectW(lf);
+}
+
+VX_EXPORT HFONT WINAPI vx_CreateFontIndirectExW(const ENUMLOGFONTEXDVW *elf)
+{
+    ENUMLOGFONTEXDVW copy;
+    const WCHAR *mapped;
+    if (elf && elf->elfEnumLogfontEx.elfLogFont.lfFaceName[0]) {
+        mapped = resolve_gdi_font(elf->elfEnumLogfontEx.elfLogFont.lfFaceName);
+        if (mapped != elf->elfEnumLogfontEx.elfLogFont.lfFaceName &&
+            vx_wcsicmp(mapped, elf->elfEnumLogfontEx.elfLogFont.lfFaceName)) {
+            copy = *elf;
+            vx_wcscpyn(copy.elfEnumLogfontEx.elfLogFont.lfFaceName, mapped, LF_FACESIZE);
+            return CreateFontIndirectExW(&copy);
+        }
+    }
+    return CreateFontIndirectExW(elf);
+}
+
+VX_EXPORT HFONT WINAPI vx_CreateFontW(int h, int w, int esc, int ori, int wt, DWORD it, DWORD ul, DWORD so,
+                                      DWORD cs, DWORD op, DWORD cp, DWORD q, DWORD paf, LPCWSTR face)
+{
+    return CreateFontW(h, w, esc, ori, wt, it, ul, so, cs, op, cp, q, paf, face ? resolve_gdi_font(face) : NULL);
+}
+
+VX_EXPORT HFONT WINAPI vx_CreateFontIndirectA(const LOGFONTA *lf)
+{
+    LOGFONTA copy;
+    WCHAR wface[LF_FACESIZE];
+    const WCHAR *mapped;
+    if (lf && lf->lfFaceName[0] && MultiByteToWideChar(CP_ACP, 0, lf->lfFaceName, -1, wface, LF_FACESIZE)) {
+        mapped = resolve_gdi_font(wface);
+        if (mapped != wface && vx_wcsicmp(mapped, wface)) {
+            copy = *lf;
+            WideCharToMultiByte(CP_ACP, 0, mapped, -1, copy.lfFaceName, LF_FACESIZE, NULL, NULL);
+            return CreateFontIndirectA(&copy);
+        }
+    }
+    return CreateFontIndirectA(lf);
+}
+
+VX_EXPORT HFONT WINAPI vx_CreateFontA(int h, int w, int esc, int ori, int wt, DWORD it, DWORD ul, DWORD so,
+                                      DWORD cs, DWORD op, DWORD cp, DWORD q, DWORD paf, LPCSTR face)
+{
+    WCHAR wface[LF_FACESIZE];
+    char aface[LF_FACESIZE];
+    const WCHAR *mapped;
+    if (face && face[0] && MultiByteToWideChar(CP_ACP, 0, face, -1, wface, LF_FACESIZE)) {
+        mapped = resolve_gdi_font(wface);
+        if (mapped != wface && vx_wcsicmp(mapped, wface) &&
+            WideCharToMultiByte(CP_ACP, 0, mapped, -1, aface, LF_FACESIZE, NULL, NULL))
+            return CreateFontA(h, w, esc, ori, wt, it, ul, so, cs, op, cp, q, paf, aface);
+    }
+    return CreateFontA(h, w, esc, ori, wt, it, ul, so, cs, op, cp, q, paf, face);
 }
