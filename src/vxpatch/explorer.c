@@ -163,10 +163,11 @@ static WORD pe_machine(const WCHAR *path)
 
 BOOL vxp_wrong_bits(const WCHAR *path)
 {
-    WORD machine;
+    WORD machine = pe_machine(path);
+    if (machine == 0xAA64 /* ARM64 */ || machine == 0x01C4 /* ARMNT */ || machine == 0xA641 /* ARM64EC */)
+        return TRUE;
     if (sizeof(void *) == 8) return FALSE;                  /* (VistaExt's tools are 32-bit only on 32-bit Windows) */
-    machine = pe_machine(path);
-    return machine == 0x8664 /* x64 */ || machine == 0xAA64 /* ARM64 */;
+    return machine == 0x8664 /* x64 */;
 }
 
 /* made for ARM: no Windows VistaExt runs on can start it (Brave's updater
@@ -206,8 +207,8 @@ int vxp_open_with(const WCHAR *exe, BOOL setup)
     if (r >= 0 && !saved) {
         HANDLE imp = vxp_unimpersonate();           /* the service: the setting is everybody's */
         r = vx_set_layer(exe, layer) ? -1 : r;
-        vxp_reimpersonate(imp);
         if (r >= 0) vx_forget_user_layers(exe);
+        vxp_reimpersonate(imp);
     }
     vxp_work_end();
     return r < 0 ? VXP_OPEN_FAILED : VXP_OPEN_READY;

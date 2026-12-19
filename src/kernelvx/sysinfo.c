@@ -32,8 +32,8 @@ static LONG decide_clock(void)
         g_qpf = f.QuadPart;
         QueryPerformanceCounter(&a);
         for (i = 0; i < 16; i++) QueryPerformanceCounter(&b);
-        /* 16 calls in under 16 * 300 ns: cheap enough */
-        if ((b.QuadPart - a.QuadPart) * 10000000 < f.QuadPart * 48) mode = 1;
+        /* 16 calls in under 16 * 300 ns (and monotonic): cheap enough */
+        if (b.QuadPart >= a.QuadPart && (b.QuadPart - a.QuadPart) * 10000000 < f.QuadPart * 48) mode = 1;
     }
     InterlockedExchange(&g_clk_mode, mode);
     return mode;
@@ -54,12 +54,24 @@ static ULONGLONG to_100ns(ULONGLONG d)
 #endif
 }
 
+static ULONGLONG clamp_monotonic(volatile ULONGLONG *last, ULONGLONG est)
+{
+    ULONGLONG prev = __atomic_load_n(last, __ATOMIC_RELAXED);
+    for (;;) {
+        ULONGLONG next = (est < prev && prev - est < 10000000ULL) ? prev : est;
+        if (next == prev) return prev;
+        if (__atomic_compare_exchange_n(last, &prev, next, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return next;
+    }
+}
+
+#if VX_OS < 602
 VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
 {
     VX_TRACE("GetSystemTimePreciseAsFileTime");
     FILETIME c;
     LARGE_INTEGER q;
-    ULONGLONG coarse, tick, est, prev;
+    ULONGLONG coarse, tick, est;
     LONGLONG qpc;
     LONG s, mode = g_clk_mode;
     int tries = 0;
@@ -84,10 +96,7 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
             g_clk.qpc = q.QuadPart;
             InterlockedExchange(&g_clk.seq, s + 2);
         }
-        est = ft64(&c);
-        prev = __atomic_load_n(&g_last_est, __ATOMIC_RELAXED);
-        if (est < prev && prev - est < 10000000ULL) est = prev;
-        __atomic_store_n(&g_last_est, est, __ATOMIC_RELAXED);
+        est = clamp_monotonic(&g_last_est, ft64(&c));
         ft->dwLowDateTime = (DWORD)est;
         ft->dwHighDateTime = (DWORD)(est >> 32);
         return;
@@ -95,12 +104,11 @@ VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
     est = coarse + to_100ns((ULONGLONG)(q.QuadPart - qpc));
     /* never past the next tick (the largest tick Windows uses is 15.6 ms) */
     if (est > coarse + 156249) est = coarse + 156249;
-    prev = __atomic_load_n(&g_last_est, __ATOMIC_RELAXED);
-    if (est < prev && prev - est < 10000000ULL) est = prev;
-    __atomic_store_n(&g_last_est, est, __ATOMIC_RELAXED);
+    est = clamp_monotonic(&g_last_est, est);
     ft->dwLowDateTime = (DWORD)est;
     ft->dwHighDateTime = (DWORD)(est >> 32);
 }
+#endif
 
 /* KUSER_SHARED_DATA.InterruptTime, readable from user mode on every NT.
  * Documented differences from Windows 7/8's own functions: Vista keeps no
@@ -327,10 +335,11 @@ typedef struct {
     DWORD Id;
     WORD Group;
     BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass;
-    BYTE AllFlags, Reserved;
-    DWORD Reserved2;
+    BYTE AllFlags;
+    DWORD Reserved;
     DWORD64 AllocationTag;
 } VX_CPU_SET_INFO;
+typedef char vx_cpu_set_size_check[sizeof(VX_CPU_SET_INFO) == 32 ? 1 : -1];
 
 VX_EXPORT BOOL WINAPI vx_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE proc, ULONG flags)
 {
@@ -364,7 +373,8 @@ VX_EXPORT HRESULT WINAPI vx_GetMachineTypeAttributes(USHORT machine, int *attr)
     if (!attr) return E_INVALIDARG;
     GetNativeSystemInfo(&si);
     *attr = 0;
-    if (machine == IMAGE_FILE_MACHINE_I386) *attr = 1 | 2; /* UserEnabled | KernelEnabled */
+    if (machine == IMAGE_FILE_MACHINE_I386)
+        *attr = (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) ? (1 | 4) : (1 | 2); /* UserEnabled | (Wow64Container or KernelEnabled) */
     else if (machine == IMAGE_FILE_MACHINE_AMD64 && si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) *attr = 1 | 2;
     return S_OK;
 }
@@ -395,4 +405,243 @@ VX_EXPORT BOOL WINAPI vx_IsWow64Process2(HANDLE h, USHORT *pm, USHORT *nm)
     *pm = wow ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
     if (nm) *nm = si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? IMAGE_FILE_MACHINE_AMD64 : IMAGE_FILE_MACHINE_I386;
     return TRUE;
+}
+
+/* Windows 10 2004+: CET hardware shadow stack support (not available on Vista/7/8). */
+VX_EXPORT BOOL WINAPI vx_IsUserCetAvailableInEnvironment(DWORD env)
+{
+    VX_TRACE("IsUserCetAvailableInEnvironment");
+    (void)env;
+    return FALSE;
+}
+
+/* Windows 10+: 64-bit time adjustment values (same 100ns units as GetSystemTimeAdjustment). */
+VX_EXPORT BOOL WINAPI vx_GetSystemTimeAdjustmentPrecise(PDWORD64 adj, PDWORD64 inc, PBOOL disabled)
+{
+    DWORD a = 0, i = 0;
+    VX_TRACE("GetSystemTimeAdjustmentPrecise");
+    if (!adj || !inc || !disabled) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetSystemTimeAdjustment(&a, &i, disabled)) return FALSE;
+    *adj = (DWORD64)a;
+    *inc = (DWORD64)i;
+    return TRUE;
+}
+
+#if VX_OS < 601
+VX_EXPORT BOOL WINAPI vx_QueryIdleProcessorCycleTimeEx(USHORT group, PULONG len, PULONG64 times)
+{
+    VX_TRACE("QueryIdleProcessorCycleTimeEx");
+    if (group != 0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return QueryIdleProcessorCycleTime(len, times);
+}
+#endif
+
+/* ---- more system information ---------------------------------------------- */
+typedef LONG NTSTATUS;
+typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } vx_ustr;
+NTSTATUS NTAPI NtQuerySystemInformation(ULONG, PVOID, ULONG, PULONG);
+NTSTATUS NTAPI NtQuerySystemEnvironmentValueEx(vx_ustr *, GUID *, PVOID, PULONG, PULONG);
+typedef NTSTATUS (NTAPI *setenv_fn)(vx_ustr *, GUID *, PVOID, ULONG, ULONG);  /* not in Wine's import library */
+NTSTATUS NTAPI RtlGUIDFromString(vx_ustr *, GUID *);
+ULONG NTAPI RtlNtStatusToDosError(NTSTATUS);
+
+static void ustr(vx_ustr *u, const WCHAR *s)
+{
+    SIZE_T n = s ? vx_wcslen(s) * sizeof(WCHAR) : 0;
+    if (n > 0xFFFC) n = 0xFFFC;
+    u->Length = (USHORT)n;
+    u->MaximumLength = (USHORT)(n + (s ? sizeof(WCHAR) : 0));
+    u->Buffer = (PWSTR)s;
+}
+
+static BOOL nt_fail(NTSTATUS st)
+{
+    SetLastError(RtlNtStatusToDosError(st));
+    return FALSE;
+}
+
+/* an ANSI argument as UTF-16 on the process heap (free with HeapFree); NULL stays NULL */
+static WCHAR *to_wide(const char *s, BOOL *ok)
+{
+    WCHAR *w;
+    int n;
+    *ok = TRUE;
+    if (!s) return NULL;
+    n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    if (n <= 0 || !(w = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR)))) {
+        *ok = FALSE;
+        SetLastError(n <= 0 ? ERROR_INVALID_PARAMETER : ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    MultiByteToWideChar(CP_ACP, 0, s, -1, w, n);
+    return w;
+}
+
+/* IsWow64GuestMachineSupported (Windows 10 1709): can this Windows run
+ * programs for another architecture under WOW64? Here only 32-bit x86 on x64. */
+VX_EXPORT HRESULT WINAPI vx_IsWow64GuestMachineSupported(USHORT machine, BOOL *supported)
+{
+    SYSTEM_INFO si;
+    VX_TRACE("IsWow64GuestMachineSupported");
+    if (!supported) return E_INVALIDARG;
+    GetNativeSystemInfo(&si);
+    *supported = machine == IMAGE_FILE_MACHINE_I386 && si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64;
+    return S_OK;
+}
+
+/* GetNumaAvailableMemoryNodeEx (Windows 7): the node number as a USHORT */
+VX_EXPORT BOOL WINAPI vx_GetNumaAvailableMemoryNodeEx(USHORT node, PULONGLONG bytes)
+{
+    VX_TRACE("GetNumaAvailableMemoryNodeEx");
+    if (node > 0xFF) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return GetNumaAvailableMemoryNode((UCHAR)node, bytes);
+}
+
+/* GetProcessorSystemCycleTime (Windows 7): the cycles each processor of a
+ * group has run, from SystemProcessorCycleTimeInformation (108, Vista).
+ * These Windows have one group. */
+VX_EXPORT BOOL WINAPI vx_GetProcessorSystemCycleTime(USHORT group, PVOID buf, PDWORD len)
+{
+    SYSTEM_INFO si;
+    DWORD need;
+    ULONG got = 0;
+    NTSTATUS st;
+    VX_TRACE("GetProcessorSystemCycleTime");
+    if (!len || group != 0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    GetSystemInfo(&si);
+    need = si.dwNumberOfProcessors * (DWORD)sizeof(DWORD64);
+    if (!buf || *len < need) {
+        *len = need;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    st = NtQuerySystemInformation(108 /* SystemProcessorCycleTimeInformation */, buf, need, &got);
+    if (st < 0) return nt_fail(st);
+    *len = got ? got : need;
+    return TRUE;
+}
+
+/* IsNativeVhdBoot (Windows 8): Windows started from a virtual disk? Vista
+ * and 7 Enterprise/Ultimate can, from 7 on; asked, they never say so. */
+VX_EXPORT BOOL WINAPI vx_IsNativeVhdBoot(PBOOL vhd)
+{
+    VX_TRACE("IsNativeVhdBoot");
+    if (!vhd) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *vhd = FALSE;
+    return TRUE;
+}
+
+/* ---- firmware variables with their attributes (Windows 8) ------------------
+ * The Ex forms also give the variable's attributes (non-volatile, boot or run
+ * time access). Vista's ntdll has the system calls they are made of; on a PC
+ * with a BIOS those fail with ERROR_INVALID_FUNCTION, as on Windows 8. The
+ * caller needs SeSystemEnvironmentPrivilege, as there. */
+VX_EXPORT DWORD WINAPI vx_GetFirmwareEnvironmentVariableExW(LPCWSTR name, LPCWSTR guid, PVOID buf, DWORD size, PDWORD attrs)
+{
+    vx_ustr n, g;
+    GUID vendor;
+    ULONG len = size, attr = 0;
+    NTSTATUS st;
+    VX_TRACE("GetFirmwareEnvironmentVariableExW");
+    if (!name || !guid) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    ustr(&n, name);
+    ustr(&g, guid);
+    if ((st = RtlGUIDFromString(&g, &vendor)) < 0) return nt_fail(st);
+    if ((st = NtQuerySystemEnvironmentValueEx(&n, &vendor, buf, &len, &attr)) < 0) return nt_fail(st);
+    if (attrs) *attrs = attr;
+    return len;
+}
+
+VX_EXPORT DWORD WINAPI vx_GetFirmwareEnvironmentVariableExA(LPCSTR name, LPCSTR guid, PVOID buf, DWORD size, PDWORD attrs)
+{
+    BOOL ok1, ok2;
+    WCHAR *wn = to_wide(name, &ok1), *wg = to_wide(guid, &ok2);
+    DWORD r = 0;
+    VX_TRACE("GetFirmwareEnvironmentVariableExA");
+    if (ok1 && ok2) r = vx_GetFirmwareEnvironmentVariableExW(wn, wg, buf, size, attrs);
+    if (wn) HeapFree(GetProcessHeap(), 0, wn);
+    if (wg) HeapFree(GetProcessHeap(), 0, wg);
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetFirmwareEnvironmentVariableExW(LPCWSTR name, LPCWSTR guid, PVOID value, DWORD size, DWORD attrs)
+{
+    vx_ustr n, g;
+    GUID vendor;
+    NTSTATUS st;
+    setenv_fn set = (setenv_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetSystemEnvironmentValueEx");
+    VX_TRACE("SetFirmwareEnvironmentVariableExW");
+    if (!name || !guid) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!set) { SetLastError(ERROR_INVALID_FUNCTION); return FALSE; }
+    ustr(&n, name);
+    ustr(&g, guid);
+    if ((st = RtlGUIDFromString(&g, &vendor)) < 0) return nt_fail(st);
+    if ((st = set(&n, &vendor, value, size, attrs)) < 0) return nt_fail(st);
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetFirmwareEnvironmentVariableExA(LPCSTR name, LPCSTR guid, PVOID value, DWORD size, DWORD attrs)
+{
+    BOOL ok1, ok2, r = FALSE;
+    WCHAR *wn = to_wide(name, &ok1), *wg = to_wide(guid, &ok2);
+    VX_TRACE("SetFirmwareEnvironmentVariableExA");
+    if (ok1 && ok2) r = vx_SetFirmwareEnvironmentVariableExW(wn, wg, value, size, attrs);
+    if (wn) HeapFree(GetProcessHeap(), 0, wn);
+    if (wg) HeapFree(GetProcessHeap(), 0, wg);
+    return r;
+}
+
+/* ---- enclaves (Windows 10): none of these Windows has them -----------------
+ * Programs ask IsEnclaveTypeSupported first (Chromium, .NET, SQL clients)
+ * and go without; a program importing the others loads, and is told no. */
+VX_EXPORT BOOL WINAPI vx_IsEnclaveTypeSupported(DWORD type)
+{
+    VX_TRACE("IsEnclaveTypeSupported");
+    (void)type;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+VX_EXPORT LPVOID WINAPI vx_CreateEnclave(HANDLE proc, LPVOID addr, SIZE_T size, SIZE_T initial, DWORD type,
+                                        LPCVOID info, DWORD infolen, LPDWORD error)
+{
+    VX_TRACE("CreateEnclave");
+    (void)proc; (void)addr; (void)size; (void)initial; (void)type; (void)info; (void)infolen;
+    if (error) *error = ERROR_NOT_SUPPORTED;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return NULL;
+}
+
+VX_EXPORT BOOL WINAPI vx_LoadEnclaveData(HANDLE proc, LPVOID addr, LPCVOID buf, SIZE_T size, DWORD prot,
+                                        LPCVOID info, DWORD infolen, PSIZE_T written, LPDWORD error)
+{
+    VX_TRACE("LoadEnclaveData");
+    (void)proc; (void)addr; (void)buf; (void)size; (void)prot; (void)info; (void)infolen;
+    if (written) *written = 0;
+    if (error) *error = ERROR_NOT_SUPPORTED;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_InitializeEnclave(HANDLE proc, LPVOID addr, LPCVOID info, DWORD infolen, LPDWORD error)
+{
+    VX_TRACE("InitializeEnclave");
+    (void)proc; (void)addr; (void)info; (void)infolen;
+    if (error) *error = ERROR_NOT_SUPPORTED;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+/* ---- computer names (Windows 8/10 kernelbase forms) ------------------------ */
+VX_EXPORT BOOL WINAPI vx_DnsHostnameToComputerNameExW(LPCWSTR host, LPWSTR name, LPDWORD size)
+{
+    VX_TRACE("DnsHostnameToComputerNameExW");
+    return DnsHostnameToComputerNameW(host, name, size);
+}
+
+VX_EXPORT BOOL WINAPI vx_SetComputerNameEx2W(COMPUTER_NAME_FORMAT type, DWORD flags, LPCWSTR name)
+{
+    VX_TRACE("SetComputerNameEx2W");
+    if (flags) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return SetComputerNameExW(type, name);
 }

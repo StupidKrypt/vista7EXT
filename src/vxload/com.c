@@ -99,22 +99,25 @@ void ole32_loaded(BYTE *base, const UNICODE_STRING *full)
     if (g_dll || !in_windows(full)) return;
 #if VX_OS >= 602
     if (is_file(full, L"combase.dll")) {
-        g_dll = base;
-        if (g_watch || g_setup) {
+        if (g_watch) {
             redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci);
-            return;
+        } else {
+            redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
+            redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
+            redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
         }
-        redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
-        redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
-        redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
+        if (g_real_cci || g_real_ccie || g_real_cspb) g_dll = base;
         return;
     }
     if (!g_setup && is_file(full, L"ole32.dll")) {
-        g_dll = base;
-        if (g_watch) { redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci); return; }
-        redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
-        redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
-        redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
+        if (g_watch) {
+            redirect(base, "CoCreateInstance", (void *)hook_cci_watch, &g_real_cci);
+        } else {
+            redirect(base, "CoCreateInstance", (void *)hook_cci, &g_real_cci);
+            redirect(base, "CoCreateInstanceEx", (void *)hook_ccie, &g_real_ccie);
+            redirect(base, "CoSetProxyBlanket", (void *)hook_cspb, &g_real_cspb);
+        }
+        if (g_real_cci || g_real_ccie || g_real_cspb) g_dll = base;
     }
 #else
     if (!is_file(full, L"ole32.dll")) return;

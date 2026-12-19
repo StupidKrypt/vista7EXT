@@ -107,10 +107,25 @@ static BOOL WINAPI ie_vviw(OSVERSIONINFOEXW *v, DWORD mask, DWORDLONG cond)
             }
         }
         if (ok && (mask & VER_BUILDNUMBER) && !ie_cond_ok((ULONG)(cond >> 6), g_real_build, v->dwBuildNumber)) ok = FALSE;
+        if (ok && (mask & (VER_PLATFORMID | VER_SUITENAME | VER_PRODUCT_TYPE))) {
+            DWORD rest = mask & ~(VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR);
+            if (g_real_vviw) {
+                if (!((vvi_w_fn)g_real_vviw)(v, rest, cond)) return FALSE;
+            } else if (g_real_vvia) {
+                OSVERSIONINFOEXA a;
+                DWORD i;
+                for (i = 0; i < sizeof(a); i++) ((BYTE *)&a)[i] = 0;
+                a.dwOSVersionInfoSize = sizeof(a);
+                a.dwPlatformId = v->dwPlatformId;
+                a.wSuiteMask = v->wSuiteMask;
+                a.wProductType = v->wProductType;
+                if (!((vvi_a_fn)g_real_vvia)(&a, rest, cond)) return FALSE;
+            }
+        }
         if (!ok) { NtCurrentTeb()->LastErrorValue = ERROR_OLD_WIN_VERSION; return FALSE; }
         return TRUE;
     }
-    return ((vvi_w_fn)g_real_vviw)(v, mask, cond);
+    return g_real_vviw ? ((vvi_w_fn)g_real_vviw)(v, mask, cond) : FALSE;
 }
 
 static BOOL WINAPI ie_vvia(OSVERSIONINFOEXA *v, DWORD mask, DWORDLONG cond)
@@ -124,8 +139,11 @@ static BOOL WINAPI ie_vvia(OSVERSIONINFOEXA *v, DWORD mask, DWORDLONG cond)
         w.dwMajorVersion = v->dwMajorVersion;
         w.dwMinorVersion = v->dwMinorVersion;
         w.dwBuildNumber = v->dwBuildNumber;
+        w.dwPlatformId = v->dwPlatformId;
         w.wServicePackMajor = v->wServicePackMajor;
         w.wServicePackMinor = v->wServicePackMinor;
+        w.wSuiteMask = v->wSuiteMask;
+        w.wProductType = v->wProductType;
         return ie_vviw(&w, mask, cond);
     }
     return ((vvi_a_fn)g_real_vvia)(v, mask, cond);

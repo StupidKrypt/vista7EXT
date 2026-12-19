@@ -15,6 +15,7 @@ BOOL has_marker(const WCHAR *path)
     LARGE_INTEGER fs;
     if (f == INVALID_HANDLE_VALUE) return FALSE;
     if (GetFileSizeEx(f, &fs) && !fs.HighPart && fs.LowPart > ml && (m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) {
+        size = fs.LowPart;
         if ((d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0))) {
             for (i = 0; i + ml <= size && !r; i++) if (d[i] == 'V' && !memcmp(d + i, mark, ml)) r = TRUE;
             UnmapViewOfFile(d);
@@ -50,11 +51,12 @@ WCHAR *installed_list(void)
     f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
     size = GetFileSize(f, NULL);
+    if (size == INVALID_FILE_SIZE || size > (16u << 20)) { CloseHandle(f); return NULL; }
     b = HeapAlloc(GetProcessHeap(), 0, size + 1);
     w = HeapAlloc(GetProcessHeap(), 0, (size + 2) * sizeof(WCHAR));
     if (!b || !w || !ReadFile(f, b, size, &got, NULL)) got = 0;
     CloseHandle(f);
-    if (b) {
+    if (b && w) {
         int n = MultiByteToWideChar(CP_OEMCP, 0, b, (int)got, w, (int)size + 1);
         HeapFree(GetProcessHeap(), 0, b);
         if (n < 0) n = 0;
@@ -64,6 +66,8 @@ WCHAR *installed_list(void)
             w[o++] = w[i] == '\n' ? 0 : w[i];
             if (w[i] == '\n' && (o == 1 || !w[o - 2])) o--;          /* empty line */
         }
+    } else if (b) {
+        HeapFree(GetProcessHeap(), 0, b);
     }
     if (!w) return NULL;
     if (o && w[o - 1]) w[o++] = 0;

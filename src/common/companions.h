@@ -37,7 +37,7 @@
 #define VX_FEW 4
 #define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
-#define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80) VX_COMPANION(dcomp, dcmpvx, 0)
+#define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80) VX_COMPANION(dcomp, dcvx, 0)
 #define VX_NEWDLL_SHCORE
 #else
 #define VX_COMPANION_SHCORE
@@ -69,16 +69,21 @@
 #define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
                          "UiaRaiseTextEditTextChangedEvent", "UiaRaiseChangesEvent", "UiaRaiseActiveTextPositionChangedEvent", \
                          "PowerRegisterForEffectivePowerModeNotifications", "PowerUnregisterFromEffectivePowerModeNotifications", \
-                         "PowerGetActualOverlayPowerMode"
+                         "PowerGetActualOverlayScheme", "PowerGetEffectiveOverlayScheme", "PowerSetActiveOverlayScheme"
+#define VX_FEW_SHLW_ADDED "PathFileExistsAndAttributesW", "GUIDFromStringW", "SHRegGetBoolValueFromHKCUHKLM", \
+                          "SHRegGetValueFromHKCUHKLM", "SHUnicodeToAnsiCP"
 #if VX_OS < 601
-#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) \
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+                       "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
-#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
-#define VX_FEW_ADDED { "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
+#define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
+                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
+#define VX_FEW_ADDED { VX_FEW_SHLW_ADDED, \
+                       "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
 #else
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
@@ -135,7 +140,7 @@
 #define VX_NEWDLL_VISTA
 #endif
 #if VX_OS < 602
-#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcmpvx) VX_NEWDLL(xinput1_4, xinpvx)
+#define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcvx) VX_NEWDLL(xinput1_4, xinpvx) VX_NEWDLL(dpapi, dpvx)
 #else
 #define VX_NEWDLL_COMBASE
 #endif

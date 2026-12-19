@@ -55,15 +55,42 @@ static SIZE_T version_at(const WCHAR *q, SIZE_T n)
 }
 static BOOL is_versioned(const WCHAR *q, SIZE_T n) { return version_at(q, n) != 0; }
 
+/* Parse "-l<maj>-<mid>-<min>" starting at s[0]; returns TRUE and fills maj/mid/min. */
+static BOOL parse_ver(const WCHAR *s, SIZE_T n, DWORD *maj, DWORD *mid, DWORD *min)
+{
+    DWORD v[3] = {0, 0, 0};
+    int k;
+    SIZE_T i = 2;
+    if (n < 7 || s[0] != '-' || lw(s[1]) != 'l') return FALSE;
+    for (k = 0; k < 3; k++) {
+        SIZE_T d = 0;
+        while (i < n && s[i] >= '0' && s[i] <= '9') { v[k] = v[k] * 10 + (DWORD)(s[i++] - '0'); d++; }
+        if (!d) return FALSE;
+        if (k < 2) { if (i >= n || s[i] != '-') return FALSE; i++; }
+    }
+    if (i != n) return FALSE;
+    *maj = v[0]; *mid = v[1]; *min = v[2];
+    return TRUE;
+}
+
 /* does a set's name (without prefix) answer the question? A versioned
- * question wants that name; an alias, any version of exactly that name
- * ("x" fits "x-l1-2-0", not "x-legacy-l1-1-0") */
+ * question matches the same stem + major + mid with schema minor >= requested
+ * minor (matching Windows' API-set loader semantics); an alias matches any
+ * version of that exact stem ("x" fits "x-l1-2-0", not "x-legacy-l1-1-0"). */
 static BOOL fits(const WCHAR *q, SIZE_T qn, BOOL versioned, const WCHAR *name, SIZE_T n)
 {
     SIZE_T i;
+    if (versioned) {
+        SIZE_T qv = version_at(q, qn), nv = version_at(name, n);
+        DWORD qma, qmi, qmn, nma, nmi, nmn;
+        if (!qv || qv != nv) return FALSE;
+        for (i = 0; i < qv; i++) if (lw(name[i]) != q[i]) return FALSE;
+        if (!parse_ver(q + qv, qn - qv, &qma, &qmi, &qmn)) return FALSE;
+        if (!parse_ver(name + nv, n - nv, &nma, &nmi, &nmn)) return FALSE;
+        return nma == qma && nmi == qmi && nmn >= qmn;
+    }
     if (n < qn) return FALSE;
     for (i = 0; i < qn; i++) if (lw(name[i]) != q[i]) return FALSE;
-    if (versioned) return n == qn;
     return version_at(name, n) == qn;
 }
 
@@ -100,9 +127,11 @@ static const IMAGE_EXPORT_DIRECTORY *cached_vxapi_exports(const BYTE **out_base)
 {
     static const BYTE *volatile g_base;
     static const IMAGE_EXPORT_DIRECTORY *volatile g_ed;
-    static volatile LONG g_done;
-    if (!g_done) {
+    const IMAGE_EXPORT_DIRECTORY *ed = g_ed;
+    const BYTE *base;
+    if (!ed) {
         HMODULE self = NULL, h = NULL;
+        BOOL loaded = FALSE;
         WCHAR p[MAX_PATH];
         DWORD sl;
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -114,7 +143,16 @@ static const IMAGE_EXPORT_DIRECTORY *cached_vxapi_exports(const BYTE **out_base)
                     p[sl] = 0;
                     vx_wcscatn(p, L"vxapi.dll", MAX_PATH);
                     h = GetModuleHandleW(p);
-                    if (!h) h = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                    if (!h) {
+                        /* Never call LoadLibraryExW while this thread holds LoaderLock,
+                         * and never hold a spin state across LoadLibraryExW (AB-BA deadlock). */
+                        RTL_CRITICAL_SECTION *ll = *(RTL_CRITICAL_SECTION **)(vx_peb() + VX_PEB_LOADERLOCK);
+                        BOOL held = ll && ll->OwningThread == (HANDLE)(ULONG_PTR)GetCurrentThreadId();
+                        if (!held) {
+                            h = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                            if (h) loaded = TRUE;
+                        }
+                    }
                 }
             }
         }
@@ -123,14 +161,21 @@ static const IMAGE_EXPORT_DIRECTORY *cached_vxapi_exports(const BYTE **out_base)
             const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
             const IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
             if (dd->VirtualAddress) {
-                g_ed = (const IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
-                g_base = b;
+                const IMAGE_EXPORT_DIRECTORY *new_ed = (const IMAGE_EXPORT_DIRECTORY *)(b + dd->VirtualAddress);
+                /* Publish g_base before g_ed with interlocked barriers so any reader
+                 * observing non-NULL g_ed always sees the matching g_base. */
+                InterlockedCompareExchangePointer((PVOID *)&g_base, (PVOID)b, NULL);
+                if (InterlockedCompareExchangePointer((PVOID *)&g_ed, (PVOID)new_ed, NULL) != NULL && loaded)
+                    FreeLibrary(h);
+                ed = g_ed;
+            } else if (loaded) {
+                FreeLibrary(h);
             }
         }
-        InterlockedExchange(&g_done, 1);
     }
-    *out_base = g_base;
-    return g_ed;
+    base = ed ? g_base : NULL;
+    *out_base = base;
+    return ed;
 }
 
 static int cmp_ascii_w(const char *s, const char *pre, const WCHAR *q, SIZE_T qn, BOOL prefix_only)
@@ -142,7 +187,7 @@ static int cmp_ascii_w(const char *s, const char *pre, const WCHAR *q, SIZE_T qn
     }
     s += 4;
     while (k < qn && s[k]) {
-        unsigned char c = (unsigned char)s[k], qch = (unsigned char)q[k];
+        WCHAR c = (WCHAR)(unsigned char)s[k], qch = q[k];
         if (c != qch) return c < qch ? -1 : 1;
         k++;
     }
@@ -194,12 +239,32 @@ static BOOL in_vxapi(const WCHAR *q, SIZE_T qn, BOOL versioned)
            bsearch_vxapi(b, ed, "ext-", q, qn, versioned);
 }
 
+static BOOL is_hidden_apiset(const WCHAR *q, SIZE_T qn)
+{
+    /* Never claim Win10 virtual-memory placeholder contracts (VirtualAlloc2 /
+     * MapViewOfFile3 / UnmapViewOfFile2) or ConPTY are present, because V8/Chromium
+     * and terminals commit unconditionally to kernel features Vista/7/8 lack. */
+    static const WCHAR *const denied[] = {
+        L"ms-win-core-memory-l1-1-5",
+        L"ms-win-core-memory-l1-1-6",
+        L"ms-win-core-memory-l1-1-7",
+        L"ms-win-core-console-l1-2-1"
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
+        SIZE_T n = vx_wcslen(denied[i]);
+        if (qn == n && !vx_wcsnicmp(q, denied[i], n)) return TRUE;
+    }
+    return FALSE;
+}
+
 BOOL vx_apiset_present(const WCHAR *name, SIZE_T len)
 {
     WCHAR q[128];
     SIZE_T qn;
     BOOL versioned;
     if (!name || !core_name(name, len, q, &qn)) return FALSE;
+    if (is_hidden_apiset(q, qn)) return FALSE;
     versioned = is_versioned(q, qn);
     return in_map(q, qn, versioned) || in_vxapi(q, qn, versioned);
 }

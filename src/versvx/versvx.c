@@ -88,7 +88,10 @@ static void fake_texts(BYTE *p, DWORD len, int level, const vx_osver *v)
             vx_cat_num(t, 64, v->build); vx_wcscatn(t, L".1", 64);
             if (key_is(p, at, val, L"FileVersion") && vx_wcslen(t) + 24 < vl) vx_wcscatn(t, L" (WinBuild.160101.0800)", 64);
             n = (DWORD)vx_wcslen(t);
-            if (n < vl) for (i = 0; i < vl; i++) ((WCHAR *)(p + val))[i] = i < n ? t[i] : 0;
+            if (n < vl) {
+                for (i = 0; i < vl; i++) ((WCHAR *)(p + val))[i] = i < n ? t[i] : 0;
+                *(WORD *)(p + at + 2) = (WORD)(n + 1); /* update wValueLength so VerQueryValue doesn't return trailing NULs */
+            }
         } else if (kids < end && (level == 0 || level == 2 || (level == 1 && key_is(p, at, val, L"StringFileInfo"))))
             fake_texts(p + kids, end - kids, level + 1, v);
         if (level == 0) return;                      /* one VS_VERSIONINFO */
@@ -143,19 +146,62 @@ VX_EXPORT BOOL WINAPI vx_GetFileVersionInfoA(LPCSTR file, DWORD h, DWORD len, LP
     return TRUE;
 }
 
-/* GetFileVersionInfoExA is Windows 8+ */
+/* GetFileVersionInfoExA is Windows 8+; on Vista/7 delegate to ANSI GetFileVersionInfoA
+ * so VerQueryValueA receives the ANSI translation buffer it requires. */
 VX_EXPORT BOOL WINAPI vx_GetFileVersionInfoExA(DWORD flags, LPCSTR file, DWORD h, DWORD len, LPVOID data)
 {
     WCHAR w[MAX_PATH];
-    if (!file || !MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    return vx_GetFileVersionInfoExW(flags, w, h, len, data);
+#if VX_OS >= 602
+    static BOOL (WINAPI *volatile p_exA)(DWORD, LPCSTR, DWORD, DWORD, LPVOID);
+    static volatile LONG done;
+    if (!done) {
+        p_exA = (BOOL (WINAPI *)(DWORD, LPCSTR, DWORD, DWORD, LPVOID))(void *)vx_native(L"version.dll", "GetFileVersionInfoExA");
+        InterlockedExchange(&done, 1);
+    }
+    if (p_exA) {
+        if (!p_exA(flags, file, h, len, data)) {
+            if ((flags & 0x04u) && GetLastError() == ERROR_INVALID_PARAMETER && p_exA(flags & ~0x04u, file, h, len, data)) {
+                if (file && MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH)) fake(w, data, len);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (file && MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH)) fake(w, data, len);
+        return TRUE;
+    }
+#endif
+    (void)flags;
+    if (!GetFileVersionInfoA(file, h, len, data)) return FALSE;
+    if (file && MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH)) fake(w, data, len);
+    return TRUE;
+}
+
+VX_EXPORT DWORD WINAPI vx_GetFileVersionInfoSizeExW(DWORD flags, LPCWSTR file, LPDWORD h)
+{
+    DWORD r = GetFileVersionInfoSizeExW(flags, file, h);
+    if (!r && (flags & 0x04 /* FILE_VER_GET_PREFETCHED */) && GetLastError() == ERROR_INVALID_PARAMETER)
+        r = GetFileVersionInfoSizeExW(flags & ~0x04u, file, h);
+    return r;
 }
 
 VX_EXPORT DWORD WINAPI vx_GetFileVersionInfoSizeExA(DWORD flags, LPCSTR file, LPDWORD h)
 {
-    WCHAR w[MAX_PATH];
-    if (!file || !MultiByteToWideChar(CP_ACP, 0, file, -1, w, MAX_PATH)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    return GetFileVersionInfoSizeExW(flags, w, h);
+#if VX_OS >= 602
+    static DWORD (WINAPI *volatile p_szA)(DWORD, LPCSTR, LPDWORD);
+    static volatile LONG done;
+    if (!done) {
+        p_szA = (DWORD (WINAPI *)(DWORD, LPCSTR, LPDWORD))(void *)vx_native(L"version.dll", "GetFileVersionInfoSizeExA");
+        InterlockedExchange(&done, 1);
+    }
+    if (p_szA) {
+        DWORD r = p_szA(flags, file, h);
+        if (!r && (flags & 0x04u) && GetLastError() == ERROR_INVALID_PARAMETER)
+            r = p_szA(flags & ~0x04u, file, h);
+        return r;
+    }
+#endif
+    (void)flags;
+    return GetFileVersionInfoSizeA(file, h);
 }
 
 BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)

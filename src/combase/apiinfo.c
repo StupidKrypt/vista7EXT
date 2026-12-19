@@ -26,6 +26,7 @@ typedef struct { const void *const *vt; } iface;
 static HRESULT STDMETHODCALLTYPE a_query(iface *i, REFIID iid, void **out)
 {
     if (!out) return E_POINTER;
+    if (!iid) { *out = NULL; return E_INVALIDARG; }
     *out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &iid_inspectable) || IsEqualIID(iid, &iid_agile) ||
            IsEqualIID(iid, &iid_statics) ? i : NULL;
     return *out ? S_OK : E_NOINTERFACE;

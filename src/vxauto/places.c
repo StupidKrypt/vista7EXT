@@ -17,8 +17,8 @@ static BOOL skip_name(const WCHAR *n, BOOL local)
         L"Windows Photo Viewer", L"Windows Portable Devices", L"Windows Sidebar", L"Windows Journal",
         L"Windows Calendar", L"Windows Collaboration", L"Windows Photo Gallery", L"Internet Explorer",
         L"Common Files", L"MSBuild", L"Reference Assemblies", L"Uninstall Information", L"Microsoft.NET",
-        L"Movie Maker", L"DVD Maker", L"Microsoft Games", L"VistaExt", L"Windows Mail", L"Windows Security" };
-    static const WCHAR *lo[] = { L"Temp", L"Microsoft", L"VirtualStore", L"Packages", L"CrashDumps",
+        L"Movie Maker", L"DVD Maker", L"Microsoft Games", L"VistaExt", L"Windows Security" };
+    static const WCHAR *lo[] = { L"Temp", L"VirtualStore", L"Packages", L"CrashDumps",
         L"Downloaded Installations", L"VistaExt", L"SquirrelTemp" };
     const WCHAR **l = local ? lo : pf;
     int i, c = local ? (int)(sizeof(lo) / sizeof(lo[0])) : (int)(sizeof(pf) / sizeof(pf[0]));
@@ -26,24 +26,41 @@ static BOOL skip_name(const WCHAR *n, BOOL local)
     return FALSE;
 }
 
+static BOOL skip_local_microsoft(const WCHAR *sub)
+{
+    static const WCHAR *ms[] = {
+        L"Windows", L"Credentials", L"Vault", L"Internet Explorer", L"Protect",
+        L"SystemCertificates", L"Crypto", L"CLRSecurityConfig", L"Media Player",
+        L"Feeds", L"Feeds Cache", L"WindowsApps", L"TokenBroker", L"FontCache",
+        L"Internet", L"Speech", L"InputPersonalization", L"Device Stage",
+        L"CLR_v2.0", L"CLR_v4.0", L"CLR_v4.0_32", L"Windows Mail"
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(ms) / sizeof(ms[0])); i++)
+        if (!vx_wcsicmp(sub, ms[i])) return TRUE;
+    return FALSE;
+}
+
 /* the program folder for a changed file: <root>\<name>, or under
- * AppData\Local\Programs: <root>\Programs\<name>. FALSE if skipped. */
+ * AppData\Local\Programs or AppData\Local\Microsoft: <root>\<grp>\<name>. FALSE if skipped. */
 BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
 {
     WCHAR first[MAX_PATH];
     SIZE_T i = 0, n;
-    while (rel[i] && rel[i] != '\\') { first[i] = rel[i]; i++; }
+    while (rel[i] && rel[i] != '\\' && i + 1 < MAX_PATH) { first[i] = rel[i]; i++; }
     first[i] = 0;
-    if (!rel[i] || skip_name(first, r->local)) return FALSE;          /* a file in the root itself */
+    if (rel[i] != '\\' || skip_name(first, r->local)) return FALSE;          /* a file in the root itself */
     vx_wcscpyn(out, r->path, MAX_PATH);
     vx_wcscatn(out, L"\\", MAX_PATH);
-    if (r->local && !vx_wcsicmp(first, L"Programs")) {
+    if (r->local && (!vx_wcsicmp(first, L"Programs") || !vx_wcsicmp(first, L"Microsoft"))) {
+        BOOL is_ms = !vx_wcsicmp(first, L"Microsoft");
         const WCHAR *s = rel + i + 1;
         n = 0;
-        while (s[n] && s[n] != '\\') n++;
-        if (!s[n]) return FALSE;
-        vx_wcscatn(out, L"Programs\\", MAX_PATH);
+        while (s[n] && s[n] != '\\' && n + 1 < MAX_PATH) n++;
+        if (s[n] != '\\') return FALSE;
+        vx_wcscatn(out, is_ms ? L"Microsoft\\" : L"Programs\\", MAX_PATH);
         vx_wcscpyn(first, s, n + 1 < MAX_PATH ? n + 1 : MAX_PATH);
+        if (is_ms && skip_local_microsoft(first)) return FALSE;
     }
     vx_wcscatn(out, first, MAX_PATH);
     return TRUE;
@@ -51,7 +68,21 @@ BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
 
 BOOL is_pe_name(const WCHAR *p, SIZE_T n)
 {
-    return n > 4 && (!vx_wcsnicmp(p + n - 4, L".exe", 4) || !vx_wcsnicmp(p + n - 4, L".dll", 4));
+    if (n > 4 && (!vx_wcsnicmp(p + n - 4, L".exe", 4) || !vx_wcsnicmp(p + n - 4, L".dll", 4)))
+        return TRUE;
+    /* Inno Setup unpacks its second-stage installer into Temp\is-XXXXX.tmp\*.tmp */
+    if (n > 14 && !vx_wcsnicmp(p + n - 4, L".tmp", 4)) {
+        SIZE_T i;
+        for (i = 0; i + 8 < n; i++) {
+            if ((i == 0 || p[i - 1] == '\\') && !vx_wcsnicmp(p + i, L"is-", 3)) {
+                SIZE_T j = i + 3;
+                while (j < n && p[j] != '\\') j++;
+                if (j > i + 7 && j < n && !vx_wcsnicmp(p + j - 4, L".tmp", 4))
+                    return TRUE;
+            }
+        }
+    }
+    return FALSE;
 }
 
 /* "OFF" saved for this file or folder (or a folder above it) */

@@ -130,12 +130,103 @@ static BOOL apiset_lookup_v4(const BYTE *sec, DWORD ssz, const char *short_name,
         }
         if (cmp < 0) lo = mid + 1; else hi = mid;
     }
+    /* Windows 8.1 v4 fallback: check AliasOffset or same stem + major + mid with higher/equal numeric minor */
+    {
+        SIZE_T sl = vx_strlen(short_name), stem = 0;
+        DWORD qma = 0, qmi = 0, qmn = 0, i;
+        BOOL has_ver = FALSE;
+        /* Parse trailing "-l<maj>-<mid>-<min>" numerically on short_name */
+        {
+            SIZE_T p = sl;
+            int dashes = 0;
+            while (p > 0 && dashes < 3) {
+                p--;
+                if (short_name[p] == '-') dashes++;
+            }
+            if (dashes == 3 && p + 2 < sl && (short_name[p + 1] == 'l' || short_name[p + 1] == 'L')) {
+                SIZE_T idx = p + 2;
+                DWORD v[3] = { 0, 0, 0 };
+                int k;
+                BOOL ok = TRUE;
+                for (k = 0; k < 3 && ok; k++) {
+                    SIZE_T d = 0;
+                    while (idx < sl && short_name[idx] >= '0' && short_name[idx] <= '9') {
+                        v[k] = v[k] * 10 + (DWORD)(short_name[idx++] - '0');
+                        d++;
+                    }
+                    if (!d) ok = FALSE;
+                    else if (k < 2) { if (idx >= sl || short_name[idx] != '-') ok = FALSE; else idx++; }
+                }
+                if (ok && idx == sl) { stem = p; qma = v[0]; qmi = v[1]; qmn = v[2]; has_ver = TRUE; }
+            }
+        }
+        for (i = 0; i < count; i++) {
+            DWORD off = ents[i].AliasLength ? ents[i].AliasOffset : ents[i].NameOffset;
+            DWORD len = ents[i].AliasLength ? ents[i].AliasLength : ents[i].NameLength;
+            DWORD n = len / sizeof(WCHAR), k;
+            const WCHAR *a;
+            BOOL match = FALSE;
+            if (off + len > ssz) continue;
+            a = (const WCHAR *)(sec + off);
+            if (ents[i].AliasLength && n == sl) {
+                for (k = 0; k < n; k++) {
+                    WCHAR x = a[k] >= 'a' && a[k] <= 'z' ? (WCHAR)(a[k] - 32) : a[k];
+                    WCHAR y = (WCHAR)(unsigned char)(short_name[k] >= 'a' && short_name[k] <= 'z' ? short_name[k] - 32 : short_name[k]);
+                    if (x != y) break;
+                }
+                if (k == n) match = TRUE;
+            }
+            if (!match && has_ver && ents[i].NameOffset + ents[i].NameLength <= ssz) {
+                const WCHAR *nm = (const WCHAR *)(sec + ents[i].NameOffset);
+                DWORD nn = ents[i].NameLength / sizeof(WCHAR);
+                if (nn > stem + 2 && nm[stem] == '-' && (nm[stem + 1] == 'l' || nm[stem + 1] == 'L')) {
+                    for (k = 0; k < stem; k++) {
+                        WCHAR x = nm[k] >= 'a' && nm[k] <= 'z' ? (WCHAR)(nm[k] - 32) : nm[k];
+                        WCHAR y = (WCHAR)(unsigned char)(short_name[k] >= 'a' && short_name[k] <= 'z' ? short_name[k] - 32 : short_name[k]);
+                        if (x != y) break;
+                    }
+                    if (k == stem) {
+                        DWORD idx = (DWORD)stem + 2, v[3] = { 0, 0, 0 };
+                        int part;
+                        BOOL ok = TRUE;
+                        for (part = 0; part < 3 && ok; part++) {
+                            DWORD d = 0;
+                            while (idx < nn && nm[idx] >= '0' && nm[idx] <= '9') {
+                                v[part] = v[part] * 10 + (DWORD)(nm[idx++] - '0');
+                                d++;
+                            }
+                            if (!d) ok = FALSE;
+                            else if (part < 2) { if (idx >= nn || nm[idx] != '-') ok = FALSE; else idx++; }
+                        }
+                        if (ok && idx == nn && v[0] == qma && v[1] == qmi && v[2] >= qmn) match = TRUE;
+                    }
+                }
+            }
+            if (match) {
+                DWORD doff = ents[i].DataOffset, vc, k2, best = 0;
+                const v4_t *vs;
+                if (doff + 8 > ssz) return FALSE;
+                vc = *(const DWORD *)(sec + doff + 4);
+                vs = (const v4_t *)(sec + doff + 8);
+                if (!vc || doff + 8 + vc * sizeof(v4_t) > ssz) return FALSE;
+                for (k2 = 0; k2 < vc; k2++) if (!vs[k2].NameLength) { best = k2; break; }
+                if (vs[best].ValueOffset + vs[best].ValueLength > ssz) return FALSE;
+                n = vs[best].ValueLength / sizeof(WCHAR);
+                if (!n || n >= hcap) return FALSE;
+                a = (const WCHAR *)(sec + vs[best].ValueOffset);
+                for (k2 = 0; k2 < n; k2++) host[k2] = (char)a[k2];
+                host[n] = 0;
+                return TRUE;
+            }
+        }
+    }
     return FALSE;
 }
 
 static BOOL apiset_host_from_schema(const WCHAR *sysdir, const char *dll, char *host, DWORD hcap)
 {
-    WCHAR pth[MAX_PATH], *f;
+    WCHAR pth[MAX_PATH];
+    static SRWLOCK g_sc_lock = SRWLOCK_INIT;
     static const BYTE *g_schema;
     static DWORD g_sc_sz;
     static BOOL g_sc_done;
@@ -146,11 +237,13 @@ static BOOL apiset_host_from_schema(const WCHAR *sysdir, const char *dll, char *
     const char *p = dll;
     SIZE_T l;
     if (!sysdir) return FALSE;
+    AcquireSRWLockExclusive(&g_sc_lock);
     if (!g_sc_done) {
         join(pth, sysdir, "apisetschema.dll");
         g_schema = read_file(pth, &g_sc_sz);
         g_sc_done = TRUE;
     }
+    ReleaseSRWLockExclusive(&g_sc_lock);
     if (!g_schema || !pe_open(&spe, (BYTE *)g_schema, g_sc_sz)) return FALSE;
     for (i = 0; i < spe.nsec; i++) {
         IMAGE_SECTION_HEADER *sh = &spe.sec[i];
@@ -163,7 +256,6 @@ static BOOL apiset_host_from_schema(const WCHAR *sysdir, const char *dll, char *
             break;
         }
     }
-    (void)f;
     if (!sec || ssz < 16) return FALSE;
     if ((p[0] == 'a' || p[0] == 'A') && (p[1] == 'p' || p[1] == 'P') && (p[2] == 'i' || p[2] == 'I') && p[3] == '-') p += 4;
     else if ((p[0] == 'e' || p[0] == 'E') && (p[1] == 'x' || p[1] == 'X') && (p[2] == 't' || p[2] == 'T') && p[3] == '-') p += 4;

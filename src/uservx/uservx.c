@@ -92,12 +92,21 @@ VX_EXPORT BOOL WINAPI vx_SetProcessDpiAwarenessContext(HANDLE ctx)
     VX_TRACE("SetProcessDpiAwarenessContext");
     int a = awareness_of(ctx);
     if (a < 0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (vx_shim_off(VX_SHIM_NO_DPI)) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
     if (g_proc_ctx < 0 || (IsProcessDPIAware() && a == 0)) {
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
     prev = InterlockedCompareExchange(&g_proc_ctx, want, 0);
     if (prev != 0) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+#if VX_OS >= 602
+    /* On Windows 8.1+, preserve true per-monitor DPI awareness via native shcore!SetProcessDpiAwareness. */
+    if (VX_KUSER_NT_MINOR >= 3 && a > 0) {
+        typedef HRESULT (WINAPI *spda_fn)(int);
+        spda_fn fn = (spda_fn)(void *)vx_native(L"shcore.dll", "SetProcessDpiAwareness");
+        if (fn && SUCCEEDED(fn(a))) return TRUE;
+    }
+#endif
     if (a > 0) SetProcessDPIAware();
     return TRUE;
 }
@@ -125,6 +134,37 @@ VX_EXPORT BOOL WINAPI vx_AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b) { VX_T
 VX_EXPORT BOOL WINAPI vx_IsValidDpiAwarenessContext(HANDLE ctx) { VX_TRACE("IsValidDpiAwarenessContext"); return awareness_of(ctx) >= 0; }
 VX_EXPORT UINT WINAPI vx_GetDpiFromDpiAwarenessContext(HANDLE ctx) { VX_TRACE("GetDpiFromDpiAwarenessContext"); int a = awareness_of(ctx); return a == 2 ? 0 : a == 1 ? system_dpi() : a == 0 ? 96 : 0; }
 VX_EXPORT BOOL WINAPI vx_EnableNonClientDpiScaling(HWND h) { VX_TRACE("EnableNonClientDpiScaling"); return IsWindow(h); }
+/* Win10 1803 mixed-DPI hosting / dialog DPI behavior APIs (used by Chromium/Electron/WebView2). */
+VX_EXPORT int WINAPI vx_SetThreadDpiHostingBehavior(int v)
+{
+    VX_TRACE("SetThreadDpiHostingBehavior");
+    if (v < 0 || v > 1) { SetLastError(ERROR_INVALID_PARAMETER); return -1; }
+    return 0; /* DPI_HOSTING_BEHAVIOR_DEFAULT */
+}
+VX_EXPORT int WINAPI vx_GetThreadDpiHostingBehavior(void) { return 0; }
+VX_EXPORT int WINAPI vx_GetWindowDpiHostingBehavior(HWND h) { return IsWindow(h) ? 0 : -1; }
+VX_EXPORT BOOL WINAPI vx_SetDialogControlDpiChangeBehavior(HWND h, int mask, int vals) { (void)mask; (void)vals; return IsWindow(h); }
+VX_EXPORT BOOL WINAPI vx_SetDialogDpiChangeBehavior(HWND h, int mask, int vals) { (void)mask; (void)vals; return IsWindow(h); }
+/* (Windows 10 1703) the dialog's own behaviour on a DPI change: these Windows
+ * never change a window's DPI, so it is the default (0) and the Set forms
+ * above have nothing to keep */
+VX_EXPORT int WINAPI vx_GetDialogControlDpiChangeBehavior(HWND h)
+{
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return 0; }
+    return 0;   /* DCDC_DEFAULT */
+}
+VX_EXPORT int WINAPI vx_GetDialogDpiChangeBehavior(HWND h)
+{
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return 0; }
+    return 0;   /* DDC_DEFAULT */
+}
+/* (Windows 10) the position of the last message before pointer prediction
+ * moved it; nothing predicts here */
+VX_EXPORT DWORD WINAPI vx_GetUnpredictedMessagePos(void)
+{
+    VX_TRACE("GetUnpredictedMessagePos");
+    return GetMessagePos();
+}
 VX_EXPORT BOOL WINAPI vx_SetProcessDpiAwarenessInternal(int v)
 {
 #if VX_OS >= 602
@@ -151,7 +191,7 @@ VX_EXPORT BOOL WINAPI vx_GetProcessDpiAwarenessInternal(HANDLE p, int *v)
 static BOOL is_size_metric(int i)
 {
     static const BYTE m[] = { 2,3,4,5,6,7,8,9,10,11,12,13,14,15,20,21,28,29,30,31,32,33,34,35,36,37,38,39,
-                              45,46,49,50,51,52,53,54,55,57,58,59,60,61,62,71,72,92 };
+                              45,46,49,50,51,52,53,54,55,57,58,59,60,61,62,71,72,83,84,92 };
     unsigned k;
     for (k = 0; k < sizeof(m); k++) if (m[k] == i) return TRUE;
     return FALSE;
@@ -283,6 +323,7 @@ VX_EXPORT BOOL WINAPI vx_GetPointerFrameInfoHistory(UINT32 id, UINT32 *e, UINT32
 VX_EXPORT BOOL WINAPI vx_GetPointerFrameTouchInfoHistory(UINT32 id, UINT32 *e, UINT32 *n, PVOID i) { VX_TRACE("GetPointerFrameTouchInfoHistory"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_GetPointerPenInfoHistory(UINT32 id, UINT32 *e, PVOID i) { VX_TRACE("GetPointerPenInfoHistory"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_GetPointerTouchInfo(UINT32 id, PVOID i) { VX_TRACE("GetPointerTouchInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_GetPointerTouchInfoHistory(UINT32 id, UINT32 *n, PVOID i) { VX_TRACE("GetPointerTouchInfoHistory"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_GetPointerFrameTouchInfo(UINT32 id, UINT32 *n, PVOID i) { VX_TRACE("GetPointerFrameTouchInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_GetPointerPenInfo(UINT32 id, PVOID i) { VX_TRACE("GetPointerPenInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_GetPointerFramePenInfo(UINT32 id, UINT32 *n, PVOID i) { VX_TRACE("GetPointerFramePenInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -404,7 +445,11 @@ VX_EXPORT BOOL WINAPI vx_GetWindowCompositionAttribute(HWND h, VX_WINCOMPATTRDAT
         InterlockedExchange(&checked, 1);
     }
     if (p_fn) return p_fn(h, d);
-    if (d->pvData && d->cbData) ZeroMemory(d->pvData, d->cbData);
+    {
+        /* Callers often declare cbData as ULONG leaving upper 32 bits uninitialized on x64. */
+        DWORD cb = (DWORD)d->cbData;
+        if (d->pvData && cb && cb <= 4096) ZeroMemory(d->pvData, cb);
+    }
     VX_TRACE("GetWindowCompositionAttribute: emulated");
     return TRUE;
 }
@@ -542,3 +587,188 @@ VX_EXPORT BOOL WINAPI vx_CalculatePopupWindowPosition(const POINT *anchor, const
     return TRUE;
 }
 #endif
+
+/* ---- Touch hit-testing & WM_POINTER extensions (Win8 / Win8.1 / Win10) ---- */
+#if VX_OS < 602
+typedef struct {
+    UINT32 pointerId;
+    POINT point;
+    RECT boundingBox;
+    RECT nonOccludedBoundingBox;
+    UINT32 orientation;
+} VX_TOUCH_HIT_TESTING_INPUT;
+
+typedef struct {
+    UINT16 score;
+    POINT adjustedPoint;
+} VX_TOUCH_HIT_TESTING_PROXIMITY_EVALUATION;
+
+VX_EXPORT BOOL WINAPI vx_RegisterTouchHitTestingWindow(HWND h, ULONG value)
+{
+    VX_TRACE("RegisterTouchHitTestingWindow");
+    (void)value;
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_EvaluateProximityToRect(const RECT *box, const VX_TOUCH_HIT_TESTING_INPUT *in,
+                                                 VX_TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *eval)
+{
+    LONG cx, cy;
+    VX_TRACE("EvaluateProximityToRect");
+    if (!box || !in || !eval) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    cx = in->point.x < box->left ? box->left : (in->point.x > box->right ? box->right : in->point.x);
+    cy = in->point.y < box->top ? box->top : (in->point.y > box->bottom ? box->bottom : in->point.y);
+    eval->adjustedPoint.x = cx;
+    eval->adjustedPoint.y = cy;
+    eval->score = (cx == in->point.x && cy == in->point.y) ? 0 : 4095;
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_EvaluateProximityToPolygon(UINT32 n, const POINT *pts,
+                                                    const VX_TOUCH_HIT_TESTING_INPUT *in,
+                                                    VX_TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *eval)
+{
+    RECT box;
+    UINT32 i;
+    VX_TRACE("EvaluateProximityToPolygon");
+    if (!n || !pts || !in || !eval) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    box.left = box.right = pts[0].x;
+    box.top = box.bottom = pts[0].y;
+    for (i = 1; i < n; i++) {
+        if (pts[i].x < box.left) box.left = pts[i].x;
+        if (pts[i].x > box.right) box.right = pts[i].x;
+        if (pts[i].y < box.top) box.top = pts[i].y;
+        if (pts[i].y > box.bottom) box.bottom = pts[i].y;
+    }
+    return vx_EvaluateProximityToRect(&box, in, eval);
+}
+
+VX_EXPORT LRESULT WINAPI vx_PackTouchHitTestingProximityEvaluation(const VX_TOUCH_HIT_TESTING_INPUT *in,
+                                                                   const VX_TOUCH_HIT_TESTING_PROXIMITY_EVALUATION *eval)
+{
+    LONG dx, dy;
+    VX_TRACE("PackTouchHitTestingProximityEvaluation");
+    if (!in || !eval) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    dx = eval->adjustedPoint.x - in->point.x;
+    dy = eval->adjustedPoint.y - in->point.y;
+    if (dx < -2048) dx = -2048; else if (dx > 2047) dx = 2047;
+    if (dy < -2048) dy = -2048; else if (dy > 2047) dy = 2047;
+    return (LRESULT)((((ULONG)(eval->score & 0xFFFu)) << 20) |
+                     (((ULONG)(dx & 0xFFFu)) << 8) |
+                     ((ULONG)(dy & 0xFFu)));
+}
+
+VX_EXPORT BOOL WINAPI vx_GetRawPointerDeviceData(UINT32 pid, UINT32 hist, UINT32 props, const void *prop_arr, LONG *vals)
+{
+    VX_TRACE("GetRawPointerDeviceData");
+    (void)pid; (void)hist; (void)props; (void)prop_arr; (void)vals;
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetPointerDeviceProperties(HANDLE dev, UINT32 *cnt, PVOID props)
+{
+    VX_TRACE("GetPointerDeviceProperties");
+    (void)dev; (void)props;
+    if (!cnt) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *cnt = 0;
+    SetLastError(ERROR_NOT_FOUND);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetPointerFramePenInfoHistory(UINT32 pid, UINT32 *entries, UINT32 *ptrs, PVOID pen_info)
+{
+    VX_TRACE("GetPointerFramePenInfoHistory");
+    (void)pid; (void)pen_info;
+    if (!entries || !ptrs) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *entries = 0; *ptrs = 0;
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetPointerDeviceCursors(HANDLE dev, UINT32 *cnt, PVOID cursors)
+{
+    VX_TRACE("GetPointerDeviceCursors");
+    (void)dev; (void)cursors;
+    if (!cnt) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *cnt = 0;
+    SetLastError(ERROR_NOT_FOUND);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetPointerCursorId(UINT32 pid, UINT32 *cid)
+{
+    VX_TRACE("GetPointerCursorId");
+    (void)pid;
+    if (!cid) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *cid = 0;
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetWindowBand(HWND h, PDWORD band)
+{
+    VX_TRACE("GetWindowBand");
+    if (!band) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    *band = 1; /* ZBID_DESKTOP */
+    return TRUE;
+}
+#endif
+
+VX_EXPORT BOOL WINAPI vx_GetPointerInputTransform(UINT32 pid, UINT32 hist, PVOID transform)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"user32.dll", GetPointerInputTransform, BOOL, (UINT32, UINT32, PVOID), (pid, hist, transform));
+#endif
+    VX_TRACE("GetPointerInputTransform");
+    (void)pid; (void)hist; (void)transform;
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
+
+VX_EXPORT HANDLE WINAPI vx_CreateSyntheticPointerDevice(DWORD type, ULONG max_cnt, DWORD mode)
+{
+    VX_TRACE("CreateSyntheticPointerDevice");
+    (void)type; (void)max_cnt; (void)mode;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return NULL;
+}
+
+VX_EXPORT BOOL WINAPI vx_InjectSyntheticPointerInput(HANDLE dev, const void *info, UINT32 cnt)
+{
+    VX_TRACE("InjectSyntheticPointerInput");
+    (void)dev; (void)info; (void)cnt;
+    SetLastError(ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+
+VX_EXPORT void WINAPI vx_DestroySyntheticPointerDevice(HANDLE dev)
+{
+    VX_TRACE("DestroySyntheticPointerDevice");
+    (void)dev;
+}
+
+VX_EXPORT BOOL WINAPI vx_EnableChildWindowDpiMessage(HWND h, BOOL enable)
+{
+    VX_TRACE("EnableChildWindowDpiMessage");
+    (void)enable;
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_IsChildWindowDpiMessageEnabled(HWND h)
+{
+    VX_TRACE("IsChildWindowDpiMessageEnabled");
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_InheritWindowMonitor(HWND h, HWND inherit)
+{
+    VX_TRACE("InheritWindowMonitor");
+    (void)inherit;
+    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    return TRUE;
+}

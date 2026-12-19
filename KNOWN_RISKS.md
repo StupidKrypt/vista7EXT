@@ -567,7 +567,7 @@ Not added, because each needs a Windows 10 component, not a few functions:
 GDI+ functions show up as missing on Vista and 7 in the scan only because
 those keep `gdiplus.dll` in WinSxS, not System32: not a gap.
 
-### Qt 6 programs built on msvcrt.dll: still no font fix
+### Qt 6 programs built on msvcrt.dll: fixed in code, not yet tested
 
 Qt 6.8 and later list fonts with DirectWrite calls that only Windows 10 has.
 Without them every letter is drawn as a box. For a Qt 6 program, VistaExt sets
@@ -582,11 +582,56 @@ it starts, before VistaExt's kernelvx does. Qt's `qgetenv` reads that copy.
 Such a program still shows boxes, unless the user starts it with
 `-platform windows:fontengine=gdi`. No such program was tested.
 
+**2026-12-19:** `vxload` now sets the variable itself, in `set_up()`
+(`qt6_font_env`), before any DLL of the program has started, so msvcrt's copy
+has it too. kernelvx's step stays as a fallback; both leave alone a value
+that names a font engine already. Built, but **not yet run on real Windows**:
+vxload only runs there (Wine has no Application Verifier).
+
 ### TLS for programs told Windows 10, on 7 and 8
 
 Such programs may describe the TLS they want with `SCH_CREDENTIALS` (Windows 10 1809). SChannel of 7 and 8 answers `SEC_E_UNKNOWN_CREDENTIALS`, and none of their connections work. `secvx.dll` there rewrites it as `SCHANNEL_CRED`, leaves out the ALPN offer (Windows 8.1 and later have it) and answers "none agreed on" when asked. The encryption stays Windows' own. What the new structure can say and the old cannot is lost: which cipher suites to switch off. A program that asks for TLS 1.3 only is refused, as before. `VX_NO_TLS=1` turns it off.
 
-## 9. Further design ideas
+### Functions added on 2026-12-19, and what they do here
+
+Chosen from what Windows 10's kernel32, ntdll, user32 and others export that
+Vista lacks (`out/apps/sys`), not only from the scanned programs. Each is
+checked by `tests/vxtest.c` (`test_newer_apis`) under Wine, all builds; **none
+was run in a VM yet.**
+
+| Functions | Behaviour on Vista/7/8 |
+|---|---|
+| `SystemTimeToTzSpecificLocalTimeEx`, `TzSpecificLocalTimeToSystemTimeEx` (7) | Vista's `GetTimeZoneInformationForYear` gives the zone's rules for that year; the conversion is Windows' own |
+| `IsValidNLSVersion` (7) | Compares the major sort version (and a custom sort's GUID) with `GetNLSVersionEx` |
+| `GetDiskSpaceInformationA/W` (10) | From `GetDiskFreeSpace(Ex)`; pools and reserves are 0 |
+| `ReadDirectoryChangesExW` (10) | Plain records are `ReadDirectoryChangesW`'s; extended records are refused (`ERROR_NOT_SUPPORTED`), so the program asks for plain ones |
+| `IsWow64GuestMachineSupported` (10), `GetNumaAvailableMemoryNodeEx`, `GetProcessorSystemCycleTime` (7), `IsNativeVhdBoot` (8) | Real answers (x86 under x64 only; group 0; never a VHD boot) |
+| `Get/SetFirmwareEnvironmentVariableExA/W` (8) | Vista's `NtQuery/SetSystemEnvironmentValueEx`; on a BIOS PC `ERROR_INVALID_FUNCTION`, as on 8 |
+| `IsProcessCritical` (8.1), `WaitForDebugEventEx` (10) | `ProcessBreakOnTermination`; `WaitForDebugEvent` (debug text stays ANSI) |
+| `SetProcessDynamicEHContinuationTargets`, `SetProcessDynamicEnforcedCetCompatibleRanges` (10) | Accepted and marked processed: nothing is enforced on these Windows |
+| Enclaves: `IsEnclaveTypeSupported`, `CreateEnclave`, `LoadEnclaveData`, `InitializeEnclave` (10) | "Not supported" |
+| `GetPackageId`, `PackageFullNameFromId`, `PackageNameAndPublisherIdFromFamilyName` (8), `Format/ParseApplicationUserModelId` (8.1) | Syntax only; no package is ever installed |
+| `Query/SetThreadpoolStackInformation` (7) | Query gives what was set, else the program's header sizes. **Vista's pool keeps using the header's sizes**: a pool asked for larger stacks does not get them |
+| `PssWalkMarker*` position functions (8.1) | The marker is always at the start (snapshots here have nothing to walk) |
+| `DnsHostnameToComputerNameExW`, `SetComputerNameEx2W`, `LocalFileTimeToLocalSystemTime`, `LocalSystemTimeToLocalFileTime` | The older functions they extend |
+| ntdll: `RtlIsZeroMemory`, `Rtl/NtGetCurrentProcessorNumberEx`, `RtlIsCurrentProcess/Thread`, `RtlGetNtSystemRoot`, `RtlGetSuiteMask`, `RtlIsProcessorFeaturePresent`, `RtlAreLongPathsEnabled` (always FALSE), `NtFlushBuffersFileEx` (always a full flush), UTF-8 strings (`RtlInitUTF8String(Ex)`, `RtlUnicodeStringToUTF8String`, `RtlUTF8StringToUnicodeString`, `RtlFreeUTF8String`) | |
+| user32: `GetDialogDpiChangeBehavior`, `GetDialogControlDpiChangeBehavior` (always default), `GetPointerTouchInfoHistory` (no pointers), `GetUnpredictedMessagePos` (`GetMessagePos`) | |
+
+**Names in another DLL than VistaExt had them in** (`CROSS` in `tools/gen.py`):
+a program importing `advapi32!EnumDynamicTimeZoneInformation` (its documented
+DLL), `kernel32!CheckTokenMembershipEx`, `powrprof!PowerDeterminePlatformRoleEx`
+(Zoom), `mfplat!MFCreateSourceResolver` (Vista) or `ole32!CoRegisterActivationFilter`
+did not load, although VistaExt had the function in another of its DLLs. Each
+companion now forwards such a name to VistaExt's DLL that has it, only on a
+build whose Windows lacks it.
+
+**Still missing, on purpose:** `QueryContextAttributesExW` and the
+`Sspi*AuthIdentity` functions (PowerShell, ShareX, Edge) would need a
+`secur32` companion between programs and secvx's TLS hooks; WinINet's
+Windows 10 cookie and cache functions (Edge only); InteractionContext
+(`ninput.dll`), `bcp47langs.dll`, CoreMessaging and Windows 10's full
+`icu.dll` (whole components).
+
 
 - Per-path IFEO filtering (`UseFilter`, Windows 7 and later) would stop the verifier being switched on for other programs of the same name. It wasn't used because Vista doesn't support it.
 

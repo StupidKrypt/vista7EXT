@@ -33,7 +33,7 @@ static BOOL msifix_path(WCHAR *out /* MAX_PATH */)
     r = RegQueryValueExW(k, L"ProgramFilesDir", NULL, &type, (BYTE *)out, &cb);
     RegCloseKey(k);
     if (r || type != REG_SZ || cb < 2 * sizeof(WCHAR)) return FALSE;
-    out[cb / sizeof(WCHAR) - 1] = 0;
+    out[cb / sizeof(WCHAR) < MAX_PATH - 30 ? cb / sizeof(WCHAR) : MAX_PATH - 31] = 0;
     vx_wcscatn(out, L"\\VistaExt\\msifix.exe", MAX_PATH);
     return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }

@@ -124,9 +124,75 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(void *cls, void **inst)
     if (inst && cls) {
         const WCHAR *s = text(cls, &n);
         *inst = NULL;
-        if (uisettings_make(s, n, inst) != REGDB_E_CLASSNOTREG) return *inst ? S_OK : E_NOINTERFACE;
+        /* On Win8/8.1, only pre-intercept UISettings (which lacks IUISettings3 on Win8);
+         * let Windows 8's native RoActivateInstance handle AccessibilitySettings etc. */
+        if (s && n == 36 && !vx_wcsicmp(s, L"Windows.UI.ViewManagement.UISettings") &&
+            uisettings_make(s, n, inst) != REGDB_E_CLASSNOTREG)
+            return *inst ? S_OK : E_NOINTERFACE;
     }
     return own(cls, inst);
+}
+
+/* Windows 8.1+ WinRT error & metadata APIs (Win8.0 combase lacks them; on 8.1 native wins). */
+VX_EXPORT BOOL WINAPI vx_IsErrorPropagationEnabled(void)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", IsErrorPropagationEnabled, BOOL, (void), ());
+    return TRUE;
+}
+VX_EXPORT HRESULT WINAPI vx_RoReportFailedDelegate(IUnknown *del, void *info)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoReportFailedDelegate, HRESULT, (IUnknown *, void *), (del, info));
+    (void)del; (void)info;
+    return S_OK;
+}
+VX_EXPORT HRESULT WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **info)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoGetMatchingRestrictedErrorInfo, HRESULT, (HRESULT, void **), (hr, info));
+    (void)hr;
+    if (!info) return E_POINTER;
+    *info = NULL;
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoInspectCapturedStackBackTrace(UINT_PTR target, USHORT machine, PVOID read_cb, PVOID ctx, UINT32 *frames, UINT_PTR *trace)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoInspectCapturedStackBackTrace, HRESULT,
+                     (UINT_PTR, USHORT, PVOID, PVOID, UINT32 *, UINT_PTR *), (target, machine, read_cb, ctx, frames, trace));
+    if (frames) *frames = 0;
+    if (trace) *trace = 0;
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoInspectThreadErrorInfo(UINT_PTR target, USHORT machine, PVOID read_cb, PVOID ctx, UINT_PTR *info)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoInspectThreadErrorInfo, HRESULT,
+                     (UINT_PTR, USHORT, PVOID, PVOID, UINT_PTR *), (target, machine, read_cb, ctx, info));
+    if (info) *info = 0;
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoResolveNamespace(void *name, void *win_meta, DWORD npkg, void *const *pkg_dirs,
+                                              DWORD *nmeta, void ***meta_paths, DWORD *nsub, void ***sub_ns)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoResolveNamespace, HRESULT,
+                     (void *, void *, DWORD, void *const *, DWORD *, void ***, DWORD *, void ***),
+                     (name, win_meta, npkg, pkg_dirs, nmeta, meta_paths, nsub, sub_ns));
+    if (nmeta) *nmeta = 0;
+    if (meta_paths) *meta_paths = NULL;
+    if (nsub) *nsub = 0;
+    if (sub_ns) *sub_ns = NULL;
+    return (HRESULT)0x8000000FL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoGetMetaDataFile(void *name, PVOID dispenser, void **path, PVOID *import, DWORD *token)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoGetMetaDataFile, HRESULT,
+                     (void *, PVOID, void **, PVOID *, DWORD *), (name, dispenser, path, import, token));
+    if (path) *path = NULL;
+    if (import) *import = NULL;
+    if (token) *token = 0;
+    return (HRESULT)0x8000000FL;
+}
+VX_EXPORT HRESULT WINAPI vx_CoRegisterActivationFilter(IUnknown *filter)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", CoRegisterActivationFilter, HRESULT, (IUnknown *), (filter));
+    return filter ? S_OK : E_INVALIDARG;
 }
 #endif
 

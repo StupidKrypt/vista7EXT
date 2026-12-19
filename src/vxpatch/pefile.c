@@ -145,9 +145,14 @@ void join(WCHAR *out, const WCHAR *dir, const char *name)
     out[n] = 0;
 }
 
+static char pf_low(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
 BOOL starts_i(const char *s, const char *pre)
 {
-    while (*pre) if ((*s++ | 32) != (*pre++ | 32)) return FALSE;
+    while (*pre) {
+        if (!*s || pf_low(*s) != pf_low(*pre)) return FALSE;
+        s++; pre++;
+    }
     return TRUE;
 }
 

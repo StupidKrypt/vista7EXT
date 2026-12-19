@@ -63,7 +63,8 @@ static BOOL g_has_d3d12;
 static BOOL CALLBACK load_dxgi_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     WCHAR path[MAX_PATH];
-    WCHAR env[4];
+    WCHAR env[MAX_PATH];
+    DWORD en;
     UINT n = GetSystemDirectoryW(path, MAX_PATH);
     if (n && n < MAX_PATH - 12) {
         vx_wcscatn(path, L"\\dxgi.dll", MAX_PATH);
@@ -73,7 +74,9 @@ static BOOL CALLBACK load_dxgi_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
             g_create_factory0 = (pfn_create_dxgi_factory)(void *)GetProcAddress(g_dxgi_mod, "CreateDXGIFactory");
         }
     }
-    g_has_d3d12 = (GetEnvironmentVariableW(L"VX_D3D12_BACKEND", env, 4) > 0);
+    env[0] = 0;
+    en = GetEnvironmentVariableW(L"VX_D3D12_BACKEND", env, MAX_PATH);
+    g_has_d3d12 = (en > 0 && !(en == 1 && env[0] == L'0'));
     return TRUE;
 }
 
@@ -489,7 +492,7 @@ static HRESULT STDMETHODCALLTYPE adp_get_property(IDXCoreAdapter *iface, DXCoreA
 #elif VX_OS < 602
         uint32_t ver = 1100u; /* WDDM 1.1 (Windows 7) */
 #else
-        uint32_t ver = 1200u; /* WDDM 1.2 (Windows 8) */
+        uint32_t ver = (VX_KUSER_NT_MINOR >= 3) ? 1300u : 1200u; /* WDDM 1.3 (Win8.1) / 1.2 (Win8.0) */
 #endif
         vx_memcpy(buffer, &ver, sizeof(ver));
         return S_OK;

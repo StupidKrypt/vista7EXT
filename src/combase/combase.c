@@ -161,11 +161,51 @@ VX_EXPORT HRESULT WINAPI vx_WindowsPreallocateStringBuffer(UINT32 len, WCHAR **b
 VX_EXPORT HRESULT WINAPI vx_WindowsPromoteStringBuffer(HSTR handle, HSTR *out)
 {
     if (!out) return E_POINTER;
+    /* WinRT invariant: an empty HSTRING MUST be NULL. */
+    if (handle && handle->len == 0) {
+        vx_WindowsDeleteString(handle);
+        *out = NULL;
+        return S_OK;
+    }
     *out = handle;
     return S_OK;
 }
 
 VX_EXPORT HRESULT WINAPI vx_WindowsDeleteStringBuffer(HSTR handle) { return vx_WindowsDeleteString(handle); }
+
+VX_EXPORT HRESULT WINAPI vx_WindowsTrimStringStart(HSTR s, HSTR trim, HSTR *out)
+{
+    UINT32 n = s ? s->len : 0, tn = trim ? trim->len : 0, i = 0;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!s || !n) return S_OK;
+    if (!trim || !tn) return vx_WindowsDuplicateString(s, out);
+    while (i < n) {
+        UINT32 j;
+        BOOL match = FALSE;
+        for (j = 0; j < tn; j++) if (s->buf[i] == trim->buf[j]) { match = TRUE; break; }
+        if (!match) break;
+        i++;
+    }
+    return vx_WindowsCreateString(s->buf + i, n - i, out);
+}
+
+VX_EXPORT HRESULT WINAPI vx_WindowsTrimStringEnd(HSTR s, HSTR trim, HSTR *out)
+{
+    UINT32 n = s ? s->len : 0, tn = trim ? trim->len : 0;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!s || !n) return S_OK;
+    if (!trim || !tn) return vx_WindowsDuplicateString(s, out);
+    while (n > 0) {
+        UINT32 j;
+        BOOL match = FALSE;
+        for (j = 0; j < tn; j++) if (s->buf[n - 1] == trim->buf[j]) { match = TRUE; break; }
+        if (!match) break;
+        n--;
+    }
+    return vx_WindowsCreateString(s->buf, n, out);
+}
 
 /* ---- Windows Runtime activation ------------------------------------------
  * No Windows Runtime classes exist on Vista. Programs written for Windows
@@ -173,8 +213,8 @@ VX_EXPORT HRESULT WINAPI vx_WindowsDeleteStringBuffer(HSTR handle) { return vx_W
  * available" and carry on. */
 VX_EXPORT HRESULT WINAPI vx_RoInitialize(int type)
 {
-    HRESULT hr = CoInitializeEx(NULL, type == 1 ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED);
-    return hr;
+    if (type != 0 && type != 1) return E_INVALIDARG;
+    return CoInitializeEx(NULL, type == 1 ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED);
 }
 VX_EXPORT void WINAPI vx_RoUninitialize(void) { CoUninitialize(); }
 
@@ -253,8 +293,45 @@ VX_EXPORT BOOL WINAPI vx_RoTransformError(HRESULT a, HRESULT b, HSTR msg) { retu
 VX_EXPORT BOOL WINAPI vx_RoTransformErrorW(HRESULT a, HRESULT b, UINT n, PCWSTR msg) { return FALSE; }
 VX_EXPORT HRESULT WINAPI vx_GetRestrictedErrorInfo(void **info) { if (!info) return E_POINTER; *info = NULL; return S_FALSE; }
 VX_EXPORT HRESULT WINAPI vx_SetRestrictedErrorInfo(void *info) { return S_OK; }
-VX_EXPORT BOOL WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **info) { if (info) *info = NULL; return FALSE; }
+VX_EXPORT HRESULT WINAPI vx_RoGetMatchingRestrictedErrorInfo(HRESULT hr, void **info) { (void)hr; if (!info) return E_POINTER; *info = NULL; return E_NOTIMPL; }
 VX_EXPORT HRESULT WINAPI vx_RoReportUnhandledError(void *info) { return S_OK; }
+VX_EXPORT HRESULT WINAPI vx_RoReportFailedDelegate(IUnknown *del, void *info) { (void)del; (void)info; return S_OK; }
+VX_EXPORT BOOL WINAPI vx_IsErrorPropagationEnabled(void) { return TRUE; }
+VX_EXPORT HRESULT WINAPI vx_RoInspectCapturedStackBackTrace(UINT_PTR target, USHORT machine, PVOID read_cb, PVOID ctx, UINT32 *frames, UINT_PTR *trace)
+{
+    (void)target; (void)machine; (void)read_cb; (void)ctx;
+    if (frames) *frames = 0;
+    if (trace) *trace = 0;
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoInspectThreadErrorInfo(UINT_PTR target, USHORT machine, PVOID read_cb, PVOID ctx, UINT_PTR *info)
+{
+    (void)target; (void)machine; (void)read_cb; (void)ctx;
+    if (info) *info = 0;
+    return E_NOTIMPL;
+}
+VX_EXPORT HRESULT WINAPI vx_RoResolveNamespace(HSTR name, HSTR win_meta, DWORD npkg, const HSTR *pkg_dirs,
+                                              DWORD *nmeta, HSTR **meta_paths, DWORD *nsub, HSTR **sub_ns)
+{
+    (void)name; (void)win_meta; (void)npkg; (void)pkg_dirs;
+    if (nmeta) *nmeta = 0;
+    if (meta_paths) *meta_paths = NULL;
+    if (nsub) *nsub = 0;
+    if (sub_ns) *sub_ns = NULL;
+    return (HRESULT)0x8000000FL; /* RO_E_METADATA_NAME_NOT_FOUND */
+}
+VX_EXPORT HRESULT WINAPI vx_RoGetMetaDataFile(HSTR name, PVOID dispenser, HSTR *path, PVOID *import, DWORD *token)
+{
+    (void)name; (void)dispenser;
+    if (path) *path = NULL;
+    if (import) *import = NULL;
+    if (token) *token = 0;
+    return (HRESULT)0x8000000FL; /* RO_E_METADATA_NAME_NOT_FOUND */
+}
+VX_EXPORT HRESULT WINAPI vx_CoRegisterActivationFilter(IUnknown *filter)
+{
+    return filter ? S_OK : E_INVALIDARG;
+}
 VX_EXPORT HRESULT WINAPI vx_RoGetErrorReportingFlags(UINT32 *f) { if (!f) return E_POINTER; *f = 1; return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_RoSetErrorReportingFlags(UINT32 f) { return S_OK; }
 /* (keeps the place of an error for a crash report of Windows' own) */
@@ -380,13 +457,13 @@ static BOOL CALLBACK init_mta_cs(PINIT_ONCE once, PVOID p, PVOID *ctx)
     return TRUE;
 }
 
-static DWORD WINAPI mta_thread(LPVOID unused)
+static DWORD WINAPI mta_thread(LPVOID param)
 {
-    HANDLE quit = g_mta_quit;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    HANDLE quit = (HANDLE)param;
+    BOOL co = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
     SetEvent(g_mta_ready);
     WaitForSingleObject(quit, INFINITE);
-    CoUninitialize();
+    if (co) CoUninitialize();
     return 0;
 }
 
@@ -403,7 +480,7 @@ VX_EXPORT HRESULT WINAPI vx_CoIncrementMTAUsage(HANDLE *cookie)
         g_mta_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
         g_mta_quit = CreateEventW(NULL, TRUE, FALSE, NULL);
         if (!g_mta_ready || !g_mta_quit ||
-            !(g_mta_thread = CreateThread(NULL, 64 * 1024, mta_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) {
+            !(g_mta_thread = CreateThread(NULL, 256 * 1024, mta_thread, g_mta_quit, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL))) {
             if (g_mta_ready) { CloseHandle(g_mta_ready); g_mta_ready = NULL; }
             if (g_mta_quit) { CloseHandle(g_mta_quit); g_mta_quit = NULL; }
             LeaveCriticalSection(&g_mta_cs);
@@ -436,12 +513,15 @@ VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
         th = g_mta_thread; g_mta_thread = NULL;
     }
     LeaveCriticalSection(&g_mta_cs);
-    if (!r) return E_INVALIDARG;
-    if (qt) {
-        SetEvent(qt);
-        if (th) { WaitForSingleObject(th, 200); CloseHandle(th); }
+    if (qt) SetEvent(qt);
+    if (th) {
+        BOOL joined = WaitForSingleObject(th, 2000) == WAIT_OBJECT_0;
+        CloseHandle(th);
+        if (joined && qt) CloseHandle(qt);
+    } else if (qt) {
         CloseHandle(qt);
     }
+    if (!r) return E_INVALIDARG;
     HeapFree(GetProcessHeap(), 0, r);
     return S_OK;
 }

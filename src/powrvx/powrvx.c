@@ -15,7 +15,6 @@
 
 #define DEVICE_NOTIFY_CALLBACK_ 2
 
-#if VX_OS < 602
 static FARPROC kvx(const char *name)
 {
     HMODULE k = GetModuleHandleW(L"kernelvx.dll");
@@ -27,6 +26,7 @@ static FARPROC kvx(const char *name)
     return k ? GetProcAddress(k, name) : NULL;
 }
 
+#if VX_OS < 602
 VX_EXPORT DWORD WINAPI vx_PowerRegisterSuspendResumeNotification(DWORD flags, HANDLE recipient, PVOID *handle)
 {
     VX_TRACE("PowerRegisterSuspendResumeNotification");
@@ -48,23 +48,47 @@ VX_EXPORT DWORD WINAPI vx_PowerUnregisterSuspendResumeNotification(PVOID handle)
 
 typedef void (CALLBACK *eff_mode_cb)(int mode, void *ctx);
 
+/* Forward to kernelvx's async threadpool implementation so handles are compatible
+ * across powrprof and api-ms-win-power-setting-l1-1-1, and callbacks never run
+ * synchronously while the caller holds a lock. */
 VX_EXPORT HRESULT WINAPI vx_PowerRegisterForEffectivePowerModeNotifications(ULONG ver, eff_mode_cb cb, void *ctx, PVOID *handle)
 {
+    static HRESULT (WINAPI *reg)(ULONG, PVOID, PVOID, PVOID *);
     VX_TRACE("PowerRegisterForEffectivePowerModeNotifications");
-    if (!cb || !handle || ver > 2) return E_INVALIDARG;
-    *handle = (PVOID)cb;
-    cb(2 /* EffectivePowerModeBalanced */, ctx);
-    return S_OK;
+    if (!cb || !handle || ver == 0 || ver > 2) return E_INVALIDARG;
+    if (!reg) reg = (HRESULT (WINAPI *)(ULONG, PVOID, PVOID, PVOID *))(void *)kvx("PowerRegisterForEffectivePowerModeNotifications");
+    return reg ? reg(ver, (PVOID)cb, ctx, handle) : E_NOTIMPL;
 }
 
 VX_EXPORT HRESULT WINAPI vx_PowerUnregisterFromEffectivePowerModeNotifications(PVOID handle)
 {
+    static HRESULT (WINAPI *unreg)(PVOID);
     VX_TRACE("PowerUnregisterFromEffectivePowerModeNotifications");
-    return handle ? S_OK : E_INVALIDARG;
+    if (!handle) return E_INVALIDARG;
+    if (!unreg) unreg = (HRESULT (WINAPI *)(PVOID))(void *)kvx("PowerUnregisterFromEffectivePowerModeNotifications");
+    return unreg ? unreg(handle) : E_NOTIMPL;
 }
 
-VX_EXPORT DWORD WINAPI vx_PowerGetActualOverlayPowerMode(void)
+/* Windows 10 power overlay scheme APIs (real Win32 signatures take GUID*). */
+VX_EXPORT DWORD WINAPI vx_PowerGetActualOverlayScheme(GUID *actual)
 {
-    VX_TRACE("PowerGetActualOverlayPowerMode");
-    return 0;
+    VX_TRACE("PowerGetActualOverlayScheme");
+    if (!actual) return ERROR_INVALID_PARAMETER;
+    vx_memset(actual, 0, sizeof(*actual)); /* GUID_NULL = default balanced overlay */
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT DWORD WINAPI vx_PowerGetEffectiveOverlayScheme(GUID *effective)
+{
+    VX_TRACE("PowerGetEffectiveOverlayScheme");
+    if (!effective) return ERROR_INVALID_PARAMETER;
+    vx_memset(effective, 0, sizeof(*effective));
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT DWORD WINAPI vx_PowerSetActiveOverlayScheme(GUID overlay)
+{
+    VX_TRACE("PowerSetActiveOverlayScheme");
+    (void)overlay;
+    return ERROR_SUCCESS;
 }

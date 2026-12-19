@@ -143,7 +143,28 @@ static ULONG STDMETHODCALLTYPE f_release(factory_wrap *f)
 #endif
 GO_ON(4)  GO_ON(5)  GO_ON(6)  GO_ON(7)  GO_ON(8)  GO_ON(9)  GO_ON(10) GO_ON(11)
 GO_ON(12) GO_ON(13) GO_ON(14) GO_ON(16) GO_ON(17) GO_ON(18) GO_ON(19) GO_ON(20)
-GO_ON(21) GO_ON(22) GO_ON(23)
+GO_ON(21) GO_ON(22)
+
+static const DWRITE_GLYPH_RUN *unwrap_glyph_run(const DWRITE_GLYPH_RUN *run, DWRITE_GLYPH_RUN *copy)
+{
+    IDWriteFontFace *raw;
+    if (!run || !run->fontFace) return run;
+    raw = dwr_unwrap_fface(run->fontFace);
+    if (raw == run->fontFace) return run;
+    *copy = *run;
+    copy->fontFace = raw;
+    return copy;
+}
+
+/* Slot 23: IDWriteFactory::CreateGlyphRunAnalysis (unwrap fface3_wrap for native dwrite.dll) */
+static HRESULT STDMETHODCALLTYPE f_analysis(factory_wrap *f, const DWRITE_GLYPH_RUN *run, FLOAT ppd,
+                                            const DWRITE_MATRIX *m, DWRITE_RENDERING_MODE mode,
+                                            DWRITE_MEASURING_MODE measuring, FLOAT ox, FLOAT oy,
+                                            IDWriteGlyphRunAnalysis **out)
+{
+    DWRITE_GLYPH_RUN copy;
+    return f->real->lpVtbl->CreateGlyphRunAnalysis(f->real, unwrap_glyph_run(run, &copy), ppd, m, mode, measuring, ox, oy, out);
+}
 
 /* Slot 3: IDWriteFactory::GetSystemFontCollection */
 static HRESULT STDMETHODCALLTYPE f_get_sys_fc(factory_wrap *f, IDWriteFontCollection **out, BOOL check_updates)
@@ -169,7 +190,8 @@ static HRESULT STDMETHODCALLTYPE f_create_text_format(factory_wrap *f, const WCH
 {
     const WCHAR *use_fam = family;
     IDWriteFontCollection *sys_fc = NULL;
-    IDWriteFontCollection *chk_fc = fc;
+    IDWriteFontCollection *raw_fc = dwr_unwrap_fc(fc);
+    IDWriteFontCollection *chk_fc = raw_fc;
     if (family && *family && vx_find_font_alias(family)) {
         if (!chk_fc) {
             if (SUCCEEDED(f->real->lpVtbl->GetSystemFontCollection(f->real, &sys_fc, FALSE))) chk_fc = sys_fc;
@@ -181,7 +203,7 @@ static HRESULT STDMETHODCALLTYPE f_create_text_format(factory_wrap *f, const WCH
         }
         DW_RELEASE(sys_fc);
     }
-    return f->real->lpVtbl->CreateTextFormat(f->real, use_fam, fc, weight, style, stretch, size, locale, out);
+    return f->real->lpVtbl->CreateTextFormat(f->real, use_fam, raw_fc, weight, style, stretch, size, locale, out);
 }
 
 /* ---- IDWriteRenderingParams3 wrapper -------------------------------------- */
@@ -387,10 +409,11 @@ static HRESULT STDMETHODCALLTYPE fb_map(fallback *b, IDWriteTextAnalysisSource *
                                         UINT32 *mapped, IDWriteFont **font, FLOAT *scale)
 {
     static const WCHAR *const fallback_fams[] = {
-        L"Segoe UI", L"Segoe UI Symbol", L"Segoe UI Emoji", L"Arial", L"Tahoma",
+        L"Segoe UI", L"Segoe UI Emoji", L"Segoe UI Symbol", L"Arial", L"Tahoma",
         L"Meiryo", L"Microsoft YaHei", L"Malgun Gothic", L"SimSun", L"Calibri",
         L"Lucida Sans Unicode", L"Cambria Math", L"MS Gothic", L"Times New Roman"
     };
+    const WCHAR *locale_cjk = NULL;
     WCHAR text[LOOK_AT];
     const WCHAR *part, *locale = NULL;
     IDWriteTextFormat *format = NULL;
@@ -434,6 +457,22 @@ static HRESULT STDMETHODCALLTYPE fb_map(fallback *b, IDWriteTextAnalysisSource *
         DW_RELEASE(f);
     }
 
+    /* Fast path 1.5: locale-preferred CJK font before generic list */
+    if (locale && locale[0] && locale[1]) {
+        if (!vx_wcsnicmp(locale, L"zh", 2)) locale_cjk = L"Microsoft YaHei";
+        else if (!vx_wcsnicmp(locale, L"ko", 2)) locale_cjk = L"Malgun Gothic";
+        else if (!vx_wcsnicmp(locale, L"ja", 2)) locale_cjk = L"Meiryo";
+    }
+    if (locale_cjk && try_family_match(fonts, locale_cjk, weight, style, stretch, first_cp, &f) == S_OK && f) {
+        UINT32 run_len = scan_font_run(f, text, n, &has);
+        if (has) {
+            *mapped = run_len;
+            *font = f;
+            return S_OK;
+        }
+        DW_RELEASE(f);
+    }
+
     /* Fast path 2: prioritized system fallback families */
     for (i = 0; i < sizeof(fallback_fams) / sizeof(fallback_fams[0]); i++) {
         if (try_family_match(fonts, fallback_fams[i], weight, style, stretch, first_cp, &f) == S_OK && f) {
@@ -449,13 +488,14 @@ static HRESULT STDMETHODCALLTYPE fb_map(fallback *b, IDWriteTextAnalysisSource *
 
     /* Slow fallback: let DirectWrite TextLayout shape & select a font */
     {
+        IDWriteFontCollection *raw_fonts = dwr_unwrap_fc(fonts);
         const WCHAR *use_fam = family ? family : L"";
-        if (family && *family && vx_find_font_alias(family)) {
+        if (family && *family && raw_fonts && vx_find_font_alias(family)) {
             UINT32 fidx = 0;
             BOOL fex = FALSE;
-            dwr_find_family_aliased(fonts, family, &fidx, &fex, &use_fam);
+            dwr_find_family_aliased(raw_fonts, family, &fidx, &fex, &use_fam);
         }
-        hr = b->real->lpVtbl->CreateTextFormat(b->real, use_fam, fonts, weight, style, stretch, 72.0f, locale, &format);
+        hr = b->real->lpVtbl->CreateTextFormat(b->real, use_fam, raw_fonts, weight, style, stretch, 72.0f, locale, &format);
     }
     if (SUCCEEDED(hr) && format) {
         format->lpVtbl->SetWordWrapping(format, DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -465,7 +505,7 @@ static HRESULT STDMETHODCALLTYPE fb_map(fallback *b, IDWriteTextAnalysisSource *
     }
     if (SUCCEEDED(hr) && layout)
         hr = layout->lpVtbl->Draw(layout, NULL, (IDWriteTextRenderer *)&l, 0.0f, 0.0f);
-    if (SUCCEEDED(hr) && l.face &&
+    if (SUCCEEDED(hr) && l.face && fonts &&
         FAILED(fonts->lpVtbl->GetFontFromFontFace(fonts, (IDWriteFontFace *)l.face, &f)))
         f = NULL;
 
@@ -542,7 +582,8 @@ static HRESULT STDMETHODCALLTYPE f2_colours(factory_wrap *f, FLOAT ox, FLOAT oy,
                                             const DWRITE_GLYPH_RUN_DESCRIPTION *desc, DWRITE_MEASURING_MODE mode,
                                             const DWRITE_MATRIX *m, UINT32 pal, IDWriteColorGlyphRunEnumerator **out)
 {
-    if (f->real2) return f->real2->lpVtbl->TranslateColorGlyphRun(f->real2, ox, oy, run, desc, mode, m, pal, out);
+    DWRITE_GLYPH_RUN copy;
+    if (f->real2) return f->real2->lpVtbl->TranslateColorGlyphRun(f->real2, ox, oy, unwrap_glyph_run(run, &copy), desc, mode, m, pal, out);
     if (out) *out = NULL;
     return 0x8898500C /* DWRITE_E_NOCOLOR */;
 }
@@ -562,8 +603,10 @@ static HRESULT STDMETHODCALLTYPE f2_analysis(factory_wrap *f, const DWRITE_GLYPH
                                              DWRITE_GRID_FIT_MODE grid, DWRITE_TEXT_ANTIALIAS_MODE aa,
                                              FLOAT ox, FLOAT oy, IDWriteGlyphRunAnalysis **out)
 {
-    if (f->real2) return f->real2->lpVtbl->CreateGlyphRunAnalysis(f->real2, run, m, mode, measuring, grid, aa, ox, oy, out);
-    return f->real->lpVtbl->CreateGlyphRunAnalysis(f->real, run, 1.0f, m, mode, measuring, ox, oy, out);
+    DWRITE_GLYPH_RUN copy;
+    const DWRITE_GLYPH_RUN *ur = unwrap_glyph_run(run, &copy);
+    if (f->real2) return f->real2->lpVtbl->CreateGlyphRunAnalysis(f->real2, ur, m, mode, measuring, grid, aa, ox, oy, out);
+    return f->real->lpVtbl->CreateGlyphRunAnalysis(f->real, ur, 1.0f, m, mode, measuring, ox, oy, out);
 }
 
 /* [31] IDWriteFactory3::CreateGlyphRunAnalysis (fixes Chrome invisible text!) */
@@ -572,11 +615,13 @@ static HRESULT STDMETHODCALLTYPE f3_analysis(factory_wrap *f, const DWRITE_GLYPH
                                              DWRITE_GRID_FIT_MODE grid, DWRITE_TEXT_ANTIALIAS_MODE aa,
                                              FLOAT ox, FLOAT oy, IDWriteGlyphRunAnalysis **out)
 {
+    DWRITE_GLYPH_RUN copy;
+    const DWRITE_GLYPH_RUN *ur = unwrap_glyph_run(run, &copy);
     DWRITE_RENDERING_MODE mode;
-    if (f->real3) return f->real3->lpVtbl->CreateGlyphRunAnalysis(f->real3, run, m, mode1, measuring, grid, aa, ox, oy, out);
+    if (f->real3) return f->real3->lpVtbl->CreateGlyphRunAnalysis(f->real3, ur, m, mode1, measuring, grid, aa, ox, oy, out);
     mode = down_rm1(mode1);
-    if (f->real2) return f->real2->lpVtbl->CreateGlyphRunAnalysis(f->real2, run, m, mode, measuring, grid, aa, ox, oy, out);
-    return f->real->lpVtbl->CreateGlyphRunAnalysis(f->real, run, 1.0f, m, mode, measuring, ox, oy, out);
+    if (f->real2) return f->real2->lpVtbl->CreateGlyphRunAnalysis(f->real2, ur, m, mode, measuring, grid, aa, ox, oy, out);
+    return f->real->lpVtbl->CreateGlyphRunAnalysis(f->real, ur, 1.0f, m, mode, measuring, ox, oy, out);
 }
 
 /* [32] IDWriteFactory3::CreateCustomRenderingParams */
@@ -664,7 +709,8 @@ static HRESULT STDMETHODCALLTYPE f4_colours(factory_wrap *f, D2D1_POINT_2F origi
                                             DWRITE_MEASURING_MODE mode, const DWRITE_MATRIX *m, UINT32 pal,
                                             IDWriteColorGlyphRunEnumerator1 **out)
 {
-    if (f->real4) return f->real4->lpVtbl->TranslateColorGlyphRun(f->real4, origin, run, desc, fmts, mode, m, pal, out);
+    DWRITE_GLYPH_RUN copy;
+    if (f->real4) return f->real4->lpVtbl->TranslateColorGlyphRun(f->real4, origin, unwrap_glyph_run(run, &copy), desc, fmts, mode, m, pal, out);
     if (out) *out = NULL;
     return 0x8898500C /* DWRITE_E_NOCOLOR */;
 }
@@ -672,9 +718,10 @@ static HRESULT STDMETHODCALLTYPE f4_colours(factory_wrap *f, D2D1_POINT_2F origi
 /* [41] IDWriteFactory4::ComputeGlyphOrigins_1 */
 static HRESULT STDMETHODCALLTYPE f4_origins1(factory_wrap *f, const DWRITE_GLYPH_RUN *run, D2D1_POINT_2F origin, D2D1_POINT_2F *out)
 {
+    DWRITE_GLYPH_RUN copy;
     UINT32 i;
     FLOAT x = origin.x;
-    if (f->real4) return f->real4->lpVtbl->ComputeGlyphOrigins_1(f->real4, run, origin, out);
+    if (f->real4) return f->real4->lpVtbl->ComputeGlyphOrigins_1(f->real4, unwrap_glyph_run(run, &copy), origin, out);
     if (!run || !out) return E_INVALIDARG;
     for (i = 0; i < run->glyphCount; i++) {
         out[i].x = x + (run->glyphOffsets ? run->glyphOffsets[i].advanceOffset : 0.0f);
@@ -688,7 +735,8 @@ static HRESULT STDMETHODCALLTYPE f4_origins1(factory_wrap *f, const DWRITE_GLYPH
 static HRESULT STDMETHODCALLTYPE f4_origins(factory_wrap *f, const DWRITE_GLYPH_RUN *run, DWRITE_MEASURING_MODE mm,
                                             D2D1_POINT_2F origin, const DWRITE_MATRIX *m, D2D1_POINT_2F *out)
 {
-    if (f->real4) return f->real4->lpVtbl->ComputeGlyphOrigins(f->real4, run, mm, origin, m, out);
+    DWRITE_GLYPH_RUN copy;
+    if (f->real4) return f->real4->lpVtbl->ComputeGlyphOrigins(f->real4, unwrap_glyph_run(run, &copy), mm, origin, m, out);
     return f4_origins1(f, run, origin, out);
 }
 
@@ -733,7 +781,7 @@ static const void *const g_table[48] = {
     (void *)f_query, (void *)f_addref, (void *)f_release,
     (void *)f_get_sys_fc, (void *)go_on_4, (void *)go_on_5, (void *)go_on_6, (void *)go_on_7, (void *)go_on_8, (void *)go_on_9,
     (void *)go_on_10, (void *)go_on_11, (void *)go_on_12, (void *)go_on_13, (void *)go_on_14, (void *)f_create_text_format, (void *)go_on_16,
-    (void *)go_on_17, (void *)go_on_18, (void *)go_on_19, (void *)go_on_20, (void *)go_on_21, (void *)go_on_22, (void *)go_on_23,
+    (void *)go_on_17, (void *)go_on_18, (void *)go_on_19, (void *)go_on_20, (void *)go_on_21, (void *)go_on_22, (void *)f_analysis,
     /* IDWriteFactory1 */
     (void *)f1_eudc, (void *)f1_params,
     /* IDWriteFactory2 */
@@ -860,6 +908,7 @@ VX_EXPORT HRESULT WINAPI vx_DWriteCreateFactory(DWRITE_FACTORY_TYPE type, REFIID
     *out = NULL;
     hr = DWriteCreateFactory(type, iid, out);
     if (SUCCEEDED(hr) && *out) {
+        if (vx_shim_off(VX_SHIM_NO_DWRITE)) return S_OK;
         hook_factory_vtable(*out);
         if (iid && (IsEqualGUID(iid, &g_iid_factory) || IsEqualGUID(iid, &g_iid_factory1) ||
                     IsEqualGUID(iid, &g_iid_factory2) || IsEqualGUID(iid, &g_iid_factory3) ||

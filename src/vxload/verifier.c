@@ -81,9 +81,14 @@ void quiet_verifier(void)
      * sections, with its own hook list and callbacks, and the fields Windows
      * fills in afterwards already filled in (a stack trace function in ntdll) */
     sec = IMAGE_FIRST_SECTION(nh);
-    for (i = 0; i < nh->FileHeader.NumberOfSections && !desc; i++, sec++) {
-        const BYTE *p = vb + sec->VirtualAddress, *end = p + sec->Misc.VirtualSize;
+    for (i = 0; i < nh->FileHeader.NumberOfSections; i++, sec++) {
+        const BYTE *p = vb + sec->VirtualAddress;
+        SIZE_T slen = sec->Misc.VirtualSize;
+        const BYTE *end;
         if (!(sec->Characteristics & IMAGE_SCN_MEM_WRITE)) continue;
+        if (sec->VirtualAddress >= vsize) continue;
+        if (slen > vsize - sec->VirtualAddress) slen = vsize - sec->VirtualAddress;
+        end = p + slen;
         for (; p + sizeof(vrf_provider) <= end; p += sizeof(void *)) {
             const vrf_provider *d = (const vrf_provider *)p;
             if (d->Length == sizeof(vrf_provider) && inside(d->ProviderDlls, vb, vsize) &&
@@ -105,8 +110,9 @@ void quiet_verifier(void)
         vrf_dll *dl = desc->ProviderDlls;
         SIZE_T k;
         for (k = 0; k < 64 && inside(dl, vb, vsize) && dl->name; k++, dl++) {
+            void *empty = g_no_thunks;
             if (!inside(dl->name, vb, vsize)) return;
-            dl->thunks = g_no_thunks;
+            poke(&dl->thunks, &empty, sizeof(empty));
         }
         trace("verifier.dll: hooks switched off", NULL, NULL);
     }

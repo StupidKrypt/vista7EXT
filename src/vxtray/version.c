@@ -55,7 +55,7 @@ static INT_PTR CALLBACK proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_INITDIALOG:
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
-        for (i = 0; i < 4; i++) SendDlgItemMessageW(dlg, g_field[i].id, EM_SETLIMITTEXT, i == 2 ? 5 : 2, 0);
+        for (i = 0; i < 4; i++) SendDlgItemMessageW(dlg, g_field[i].id, EM_SETLIMITTEXT, i == 2 ? 5 : i == 3 ? 1 : 2, 0);
         fill(dlg, ((ctx *)lp)->now);
         SetForegroundWindow(dlg);
         SetFocus(GetDlgItem(dlg, IDC_BUILD));

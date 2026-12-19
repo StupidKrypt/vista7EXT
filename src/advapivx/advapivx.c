@@ -274,28 +274,32 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR 
     return p(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }
 
+static WCHAR *ansi_to_wide_dup(LPCSTR s)
+{
+    int n;
+    WCHAR *w;
+    if (!s) return NULL;
+    n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    if (n <= 0 || !(w = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR)))) return NULL;
+    if (!MultiByteToWideChar(CP_ACP, 0, s, -1, w, n)) { HeapFree(GetProcessHeap(), 0, w); return NULL; }
+    return w;
+}
+
 VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserA(HANDLE token, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa,
                                               LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
                                               LPCSTR dir, LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi)
 {
-    WCHAR *wapp = NULL, *wcmd = NULL, *wdir = NULL;
-    BOOL r;
+    WCHAR *wapp = NULL, *wcmd = NULL, *wdir = NULL, *wdesk = NULL, *wtitle = NULL;
+    BOOL r = FALSE;
     if (!(flags & EXTENDED_STARTUPINFO_PRESENT))
         return CreateProcessAsUserA(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
-    if (app) {
-        int n = MultiByteToWideChar(CP_ACP, 0, app, -1, NULL, 0);
-        if (n > 0 && (wapp = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
-            MultiByteToWideChar(CP_ACP, 0, app, -1, wapp, n);
-    }
-    if (cmd) {
-        int n = MultiByteToWideChar(CP_ACP, 0, cmd, -1, NULL, 0);
-        if (n > 0 && (wcmd = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
-            MultiByteToWideChar(CP_ACP, 0, cmd, -1, wcmd, n);
-    }
-    if (dir) {
-        int n = MultiByteToWideChar(CP_ACP, 0, dir, -1, NULL, 0);
-        if (n > 0 && (wdir = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR))))
-            MultiByteToWideChar(CP_ACP, 0, dir, -1, wdir, n);
+    if ((app && !(wapp = ansi_to_wide_dup(app))) ||
+        (cmd && !(wcmd = ansi_to_wide_dup(cmd))) ||
+        (dir && !(wdir = ansi_to_wide_dup(dir))) ||
+        (si && si->lpDesktop && !(wdesk = ansi_to_wide_dup(si->lpDesktop))) ||
+        (si && si->lpTitle && !(wtitle = ansi_to_wide_dup(si->lpTitle)))) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        goto out;
     }
     {
         typedef struct { STARTUPINFOA si; LPPROC_THREAD_ATTRIBUTE_LIST attrs; } siex_a;
@@ -304,6 +308,7 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserA(HANDLE token, LPCSTR app, LPSTR cm
         vx_memset(&wex, 0, sizeof(wex));
         wex.si.cb = sizeof(wex);
         if (si) {
+            wex.si.lpDesktop = wdesk; wex.si.lpTitle = wtitle;
             wex.si.dwX = si->dwX; wex.si.dwY = si->dwY;
             wex.si.dwXSize = si->dwXSize; wex.si.dwYSize = si->dwYSize;
             wex.si.dwXCountChars = si->dwXCountChars; wex.si.dwYCountChars = si->dwYCountChars;
@@ -314,9 +319,12 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserA(HANDLE token, LPCSTR app, LPSTR cm
         }
         r = vx_CreateProcessAsUserW(token, wapp, wcmd, pa, ta, inherit, flags, env, wdir, &wex.si, pi);
     }
+out:
     if (wapp) HeapFree(GetProcessHeap(), 0, wapp);
     if (wcmd) HeapFree(GetProcessHeap(), 0, wcmd);
     if (wdir) HeapFree(GetProcessHeap(), 0, wdir);
+    if (wdesk) HeapFree(GetProcessHeap(), 0, wdesk);
+    if (wtitle) HeapFree(GetProcessHeap(), 0, wtitle);
     return r;
 }
 
@@ -328,15 +336,22 @@ VX_EXPORT BOOL WINAPI vx_GetTokenInformation(HANDLE tok, TOKEN_INFORMATION_CLASS
     err = GetLastError();
     if (err != ERROR_INVALID_PARAMETER && err != ERROR_INVALID_FUNCTION) return FALSE;
     if ((DWORD)cls == 29 /* TokenIsAppContainer */ || (DWORD)cls == 32 /* TokenAppContainerNumber */ ||
-        (DWORD)cls == 44 /* TokenPrivateNameSpace */ || (DWORD)cls == 46 /* TokenIsLessPrivilegedAppContainer */ ||
-        (DWORD)cls == 30 /* TokenCapabilities */) {
+        (DWORD)cls == 44 /* TokenPrivateNameSpace */ || (DWORD)cls == 46 /* TokenIsLessPrivilegedAppContainer */) {
         if (ret) *ret = sizeof(DWORD);
         if (!info || len < sizeof(DWORD)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
         *(DWORD *)info = 0;
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
-    if ((DWORD)cls == 31 /* TokenAppContainerSid */) {
+    if ((DWORD)cls == 30 /* TokenCapabilities */) {
+        DWORD need = (DWORD)sizeof(TOKEN_GROUPS);
+        if (ret) *ret = need;
+        if (!info || len < need) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        vx_memset(info, 0, need);
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    if ((DWORD)cls == 31 /* TokenAppContainerSid */ || (DWORD)cls == 41 /* TokenProcessTrustLevel */) {
         if (ret) *ret = sizeof(PSID);
         if (!info || len < sizeof(PSID)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
         *(PSID *)info = NULL;
@@ -345,6 +360,53 @@ VX_EXPORT BOOL WINAPI vx_GetTokenInformation(HANDLE tok, TOKEN_INFORMATION_CLASS
     }
     SetLastError(err);
     return FALSE;
+}
+
+/* RegGetValueW/A: translate Win10 1607 RRF_SUBKEY_WOW6464KEY (0x10000) and
+ * RRF_SUBKEY_WOW6432KEY (0x20000) by opening the subkey with KEY_WOW64_*KEY. */
+VX_EXPORT LONG WINAPI vx_RegGetValueW(HKEY hkey, LPCWSTR subkey, LPCWSTR value, DWORD flags,
+                                      LPDWORD type, PVOID data, LPDWORD pcb)
+{
+    LONG r;
+    if ((flags & 0x00030000u) == 0x00030000u) return ERROR_INVALID_PARAMETER;
+    if ((flags & 0x00030000u) && (!subkey || !*subkey)) return ERROR_INVALID_PARAMETER;
+    r = RegGetValueW(hkey, subkey, value, flags, type, data, pcb);
+    if (r == ERROR_INVALID_PARAMETER && (flags & 0x00030000u)) {
+        REGSAM sam = KEY_QUERY_VALUE | ((flags & 0x10000u) ? KEY_WOW64_64KEY : KEY_WOW64_32KEY);
+        HKEY sub = NULL;
+        r = RegOpenKeyExW(hkey, subkey, 0, sam, &sub);
+        if (r) return r;
+        r = RegGetValueW(sub, NULL, value, flags & ~0x00030000u, type, data, pcb);
+        RegCloseKey(sub);
+    }
+    return r;
+}
+
+VX_EXPORT LONG WINAPI vx_RegGetValueA(HKEY hkey, LPCSTR subkey, LPCSTR value, DWORD flags,
+                                      LPDWORD type, PVOID data, LPDWORD pcb)
+{
+    LONG r;
+    if ((flags & 0x00030000u) == 0x00030000u) return ERROR_INVALID_PARAMETER;
+    if ((flags & 0x00030000u) && (!subkey || !*subkey)) return ERROR_INVALID_PARAMETER;
+    r = RegGetValueA(hkey, subkey, value, flags, type, data, pcb);
+    if (r == ERROR_INVALID_PARAMETER && (flags & 0x00030000u)) {
+        REGSAM sam = KEY_QUERY_VALUE | ((flags & 0x10000u) ? KEY_WOW64_64KEY : KEY_WOW64_32KEY);
+        HKEY sub = NULL;
+        r = RegOpenKeyExA(hkey, subkey, 0, sam, &sub);
+        if (r) return r;
+        r = RegGetValueA(sub, NULL, value, flags & ~0x00030000u, type, data, pcb);
+        RegCloseKey(sub);
+    }
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_CheckTokenCapability(HANDLE tok, PSID cap_sid, PBOOL has_cap)
+{
+    VX_NATIVE_UPDATE(L"advapi32.dll", CheckTokenCapability, BOOL, (HANDLE, PSID, PBOOL), (tok, cap_sid, has_cap));
+    VX_TRACE("CheckTokenCapability");
+    if (!cap_sid || !has_cap) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *has_cap = FALSE;
+    return TRUE;
 }
 
 VX_EXPORT BOOL WINAPI vx_DeriveCapabilitySidsFromName(LPCWSTR cap_name, PSID **group_sids, DWORD *group_cnt,
@@ -356,6 +418,8 @@ VX_EXPORT BOOL WINAPI vx_DeriveCapabilitySidsFromName(LPCWSTR cap_name, PSID **g
     DWORD hlen = 32, i;
     DWORD *sid_cap, *sid_grp;
     PSID *arr_cap, *arr_grp;
+    WCHAR *upper;
+    SIZE_T nlen;
     SID_IDENTIFIER_AUTHORITY app_auth = { { 0, 0, 0, 0, 0, 15 } };
     SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
     VX_NATIVE_UPDATE(L"advapi32.dll", DeriveCapabilitySidsFromName, BOOL,
@@ -365,18 +429,31 @@ VX_EXPORT BOOL WINAPI vx_DeriveCapabilitySidsFromName(LPCWSTR cap_name, PSID **g
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    /* Windows 10 uppercases the UTF-16LE capability name before hashing with SHA-256. */
+    nlen = vx_wcslen(cap_name);
+    upper = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (nlen + 1) * sizeof(WCHAR));
+    if (!upper) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    for (i = 0; i < nlen; i++) {
+        WCHAR c = cap_name[i];
+        upper[i] = (c >= 'a' && c <= 'z') ? (WCHAR)(c - 32) : c;
+    }
+    upper[nlen] = 0;
     if (!CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) ||
         !CryptCreateHash(prov, CALG_SHA_256, 0, 0, &h) ||
-        !CryptHashData(h, (const BYTE *)cap_name, (DWORD)(vx_wcslen(cap_name) * sizeof(WCHAR)), 0) ||
+        !CryptHashData(h, (const BYTE *)upper, (DWORD)(nlen * sizeof(WCHAR)), 0) ||
         !CryptGetHashParam(h, HP_HASHVAL, hash, &hlen, 0)) {
+        HeapFree(GetProcessHeap(), 0, upper);
         if (h) CryptDestroyHash(h);
         if (prov) CryptReleaseContext(prov, 0);
         return FALSE;
     }
+    HeapFree(GetProcessHeap(), 0, upper);
     CryptDestroyHash(h);
     CryptReleaseContext(prov, 0);
+    /* Capability SID: S-1-15-3-1024-<8 SHA-256 DWORDs> (10 sub-authorities).
+     * Group SID:      S-1-5-32-<8 SHA-256 DWORDs> (9 sub-authorities, matching Windows 10). */
     sid_cap = LocalAlloc(LPTR, GetSidLengthRequired(10));
-    sid_grp = LocalAlloc(LPTR, GetSidLengthRequired(10));
+    sid_grp = LocalAlloc(LPTR, GetSidLengthRequired(9));
     arr_cap = LocalAlloc(LPTR, sizeof(PSID));
     arr_grp = LocalAlloc(LPTR, sizeof(PSID));
     if (!sid_cap || !sid_grp || !arr_cap || !arr_grp) {
@@ -392,11 +469,10 @@ VX_EXPORT BOOL WINAPI vx_DeriveCapabilitySidsFromName(LPCWSTR cap_name, PSID **g
     *GetSidSubAuthority(sid_cap, 1) = 1024;
     for (i = 0; i < 8; i++)
         *GetSidSubAuthority(sid_cap, 2 + i) = ((const DWORD *)hash)[i];
-    InitializeSid(sid_grp, &nt_auth, 10);
+    InitializeSid(sid_grp, &nt_auth, 9);
     *GetSidSubAuthority(sid_grp, 0) = 32;
-    *GetSidSubAuthority(sid_grp, 1) = 0x10000;
     for (i = 0; i < 8; i++)
-        *GetSidSubAuthority(sid_grp, 2 + i) = ((const DWORD *)hash)[i];
+        *GetSidSubAuthority(sid_grp, 1 + i) = ((const DWORD *)hash)[i];
     arr_cap[0] = sid_cap;
     arr_grp[0] = sid_grp;
     *cap_sids = arr_cap;
@@ -460,3 +536,13 @@ VX_EXPORT BOOL WINAPI vx_ChangeServiceConfigA(SC_HANDLE h, DWORD type, DWORD sta
     if (path && !service_is_driver(h, type)) prepare_service_a(SERVICE_WIN32, path);
     return ChangeServiceConfigA(h, type, start, err, path, group, tag, deps, user, pw, disp);
 }
+
+#if VX_OS < 602
+/* Windows 8+: CheckTokenMembershipEx (flags: 0 or CTMF_INCLUDE_APPCONTAINER=1). */
+VX_EXPORT BOOL WINAPI vx_CheckTokenMembershipEx(HANDLE tok, PSID sid, DWORD flags, PBOOL is_member)
+{
+    VX_TRACE("CheckTokenMembershipEx");
+    if (flags & ~1u) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return CheckTokenMembership(tok, sid, is_member);
+}
+#endif

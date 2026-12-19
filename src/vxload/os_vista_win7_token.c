@@ -22,9 +22,21 @@ static NTSTATUS NTAPI hook_qit(HANDLE token, ULONG cls, PVOID buf, ULONG len, PU
     NTSTATUS st = real(token, cls, buf, len, ret);
     ULONG type, got, need, i;
     if (st != (NTSTATUS)0xC0000003 /* STATUS_INVALID_INFO_CLASS */) return st;
+    if (cls == 40 /* TokenIsRestricted */) {
+        ULONG restricted = 0;
+        BYTE sbuf[256];
+        /* Query real TokenRestrictedSids (11): GroupCount > 0 means restricted. */
+        st = real(token, 11 /* TokenRestrictedSids */, sbuf, sizeof(sbuf), &got);
+        if (st >= 0 && got >= sizeof(ULONG)) restricted = (*(ULONG *)sbuf != 0) ? 1 : 0;
+        else if (st == VX_TOO_SMALL) restricted = 1;
+        else if (st < 0) return st;
+        if (ret) *ret = sizeof(ULONG);
+        if (!buf || len < sizeof(ULONG)) return VX_TOO_SMALL;
+        *(ULONG *)buf = restricted;
+        return 0;
+    }
     if (cls == 31 /* TokenAppContainerSid */ || cls == 41 /* TokenProcessTrustLevel */) need = sizeof(PVOID);
-    else if (cls == 29 /* TokenIsAppContainer */ || cls == 32 /* TokenAppContainerNumber */ ||
-             cls == 40 /* TokenIsRestricted */) need = sizeof(ULONG);
+    else if (cls == 29 /* TokenIsAppContainer */ || cls == 32 /* TokenAppContainerNumber */) need = sizeof(ULONG);
     else return st;
     /* a real token, that may be asked? (Windows looks at the question first) */
     if ((st = real(token, 8 /* TokenType */, &type, sizeof(type), &got)) < 0) return st;

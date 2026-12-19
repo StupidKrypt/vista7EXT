@@ -129,9 +129,9 @@ static void sha2(void)
 
 typedef struct {
     DWORD cbSize;
-    DWORD dwFlags;
+    DWORD dwVersion;
+    BOOL  isMultiSign;
     DWORD dwReserved;
-    BOOL fOk;
 } VX_SIP_CAPSET_V2;
 
 VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
@@ -141,9 +141,9 @@ VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    c->dwFlags = 0;
+    c->dwVersion = 2;
+    c->isMultiSign = FALSE;
     c->dwReserved = 0;
-    c->fOk = TRUE;
     return TRUE;
 }
 
@@ -171,15 +171,17 @@ VX_EXPORT BOOL WINAPI vx_CryptCATAdminAcquireContext2(HCATADMIN *out, const GUID
 VX_EXPORT BOOL WINAPI vx_CryptCATAdminCalcHashFromFileHandle2(HCATADMIN admin, HANDLE file, DWORD *cb, BYTE *hash, DWORD flags)
 { VX_NATIVE_UPDATE(TRUST, CryptCATAdminCalcHashFromFileHandle2, BOOL, (HCATADMIN admin, HANDLE file, DWORD *cb, BYTE *hash, DWORD flags),
                    (admin, file, cb, hash, flags));
+    if (!admin) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return CryptCATAdminCalcHashFromFileHandle(file, cb, hash, flags);
 }
 #endif
 
-VX_EXPORT HRESULT WINAPI vx_WTGetSignatureInfo(PCWSTR file, HANDLE f, DWORD flags, PVOID info, PVOID extra, PVOID *cert)
+VX_EXPORT HRESULT WINAPI vx_WTGetSignatureInfo(PCWSTR file, HANDLE f, DWORD flags, PVOID info, PVOID *ppCertContext, HANDLE *phWVTStateData)
 {
     VX_NATIVE_UPDATE(L"wintrust.dll", WTGetSignatureInfo, HRESULT,
-                     (PCWSTR file, HANDLE f, DWORD flags, PVOID info, PVOID extra, PVOID *cert),
-                     (file, f, flags, info, extra, cert));
-    if (cert) *cert = NULL;
+                     (PCWSTR, HANDLE, DWORD, PVOID, PVOID *, HANDLE *),
+                     (file, f, flags, info, ppCertContext, phWVTStateData));
+    if (ppCertContext) *ppCertContext = NULL;
+    if (phWVTStateData) *phWVTStateData = NULL;
     return E_NOTIMPL;
 }

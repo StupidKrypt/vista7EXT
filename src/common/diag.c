@@ -169,15 +169,20 @@ static void append(const WCHAR *path, const WCHAR *text, BOOL only_plain)
     WideCharToMultiByte(CP_UTF8, 0, text, -1, u8, len, NULL, NULL);
     f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, flags, NULL);
     if (f != INVALID_HANDLE_VALUE && only_plain && !plain_file(f)) { CloseHandle(f); f = INVALID_HANDLE_VALUE; }
-    if (f != INVALID_HANDLE_VALUE && GetFileSize(f, NULL) > 2u * 1024 * 1024) {   /* keep one older file */
-        CloseHandle(f);
-        vx_wcscpyn(old, path, MAX_PATH + 90);
-        vx_wcscatn(old, L".old", MAX_PATH + 90);
-        MoveFileExW(path, old, MOVEFILE_REPLACE_EXISTING);
-        f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, flags, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD hi = 0, sz = GetFileSize(f, &hi);
+        if ((sz != INVALID_FILE_SIZE || GetLastError() == NO_ERROR) && (hi || sz > 2u * 1024 * 1024)) {   /* keep one older file */
+            CloseHandle(f);
+            vx_wcscpyn(old, path, MAX_PATH + 90);
+            vx_wcscatn(old, L".old", MAX_PATH + 90);
+            MoveFileExW(path, old, MOVEFILE_REPLACE_EXISTING);
+            f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, flags, NULL);
+            if (f != INVALID_HANDLE_VALUE && only_plain && !plain_file(f)) { CloseHandle(f); f = INVALID_HANDLE_VALUE; }
+        }
     }
     if (f != INVALID_HANDLE_VALUE) {
-        if (!GetFileSize(f, NULL)) WriteFile(f, "\xEF\xBB\xBF", 3, &w, NULL);
+        DWORD hi = 0, sz = GetFileSize(f, &hi);
+        if (sz == 0 && hi == 0) WriteFile(f, "\xEF\xBB\xBF", 3, &w, NULL);
         WriteFile(f, u8, (DWORD)len - 1, &w, NULL);
         CloseHandle(f);
     }

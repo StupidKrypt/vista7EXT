@@ -43,8 +43,16 @@ static BOOL transfer(HANDLE h, HANDLE ev, BOOL write, void *buf, DWORD len, DWOR
     vx_memset(&ov, 0, sizeof(ov));
     ov.hEvent = ev;
     ResetEvent(ev);
-    ok = write ? WriteFile(h, buf, len, NULL, &ov) : ReadFile(h, buf, len, NULL, &ov);
-    if (!ok && GetLastError() != ERROR_IO_PENDING) return FALSE;
+    ok = write ? WriteFile(h, buf, len, done, &ov) : ReadFile(h, buf, len, done, &ov);
+    if (ok) return TRUE;
+    {
+        DWORD err = GetLastError();
+        if (!write && err == ERROR_MORE_DATA) {
+            GetOverlappedResult(h, &ov, done, FALSE);
+            return TRUE;
+        }
+        if (err != ERROR_IO_PENDING) return FALSE;
+    }
     left = (LONG)(until - GetTickCount());
     if (WaitForSingleObject(ev, left > 0 ? (DWORD)left : 0) != WAIT_OBJECT_0) {
         CancelIo(h);
@@ -52,7 +60,11 @@ static BOOL transfer(HANDLE h, HANDLE ev, BOOL write, void *buf, DWORD len, DWOR
         SetLastError(ERROR_TIMEOUT);
         return FALSE;
     }
-    return GetOverlappedResult(h, &ov, done, FALSE);
+    if (!GetOverlappedResult(h, &ov, done, FALSE)) {
+        if (!write && GetLastError() == ERROR_MORE_DATA) return TRUE;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 BOOL vx_pipe_call(const WCHAR *req, WCHAR *rep, DWORD cch, DWORD timeout_ms, BOOL impersonate)

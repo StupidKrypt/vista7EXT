@@ -16,13 +16,17 @@ VX_EXPORT LONG WINAPI vx_GetApplicationUserModelId(HANDLE p, UINT32 *len, PWSTR 
 VX_EXPORT LONG WINAPI vx_GetPackagesByPackageFamily(PCWSTR fam, UINT32 *count, PWSTR *names, UINT32 *len, WCHAR *buf)
 {
     VX_TRACE("GetPackagesByPackageFamily");
-    if (count) *count = 0;
-    if (len) *len = 0;
+    if (!fam || !count || !len) return ERROR_INVALID_PARAMETER;
+    *count = 0;
+    *len = 0;
     return ERROR_SUCCESS;
 }
 /* Windows 10: the same question with filters (Edge imports it); no packages here either */
 VX_EXPORT LONG WINAPI vx_FindPackagesByPackageFamily(PCWSTR fam, UINT32 flags, UINT32 *count, PWSTR *names, UINT32 *len, WCHAR *buf, UINT32 *props)
 {
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, FindPackagesByPackageFamily, LONG, (PCWSTR, UINT32, UINT32 *, PWSTR *, UINT32 *, WCHAR *, UINT32 *), (fam, flags, count, names, len, buf, props));
+#endif
     VX_TRACE("FindPackagesByPackageFamily");
     if (!fam || !count || !len) return ERROR_INVALID_PARAMETER;
     *count = 0;
@@ -32,6 +36,9 @@ VX_EXPORT LONG WINAPI vx_FindPackagesByPackageFamily(PCWSTR fam, UINT32 flags, U
 /* takes a reference from OpenPackageInfoByFullName, which never gives one here */
 VX_EXPORT LONG WINAPI vx_GetPackageApplicationIds(PVOID ref, UINT32 *len, BYTE *buf, UINT32 *count)
 {
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, GetPackageApplicationIds, LONG, (PVOID, UINT32 *, BYTE *, UINT32 *), (ref, len, buf, count));
+#endif
     VX_TRACE("GetPackageApplicationIds");
     if (count) *count = 0;
     return ERROR_INVALID_PARAMETER;
@@ -137,9 +144,11 @@ VX_EXPORT LONG WINAPI vx_PackageIdFromFullName(PCWSTR full, const UINT32 flags, 
 VX_EXPORT LONG WINAPI vx_PackageFamilyNameFromFullName(PCWSTR full, UINT32 *len, PWSTR out)
 {
     pkg_parts s;
-    UINT32 need;
+    UINT64 ver;
+    UINT32 arch, need;
     VX_TRACE("PackageFamilyNameFromFullName");
-    if (!len || !pkg_split(full, &s)) return ERROR_INVALID_PARAMETER;
+    if (!len || !pkg_split(full, &s) || !pkg_version(s.p[1], s.n[1], &ver) || !pkg_arch(s.p[2], s.n[2], &arch))
+        return ERROR_INVALID_PARAMETER;
     need = (UINT32)(s.n[0] + 1 + s.n[4] + 1);
     if (!out || *len < need) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
     vx_memcpy(out, s.p[0], s.n[0] * sizeof(WCHAR));
@@ -150,11 +159,126 @@ VX_EXPORT LONG WINAPI vx_PackageFamilyNameFromFullName(PCWSTR full, UINT32 *len,
     return ERROR_SUCCESS;
 }
 
-VX_EXPORT LONG WINAPI vx_GetPackagePathByFullName(PCWSTR name, UINT32 *len, PWSTR path) { VX_TRACE("GetPackagePathByFullName"); return ERROR_NOT_FOUND; }
-VX_EXPORT LONG WINAPI vx_GetStagedPackagePathByFullName(PCWSTR name, UINT32 *len, PWSTR path) { VX_TRACE("GetStagedPackagePathByFullName"); return ERROR_NOT_FOUND; }
+VX_EXPORT LONG WINAPI vx_GetPackagePathByFullName(PCWSTR name, UINT32 *len, PWSTR path)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, GetPackagePathByFullName, LONG, (PCWSTR, UINT32 *, PWSTR), (name, len, path));
+#endif
+    VX_TRACE("GetPackagePathByFullName");
+    return ERROR_NOT_FOUND;
+}
+VX_EXPORT LONG WINAPI vx_GetStagedPackagePathByFullName(PCWSTR name, UINT32 *len, PWSTR path)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, GetStagedPackagePathByFullName, LONG, (PCWSTR, UINT32 *, PWSTR), (name, len, path));
+#endif
+    VX_TRACE("GetStagedPackagePathByFullName");
+    return ERROR_NOT_FOUND;
+}
 VX_EXPORT LONG WINAPI vx_GetPackagePath(const void *id, UINT32 r, UINT32 *len, PWSTR path) { VX_TRACE("GetPackagePath"); return ERROR_NOT_FOUND; }
+VX_EXPORT LONG WINAPI vx_GetPackageFamilyNameFromToken(HANDLE t, UINT32 *len, PWSTR buf) { VX_TRACE("GetPackageFamilyNameFromToken"); (void)t; (void)len; (void)buf; return NO_PACKAGE; }
+VX_EXPORT LONG WINAPI vx_GetPackageFullNameFromToken(HANDLE t, UINT32 *len, PWSTR buf) { VX_TRACE("GetPackageFullNameFromToken"); (void)t; (void)len; (void)buf; return NO_PACKAGE; }
 VX_EXPORT LONG WINAPI vx_OpenPackageInfoByFullName(PCWSTR name, UINT32 r, PVOID *ref) { VX_TRACE("OpenPackageInfoByFullName"); if (ref) *ref = NULL; return ERROR_NOT_FOUND; }
 VX_EXPORT LONG WINAPI vx_ClosePackageInfo(PVOID ref) { VX_TRACE("ClosePackageInfo"); return ERROR_SUCCESS; }
+VX_EXPORT LONG WINAPI vx_GetPackageInfo(PVOID ref, const UINT32 flags, UINT32 *len, BYTE *buf, UINT32 *count)
+{
+    VX_TRACE("GetPackageInfo");
+    (void)ref; (void)flags; (void)len; (void)buf;
+    if (count) *count = 0;
+    return ERROR_INVALID_PARAMETER;
+}
+
+VX_EXPORT LONG WINAPI vx_PackageFamilyNameFromId(const vx_package_id *id, UINT32 *len, PWSTR out)
+{
+    SIZE_T nl, pl;
+    UINT32 need;
+    VX_TRACE("PackageFamilyNameFromId");
+    if (!id || !len || !id->name || !id->name[0] || !id->publisherId || !id->publisherId[0])
+        return ERROR_INVALID_PARAMETER;
+    nl = vx_wcslen(id->name);
+    pl = vx_wcslen(id->publisherId);
+    need = (UINT32)(nl + 1 + pl + 1);
+    if (!out || *len < need) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
+    vx_memcpy(out, id->name, nl * sizeof(WCHAR));
+    out[nl] = '_';
+    vx_memcpy(out + nl + 1, id->publisherId, pl * sizeof(WCHAR));
+    out[need - 1] = 0;
+    *len = need;
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT LONG WINAPI vx_VerifyPackageFullName(PCWSTR full)
+{
+    pkg_parts s;
+    UINT64 ver;
+    UINT32 arch;
+    VX_TRACE("VerifyPackageFullName");
+    if (!pkg_split(full, &s) || !pkg_version(s.p[1], s.n[1], &ver) || !pkg_arch(s.p[2], s.n[2], &arch))
+        return ERROR_INVALID_PARAMETER;
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT LONG WINAPI vx_VerifyPackageFamilyName(PCWSTR fam)
+{
+    const WCHAR *u = NULL, *c;
+    SIZE_T nl, pl;
+    VX_TRACE("VerifyPackageFamilyName");
+    if (!fam || !*fam) return ERROR_INVALID_PARAMETER;
+    for (c = fam; *c; c++) {
+        if (*c == '_') {
+            if (u) return ERROR_INVALID_PARAMETER;
+            u = c;
+        }
+    }
+    if (!u) return ERROR_INVALID_PARAMETER;
+    nl = (SIZE_T)(u - fam);
+    pl = (SIZE_T)(c - (u + 1));
+    if (nl < 3 || nl > 50 || pl != 13) return ERROR_INVALID_PARAMETER;
+    return ERROR_SUCCESS;
+}
+
+#if VX_OS < 602
+VX_EXPORT BOOL WINAPI vx_GetAppContainerNamedObjectPath(HANDLE tok, PSID sid, ULONG len, LPWSTR out, PULONG ret)
+{
+    VX_TRACE("GetAppContainerNamedObjectPath");
+    (void)tok; (void)len; (void)out;
+    if (!ret) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *ret = 0;
+    SetLastError(sid ? ERROR_NOT_SUPPORTED : ERROR_NOT_FOUND);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_GetCachedSigningLevel(HANDLE file, PULONG flags, PULONG level,
+                                               PUCHAR thumb, PULONG thumb_sz, PULONG alg)
+{
+    VX_TRACE("GetCachedSigningLevel");
+    (void)file; (void)flags; (void)level; (void)thumb; (void)thumb_sz; (void)alg;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetCachedSigningLevel(PHANDLE files, ULONG count, ULONG flags, HANDLE src)
+{
+    VX_TRACE("SetCachedSigningLevel");
+    (void)files; (void)count; (void)flags; (void)src;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+#endif
+
+VX_EXPORT BOOL WINAPI vx_QuirkIsEnabled(ULONG id)
+{
+    VX_TRACE("QuirkIsEnabled");
+    (void)id;
+    return FALSE;
+}
+
+VX_EXPORT BOOL WINAPI vx_QuirkIsEnabled3(PVOID unk, ULONG id)
+{
+    VX_TRACE("QuirkIsEnabled3");
+    (void)unk; (void)id;
+    return FALSE;
+}
 
 /* AppPolicy* (Windows 10): the answers a classic desktop program gets. */
 VX_EXPORT LONG WINAPI vx_AppPolicyGetProcessTerminationMethod(HANDLE t, int *p) { VX_TRACE("AppPolicyGetProcessTerminationMethod"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
@@ -166,17 +290,8 @@ VX_EXPORT LONG WINAPI vx_AppPolicyGetCreateFileAccess(HANDLE t, int *p) { VX_TRA
 VX_EXPORT LONG WINAPI vx_AppPolicyGetClrCompat(HANDLE t, int *p) { VX_TRACE("AppPolicyGetClrCompat"); if (!p) return ERROR_INVALID_PARAMETER; *p = 1; return ERROR_SUCCESS; }
 VX_EXPORT LONG WINAPI vx_AppPolicyGetLifecycleManagement(HANDLE t, int *p) { VX_TRACE("AppPolicyGetLifecycleManagement"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
 
-/* Strip Windows 10 console VT flags (ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x4
- * and ENABLE_VIRTUAL_TERMINAL_INPUT 0x200) when downlevel rejects them. */
-VX_EXPORT BOOL WINAPI vx_SetConsoleMode(HANDLE h, DWORD mode)
-{
-    if (SetConsoleMode(h, mode)) return TRUE;
-    if (GetLastError() == ERROR_INVALID_PARAMETER && (mode & 0x0204u)) {
-        VX_TRACE("SetConsoleMode: stripped VT flags");
-        return SetConsoleMode(h, mode & ~0x0204u);
-    }
-    return FALSE;
-}
+/* SetConsoleMode is NOT wrapped: faking Win10 VT flags (0x0004/0x0200) breaks
+ * CLI ANSI fallback and strips ENABLE_ECHO_INPUT (0x0004) on stdin. */
 
 /* ---- pseudo console (Windows 10 1809): not possible on Vista ------------ */
 VX_EXPORT HRESULT WINAPI vx_CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, PVOID *pc)
@@ -193,7 +308,153 @@ VX_EXPORT void WINAPI vx_ClosePseudoConsole(PVOID pc) { VX_TRACE("ClosePseudoCon
 VX_EXPORT HRESULT WINAPI vx_WerRegisterRuntimeExceptionModule(PCWSTR dll, PVOID ctx) { VX_TRACE("WerRegisterRuntimeExceptionModule"); return S_OK; }
 VX_EXPORT HRESULT WINAPI vx_WerUnregisterRuntimeExceptionModule(PCWSTR dll, PVOID ctx) { VX_TRACE("WerUnregisterRuntimeExceptionModule"); return S_OK; }
 #endif
-VX_EXPORT HRESULT WINAPI vx_WerRegisterExcludedMemoryBlock(const void *a, DWORD s) { VX_TRACE("WerRegisterExcludedMemoryBlock"); return S_OK; }
-VX_EXPORT HRESULT WINAPI vx_WerUnregisterExcludedMemoryBlock(const void *a) { VX_TRACE("WerUnregisterExcludedMemoryBlock"); return S_OK; }
-VX_EXPORT HRESULT WINAPI vx_WerRegisterCustomMetadata(PCWSTR k, PCWSTR v) { VX_TRACE("WerRegisterCustomMetadata"); return S_OK; }
-VX_EXPORT HRESULT WINAPI vx_WerUnregisterCustomMetadata(PCWSTR k) { VX_TRACE("WerUnregisterCustomMetadata"); return S_OK; }
+VX_EXPORT HRESULT WINAPI vx_WerRegisterExcludedMemoryBlock(const void *a, DWORD s)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, WerRegisterExcludedMemoryBlock, HRESULT, (const void *, DWORD), (a, s));
+#endif
+    VX_TRACE("WerRegisterExcludedMemoryBlock");
+    return a ? S_OK : E_INVALIDARG;
+}
+VX_EXPORT HRESULT WINAPI vx_WerUnregisterExcludedMemoryBlock(const void *a)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, WerUnregisterExcludedMemoryBlock, HRESULT, (const void *), (a));
+#endif
+    VX_TRACE("WerUnregisterExcludedMemoryBlock");
+    return a ? S_OK : E_INVALIDARG;
+}
+VX_EXPORT HRESULT WINAPI vx_WerRegisterCustomMetadata(PCWSTR k, PCWSTR v) { VX_TRACE("WerRegisterCustomMetadata"); return (k && v) ? S_OK : E_INVALIDARG; }
+VX_EXPORT HRESULT WINAPI vx_WerUnregisterCustomMetadata(PCWSTR k) { VX_TRACE("WerUnregisterCustomMetadata"); return k ? S_OK : E_INVALIDARG; }
+VX_EXPORT HRESULT WINAPI vx_WerRegisterAdditionalProcess(DWORD pid, DWORD tid) { VX_TRACE("WerRegisterAdditionalProcess"); (void)tid; return pid ? S_OK : E_INVALIDARG; }
+VX_EXPORT HRESULT WINAPI vx_WerUnregisterAdditionalProcess(DWORD pid) { VX_TRACE("WerUnregisterAdditionalProcess"); return pid ? S_OK : E_INVALIDARG; }
+VX_EXPORT HRESULT WINAPI vx_WerRegisterAppLocalDump(PCWSTR path) { VX_TRACE("WerRegisterAppLocalDump"); return path ? S_OK : E_INVALIDARG; }
+VX_EXPORT HRESULT WINAPI vx_WerUnregisterAppLocalDump(void) { VX_TRACE("WerUnregisterAppLocalDump"); return S_OK; }
+
+/* ---- more app-model names (Windows 8 / 8.1): only the syntax, no package is
+ * ever installed or running here ------------------------------------------- */
+VX_EXPORT LONG WINAPI vx_GetPackageId(HANDLE proc, UINT32 *len, BYTE *buf)
+{
+    VX_TRACE("GetPackageId");
+    (void)proc; (void)buf;
+    if (!len) return ERROR_INVALID_PARAMETER;
+    return NO_PACKAGE;
+}
+
+/* "Name_1.2.3.4_x64_ResourceId_PublisherId" from a PACKAGE_ID */
+VX_EXPORT LONG WINAPI vx_PackageFullNameFromId(const vx_package_id *id, UINT32 *len, PWSTR out)
+{
+    static const struct { UINT32 arch; const WCHAR *name; } t[] = {
+        { 0, L"x86" }, { 5, L"arm" }, { 9, L"x64" }, { 11, L"neutral" }, { 12, L"arm64" }, { 14, L"x86a64" } };
+    WCHAR buf[50 + 1 + 23 + 1 + 7 + 1 + 30 + 1 + 13 + 1];
+    const WCHAR *arch = NULL;
+    SIZE_T nl, rl, pl;
+    UINT32 need;
+    int i;
+    VX_TRACE("PackageFullNameFromId");
+    if (!id || !len || !id->name || !id->publisherId) return ERROR_INVALID_PARAMETER;
+    for (i = 0; i < (int)(sizeof(t) / sizeof(t[0])); i++)
+        if (t[i].arch == id->processorArchitecture) arch = t[i].name;
+    nl = vx_wcslen(id->name);
+    pl = vx_wcslen(id->publisherId);
+    rl = id->resourceId ? vx_wcslen(id->resourceId) : 0;
+    if (!arch || nl < 3 || nl > 50 || pl != 13 || rl > 30) return ERROR_INVALID_PARAMETER;
+    buf[0] = 0;
+    vx_wcscatn(buf, id->name, ARRAYSIZE(buf));
+    for (i = 3; i >= 0; i--) {
+        vx_wcscatn(buf, i == 3 ? L"_" : L".", ARRAYSIZE(buf));
+        vx_cat_num(buf, ARRAYSIZE(buf), (ULONG_PTR)((id->version >> (16 * i)) & 0xFFFF));
+    }
+    vx_wcscatn(buf, L"_", ARRAYSIZE(buf));
+    vx_wcscatn(buf, arch, ARRAYSIZE(buf));
+    vx_wcscatn(buf, L"_", ARRAYSIZE(buf));
+    if (rl) vx_wcscatn(buf, id->resourceId, ARRAYSIZE(buf));
+    vx_wcscatn(buf, L"_", ARRAYSIZE(buf));
+    vx_wcscatn(buf, id->publisherId, ARRAYSIZE(buf));
+    need = (UINT32)vx_wcslen(buf) + 1;
+    if (!out || *len < need) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
+    vx_memcpy(out, buf, need * sizeof(WCHAR));
+    *len = need;
+    return ERROR_SUCCESS;
+}
+
+/* copies n characters and a zero if *len allows; the lengths count the zero */
+static BOOL put_part(const WCHAR *s, SIZE_T n, UINT32 *len, PWSTR out)
+{
+    BOOL fits = out && *len >= n + 1;
+    if (fits) { vx_memcpy(out, s, n * sizeof(WCHAR)); out[n] = 0; }
+    *len = (UINT32)(n + 1);
+    return fits;
+}
+
+/* "Name_PublisherId" -> its two parts */
+VX_EXPORT LONG WINAPI vx_PackageNameAndPublisherIdFromFamilyName(PCWSTR fam, UINT32 *nlen, PWSTR name,
+                                                                 UINT32 *plen, PWSTR pubid)
+{
+    const WCHAR *u;
+    BOOL a, b;
+    VX_TRACE("PackageNameAndPublisherIdFromFamilyName");
+    if (!nlen || !plen || vx_VerifyPackageFamilyName(fam) != ERROR_SUCCESS) return ERROR_INVALID_PARAMETER;
+    for (u = fam; *u != '_'; u++) ;
+    a = put_part(fam, (SIZE_T)(u - fam), nlen, name);
+    b = put_part(u + 1, vx_wcslen(u + 1), plen, pubid);
+    return a && b ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
+}
+
+/* "Family!AppId": an application user model id (Windows 8.1; 8.0 lacks these) */
+static BOOL app_id_ok(const WCHAR *app, SIZE_T n)
+{
+    SIZE_T i;
+    if (!n || n > 64) return FALSE;
+    for (i = 0; i < n; i++)
+        if (!((app[i] >= 'A' && app[i] <= 'Z') || (app[i] >= 'a' && app[i] <= 'z') ||
+              (app[i] >= '0' && app[i] <= '9') || (i && app[i] == '.')))
+            return FALSE;
+    return TRUE;
+}
+
+VX_EXPORT LONG WINAPI vx_FormatApplicationUserModelId(PCWSTR fam, PCWSTR app, UINT32 *len, PWSTR out)
+{
+    SIZE_T fl, al;
+    UINT32 need;
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, FormatApplicationUserModelId, LONG, (PCWSTR, PCWSTR, UINT32 *, PWSTR), (fam, app, len, out));
+#endif
+    VX_TRACE("FormatApplicationUserModelId");
+    if (!len || !app || vx_VerifyPackageFamilyName(fam) != ERROR_SUCCESS) return ERROR_INVALID_PARAMETER;
+    fl = vx_wcslen(fam);
+    al = vx_wcslen(app);
+    if (!app_id_ok(app, al)) return ERROR_INVALID_PARAMETER;
+    need = (UINT32)(fl + 1 + al + 1);
+    if (!out || *len < need) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
+    vx_memcpy(out, fam, fl * sizeof(WCHAR));
+    out[fl] = '!';
+    vx_memcpy(out + fl + 1, app, al * sizeof(WCHAR));
+    out[need - 1] = 0;
+    *len = need;
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT LONG WINAPI vx_ParseApplicationUserModelId(PCWSTR aumid, UINT32 *flen, PWSTR fam, UINT32 *alen, PWSTR app)
+{
+    WCHAR famcopy[50 + 1 + 13 + 1];
+    const WCHAR *bang = NULL, *c;
+    SIZE_T fl;
+    BOOL a, b;
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, ParseApplicationUserModelId, LONG, (PCWSTR, UINT32 *, PWSTR, UINT32 *, PWSTR), (aumid, flen, fam, alen, app));
+#endif
+    VX_TRACE("ParseApplicationUserModelId");
+    if (!aumid || !flen || !alen) return ERROR_INVALID_PARAMETER;
+    for (c = aumid; *c; c++)
+        if (*c == '!') { if (bang) return ERROR_INVALID_PARAMETER; bang = c; }
+    if (!bang) return ERROR_INVALID_PARAMETER;
+    fl = (SIZE_T)(bang - aumid);
+    if (fl >= ARRAYSIZE(famcopy) || !app_id_ok(bang + 1, vx_wcslen(bang + 1))) return ERROR_INVALID_PARAMETER;
+    vx_memcpy(famcopy, aumid, fl * sizeof(WCHAR));
+    famcopy[fl] = 0;
+    if (vx_VerifyPackageFamilyName(famcopy) != ERROR_SUCCESS) return ERROR_INVALID_PARAMETER;
+    a = put_part(aumid, fl, flen, fam);
+    b = put_part(bang + 1, vx_wcslen(bang + 1), alen, app);
+    return a && b ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
+}

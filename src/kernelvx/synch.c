@@ -197,6 +197,7 @@ VX_EXPORT BOOL WINAPI vx_DeleteSynchronizationBarrier(VX_SYNCHRONIZATION_BARRIER
 {
     VX_TRACE("DeleteSynchronizationBarrier");
     vx_barrier *x = (vx_barrier *)b;
+    if (!x) return TRUE;
     while (InterlockedCompareExchange(&x->inside, 0, 0)) SwitchToThread();
     return TRUE;
 }
@@ -241,3 +242,20 @@ VX_EXPORT BOOL WINAPI vx_InitializeCriticalSectionEx(LPCRITICAL_SECTION cs, DWOR
     if (InitializeCriticalSectionEx(cs, spin, flags & (0x00FFFFFF | 0x01000000))) return TRUE;  /* keep NO_DEBUG_INFO */
     return InitializeCriticalSectionEx(cs, spin, flags & 0x00FFFFFF);
 }
+
+#if VX_OS < 602
+/* Windows 8+ __stdcall wrapper around ntdll!RtlInterlockedPushListSList (__fastcall).
+ * Imported by PowerShell 7 / .NET 8+, Chromium, and lock-free C++/Rust runtimes. */
+VX_EXPORT PSLIST_ENTRY WINAPI vx_InterlockedPushListSListEx(PSLIST_HEADER head, PSLIST_ENTRY list,
+                                                            PSLIST_ENTRY list_end, ULONG count)
+{
+    typedef PSLIST_ENTRY (__fastcall *push_fn)(PSLIST_HEADER, PSLIST_ENTRY, PSLIST_ENTRY, ULONG);
+    static push_fn volatile p_fn;
+    static volatile LONG done;
+    if (!done) {
+        p_fn = (push_fn)(void *)vx_native(L"ntdll.dll", "RtlInterlockedPushListSList");
+        InterlockedExchange(&done, 1);
+    }
+    return p_fn ? p_fn(head, list, list_end, count) : NULL;
+}
+#endif

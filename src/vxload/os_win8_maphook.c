@@ -82,7 +82,8 @@ static void lower_cookieless(BYTE *base)
     if (VX_KUSER_NT_MAJOR != 6 || VX_KUSER_NT_MINOR != 3) return;
     if (ss[0] < 6 || (ss[0] == 6 && ss[1] < 3)) return;
     if (ndir > 10 && dir[10].VirtualAddress && dir[10].Size >= (pe64 ? 0x60u : 0x40u) &&
-        dir[10].VirtualAddress + (pe64 ? 0x60u : 0x40u) <= nh->OptionalHeader.SizeOfImage)
+        dir[10].VirtualAddress < nh->OptionalHeader.SizeOfImage &&
+        (pe64 ? 0x60u : 0x40u) <= nh->OptionalHeader.SizeOfImage - dir[10].VirtualAddress)
         cookie = pe64 ? *(ULONGLONG *)(base + dir[10].VirtualAddress + 0x58) : *(ULONG *)(base + dir[10].VirtualAddress + 0x3C);
     if (cookie) return;
     if (NtProtectVirtualMemory(NtCurrentProcess(), &page, &sz, PAGE_READWRITE, &old) < 0) return;
@@ -92,21 +93,6 @@ static void lower_cookieless(BYTE *base)
     trace("8.1: a DLL without a security cookie that asks for 6.3 or later gets 6.2", NULL, NULL);
 }
 
-static BOOL mark_mapped_base(void *base)
-{
-    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
-    static void *seen[64];
-    static ULONG pos;
-    ULONG i;
-    RtlAcquireSRWLockExclusive(&lock);
-    for (i = 0; i < 64; i++) {
-        if (seen[i] == base) { RtlReleaseSRWLockExclusive(&lock); return FALSE; }
-    }
-    seen[pos++ & 63] = base;
-    RtlReleaseSRWLockExclusive(&lock);
-    return TRUE;
-}
-
 static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR zb, SIZE_T commit, const LARGE_INTEGER *off,
                                SIZE_T *view, SECTION_INHERIT inh, ULONG at, ULONG prot)
 {
@@ -114,13 +100,11 @@ static NTSTATUS NTAPI hook_mvs(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR z
     MEMORY_BASIC_INFORMATION mbi;
     mapped_name nb;
     if (st >= 0 && g_on && proc == NtCurrentProcess() && base && *base &&
-        !(at & 0x01000000 /* SEC_IMAGE_NO_EXECUTE */) &&
         NtQueryVirtualMemory(proc, *base, MemoryBasicInformation, &mbi, sizeof(mbi), NULL) >= 0 &&
         mbi.Type == MEM_IMAGE && mbi.AllocationBase == *base &&
         !(mbi.AllocationProtect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY)) &&
         whole_image(*base, off, view) &&
-        name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us) &&
-        mark_mapped_base(*base)) {
+        name_of_mapping(*base, &nb) && !in_windows_nt(&nb.us)) {
         trace_w("mapped:", nb.us.Buffer, nb.us.Length / sizeof(WCHAR));
         lower_cookieless(*base);
         rewrite(*base);

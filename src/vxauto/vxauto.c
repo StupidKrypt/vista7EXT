@@ -215,6 +215,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
         report(SERVICE_STOP_PENDING);
     for (i = 0; i < nth; i++) CloseHandle(th[i]);
+    reports_stop();
     CloseHandle(g_stop);
     CloseHandle(g_logon);
     vxp_arrivals_end();                             /* (vxrun would ask a service that is not there) */
@@ -376,7 +377,8 @@ int wmain(int argc, WCHAR **argv)
     }
     if (argc > 1 && (!vx_wcsicmp(argv[1], L"/enable") || !vx_wcsicmp(argv[1], L"/disable") ||
                      !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") ||
-                     !vx_wcsicmp(argv[1], L"/setups") || !vx_wcsicmp(argv[1], L"/reports"))) {
+                     !vx_wcsicmp(argv[1], L"/setups") || !vx_wcsicmp(argv[1], L"/reports") ||
+                     !vx_wcsicmp(argv[1], L"/auto") || !vx_wcsicmp(argv[1], L"/gpu") || !vx_wcsicmp(argv[1], L"/reset"))) {
         if (!is_elevated()) {
             con_print(L"This needs administrator rights: run it from an administrator command prompt.\r\n");
             r = 5;
@@ -398,6 +400,15 @@ int wmain(int argc, WCHAR **argv)
             r = print_status();
         } else if (!vx_wcsicmp(argv[1], L"/reports")) {
             set_reports(argc > 2 && argv[2][0] == '1');
+            r = print_status();
+        } else if (!vx_wcsicmp(argv[1], L"/auto")) {
+            set_auto(argc > 2 && argv[2][0] == '1');
+            r = print_status();
+        } else if (!vx_wcsicmp(argv[1], L"/gpu")) {
+            set_gpu(argc > 2 && argv[2][0] == '1');
+            r = print_status();
+        } else if (!vx_wcsicmp(argv[1], L"/reset")) {
+            reset_defaults();
             r = print_status();
         } else if (!vx_wcsicmp(argv[1], L"/prepare")) {
             r = argc > 2 ? handle_single(argv[2], L"asked from the command line", FROM_NONE, FALSE) : -1;

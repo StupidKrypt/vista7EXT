@@ -45,6 +45,8 @@ typedef struct {
     WCHAR path[MAX_PATH];               /* the program (a shortcut's target) */
     WCHAR custom[40];                   /* its own version given by number, if it has one */
     BOOL was_on;                        /* VistaExt ran it when the page opened */
+    DWORD shims;                        /* preserved per-app shim flags */
+    BOOL loading;                       /* suppress PropSheet_Changed during load() */
     WCHAR was[600];                     /* its settings then */
 } page;
 
@@ -91,9 +93,11 @@ static void load(HWND d, page *p)
     vx_layer gl;
     HWND cb = GetDlgItem(d, IDC_VER);
     int i, sel = 0;
+    p->loading = TRUE;
     if (!vx_lookup_layer(p->path, layer, 600)) layer[0] = 0;
     vx_parse_layer(layer, &l);
     vx_wcscpyn(p->was, layer, 600);
+    p->shims = l.shims;
     p->was_on = runs_it(p->path) && !l.off;
     CheckDlgButton(d, IDC_ON, p->was_on ? BST_CHECKED : BST_UNCHECKED);
     /* 0: what all programs are told, 1: the real version, then each one */
@@ -124,12 +128,16 @@ static void load(HWND d, page *p)
     {   /* the Chromium preset shows as its checkbox (src/vxcenter/window.c) */
         WCHAR *a = l.args;
         SIZE_T n = vx_wcslen(VXP_CHROMIUM_ARGS);
-        BOOL chromium = !vx_wcsnicmp(a, VXP_CHROMIUM_ARGS, n) && (a[n] == 0 || a[n] == ' ');
+        SIZE_T g = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
+        BOOL chromium = FALSE;
+        if (!vx_wcsnicmp(a, VXP_CHROMIUM_ARGS, n) && (a[n] == 0 || a[n] == ' ')) { chromium = TRUE; a += n; }
+        else if (!vx_wcsnicmp(a, VX_CHROMIUM_GPU_ARGS, g) && (a[g] == 0 || a[g] == ' ')) { chromium = TRUE; a += g; }
         CheckDlgButton(d, IDC_CHROMIUM, chromium ? BST_CHECKED : BST_UNCHECKED);
-        if (chromium) { a += n; while (*a == ' ') a++; }
+        if (chromium) while (*a == ' ') a++;
         SetDlgItemTextW(d, IDC_ARGS, a);
     }
     show_state(d, p);
+    p->loading = FALSE;
 }
 
 static void read_controls(HWND d, const page *p, WCHAR *layer, SIZE_T cch)
@@ -140,12 +148,15 @@ static void read_controls(HWND d, const page *p, WCHAR *layer, SIZE_T cch)
     int sel = (int)SendDlgItemMessageW(d, IDC_VER, CB_GETCURSEL, 0, 0);
     GetDlgItemTextW(d, IDC_ARGS, args, 512);
     all[0] = 0;
-    if (IsDlgButtonChecked(d, IDC_CHROMIUM) == BST_CHECKED) vx_wcscatn(all, VXP_CHROMIUM_ARGS, 600);
+    if (IsDlgButtonChecked(d, IDC_CHROMIUM) == BST_CHECKED) {
+        BOOL hw_gpu = (p->shims & VX_SHIM_GPU) != 0 || vx_setting(L"EnableGpu", 0) != 0;
+        vx_wcscatn(all, hw_gpu ? VX_CHROMIUM_GPU_ARGS : VXP_CHROMIUM_ARGS, 600);
+    }
     if (args[0]) { if (all[0]) vx_wcscatn(all, L" ", 600); vx_wcscatn(all, args, 600); }
     if (sel == 1) v = &vx_osver_real;
     else if (sel >= 2 && sel < vx_osver_count + 2) v = &vx_osvers[sel - 2];
     else if (sel == vx_osver_count + 2 && p->custom[0] && vx_parse_custom(p->custom, &cv, tok, 40, csd, 24)) v = &cv;
-    vx_make_layer(layer, cch, v, IsDlgButtonChecked(d, IDC_WV2) == BST_CHECKED, all);
+    vx_make_layer_ex(layer, cch, v, IsDlgButtonChecked(d, IDC_WV2) == BST_CHECKED, p->shims, all);
 }
 
 /* VistaExt's tools, in the folder its registration names (Explorer's own
@@ -162,7 +173,11 @@ static BOOL tool(const WCHAR *file, WCHAR *out)
     RegCloseKey(k);
     if (r || type != REG_SZ || cb < 2 * sizeof(WCHAR)) { out[0] = 0; return FALSE; }
     out[cb / sizeof(WCHAR)] = 0;
-    if (out[vx_wcslen(out) - 1] != '\\') vx_wcscatn(out, L"\\", MAX_PATH);
+    {
+        SIZE_T len = vx_wcslen(out);
+        if (!len) return FALSE;
+        if (out[len - 1] != '\\') vx_wcscatn(out, L"\\", MAX_PATH);
+    }
     vx_wcscatn(out, file, MAX_PATH);
     return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }
@@ -185,8 +200,16 @@ static BOOL run_as_admin(HWND owner, const WCHAR *args)
     se.nShow = SW_HIDE;
     if (!ShellExecuteExW(&se) || !se.hProcess) return FALSE;
     EnableWindow(owner, FALSE);
-    while (MsgWaitForMultipleObjects(1, &se.hProcess, FALSE, 600000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
-        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    {
+        BOOL quit = FALSE;
+        while (!quit && MsgWaitForMultipleObjects(1, &se.hProcess, FALSE, 600000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+            while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); quit = TRUE; break; }
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        if (quit) WaitForSingleObject(se.hProcess, 600000);
+    }
     EnableWindow(owner, TRUE);
     CloseHandle(se.hProcess);
     return TRUE;
@@ -199,8 +222,8 @@ static BOOL same_layer(const WCHAR *a, const WCHAR *b)
     vx_layer la, lb;
     vx_parse_layer(a, &la);
     vx_parse_layer(b, &lb);
-    vx_make_layer(x, 600, la.real ? &vx_osver_real : la.ver, la.webview2, la.args);
-    vx_make_layer(y, 600, lb.real ? &vx_osver_real : lb.ver, lb.webview2, lb.args);
+    vx_make_layer_ex(x, 600, la.real ? &vx_osver_real : la.ver, la.webview2, la.shims, la.args);
+    vx_make_layer_ex(y, 600, lb.real ? &vx_osver_real : lb.ver, lb.webview2, lb.shims, lb.args);
     return !vx_wcsicmp(x, y);
 }
 
@@ -238,9 +261,10 @@ static INT_PTR CALLBACK page_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
         load(d, p);
         return TRUE;
     case WM_COMMAND:
+        if (p && p->loading) return FALSE;
         switch (LOWORD(wp)) {
         case IDC_WINDOW: {
-            WCHAR exe[MAX_PATH], arg[MAX_PATH + 2];
+            WCHAR exe[MAX_PATH], arg[MAX_PATH + 4];
             wsprintfW(arg, L"\"%s\"", p->path);
             if (tool(L"vxcenter.exe", exe)) ShellExecuteW(d, NULL, exe, arg, NULL, SW_SHOWNORMAL);
             return TRUE;
@@ -356,16 +380,19 @@ static ULONG STDMETHODCALLTYPE sheet_release(IShellPropSheetExt *s) { return rel
 
 static void ensure_actctx(void)
 {
-    static volatile LONG done;
+    static volatile LONG state; /* 0 = uninit, 1 = creating, 2 = ready */
     ACTCTXW ac;
-    if (done || !g_inst) return;
-    if (InterlockedCompareExchange(&done, 1, 0) == 0) {
+    if (!g_inst || state == 2) return;
+    if (InterlockedCompareExchange(&state, 1, 0) == 0) {
         vx_memset(&ac, 0, sizeof(ac));
         ac.cbSize = sizeof(ac);
         ac.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
         ac.hModule = g_inst;
         ac.lpResourceName = MAKEINTRESOURCEW(2);
         g_actctx = CreateActCtxW(&ac);
+        InterlockedExchange(&state, 2);
+    } else {
+        while (state == 1) SwitchToThread();
     }
 }
 

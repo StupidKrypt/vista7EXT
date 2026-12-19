@@ -91,14 +91,14 @@ static BOOL client_is_low_integrity(HANDLE pipe)
     HANDLE tok = NULL;
     BYTE buf[128];
     DWORD got = 0;
-    BOOL low = FALSE;
-    if (!ImpersonateNamedPipeClient(pipe)) return FALSE;
+    BOOL low = TRUE; /* fail closed if integrity cannot be verified */
+    if (!ImpersonateNamedPipeClient(pipe)) return TRUE;
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &tok)) {
         if (GetTokenInformation(tok, TokenIntegrityLevel, buf, sizeof(buf), &got)) {
             PSID sid = ((TOKEN_MANDATORY_LABEL *)buf)->Label.Sid;
             PUCHAR cnt = sid ? GetSidSubAuthorityCount(sid) : NULL;
-            if (cnt && *cnt > 0 && *GetSidSubAuthority(sid, (DWORD)(*cnt - 1)) < SECURITY_MANDATORY_MEDIUM_RID)
-                low = TRUE;
+            if (cnt && *cnt > 0 && *GetSidSubAuthority(sid, (DWORD)(*cnt - 1)) >= SECURITY_MANDATORY_MEDIUM_RID)
+                low = FALSE;
         }
         CloseHandle(tok);
     }
@@ -152,14 +152,16 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         wsprintfW(rep, L"0\n");
         return;
     }
-    if (reports_request(pipe, req, arg, rep, cch)) return; /* handled above for low-integrity too */
-    if (0) {}
     if (!vx_wcsicmp(req, L"ENABLE") || !vx_wcsicmp(req, L"DISABLE") || !vx_wcsicmp(req, L"SETVER") ||
-        !vx_wcsicmp(req, L"SETUPS") || !vx_wcsicmp(req, L"REPORTS") || !vx_wcsicmp(req, L"OPENWITH")) {
+        !vx_wcsicmp(req, L"SETUPS") || !vx_wcsicmp(req, L"REPORTS") || !vx_wcsicmp(req, L"OPENWITH") ||
+        !vx_wcsicmp(req, L"AUTO") || !vx_wcsicmp(req, L"GPU") || !vx_wcsicmp(req, L"RESET")) {
         if (!client_is_admin(pipe)) { vx_wcscpyn(rep, L"error=only an administrator can change this\n", cch); return; }
         if (!vx_wcsicmp(req, L"OPENWITH")) { wsprintfW(rep, L"open=%d\n", open_with(pipe, arg)); return; }
         if (!vx_wcsicmp(req, L"REPORTS")) set_reports(arg[0] == '1');
         else if (!vx_wcsicmp(req, L"SETUPS")) set_setups(arg[0] == '1');
+        else if (!vx_wcsicmp(req, L"AUTO")) set_auto(arg[0] == '1');
+        else if (!vx_wcsicmp(req, L"GPU")) set_gpu(arg[0] == '1');
+        else if (!vx_wcsicmp(req, L"RESET")) reset_defaults();
         else if (!vx_wcsicmp(req, L"SETVER")) {
             int r = set_version(arg);
             if (r) { wsprintfW(rep, L"error=not a version VistaExt knows: %s\n", arg); return; }

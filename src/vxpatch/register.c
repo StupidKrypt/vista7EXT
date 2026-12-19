@@ -426,6 +426,12 @@ void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
         else RegDeleteValueW(k, path);
         RegCloseKey(k);
     }
+    if (on) {
+        const WCHAR *src = (!data || !*data) ? L"auto" : (!vx_wcsicmp(data, L"user") ? L"manual" : data);
+        vx_meta_write(path, NULL, src, FALSE);
+    } else {
+        vx_meta_delete(path);
+    }
     /* while VistaExt is switched off, only the list is kept: the switch
      * writes the Image File Execution Options when it is turned on again */
     if ((on && vxp_enabled()) || (!on && !name_still_used(file_part(path))))

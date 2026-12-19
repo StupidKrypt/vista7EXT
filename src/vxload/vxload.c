@@ -99,6 +99,50 @@ static void already_loaded(const WCHAR *name, void (*fn)(BYTE *, const UNICODE_S
     if (m) fn(m->DllBase, &m->FullDllName);
 }
 
+/* Qt 6.8 and later list fonts with DirectWrite calls only Windows 10 has:
+ * every letter is a box. QT_QPA_PLATFORM=windows:fontengine=gdi makes Qt
+ * list them with GDI (kernelvx/main.c says more). kernelvx sets it too, but a
+ * Qt built on msvcrt.dll (MSYS2, MXE) can take its copy of the environment
+ * before kernelvx's start runs, and never sees it. Here no DLL of the program
+ * has started yet (vxload is the verifier's provider), so every C runtime
+ * copies the value. Only a program with Qt6Gui.dll next to it; a value the
+ * user set with a font engine of its own stays. */
+static void qt6_font_env(void)
+{
+    static const WCHAR name[] = L"QT_QPA_PLATFORM", gdi[] = L"windows:fontengine=gdi";
+    UNICODE_STRING n, v;
+    WCHAR cur[256];
+    SIZE_T len, i;
+    NTSTATUS st;
+    if (!in_program_dir("Qt6Gui.dll")) return;
+    ustr(&n, name, wlen(name));
+    v.Buffer = cur;
+    v.Length = 0;
+    v.MaximumLength = sizeof(cur) - 2 * sizeof(gdi);
+    st = RtlQueryEnvironmentVariable_U(NULL, &n, &v);
+    if (st == (NTSTATUS)0xC0000100L) {                  /* STATUS_VARIABLE_NOT_FOUND */
+        ustr(&v, gdi, wlen(gdi));
+        RtlSetEnvironmentVariable(NULL, &n, &v);
+        trace("a Qt 6 program: fonts listed with GDI", NULL, NULL);
+        return;
+    }
+    if (st < 0) return;                                 /* longer than we would touch: the user's */
+    len = v.Length / sizeof(WCHAR);
+    /* "windows" or "windows:<options>" without a font engine: add ours */
+    if (len < 7 || cur[0] != 'w' || cur[1] != 'i' || cur[2] != 'n' || cur[3] != 'd' || cur[4] != 'o' || cur[5] != 'w' ||
+        cur[6] != 's' || (len > 7 && cur[7] != ':'))
+        return;
+    for (i = 7; i + 12 <= len; i++)
+        if (cur[i] == ':' && cur[i + 1] == 'f' && cur[i + 2] == 'o' && cur[i + 3] == 'n' && cur[i + 4] == 't' &&
+            cur[i + 5] == 'e' && cur[i + 6] == 'n' && cur[i + 7] == 'g' && cur[i + 8] == 'i' && cur[i + 9] == 'n' &&
+            cur[i + 10] == 'e' && cur[i + 11] == '=')
+            return;
+    for (i = 0; gdi[7 + i]; i++) cur[len + i] = gdi[7 + i];         /* ":fontengine=gdi" */
+    ustr(&v, cur, len + i);
+    RtlSetEnvironmentVariable(NULL, &n, &v);
+    trace("a Qt 6 program: fonts listed with GDI (added to QT_QPA_PLATFORM)", NULL, NULL);
+}
+
 /* a program VistaExt runs (the order matters: its imports last) */
 static void set_up(void)
 {
@@ -107,6 +151,7 @@ static void set_up(void)
     g_real_build &= 0xFFFF;
     g_real_csd = *(USHORT *)(vx_peb() + VX_PEB_CSDNUM);
     if (!env_set(L"VX_NO_CHILDHOOK")) start_hook();
+    qt6_font_env();
     if (g_hooks) {
         version_hook();
 #if VX_OS < 602

@@ -180,12 +180,27 @@ BOOL key_dword(HANDLE k, const WCHAR *name, ULONG *v)
  * notification: the loader is asked) */
 void *own_function(const WCHAR *dll, const char *name)
 {
+    WCHAR full[MAX_PATH];
+    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    SIZE_T i = 0, j;
+    const WCHAR *sub = L"\\System32\\";
     UNICODE_STRING us;
     ANSI_STRING fn;
     HMODULE h = NULL;
     void *p = NULL;
-    ustr(&us, dll, wlen(dll));
+    /* Load our companion by full System32 path so SetDefaultDllDirectories or
+     * a DLL planted in the application directory cannot break or hijack it. */
+    while (root[i] && i < MAX_PATH - 48) { full[i] = root[i]; i++; }
+    if (i && full[i - 1] == '\\') i--;
+    for (j = 0; sub[j] && i < MAX_PATH - 32; j++) full[i++] = sub[j];
+    for (j = 0; dll[j] && i + 1 < MAX_PATH; j++) full[i++] = dll[j];
+    full[i] = 0;
+    ustr(&us, full, i);
     fn.Buffer = (PCHAR)name;
     fn.Length = fn.MaximumLength = (USHORT)slen(name);
+    if (LdrLoadDll(NULL, NULL, &us, &h) >= 0 && h && LdrGetProcedureAddress(h, &fn, 0, &p) >= 0)
+        return p;
+    /* Fallback to bare name only if full path failed (e.g. test setups). */
+    ustr(&us, dll, wlen(dll));
     return LdrLoadDll(NULL, NULL, &us, &h) >= 0 && h && LdrGetProcedureAddress(h, &fn, 0, &p) >= 0 ? p : NULL;
 }

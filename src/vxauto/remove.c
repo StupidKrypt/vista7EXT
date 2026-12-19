@@ -127,6 +127,10 @@ static void remove_settings(void)
         RegDeleteTreeW(k, L"VistaExt");
         RegCloseKey(k);
     }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE", 0, KEY_ALL_ACCESS | KEY_WOW64_32KEY, &k)) {
+        RegDeleteTreeW(k, L"VistaExt");
+        RegCloseKey(k);
+    }
     if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, uninst, 0, KEY_ALL_ACCESS | VX_REG_VIEW, &k)) {
         RegDeleteTreeW(k, L"VistaExt");
         RegCloseKey(k);
@@ -148,8 +152,12 @@ static void remove_logs(void)
     if (vx_shared_folder(VX_FOLDER_PROGRAMDATA, users)) {
         join(d, users, L"VistaExt");
         join(f, d, L"VistaExt.log"); gone(f);
+        join(f, d, L"VistaExt.log.old"); gone(f);
+        join(f, d, L"setup.log"); gone(f);
         join(f, d, L"auto.log"); gone(f);             /* (an earlier version's) */
+        join(f, d, L"Diagnostics"); if (GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES && !is_link(f)) remove_in(f, L"*", TRUE);
         join(f, d, L"Packages"); RemoveDirectoryW(f); /* empty unless msifix kept a package: Windows needs those for repairs */
+        RemoveDirectoryW(d);
     }
     if (SHGetKnownFolderPath(&FOLDERID_UserProfiles, 0, NULL, &up)) return;
     vx_wcscpyn(users, up, MAX_PATH);
@@ -171,7 +179,7 @@ static void remove_logs(void)
 
 int remove_all(void)
 {
-    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vx-webview2-setup.cmd",
+    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxctl.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vx-webview2-setup.cmd",
                                           L"vx-diagnostics.cmd", L"README.txt", L"installed.new" };
     static const WCHAR *const sys[] = { L"System32", L"SysWOW64", L"System32\\VistaExt.off", L"SysWOW64\\VistaExt.off" };
     WCHAR vx[MAX_PATH], win[MAX_PATH], f[MAX_PATH + 40], cmd[MAX_PATH + 60], *list, *p;
@@ -225,7 +233,7 @@ int remove_all(void)
     remove_logs();
     join(f, vx, L"WebView2");                          /* the patched copy vx-webview2-setup made */
     if (GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES && !is_link(f)) remove_in(f, L"*", TRUE);
-    for (i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) { join(f, vx, tools[i]); remove_file(f); }
+    for (i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) { join(f, vx, tools[i]); left += remove_file(f); }
     join(f, vx, L"VistaExtSetup.exe");                 /* (it may be what runs this: it deletes itself then) */
     gone(f);
     if (left) {

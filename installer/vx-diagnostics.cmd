@@ -79,9 +79,11 @@ echo   - VistaExt's state and settings
     echo Each user's own settings:
     for /f "delims=" %%k in ('reg query HKU 2^>nul') do reg query "%%k\Software\VistaExt" /s 2>nul
     echo.
-    echo Image File Execution Options naming vxload.dll:
+    echo Image File Execution Options naming vxload.dll or vxrun.exe:
     reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /s /f vxload.dll /d
     reg query "HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /s /f vxload.dll /d
+    reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /s /f vxrun.exe /d
+    reg query "HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /s /f vxrun.exe /d
 ) 2>&1
 
 echo   - the programs VistaExt runs
@@ -96,7 +98,7 @@ echo   - VistaExt's files
     echo.
     echo Files with a Windows name that carry VistaExt's marker ^(this version puts none there^):
     for %%d in ("%windir%\System32" "%windir%\SysWOW64") do if exist "%%~d" (
-        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
+        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\dxcore.dll" "%%~d\xinput1_4.dll" "%%~d\dpapi.dll" "%%~d\shlwapi.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
             findstr /m /l /c:"VistaExt-owned-file" "%%~f" >nul 2>&1 && echo   %%~f
         )
     )

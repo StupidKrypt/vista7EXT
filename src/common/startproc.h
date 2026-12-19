@@ -236,8 +236,8 @@ static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa,
                     *ph = NULL;
                     if (th) *th = NULL;
                     if (ci->state == 6 && words >= 3) {
-                        if (ci->u.all[1] && ci->u.all[1] != was[1]) NtClose((HANDLE)ci->u.all[1]);
-                        if (ci->u.all[2] && ci->u.all[2] != was[2]) NtClose((HANDLE)ci->u.all[2]);
+                        if (ci->u.all[1]) NtClose((HANDLE)ci->u.all[1]);
+                        if (ci->u.all[2]) NtClose((HANDLE)ci->u.all[2]);
                     }
                     ci->state = 0;
                     for (i = 0; i < words; i++) ci->u.all[i] = was[i];

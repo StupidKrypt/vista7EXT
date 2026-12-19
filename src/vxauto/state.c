@@ -205,12 +205,56 @@ void set_reports(BOOL on)
     logw(on ? L"automatic error reports are on" : L"automatic error reports are off");
 }
 
+void set_auto(BOOL on)
+{
+    set_dword(L"Auto", on);
+    logw(on ? L"automatic registration is on" : L"automatic registration is off");
+}
+
+void set_gpu(BOOL on)
+{
+    set_dword(L"EnableGpu", on);
+    logw(on ? L"Chromium hardware GPU acceleration is on" : L"Chromium hardware GPU acceleration is off");
+}
+
+int reset_defaults(void)
+{
+    HKEY k;
+    int failed = 0;
+    BOOL was_off = !vxp_enabled();
+    lock();
+    vxp_restore_all(log_cb, NULL, &failed);
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_ALL_ACCESS | VX_REG_VIEW, &k)) {
+        RegDeleteTreeW(k, L"Layers");
+        RegDeleteTreeW(k, L"Meta");
+        RegCloseKey(k);
+    }
+    set_dword(L"Auto", 1);
+    set_dword(L"Setups", 0);
+    set_dword(L"Reports", 1);
+    set_dword(L"EnableGpu", 0);
+    unlock();
+    /* If VistaExt was disabled (DLLs moved into System32\VistaExt.off), run
+     * do_switch(TRUE, FALSE) to move the DLLs back and restore shell/MSI links
+     * instead of only flipping Enabled=1 in the registry. */
+    if (was_off) do_switch(TRUE, FALSE);
+    else set_dword(L"Enabled", 1);
+    set_version(L"WIN10");
+    logw(L"settings and registered programs reset to defaults");
+    return failed;
+}
+
 void status_text(WCHAR *out, SIZE_T cch)
 {
-    WCHAR v[64] = L"", norm[40] = L"";
+    WCHAR v[64] = L"", norm[40] = L"", buf[512];
     const WCHAR *label = L"This Windows' own version";
+    DWORD su, gpu;
+    if (!out || !cch) return;
     if (vx_global_version(v, 64)) valid_version(v, &label, norm, 40);
-    DWORD su = vx_setting(L"Setups", 0);
-    wsprintfW(out, L"enabled=%d\nversion=%s\nlabel=%s\nsetups=%d\nreports=%d\nrestart=%d\nwaiting=%d\n",
-              vxp_enabled() ? 1 : 0, norm[0] ? norm : L"REAL", label, su ? 1 : 0, reports_on() ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_PATCHED_LIST));
+    su = vx_setting(L"Setups", 0);
+    gpu = vx_setting(L"EnableGpu", 0);
+    wsprintfW(buf, L"enabled=%d\nauto=%d\ngpu=%d\nversion=%s\nlabel=%s\nsetups=%d\nreports=%d\nrestart=%d\nwaiting=%d\n",
+              vxp_enabled() ? 1 : 0, auto_on() ? 1 : 0, gpu ? 1 : 0, norm[0] ? norm : L"REAL", label,
+              su ? 1 : 0, reports_on() ? 1 : 0, restart_needed() ? 1 : 0, list_count(VX_REG_PATCHED_LIST));
+    vx_wcscpyn(out, buf, cch);
 }

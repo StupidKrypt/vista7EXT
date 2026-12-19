@@ -115,7 +115,10 @@ void extend_apiset_map(void)
         ULONG vc = *(ULONG *)(map + base + oe[i].DataOffset);
         apiset_value2 *v = (apiset_value2 *)(map + base + oe[i].DataOffset + 4);
         if (!vc || v[0].ValueOffset != ((const apiset_value2 *)(old + oe[i].DataOffset + 4))[0].ValueOffset) continue;
-        for (j = 0; j < vc; j++) { v[j].NameOffset += base; v[j].ValueOffset += base; }
+        for (j = 0; j < vc; j++) {
+            if (v[j].NameLength) v[j].NameOffset += base;
+            if (v[j].ValueLength) v[j].ValueOffset += base;
+        }
     }
     {
         apiset_value2 *v = (apiset_value2 *)(map + value + 4);
@@ -238,7 +241,10 @@ static void extend_map4(BYTE *peb, BYTE *old)
         ULONG vc = *(ULONG *)(map + base + oe[i].DataOffset + 4);
         apiset_value4 *v = (apiset_value4 *)(map + base + oe[i].DataOffset + 8);
         if (!vc || v[0].ValueOffset != ((const apiset_value4 *)(old + oe[i].DataOffset + 8))[0].ValueOffset) continue;
-        for (j = 0; j < vc; j++) { v[j].NameOffset += base; v[j].ValueOffset += base; }
+        for (j = 0; j < vc; j++) {
+            if (v[j].NameLength) v[j].NameOffset += base;
+            if (v[j].ValueLength) v[j].ValueOffset += base;
+        }
     }
     {
         apiset_value4 *v = (apiset_value4 *)(map + value + 8);
@@ -265,7 +271,7 @@ static void extend_map4(BYTE *peb, BYTE *old)
             ULONG old_vc = *(const ULONG *)(old + oe[o].DataOffset + 4);
             *ne = oe[o];
             ne->NameOffset += base;
-            ne->AliasOffset += base;
+            if (ne->AliasLength) ne->AliasOffset += base;
             ne->DataOffset = (c == 0 && !old_vc) ? value : (oe[o].DataOffset + base);
             o++;
         }

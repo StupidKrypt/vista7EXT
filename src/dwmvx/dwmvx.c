@@ -16,14 +16,25 @@
 
 static HMODULE real_dwmapi(void)
 {
-    static HMODULE volatile mod;
-    HMODULE m = mod;
-    if (!m) {
-        m = GetModuleHandleW(L"dwmapi.dll");
-        if (!m) m = LoadLibraryW(L"dwmapi.dll");
-        if (m) mod = m;
+    static volatile LONG state;
+    static HMODULE mod;
+    if (state != 2) {
+        if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+            WCHAR p[MAX_PATH];
+            UINT n = GetSystemDirectoryW(p, MAX_PATH - 16);
+            HMODULE m = GetModuleHandleW(L"dwmapi.dll");
+            if (!m && n && n < MAX_PATH - 16) {
+                p[n] = '\\';
+                vx_wcscpyn(p + n + 1, L"dwmapi.dll", MAX_PATH - n - 1);
+                m = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
+            mod = m;
+            InterlockedExchange(&state, 2);
+        } else {
+            while (state != 2) Sleep(0);
+        }
     }
-    return m;
+    return mod;
 }
 
 #if VX_OS < 601
@@ -50,7 +61,7 @@ VX_EXPORT HRESULT WINAPI vx_DwmSetIconicLivePreviewBitmap(HWND w, HBITMAP bmp, P
 
 static BOOL is_modern_dwm_attr(DWORD attr)
 {
-    return attr == 13 || attr == 14 || attr == 19 || attr == 20 || (attr >= 33 && attr <= 38);
+    return (attr >= 13 && attr <= 17) || attr == 19 || attr == 20 || (attr >= 33 && attr <= 38) || attr == 1029;
 }
 
 VX_EXPORT HRESULT WINAPI vx_DwmSetWindowAttribute(HWND w, DWORD attr, LPCVOID pv, DWORD cb)
@@ -63,9 +74,9 @@ VX_EXPORT HRESULT WINAPI vx_DwmSetWindowAttribute(HWND w, DWORD attr, LPCVOID pv
     if (!pv && cb) return E_INVALIDARG;
     hr = fn ? fn(w, attr, pv, cb) : E_NOTIMPL;
     if (FAILED(hr) && is_modern_dwm_attr(attr)) {
+        /* Absorb Win8+/10+ cosmetic/cloaking attributes without mutating WS_VISIBLE
+         * (ShowWindowAsync on DWMWA_CLOAK stalls Chromium/Electron/Qt rendering). */
         VX_TRACE("DwmSetWindowAttribute: absorbed modern attr");
-        if (attr == 13 && pv && cb >= sizeof(BOOL))
-            ShowWindowAsync(w, *(const BOOL *)pv ? SW_HIDE : SW_SHOWNA);
         return S_OK;
     }
     return hr;
@@ -82,8 +93,8 @@ VX_EXPORT HRESULT WINAPI vx_DwmGetWindowAttribute(HWND w, DWORD attr, PVOID pv, 
     hr = fn ? fn(w, attr, pv, cb) : E_NOTIMPL;
     if (FAILED(hr) && is_modern_dwm_attr(attr)) {
         ZeroMemory(pv, cb);
-        if (attr == 14 && cb >= sizeof(DWORD)) *(DWORD *)pv = IsWindowVisible(w) ? 0 : 1;
-        else if (attr == 37 && cb >= sizeof(UINT)) *(UINT *)pv = (UINT)GetSystemMetrics(SM_CXSIZEFRAME);
+        /* Ordinary hidden windows are NOT cloaked (DWMWA_CLOAKED = 0); reporting 1 breaks Electron/OBS/Qt. */
+        if (attr == 37 && cb >= sizeof(UINT)) *(UINT *)pv = (UINT)GetSystemMetrics(SM_CXSIZEFRAME);
         VX_TRACE("DwmGetWindowAttribute: emulated modern attr");
         return S_OK;
     }

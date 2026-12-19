@@ -22,3 +22,50 @@ VX_EXPORT LONG WINAPI vx_NCryptVerifyClaim(ULONG_PTR subject, ULONG_PTR authorit
                    (subject, authority, type, params, blob, cb, out, flags));
     return NO_CLAIMS;
 }
+
+#if VX_OS < 602
+/* Windows 8 DPAPI-NG / NCryptKeyDerivation stubs (fail cleanly with NTE_NOT_SUPPORTED
+ * so .NET Data Protection, MSAL, and Chromium OSCrypt fall back to classic DPAPI). */
+VX_EXPORT LONG WINAPI vx_NCryptCreateProtectionDescriptor(LPCWSTR desc, DWORD flags, PVOID *out)
+{
+    VX_TRACE("NCryptCreateProtectionDescriptor");
+    (void)desc; (void)flags;
+    if (out) *out = NULL;
+    return NO_CLAIMS;
+}
+
+VX_EXPORT LONG WINAPI vx_NCryptCloseProtectionDescriptor(PVOID h)
+{
+    (void)h;
+    return 0;
+}
+
+VX_EXPORT LONG WINAPI vx_NCryptProtectSecret(PVOID desc, DWORD flags, const BYTE *data, ULONG cb,
+                                             const void *mem, HWND hwnd, BYTE **out, ULONG *cb_out)
+{
+    VX_TRACE("NCryptProtectSecret");
+    (void)desc; (void)flags; (void)data; (void)cb; (void)mem; (void)hwnd;
+    if (out) *out = NULL;
+    if (cb_out) *cb_out = 0;
+    return NO_CLAIMS;
+}
+
+VX_EXPORT LONG WINAPI vx_NCryptUnprotectSecret(PVOID *desc, DWORD flags, const BYTE *data, ULONG cb,
+                                               const void *mem, HWND hwnd, BYTE **out, ULONG *cb_out)
+{
+    VX_TRACE("NCryptUnprotectSecret");
+    (void)flags; (void)data; (void)cb; (void)mem; (void)hwnd;
+    if (desc) *desc = NULL;
+    if (out) *out = NULL;
+    if (cb_out) *cb_out = 0;
+    return NO_CLAIMS;
+}
+
+VX_EXPORT LONG WINAPI vx_NCryptKeyDerivation(ULONG_PTR key, PVOID params, PBYTE out, DWORD cb, DWORD *res, DWORD flags)
+{
+    VX_TRACE("NCryptKeyDerivation");
+    (void)key; (void)params; (void)out; (void)cb; (void)flags;
+    if (res) *res = 0;
+    return NO_CLAIMS;
+}
+#endif

@@ -27,6 +27,7 @@
  * forwarded. */
 #include "../common/vx.h"
 
+#if VX_OS < 602
 VX_EXPORT HRESULT WINAPI vx_UiaDisconnectProvider(PVOID provider)   /* IRawElementProviderSimple * */
 {
     VX_TRACE("UiaDisconnectProvider");
@@ -38,6 +39,7 @@ VX_EXPORT HRESULT WINAPI vx_UiaDisconnectAllProviders(void)
     VX_TRACE("UiaDisconnectAllProviders");
     return S_OK;
 }
+#endif
 
 VX_EXPORT HRESULT WINAPI vx_UiaRaiseNotificationEvent(PVOID provider, int kind, int processing, WCHAR *text, WCHAR *activity)   /* BSTR text, activity */
 {
@@ -47,6 +49,9 @@ VX_EXPORT HRESULT WINAPI vx_UiaRaiseNotificationEvent(PVOID provider, int kind, 
 
 VX_EXPORT HRESULT WINAPI vx_UiaRaiseTextEditTextChangedEvent(PVOID provider, int type, PVOID ranges)
 {
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"uiautomationcore.dll", UiaRaiseTextEditTextChangedEvent, HRESULT, (PVOID, int, PVOID), (provider, type, ranges));
+#endif
     VX_TRACE("UiaRaiseTextEditTextChangedEvent");
     return provider ? S_OK : E_INVALIDARG;
 }

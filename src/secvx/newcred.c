@@ -119,7 +119,7 @@ ISC(W, LPWSTR)
 
 static SECURITY_STATUS nothing_agreed(SECURITY_STATUS st, ULONG attr, void *out)
 {
-    if (attr != ALPN_ATTR || st == SEC_E_OK || !out || has_alpn()) return st;
+    if (attr != ALPN_ATTR || (st != SEC_E_UNSUPPORTED_FUNCTION && st != SEC_E_INVALID_TOKEN) || !out || has_alpn()) return st;
     vx_memset(out, 0, sizeof(alpn_answer));              /* SecApplicationProtocolNegotiationStatus_None */
     return SEC_E_OK;
 }

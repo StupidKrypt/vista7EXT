@@ -196,9 +196,9 @@ static const WCHAR *resolve_gdi_font(const WCHAR *face)
             else if (al->fallback2 && gdi_font_exists(hdc, al->fallback2)) picked = al->fallback2;
             else picked = L"Segoe UI";
             ReleaseDC(NULL, hdc);
+            g_font_resolved[idx] = picked;
+            g_font_checked[idx] = 1;
         }
-        g_font_resolved[idx] = picked;
-        g_font_checked[idx] = 1;
     }
     res = g_font_resolved[idx];
     ReleaseSRWLockExclusive(&g_font_cache_lock);
@@ -208,10 +208,14 @@ static const WCHAR *resolve_gdi_font(const WCHAR *face)
 VX_EXPORT HFONT WINAPI vx_CreateFontIndirectW(const LOGFONTW *lf)
 {
     LOGFONTW copy;
+    WCHAR face[LF_FACESIZE + 1];
     const WCHAR *mapped;
     if (lf && lf->lfFaceName[0]) {
-        mapped = resolve_gdi_font(lf->lfFaceName);
-        if (mapped != lf->lfFaceName && vx_wcsicmp(mapped, lf->lfFaceName)) {
+        SIZE_T i;
+        for (i = 0; i < LF_FACESIZE && lf->lfFaceName[i]; i++) face[i] = lf->lfFaceName[i];
+        face[i] = 0;
+        mapped = resolve_gdi_font(face);
+        if (mapped != face && vx_wcsicmp(mapped, face)) {
             copy = *lf;
             vx_wcscpyn(copy.lfFaceName, mapped, LF_FACESIZE);
             return CreateFontIndirectW(&copy);
@@ -223,11 +227,15 @@ VX_EXPORT HFONT WINAPI vx_CreateFontIndirectW(const LOGFONTW *lf)
 VX_EXPORT HFONT WINAPI vx_CreateFontIndirectExW(const ENUMLOGFONTEXDVW *elf)
 {
     ENUMLOGFONTEXDVW copy;
+    WCHAR face[LF_FACESIZE + 1];
     const WCHAR *mapped;
     if (elf && elf->elfEnumLogfontEx.elfLogFont.lfFaceName[0]) {
-        mapped = resolve_gdi_font(elf->elfEnumLogfontEx.elfLogFont.lfFaceName);
-        if (mapped != elf->elfEnumLogfontEx.elfLogFont.lfFaceName &&
-            vx_wcsicmp(mapped, elf->elfEnumLogfontEx.elfLogFont.lfFaceName)) {
+        SIZE_T i;
+        for (i = 0; i < LF_FACESIZE && elf->elfEnumLogfontEx.elfLogFont.lfFaceName[i]; i++)
+            face[i] = elf->elfEnumLogfontEx.elfLogFont.lfFaceName[i];
+        face[i] = 0;
+        mapped = resolve_gdi_font(face);
+        if (mapped != face && vx_wcsicmp(mapped, face)) {
             copy = *elf;
             vx_wcscpyn(copy.elfEnumLogfontEx.elfLogFont.lfFaceName, mapped, LF_FACESIZE);
             return CreateFontIndirectExW(&copy);
@@ -245,14 +253,24 @@ VX_EXPORT HFONT WINAPI vx_CreateFontW(int h, int w, int esc, int ori, int wt, DW
 VX_EXPORT HFONT WINAPI vx_CreateFontIndirectA(const LOGFONTA *lf)
 {
     LOGFONTA copy;
-    WCHAR wface[LF_FACESIZE];
+    char aface[LF_FACESIZE + 1];
+    WCHAR wface[LF_FACESIZE + 1];
     const WCHAR *mapped;
-    if (lf && lf->lfFaceName[0] && MultiByteToWideChar(CP_ACP, 0, lf->lfFaceName, -1, wface, LF_FACESIZE)) {
-        mapped = resolve_gdi_font(wface);
-        if (mapped != wface && vx_wcsicmp(mapped, wface)) {
-            copy = *lf;
-            WideCharToMultiByte(CP_ACP, 0, mapped, -1, copy.lfFaceName, LF_FACESIZE, NULL, NULL);
-            return CreateFontIndirectA(&copy);
+    if (lf && lf->lfFaceName[0] && !vx_shim_off(VX_SHIM_NO_FONTALIAS)) {
+        SIZE_T i;
+        for (i = 0; i < LF_FACESIZE && lf->lfFaceName[i]; i++) aface[i] = lf->lfFaceName[i];
+        aface[i] = 0;
+        if (MultiByteToWideChar(CP_ACP, 0, aface, -1, wface, LF_FACESIZE + 1)) {
+            mapped = resolve_gdi_font(wface);
+            if (mapped != wface && vx_wcsicmp(mapped, wface)) {
+                int r;
+                copy = *lf;
+                r = WideCharToMultiByte(CP_ACP, 0, mapped, -1, copy.lfFaceName, LF_FACESIZE, NULL, NULL);
+                if (r > 0) {
+                    copy.lfFaceName[LF_FACESIZE - 1] = 0;
+                    return CreateFontIndirectA(&copy);
+                }
+            }
         }
     }
     return CreateFontIndirectA(lf);

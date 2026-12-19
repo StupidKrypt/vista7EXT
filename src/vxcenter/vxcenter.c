@@ -161,7 +161,7 @@ BOOL read_shortcut(const WCHAR *lnk, WCHAR *target, WCHAR *args, int cargs, WCHA
         pf->lpVtbl->Release(pf);
     }
     sl->lpVtbl->Release(sl);
-    if (installer_target(lnk, target)) ok = TRUE;
+    if (!ok && installer_target(lnk, target)) ok = TRUE;
     return ok;
 }
 

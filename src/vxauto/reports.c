@@ -815,15 +815,26 @@ static DWORD WINAPI reports_thread(LPVOID unused)
     return 0;
 }
 
+static HANDLE g_rthread;
+
 void reports_start(void)
 {
-    HANDLE t;
     InitializeCriticalSection(&g_rcs);
     g_rev = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if ((t = CreateThread(NULL, 0, reports_thread, NULL, 0, NULL))) {
-        SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
-        CloseHandle(t);
+    if ((g_rthread = CreateThread(NULL, 0, reports_thread, NULL, 0, NULL)))
+        SetThreadPriority(g_rthread, THREAD_PRIORITY_BELOW_NORMAL);
+}
+
+void reports_stop(void)
+{
+    BOOL joined = TRUE;
+    if (g_rev) SetEvent(g_rev);
+    if (g_rthread) {
+        joined = WaitForSingleObject(g_rthread, 5000) == WAIT_OBJECT_0;
+        CloseHandle(g_rthread);
+        g_rthread = NULL;
     }
+    if (joined && g_rev) { CloseHandle(g_rev); g_rev = NULL; }
 }
 
 /* ---- the requests ----------------------------------------------------------------------- */
@@ -972,7 +983,7 @@ BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep
         if (ProcessIdToSessionId(client, &pid) && own_tool(exe, L"vxtray.exe", client, pid)) refused_by_windows(arg, pid);
         break;
     case MSIFAIL:
-        if (own_tool(exe, L"msifix.exe", client, (ProcessIdToSessionId(client, &pid), pid))) package_failed(client, arg);
+        if (ProcessIdToSessionId(client, &pid) && own_tool(exe, L"msifix.exe", client, pid)) package_failed(client, arg);
         break;
     }
     return TRUE;

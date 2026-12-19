@@ -166,7 +166,8 @@ static WCHAR *copy_line(const WCHAR *a, const WCHAR *b, const WCHAR *c)
 static void say_error(const WCHAR *path, DWORD err)
 {
     WCHAR *t = NULL;
-    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM, NULL, err, 0, (WCHAR *)&t, 0, NULL);
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                   NULL, err, 0, (WCHAR *)&t, 0, NULL);
     if (t) {                                       /* ("%1 is not a valid Win32 application.") */
         WCHAR m[MAX_PATH + 600];
         const WCHAR *s = t;

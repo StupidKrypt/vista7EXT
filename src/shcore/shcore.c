@@ -4,6 +4,7 @@
  * functions, this adds them and forwards the rest to it. On 8.1 (same build)
  * Windows' own answer. */
 #include "../common/vx.h"
+#include <unknwn.h>
 #include "../common/dpi.h"
 
 #if VX_OS >= 602
@@ -91,4 +92,63 @@ VX_EXPORT HRESULT WINAPI vx_UnregisterScaleChangeEvent(DWORD_PTR cookie)
 VX_EXPORT int WINAPI vx_GetScaleFactorForDevice(int dev) { VX_TRACE("GetScaleFactorForDevice"); return scale_factor(); }
 VX_EXPORT HRESULT WINAPI vx_RegisterScaleChangeNotifications(int dev, HWND h, UINT msg, DWORD *cookie) { VX_TRACE("RegisterScaleChangeNotifications"); if (cookie) *cookie = 0; return E_NOTIMPL; }
 VX_EXPORT HRESULT WINAPI vx_RevokeScaleChangeNotifications(int dev, DWORD cookie) { VX_TRACE("RevokeScaleChangeNotifications"); return E_NOTIMPL; }
+
+VX_EXPORT HRESULT WINAPI vx_CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID riid, void **ppv)
+{
+    VX_TRACE("CreateStreamOverRandomAccessStream");
+    (void)ras; (void)riid;
+    if (!ppv) return E_POINTER;
+    *ppv = NULL;
+    return E_NOTIMPL;
+}
 #endif
+
+/* Windows 10 feature-staging APIs imported directly from shcore.dll by Firefox,
+ * Thunderbird, Edge, and Windows App SDK (delegate to kernelvx/staging.c). */
+static FARPROC kvx_sym(const char *name)
+{
+    HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+    if (!k) k = LoadLibraryW(L"kernelvx.dll");
+    return k ? GetProcAddress(k, name) : NULL;
+}
+
+VX_EXPORT int WINAPI vx_GetFeatureEnabledState(UINT32 id, int ct)
+{
+    typedef int (WINAPI *fn_t)(UINT32, int);
+    fn_t f = (fn_t)(void *)kvx_sym("GetFeatureEnabledState");
+    return f ? f(id, ct) : 0;
+}
+VX_EXPORT UINT32 WINAPI vx_GetFeatureVariant(UINT32 id, int ct, UINT32 *payload, BOOL *has_payload)
+{
+    typedef UINT32 (WINAPI *fn_t)(UINT32, int, UINT32 *, BOOL *);
+    fn_t f = (fn_t)(void *)kvx_sym("GetFeatureVariant");
+    if (f) return f(id, ct, payload, has_payload);
+    if (payload) *payload = 0;
+    if (has_payload) *has_payload = FALSE;
+    return 0;
+}
+VX_EXPORT void WINAPI vx_RecordFeatureUsage(UINT32 id, UINT32 kind, UINT32 count, const char *ctx)
+{
+    typedef void (WINAPI *fn_t)(UINT32, UINT32, UINT32, const char *);
+    fn_t f = (fn_t)(void *)kvx_sym("RecordFeatureUsage");
+    if (f) f(id, kind, count, ctx);
+}
+VX_EXPORT void WINAPI vx_RecordFeatureError(UINT32 id, const void *err)
+{
+    typedef void (WINAPI *fn_t)(UINT32, const void *);
+    fn_t f = (fn_t)(void *)kvx_sym("RecordFeatureError");
+    if (f) f(id, err);
+}
+VX_EXPORT void WINAPI vx_SubscribeFeatureStateChangeNotification(PVOID *sub, PVOID cb, PVOID ctx)
+{
+    typedef void (WINAPI *fn_t)(PVOID *, PVOID, PVOID);
+    fn_t f = (fn_t)(void *)kvx_sym("SubscribeFeatureStateChangeNotification");
+    if (f) f(sub, cb, ctx);
+    else if (sub) *sub = NULL;
+}
+VX_EXPORT void WINAPI vx_UnsubscribeFeatureStateChangeNotification(PVOID sub)
+{
+    typedef void (WINAPI *fn_t)(PVOID);
+    fn_t f = (fn_t)(void *)kvx_sym("UnsubscribeFeatureStateChangeNotification");
+    if (f) f(sub);
+}

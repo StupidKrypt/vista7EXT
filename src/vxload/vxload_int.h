@@ -52,6 +52,7 @@ BOOL in_windows(const UNICODE_STRING *full);            /* (no name: TRUE) */
 LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name);   /* (lower case) */
 IMAGE_DATA_DIRECTORY *directories(BYTE *base);          /* of a loaded image; NULL: it is none */
 BOOL env_set(const WCHAR *name);
+BOOL in_program_dir(const char *name);       /* imports.c: is <name> in the .exe's folder? */
 void *own_function(const WCHAR *dll, const char *name);
 void poke(void *dst, const void *src, SIZE_T n);
 void trace(const char *what, const char *a, const char *b);

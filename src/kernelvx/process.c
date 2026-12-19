@@ -234,10 +234,29 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
      * list keeps a pointer to the value until CreateProcess - and the others
      * are left out. (8.1 accepts all of Windows 8's too.) Windows 10's 16-byte
      * form keeps its first mask. */
-    if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG)) {
-        ULONGLONG m = *(ULONGLONG *)value & 0x333333307ULL, *keep;
+    if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(ULONGLONG) && !vx_shim_off(VX_SHIM_NO_MITIG)) {
+        static ULONGLONG os_mask;
+        static volatile LONG mask_init; /* 0 = uninit, 1 = initing, 2 = ready */
+        ULONGLONG allowed, m, *keep;
+        if (mask_init != 2) {
+            if (InterlockedCompareExchange(&mask_init, 1, 0) == 0) {
+                BOOL WINAPI GetProcessMitigationPolicy(HANDLE, int, PVOID, SIZE_T);
+                ULONGLONG q = 0;
+                /* Query the real Win8.0/8.1 mitigation options mask so Win8.1 keeps
+                 * its native dynamic code & signature protections intact. */
+                if (GetProcessMitigationPolicy(GetCurrentProcess(), 5 /* ProcessMitigationOptionsMask */, &q, sizeof(q)) && q)
+                    os_mask = q;
+                else
+                    os_mask = 0x333333307ULL;
+                InterlockedExchange(&mask_init, 2);
+            } else {
+                while (mask_init != 2) Sleep(0);
+            }
+        }
+        allowed = os_mask;
+        m = *(ULONGLONG *)value & allowed;
         if (m != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
-            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 8's, was", (DWORD)*(ULONGLONG *)value);
+            trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to OS mask, was", (DWORD)*(ULONGLONG *)value);
         if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
         if ((keep = mask_slot(m)) &&
             UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(ULONGLONG), prev, retsize)) return TRUE;
@@ -247,11 +266,11 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
 #if VX_OS == 601
     /* Windows 7 refuses any mask that is not 4 bytes here (error 24, also
      * measured with mitigtest) and knows DEP, ATL thunks and SEHOP only. */
-    if (attr == VX_ATTR_MITIGATION && value && size > sizeof(DWORD)) {
+    if (attr == VX_ATTR_MITIGATION && value && size >= sizeof(DWORD) && !vx_shim_off(VX_SHIM_NO_MITIG)) {
         /* The list keeps a pointer to the value, so it must live on. */
-        ULONGLONG m = *(ULONGLONG *)value & 0x7;
+        ULONGLONG m = (size >= sizeof(ULONGLONG) ? *(ULONGLONG *)value : (ULONGLONG)*(DWORD *)value) & 0x7ULL;
         void *keep;
-        trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 7's, was", (DWORD)*(ULONGLONG *)value);
+        trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to Windows 7's, was", (DWORD)m);
         if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
         /* the slot's first 4 bytes hold the 32-bit mask (x86 and x64 are little-endian) */
         if ((keep = mask_slot(m)) && UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(DWORD), NULL, NULL))
@@ -260,8 +279,8 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
 #endif
 #if VX_OS < 601
     /* Vista has no mitigation attribute at all: nothing of it can be given */
-    if (attr == VX_ATTR_MITIGATION && value) {
-        trace_hex("UpdateProcThreadAttribute: mitigation mask left out (Vista has none), was", (DWORD)*(BYTE *)value);
+    if (attr == VX_ATTR_MITIGATION && value && !vx_shim_off(VX_SHIM_NO_MITIG)) {
+        trace_hex("UpdateProcThreadAttribute: mitigation mask left out (Vista has none), was", size ? (DWORD)*(BYTE *)value : 0u);
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
@@ -586,11 +605,12 @@ VX_EXPORT BOOL WINAPI vx_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_
     DWORD flags;
     if (!buf || len < sizeof(DWORD) || policy < 0 || policy > 40) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     flags = *(DWORD *)buf;
+    (void)flags;
 #if VX_OS >= 602
     {
         BOOL WINAPI SetProcessMitigationPolicy(int, PVOID, SIZE_T);
         if (SetProcessMitigationPolicy(policy, buf, len)) return TRUE;
-        if (policy == 0 || !flags) return FALSE;            /* DEP, or nothing asked: Windows' answer */
+        if (policy == 0 || vx_shim_off(VX_SHIM_NO_MITIG)) return FALSE; /* DEP or user disabled shim */
         trace_hex("SetProcessMitigationPolicy: Windows 8 cannot give this protection; left out, policy", (DWORD)policy);
         SetLastError(ERROR_SUCCESS);
         return TRUE;
@@ -638,7 +658,7 @@ VX_EXPORT BOOL WINAPI vx_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID 
 VX_EXPORT BOOL WINAPI vx_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID buf, SIZE_T len)
 {
     VX_TRACE("GetProcessMitigationPolicy");
-    if (!buf || !len || policy < 0 || policy > 20) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!h || !buf || !len || policy < 0 || policy > 40) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     vx_memset(buf, 0, len);
     if (policy == 0 /* ProcessDEPPolicy: DWORD Flags; BOOLEAN Permanent */ && len >= 8) {
 #ifdef _WIN64
@@ -657,3 +677,63 @@ VX_EXPORT BOOL WINAPI vx_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID 
     return TRUE;
 }
 #endif
+
+/* ---- IsProcessCritical (Windows 8.1): does Windows stop when the process
+ * ends? ProcessBreakOnTermination (29), which Vista has. Windows 8.0 lacks
+ * the function, 8.1 has it (the same build: Windows' own when it is there). */
+LONG NTAPI NtQueryInformationProcess(HANDLE, int, PVOID, ULONG, PULONG);
+ULONG NTAPI RtlNtStatusToDosError(LONG);
+VX_EXPORT BOOL WINAPI vx_IsProcessCritical(HANDLE proc, PBOOL critical)
+{
+    ULONG v = 0;
+    LONG st;
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, IsProcessCritical, BOOL, (HANDLE, PBOOL), (proc, critical));
+#endif
+    VX_TRACE("IsProcessCritical");
+    if (!critical) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    st = NtQueryInformationProcess(proc, 29 /* ProcessBreakOnTermination */, &v, sizeof(v), NULL);
+    if (st == (LONG)0xC0000003L) v = 0;      /* STATUS_INVALID_INFO_CLASS (Wine): nothing can be marked critical there */
+    else if (st < 0) { SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    *critical = v != 0;
+    return TRUE;
+}
+
+/* WaitForDebugEventEx (Windows 10): WaitForDebugEvent that passes a
+ * debuggee's OutputDebugStringW text as UTF-16. These Windows send every
+ * OutputDebugString as ANSI, which is what the debugger then gets. */
+VX_EXPORT BOOL WINAPI vx_WaitForDebugEventEx(LPDEBUG_EVENT ev, DWORD ms)
+{
+    VX_TRACE("WaitForDebugEventEx");
+    return WaitForDebugEvent(ev, ms);
+}
+
+/* SetProcessDynamicEHContinuationTargets / SetProcessDynamicEnforcedCetCompatibleRanges
+ * (Windows 10 2004): code generated at run time registers where an exception
+ * may continue, and which ranges are compatible with CET shadow stacks. These
+ * Windows enforce neither (no EH continuation metadata, no CET: their
+ * GetProcessMitigationPolicy says so), so every entry is accepted: each is
+ * marked processed, as Windows does on success. */
+typedef struct { ULONG_PTR TargetAddress; ULONG_PTR Flags; } vx_eh_target;
+typedef struct { ULONG_PTR BaseAddress; SIZE_T Size; DWORD Flags; } vx_cet_range;
+#define VX_DYNAMIC_PROCESSED 0x2
+
+VX_EXPORT BOOL WINAPI vx_SetProcessDynamicEHContinuationTargets(HANDLE proc, USHORT count, vx_eh_target *t)
+{
+    USHORT i;
+    VX_TRACE("SetProcessDynamicEHContinuationTargets");
+    (void)proc;
+    if (count && !t) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    for (i = 0; i < count; i++) t[i].Flags |= VX_DYNAMIC_PROCESSED;
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetProcessDynamicEnforcedCetCompatibleRanges(HANDLE proc, USHORT count, vx_cet_range *r)
+{
+    USHORT i;
+    VX_TRACE("SetProcessDynamicEnforcedCetCompatibleRanges");
+    (void)proc;
+    if (count && !r) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    for (i = 0; i < count; i++) r[i].Flags |= VX_DYNAMIC_PROCESSED;
+    return TRUE;
+}

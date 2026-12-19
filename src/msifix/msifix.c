@@ -41,6 +41,8 @@
 #define PREPARED 100        /* /prepare: a fixed copy was made (src/mvx/mvx.c) */
 static WCHAR g_buildprops[MAXPROPS][72];
 static int g_nbuildprops;
+static WCHAR g_majorprops[MAXPROPS][72];
+static int g_nmajorprops;
 
 static DWORD g_nt;        /* VersionNT of this PC, e.g. 600 or 601 */
 static DWORD g_build;     /* WindowsBuild, e.g. 6002 or 7601 */
@@ -111,52 +113,167 @@ static BOOL negated(const WCHAR *in, SIZE_T pos)
     return (depth ? stack[depth - 1] : FALSE) != pending;
 }
 
-/* Rewrites "<prop> >= N", "<prop> > N" and "<prop> = N" for VersionNT,
- * VersionNT64 and WindowsBuild when N is newer than this PC, unless the
- * comparison is negated. Returns the number of changes (0 also if the new
- * condition does not fit: half of one must never be used). */
+static BOOL parse_num(const WCHAR *in, SIZE_T n, SIZE_T *pos, DWORD *out_num)
+{
+    SIZE_T j = *pos, k;
+    DWORD num = 0;
+    BOOL quoted = j < n && in[j] == '"';
+    if (quoted) {
+        j++;
+        if (j < n && in[j] == '#') j++; /* MSI RegLocator formats REG_DWORD as "#10" */
+    }
+    k = j;
+    while (k < n && in[k] >= '0' && in[k] <= '9' && k - j < 9) num = num * 10 + (DWORD)(in[k++] - '0');
+    if (k == j || (quoted ? (k >= n || in[k] != '"') : (k < n && is_word(in[k])))) return FALSE;
+    if (quoted) k++;
+    *pos = k;
+    *out_num = num;
+    return TRUE;
+}
+
+static BOOL match_prop_at(const WCHAR *in, SIZE_T n, SIZE_T pos, const WCHAR **props, const DWORD *limits,
+                          const BOOL *is_major, int np, SIZE_T *out_len, DWORD *out_limit, BOOL *out_major)
+{
+    int p;
+    if (pos > 0 && is_word(in[pos - 1])) return FALSE;
+    for (p = 0; p < np; p++) {
+        SIZE_T pl = vx_wcslen(props[p]);
+        if (pos + pl <= n && !vx_wcsnicmp(in + pos, props[p], pl) && (pos + pl == n || !is_word(in[pos + pl]))) {
+            *out_len = pl;
+            *out_limit = limits[p];
+            *out_major = is_major[p];
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Rewrites version checks for VersionNT, VersionNT64, WindowsBuild, and
+ * RegLocator build/major-version properties when the required threshold is
+ * newer than this PC. Handles:
+ *   - forward:  <prop> >= N, <prop> > N, <prop> = N (when not negated)
+ *   - reversed: N <= <prop>, N < <prop>, N = <prop> (when not negated)
+ *   - negated:  NOT (<prop> < N), NOT (<prop> <= N), NOT (N > <prop>), NOT (N >= <prop>)
+ * Because CurrentMajorVersionNumber does not exist on Vista/7/8.1 (AppSearch
+ * leaves the property undefined), matched major-version clauses are rewritten
+ * to VersionNT >= <g_nt> (or VersionNT < <g_nt> when negated).
+ * Returns the number of changes (0 if the rewritten expression overflows cch). */
 static int rewrite(const WCHAR *in, WCHAR *out, SIZE_T cch)
 {
-    const WCHAR *props[3 + MAXPROPS] = { L"VersionNT64", L"VersionNT", L"WindowsBuild" };
-    int np = 3;
+    const WCHAR *props[3 + MAXPROPS * 2];
+    DWORD limits[3 + MAXPROPS * 2];
+    BOOL is_major[3 + MAXPROPS * 2];
+    int np = 0, m;
     SIZE_T i = 0, o = 0, n = vx_wcslen(in);
     int changes = 0;
-    for (np = 3; np < 3 + g_nbuildprops; np++) props[np] = g_buildprops[np - 3];
+    props[np] = L"VersionNT64";  limits[np] = g_nt;        is_major[np++] = FALSE;
+    props[np] = L"VersionNT";    limits[np] = g_nt;        is_major[np++] = FALSE;
+    props[np] = L"WindowsBuild"; limits[np] = g_build;     is_major[np++] = FALSE;
+    for (m = 0; m < g_nbuildprops; m++) { props[np] = g_buildprops[m]; limits[np] = g_build;    is_major[np++] = FALSE; }
+    for (m = 0; m < g_nmajorprops; m++) { props[np] = g_majorprops[m]; limits[np] = g_nt / 100; is_major[np++] = TRUE;  }
+
     while (i < n) {
-        int p, matched = 0;
-        if ((!i || !is_word(in[i - 1])) && !negated(in, i)) {
-            for (p = 0; p < np && !matched; p++) {
-                SIZE_T pl = vx_wcslen(props[p]), j, k;
-                DWORD num = 0, limit = p >= 2 ? g_build : g_nt;
-                WCHAR numtxt[16];
-                const WCHAR *op;
-                if (i + pl > n || vx_wcsnicmp(in + i, props[p], pl) || (i + pl < n && is_word(in[i + pl]))) continue;
-                j = i + pl;
+        int matched = 0;
+        BOOL neg = negated(in, i), maj = FALSE;
+        SIZE_T pl = 0, j, k;
+        DWORD limit = 0, num = 0;
+        WCHAR numtxt[16];
+
+        /* Form A: <prop> <op> <num> */
+        if (match_prop_at(in, n, i, props, limits, is_major, np, &pl, &limit, &maj)) {
+            int op = 0; /* 1:>=, 2:>, 3:=, 4:<, 5:<= */
+            j = i + pl;
+            while (j < n && in[j] == ' ') j++;
+            if (j + 1 < n && in[j] == '>' && in[j + 1] == '=') { op = 1; j += 2; }
+            else if (j < n && in[j] == '>' && (j + 1 >= n || in[j + 1] != '<')) { op = 2; j++; }
+            else if (j < n && in[j] == '=') { op = 3; j++; }
+            else if (j + 1 < n && in[j] == '<' && in[j + 1] == '=') { op = 5; j += 2; }
+            else if (j < n && in[j] == '<' && (j + 1 >= n || in[j + 1] != '>')) { op = 4; j++; }
+            if (op) {
                 while (j < n && in[j] == ' ') j++;
-                if (j + 1 < n && in[j] == '>' && in[j + 1] == '=') { op = L">="; j += 2; }
-                else if (j < n && in[j] == '>' && (j + 1 >= n || in[j + 1] != '<')) { op = L">"; j++; }
-                else if (j < n && in[j] == '=') { op = L"="; j++; }
-                else continue;
-                while (j < n && in[j] == ' ') j++;
-                {
-                    BOOL quoted = j < n && in[j] == '"';
-                    if (quoted) j++;
-                    k = j;
-                    while (k < n && in[k] >= '0' && in[k] <= '9' && k - j < 9) num = num * 10 + (in[k++] - '0');
-                    if (k == j || (quoted ? (k >= n || in[k] != '"') : (k < n && is_word(in[k])))) continue;
-                    if (quoted) k++;
+                k = j;
+                if (parse_num(in, n, &k, &num)) {
+                    if (!neg && (op == 1 || op == 2 || op == 3)) {
+                        if (num > limit || (num == limit && op == 2)) {
+                            if (maj) {
+                                put(out, &o, cch, L"VersionNT >= ", 13);
+                                wsprintfW(numtxt, L"%u", g_nt);
+                            } else {
+                                put(out, &o, cch, in + i, pl);
+                                put(out, &o, cch, L" >= ", 4);
+                                wsprintfW(numtxt, L"%u", limit);
+                            }
+                            put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                            i = k; matched = 1; changes++;
+                        }
+                    } else if (neg && (op == 4 || op == 5)) {
+                        /* NOT (VersionNT < 1000) -> NOT (VersionNT < 600) so it evaluates TRUE here */
+                        if (num > limit || (num == limit && op == 5)) {
+                            if (maj) {
+                                put(out, &o, cch, L"VersionNT < ", 12);
+                                wsprintfW(numtxt, L"%u", g_nt);
+                            } else {
+                                put(out, &o, cch, in + i, pl);
+                                put(out, &o, cch, L" < ", 3);
+                                wsprintfW(numtxt, L"%u", limit);
+                            }
+                            put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                            i = k; matched = 1; changes++;
+                        }
+                    }
                 }
-                if (num < limit || (num == limit && op[0] != '>') || (num == limit && op[1] == '=')) continue;
-                /* newer than this PC: require this PC's version instead */
-                put(out, &o, cch, in + i, pl);
-                put(out, &o, cch, L" >= ", 4);
-                wsprintfW(numtxt, L"%u", limit);
-                put(out, &o, cch, numtxt, vx_wcslen(numtxt));
-                i = k;
-                matched = 1;
-                changes++;
             }
         }
+
+        /* Form B: <num> <op> <prop> (reversed comparison) */
+        if (!matched && (!i || !is_word(in[i - 1])) && ((in[i] >= '0' && in[i] <= '9') || in[i] == '"')) {
+            k = i;
+            if (parse_num(in, n, &k, &num)) {
+                int op = 0; /* 1:<=, 2:<, 3:=, 4:>, 5:>= */
+                j = k;
+                while (j < n && in[j] == ' ') j++;
+                if (j + 1 < n && in[j] == '<' && in[j + 1] == '=') { op = 1; j += 2; }
+                else if (j < n && in[j] == '<' && (j + 1 >= n || in[j + 1] != '>')) { op = 2; j++; }
+                else if (j < n && in[j] == '=') { op = 3; j++; }
+                else if (j + 1 < n && in[j] == '>' && in[j + 1] == '=') { op = 5; j += 2; }
+                else if (j < n && in[j] == '>' && (j + 1 >= n || in[j + 1] != '<')) { op = 4; j++; }
+                if (op) {
+                    while (j < n && in[j] == ' ') j++;
+                    if (match_prop_at(in, n, j, props, limits, is_major, np, &pl, &limit, &maj)) {
+                        if (!neg && (op == 1 || op == 2 || op == 3)) {
+                            if (num > limit || (num == limit && op == 2)) {
+                                if (maj) {
+                                    wsprintfW(numtxt, L"%u", g_nt);
+                                    put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                                    put(out, &o, cch, L" <= VersionNT", 13);
+                                } else {
+                                    wsprintfW(numtxt, L"%u", limit);
+                                    put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                                    put(out, &o, cch, L" <= ", 4);
+                                    put(out, &o, cch, in + j, pl);
+                                }
+                                i = j + pl; matched = 1; changes++;
+                            }
+                        } else if (neg && (op == 4 || op == 5)) {
+                            if (num > limit || (num == limit && op == 5)) {
+                                if (maj) {
+                                    wsprintfW(numtxt, L"%u", g_nt);
+                                    put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                                    put(out, &o, cch, L" > VersionNT", 12);
+                                } else {
+                                    wsprintfW(numtxt, L"%u", limit);
+                                    put(out, &o, cch, numtxt, vx_wcslen(numtxt));
+                                    put(out, &o, cch, L" > ", 3);
+                                    put(out, &o, cch, in + j, pl);
+                                }
+                                i = j + pl; matched = 1; changes++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (!matched) put(out, &o, cch, in + i++, 1);
     }
     if (o >= cch) { out[0] = 0; return 0; }
@@ -213,23 +330,22 @@ static void find_build_props(MSIHANDLE db)
     MSIHANDLE v, rec;
     WCHAR prop[72], key[260], name[72];
     g_nbuildprops = 0;
+    g_nmajorprops = 0;
     if (!has_table(db, L"AppSearch") || !has_table(db, L"RegLocator")) return;
     if (MsiDatabaseOpenViewW(db, L"SELECT `AppSearch`.`Property`, `RegLocator`.`Key`, `RegLocator`.`Name` "
                                  L"FROM `AppSearch`, `RegLocator` WHERE `AppSearch`.`Signature_` = `RegLocator`.`Signature_`", &v))
         return;
     if (!MsiViewExecute(v, 0)) {
-        while (g_nbuildprops < MAXPROPS && !MsiViewFetch(v, &rec)) {
+        while (!MsiViewFetch(v, &rec)) {
             if (get_str(rec, 1, prop, 72) && get_str(rec, 2, key, 260) && get_str(rec, 3, name, 72) &&
-                ends_with_i(key, L"Windows NT\\CurrentVersion") &&
-                (!vx_wcsicmp(name, L"CurrentBuild") || !vx_wcsicmp(name, L"CurrentBuildNumber") ||
-                 !vx_wcsicmp(name, L"CurrentMajorVersionNumber"))) {
-                /* Wait: limit uses g_nt or g_build below: only add CurrentMajorVersionNumber
-                 * if stored as VersionNT-style or handle >= 10 cleanly as build-like? Wait:
-                 * CurrentMajorVersionNumber is 10 on Win10+, whereas g_nt is 600/601/602!
-                 * Skip lowering CurrentMajorVersionNumber with g_build (use VersionNT/Build only);
-                 * instead rewrite VersionNT/WindowsBuild and < <= in Type19 actions! */
-                vx_wcscpyn(g_buildprops[g_nbuildprops++], prop, 72);
-                if (!g_look) say(L"  %s holds the Windows build number: its checks are lowered too\r\n", prop);
+                ends_with_i(key, L"Windows NT\\CurrentVersion")) {
+                if (g_nbuildprops < MAXPROPS && (!vx_wcsicmp(name, L"CurrentBuild") || !vx_wcsicmp(name, L"CurrentBuildNumber"))) {
+                    vx_wcscpyn(g_buildprops[g_nbuildprops++], prop, 72);
+                    if (!g_look) say(L"  %s holds the Windows build number: its checks are lowered too\r\n", prop);
+                } else if (g_nmajorprops < MAXPROPS && !vx_wcsicmp(name, L"CurrentMajorVersionNumber")) {
+                    vx_wcscpyn(g_majorprops[g_nmajorprops++], prop, 72);
+                    if (!g_look) say(L"  %s holds the Windows major version: its checks are lowered too\r\n", prop);
+                }
             }
             MsiCloseHandle(rec);
         }

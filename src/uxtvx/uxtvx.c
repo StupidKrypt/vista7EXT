@@ -44,3 +44,10 @@ VX_EXPORT HTHEME WINAPI vx_OpenThemeDataForDpi(HWND hwnd, LPCWSTR cls, UINT dpi)
     VX_TRACE("OpenThemeDataForDpi -> OpenThemeData");
     return p_open ? p_open(hwnd, cls) : NULL;
 }
+
+#if VX_OS < 601
+/* Windows 7 panning feedback APIs (missing on Vista). */
+VX_EXPORT BOOL WINAPI vx_BeginPanningFeedback(HWND hwnd) { (void)hwnd; return FALSE; }
+VX_EXPORT BOOL WINAPI vx_UpdatePanningFeedback(HWND hwnd, LONG x, LONG y, BOOL inertia) { (void)hwnd; (void)x; (void)y; (void)inertia; return FALSE; }
+VX_EXPORT BOOL WINAPI vx_EndPanningFeedback(HWND hwnd, BOOL animate) { (void)hwnd; (void)animate; return FALSE; }
+#endif

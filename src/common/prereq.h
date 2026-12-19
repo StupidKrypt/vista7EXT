@@ -147,7 +147,16 @@ static ULONGLONG prereq_version(const WCHAR *file)
     DWORD h = 0, need;
     ULONGLONG ver = 0;
     if (!size_fn) {
-        HMODULE v = LoadLibraryW(L"version.dll");
+        /* Load version.dll by full System32 path to prevent DLL planting when
+         * vxsetup.exe runs elevated from Downloads. */
+        WCHAR vp[MAX_PATH];
+        UINT vn = GetSystemDirectoryW(vp, MAX_PATH - 20);
+        HMODULE v = NULL;
+        if (vn && vn < MAX_PATH - 20) {
+            vp[vn] = '\\';
+            vx_wcscpyn(vp + vn + 1, L"version.dll", MAX_PATH - vn - 1);
+            v = LoadLibraryExW(vp, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
         if (!v) return 0;
         query_fn = (BOOL (WINAPI *)(LPCVOID, LPCWSTR, LPVOID *, PUINT))(void *)GetProcAddress(v, "VerQueryValueW");
         info_fn = (BOOL (WINAPI *)(LPCWSTR, DWORD, DWORD, LPVOID))(void *)GetProcAddress(v, "GetFileVersionInfoW");
@@ -416,7 +425,7 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
         ADD(L"Segoe UI Emoji and Symbol fonts update (KB2729094)\nPrevents missing emoji/symbol glyphs in browsers and modern apps.",
             L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094",
             L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094");
-    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll"))
+    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
         ADD(L"DirectX Shader Compiler (D3DCompiler_47.dll) / DirectX End-User Runtimes (June 2010)\n"
             L"Games, Flutter and GPU-accelerated browsers stay black without d3dcompiler_47.dll.",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
@@ -440,10 +449,17 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                 L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623",
                 L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623");
     }
-    if (!prereq_file(L"vcruntime140.dll") || (x64 && !prereq_file(L"vcruntime140_1.dll")))
+    if (min == 0) {
+        /* VS 2022 14.4x refuses Vista; check vcruntime140.dll and link VS 2017 (last Vista-compatible VC++ redist). */
+        if (!prereq_file(L"vcruntime140.dll"))
+            ADD(L"Microsoft Visual C++ 2015-2017 Redistributable (last version supporting Vista)\nMost modern applications require vcruntime140.dll and msvcp140.dll.",
+                L"https://aka.ms/vs/15/release/vc_redist.x86.exe",
+                L"https://aka.ms/vs/15/release/vc_redist.x64.exe");
+    } else if (!prereq_file(L"vcruntime140.dll") || (x64 && !prereq_file(L"vcruntime140_1.dll"))) {
         ADD(L"Microsoft Visual C++ 2015-2022 Redistributable\nMost modern applications require vcruntime140.dll and msvcp140.dll.",
             L"https://aka.ms/vs/17/release/vc_redist.x86.exe",
             L"https://aka.ms/vs/17/release/vc_redist.x64.exe");
+    }
     if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {
         static const WCHAR ndp46[] = DLC L"6/F/9/6F9673B1-87D1-46C4-BF04-95F24C3EB9DA/enu_netfx/NDP46-KB3045557-x86-x64-AllOS-ENU_exe/"
                                          L"NDP46-KB3045557-x86-x64-AllOS-ENU.exe";

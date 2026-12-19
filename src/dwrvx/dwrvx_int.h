@@ -80,6 +80,8 @@ static inline WCHAR *dw_wcsdup(const WCHAR *s)
 #define DW_RELEASE(o) do { if (o) { ((IUnknown *)(o))->lpVtbl->Release((IUnknown *)(o)); (o) = NULL; } } while (0)
 
 HRESULT dwr_find_family_aliased(IDWriteFontCollection *fc, const WCHAR *name, UINT32 *idx, BOOL *exists, const WCHAR **resolved);
+IDWriteFontCollection *dwr_unwrap_fc(IDWriteFontCollection *fc);
+IDWriteFontFace *dwr_unwrap_fface(IDWriteFontFace *face);
 HRESULT dwr_wrap_fc1(factory_wrap *fac, IDWriteFontCollection *base, IDWriteFontCollection1 **out);
 HRESULT dwr_wrap_fface3(factory_wrap *fac, IDWriteFontFace *base, IDWriteFontFace3 **out);
 HRESULT dwr_make_ffref(factory_wrap *fac, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS sim,

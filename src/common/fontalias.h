@@ -50,7 +50,7 @@ static const vx_font_alias_entry g_vx_font_aliases[] = {
 static const vx_font_alias_entry *vx_find_font_alias(const WCHAR *name)
 {
     UINT i;
-    if (!name || !*name) return NULL;
+    if (!name || !*name || vx_shim_off(VX_SHIM_NO_FONTALIAS)) return NULL;
     for (i = 0; i < sizeof(g_vx_font_aliases) / sizeof(g_vx_font_aliases[0]); i++)
         if (!vx_wcsicmp(name, g_vx_font_aliases[i].want)) return &g_vx_font_aliases[i];
     return NULL;

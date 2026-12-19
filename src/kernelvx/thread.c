@@ -16,9 +16,16 @@ VX_EXPORT HRESULT WINAPI vx_SetThreadDescription(HANDLE h, PCWSTR d)
 {
     DWORD tid = GetThreadId(h);
     unsigned i, slot = 128;
-    WCHAR *copy = NULL;
+    WCHAR *copy = NULL, *old_desc = NULL;
     VX_TRACE("SetThreadDescription");
-    if (!tid) return HRESULT_FROM_WIN32(GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE);
+    /* SetThreadDescription only needs THREAD_SET_LIMITED_INFORMATION on Win10;
+     * if GetThreadId fails due to a set-only handle, succeed silently rather
+     * than regressing with E_ACCESSDENIED. */
+    if (!tid) {
+        DWORD err = GetLastError();
+        if (err == ERROR_ACCESS_DENIED && h && h != INVALID_HANDLE_VALUE) return S_OK;
+        return HRESULT_FROM_WIN32(err ? err : ERROR_INVALID_HANDLE);
+    }
     if (d) {
         SIZE_T n = vx_wcslen(d) + 1;
         if (!(copy = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) return E_OUTOFMEMORY;
@@ -29,11 +36,12 @@ VX_EXPORT HRESULT WINAPI vx_SetThreadDescription(HANDLE h, PCWSTR d)
         if (g_tdesc[i].tid == tid) { slot = i; break; }
         if (!g_tdesc[i].tid && slot == 128) slot = i;
     }
-    if (slot == 128) slot = tid & 127; /* evict LRU hash slot if > 128 distinct threads named */
-    if (g_tdesc[slot].desc) HeapFree(GetProcessHeap(), 0, g_tdesc[slot].desc);
+    if (slot == 128) slot = tid & 127; /* evict hash slot if > 128 distinct threads named */
+    old_desc = g_tdesc[slot].desc;
     g_tdesc[slot].tid = copy ? tid : 0;
     g_tdesc[slot].desc = copy;
     ReleaseSRWLockExclusive(&g_tdesc_lock);
+    if (old_desc) HeapFree(GetProcessHeap(), 0, old_desc);
     return S_OK;
 }
 
@@ -41,6 +49,9 @@ VX_EXPORT HRESULT WINAPI vx_GetThreadDescription(HANDLE h, PWSTR *d)
 {
     DWORD tid;
     unsigned i;
+    WCHAR tmp[256];
+    SIZE_T n = 0;
+    WCHAR *heap_copy = NULL;
     VX_TRACE("GetThreadDescription");
     if (!d) return E_INVALIDARG;
     *d = NULL;
@@ -49,28 +60,28 @@ VX_EXPORT HRESULT WINAPI vx_GetThreadDescription(HANDLE h, PWSTR *d)
     AcquireSRWLockShared(&g_tdesc_lock);
     for (i = 0; i < 128; i++) {
         if (g_tdesc[i].tid == tid && g_tdesc[i].desc) {
-            SIZE_T n = vx_wcslen(g_tdesc[i].desc) + 1;
-            *d = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
-            if (*d) vx_memcpy(*d, g_tdesc[i].desc, n * sizeof(WCHAR));
-            ReleaseSRWLockShared(&g_tdesc_lock);
-            return *d ? S_OK : E_OUTOFMEMORY;
+            n = vx_wcslen(g_tdesc[i].desc) + 1;
+            if (n <= 256) vx_memcpy(tmp, g_tdesc[i].desc, n * sizeof(WCHAR));
+            break;
         }
     }
+    if (n > 256) {
+        heap_copy = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
+        if (heap_copy) vx_memcpy(heap_copy, g_tdesc[i].desc, n * sizeof(WCHAR));
+    }
     ReleaseSRWLockShared(&g_tdesc_lock);
+    if (n > 256) { *d = heap_copy; return *d ? S_OK : E_OUTOFMEMORY; }
+    if (n > 0) {
+        *d = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
+        if (*d) vx_memcpy(*d, tmp, n * sizeof(WCHAR));
+        return *d ? S_OK : E_OUTOFMEMORY;
+    }
     *d = LocalAlloc(LPTR, sizeof(WCHAR));
     return *d ? S_OK : E_OUTOFMEMORY;
 }
 
-/* Strip CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0x2, Win10 1803+) when rejected downlevel. */
-VX_EXPORT HANDLE WINAPI vx_CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
-{
-    HANDLE h = CreateWaitableTimerExW(sa, name, flags, access);
-    if (!h && (flags & 0x2) && GetLastError() == ERROR_INVALID_PARAMETER) {
-        VX_TRACE("CreateWaitableTimerExW: stripped HIGH_RESOLUTION");
-        h = CreateWaitableTimerExW(sa, name, flags & ~0x2u, access);
-    }
-    return h;
-}
+/* CreateWaitableTimerExW is NOT wrapped: stripping CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ * (0x2) makes Chromium/Electron/Discord skip timeBeginPeriod(1) and suffer 15.6ms jitter. */
 
 /* Thread/process information classes added in Windows 8 and 10.
  *
@@ -107,7 +118,7 @@ static BOOL page_priority(HANDLE h, BOOL thread, BOOL set, LPVOID info, DWORD si
     if (!info || size != sizeof(ULONG)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (set) {
         v = *(ULONG *)info;
-        if (v > VX_MEMORY_PRIORITY_NORMAL) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (v < 1 || v > VX_MEMORY_PRIORITY_NORMAL) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         return nt_result(thread ? NtSetInformationThread(h, VX_THREAD_PAGE_PRIORITY, &v, sizeof(v))
                                 : NtSetInformationProcess(h, VX_PROCESS_PAGE_PRIORITY, &v, sizeof(v)));
     }
@@ -146,6 +157,22 @@ VX_EXPORT BOOL WINAPI vx_SetThreadInformation(HANDLE h, int cls, LPVOID info, DW
 VX_EXPORT BOOL WINAPI vx_GetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     VX_TRACE("GetThreadInformation");
+#if VX_OS >= 602
+    {
+        static BOOL (WINAPI *volatile p_fn)(HANDLE, int, LPVOID, DWORD);
+        static volatile LONG done;
+        if (!done) { p_fn = (BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(void *)vx_native(K32, "GetThreadInformation"); InterlockedExchange(&done, 1); }
+        if (p_fn) {
+            DWORD err;
+            if (p_fn(h, cls, info, size)) return TRUE;
+            err = GetLastError();
+            if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION) {
+                SetLastError(err);
+                return FALSE;
+            }
+        }
+    }
+#endif
     if (cls == 0 /* ThreadMemoryPriority */) return page_priority(h, TRUE, FALSE, info, size);
     SetLastError(cls >= 1 && cls <= 3 ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
     return FALSE;
@@ -154,6 +181,22 @@ VX_EXPORT BOOL WINAPI vx_GetThreadInformation(HANDLE h, int cls, LPVOID info, DW
 VX_EXPORT BOOL WINAPI vx_SetProcessInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     VX_TRACE("SetProcessInformation");
+#if VX_OS >= 602
+    {
+        static BOOL (WINAPI *volatile p_fn)(HANDLE, int, LPVOID, DWORD);
+        static volatile LONG done;
+        if (!done) { p_fn = (BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(void *)vx_native(K32, "SetProcessInformation"); InterlockedExchange(&done, 1); }
+        if (p_fn) {
+            DWORD err;
+            if (p_fn(h, cls, info, size)) return TRUE;
+            err = GetLastError();
+            if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION) {
+                SetLastError(err);
+                return FALSE;
+            }
+        }
+    }
+#endif
     switch (cls) {
     case 0: /* ProcessMemoryPriority */
         return page_priority(h, FALSE, TRUE, info, size);
@@ -176,7 +219,35 @@ VX_EXPORT BOOL WINAPI vx_SetProcessInformation(HANDLE h, int cls, LPVOID info, D
 VX_EXPORT BOOL WINAPI vx_GetProcessInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     VX_TRACE("GetProcessInformation");
+#if VX_OS >= 602
+    {
+        static BOOL (WINAPI *volatile p_fn)(HANDLE, int, LPVOID, DWORD);
+        static volatile LONG done;
+        if (!done) { p_fn = (BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(void *)vx_native(K32, "GetProcessInformation"); InterlockedExchange(&done, 1); }
+        if (p_fn) {
+            DWORD err;
+            if (p_fn(h, cls, info, size)) return TRUE;
+            err = GetLastError();
+            if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION) {
+                SetLastError(err);
+                return FALSE;
+            }
+        }
+    }
+#endif
     if (cls == 0 /* ProcessMemoryPriority */) return page_priority(h, FALSE, FALSE, info, size);
+    if (cls == 9 /* ProcessMachineTypeInfo */) {
+        typedef struct { USHORT ProcessMachine; USHORT Res0; DWORD MachineAttributes; } VX_PROC_MACHINE_INFO;
+        VX_PROC_MACHINE_INFO *m = (VX_PROC_MACHINE_INFO *)info;
+        USHORT pm = 0, nm = 0;
+        if (!info || size != sizeof(*m)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        extern BOOL WINAPI vx_IsWow64Process2(HANDLE, USHORT *, USHORT *);
+        if (!vx_IsWow64Process2(h, &pm, &nm)) return FALSE;
+        m->ProcessMachine = pm ? pm : nm;
+        m->Res0 = 0;
+        m->MachineAttributes = pm ? (1u | 4u) : (1u | 2u); /* UserEnabled | (Wow64Container or KernelEnabled) */
+        return TRUE;
+    }
     SetLastError(cls >= 1 && cls <= 11 ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
     return FALSE;
 }
@@ -278,10 +349,13 @@ VX_EXPORT BOOL WINAPI vx_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWOR
             if (r == WAIT_TIMEOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
             if (r == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
             if (r == WAIT_FAILED) return FALSE;
-            if (ms != INFINITE) {
-                DWORD el = GetTickCount() - start;
-                if (el >= ms) break;
-                rem = ms - el;
+            if (ov->Internal == STATUS_PENDING) {
+                if (ms != INFINITE) {
+                    DWORD el = GetTickCount() - start;
+                    if (el >= ms) { SetLastError(WAIT_TIMEOUT); return FALSE; }
+                    rem = ms - el;
+                }
+                SleepEx(1, alertable);
             }
         }
     }

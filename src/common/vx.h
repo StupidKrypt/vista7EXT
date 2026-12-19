@@ -27,8 +27,19 @@ int WINAPIV vx_wsprintfA(char *out, const char *fmt, ...);
 /* Registry layout (always the 64-bit view, see VX_REG_VIEW). */
 #define VX_REG_ROOT      L"SOFTWARE\\VistaExt"
 #define VX_REG_LAYERS    L"SOFTWARE\\VistaExt\\Layers"
+#define VX_REG_META      L"SOFTWARE\\VistaExt\\Meta"
 #define VX_REG_WEBVIEW2  L"SOFTWARE\\VistaExt\\WebView2"
 #define VX_REG_VIEW      KEY_WOW64_64KEY
+
+/* Per-app shim override flags stored as tokens in Layers ("NO_TLS", "GPU", ...). */
+#define VX_SHIM_GPU          0x0001u /* enable HW GPU for Chromium (omit --disable-gpu*) */
+#define VX_SHIM_NO_DWRITE    0x0002u /* disable DirectWrite wrapper extensions */
+#define VX_SHIM_NO_FONTALIAS 0x0004u /* disable modern font family aliasing */
+#define VX_SHIM_NO_TLS       0x0008u /* disable BearSSL/secvx TLS interception */
+#define VX_SHIM_NO_DPI       0x0010u /* disable per-monitor DPI shims */
+#define VX_SHIM_NO_MITIG     0x0020u /* disable process mitigation policy relaxation */
+#define VX_SHIM_NO_AFUNIX    0x0040u /* disable Winsock AF_UNIX loopback emulation */
+#define VX_SHIM_NO_DXGI      0x0080u /* disable DXGI/D3D11 wrapper shims */
 
 /* Windows versions a program can be told it is running on. */
 typedef struct {
@@ -51,10 +62,27 @@ typedef struct {
     BOOL  real;            /* "REAL": this program is told the real version, whatever the global setting */
     const vx_osver *ver;   /* NULL = report the real version */
     BOOL  webview2;        /* point WebView2 at the VistaExt runtime */
+    DWORD shims;           /* VX_SHIM_* per-app feature/shim toggles */
     WCHAR args[512];       /* extra command line arguments to append */
     vx_osver custom;       /* "VER:10.0.26100[.sp]": a version given by number (ver points here) */
     WCHAR customtok[40], customcsd[24];
 } vx_layer;
+
+/* Cached per-process shim override flags (safe to call from any companion DLL). */
+DWORD vx_process_shims(void);
+static inline BOOL vx_shim_off(DWORD flag) { return (vx_process_shims() & flag) != 0; }
+
+/* Persistent metadata for each registered app or folder (HKLM\SOFTWARE\VistaExt\Meta). */
+typedef struct {
+    WCHAR name[128];
+    WCHAR added[32];       /* UTC "YYYY-MM-DD HH:MM:SS" */
+    WCHAR source[16];      /* "auto", "manual", "setup", "watch" */
+    BOOL  is_folder;
+} vx_meta;
+LONG vx_meta_write(const WCHAR *path, const WCHAR *name, const WCHAR *source, BOOL is_folder);
+BOOL vx_meta_read(const WCHAR *path, vx_meta *out);
+void vx_meta_delete(const WCHAR *path);
+void vx_meta_default_name(const WCHAR *path, WCHAR *out, SIZE_T cch);
 
 /* Parse a layer string such as L"WIN10 WEBVIEW2 ARGS:--no-sandbox". */
 void vx_parse_layer(const WCHAR *s, vx_layer *out);
@@ -104,6 +132,8 @@ LONG vx_set_layer(const WCHAR *path, const WCHAR *layer);
  * word they do not know: the same meaning. */
 #define VX_LAYER_NOTHING L"DEFAULT"
 void vx_make_layer(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, const WCHAR *args);
+void vx_make_layer_ex(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, DWORD shims, const WCHAR *args);
+void vx_format_shims(DWORD shims, WCHAR *out, SIZE_T cch);
 const vx_osver *vx_find_osver(const WCHAR *token);
 /* "VER:a.b.c[.sp]" -> custom version; FALSE if malformed or out of range
  * (major 5-99, minor 0-99, build 0-65535, service pack 0-9) */
@@ -172,7 +202,7 @@ void vx_trace_init(void);
 void vx_trace(const char *what);
 #define VX_TRACE(what) \
     do { static volatile LONG tc_; \
-         if (vx_tracing > 0 && tc_ < 3 && InterlockedIncrement(&tc_) <= 3) vx_trace(what); } while (0)
+         if (vx_tracing != 0 && tc_ < 3 && InterlockedIncrement(&tc_) <= 3) vx_trace(what); } while (0)
 #define K32 L"kernel32.dll"
 #define U32 L"user32.dll"
 

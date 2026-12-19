@@ -43,8 +43,9 @@ static BOOL pc_has_default(void)
     HKEY k;
     DWORD val = 0, sz = sizeof(val);
     LONG r;
+    /* Query native process registry view (32-bit WOW64 WinHTTP reads Wow6432Node). */
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\WinHttp", 0,
-                      KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS)
+                      KEY_QUERY_VALUE, &k) != ERROR_SUCCESS)
         return FALSE;
     r = RegQueryValueExW(k, L"DefaultSecureProtocols", NULL, NULL, (BYTE *)&val, &sz);
     RegCloseKey(k);
@@ -87,9 +88,14 @@ VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR p
     HINTERNET h;
     VX_TRACE("WinHttpOpen");                              /* (first: it changes the last error) */
     h = WinHttpOpen(agent, access, proxy, bypass, flags);
+    /* Strip Win10 2004+ WINHTTP_FLAG_SECURE_DEFAULTS (0x30000000) on retry. */
+    if (!h && (flags & 0x30000000u) && GetLastError() == ERROR_INVALID_PARAMETER) {
+        flags &= ~0x30000000u;
+        h = WinHttpOpen(agent, access, proxy, bypass, flags);
+    }
     if (!h && access == AUTOMATIC_PROXY && GetLastError() == ERROR_INVALID_PARAMETER) h = open_automatic(agent, flags);
 #if VX_OS >= 601
-    if (h && VX_KUSER_NT_MINOR < 3) {
+    if (h && VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR < 3) {
         static volatile LONG own;           /* 1: the PC has a default, 2: it has none */
         DWORD err = GetLastError(), on = 0x80 | 0x200 | 0x800;
         if (!own) own = pc_has_default() ? 1 : 2;
@@ -107,7 +113,7 @@ VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR p
  * offers up to 1.2, whatever WinHTTP calls it. */
 VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data, DWORD len)
 {
-    DWORD want, known = VX_KUSER_NT_MINOR < 1 ? 0x08 | 0x20 | 0x80 : 0x08 | 0x20 | 0x80 | 0x200 | 0x800;
+    DWORD want, known = (VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR < 1) ? 0x08 | 0x20 | 0x80 : 0x08 | 0x20 | 0x80 | 0x200 | 0x800;
     BOOL ok;
     DWORD err;
     VX_TRACE("WinHttpSetOption");                         /* (first: it changes the last error) */
@@ -117,12 +123,14 @@ VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data
     if (option == WINHTTP_OPTION_SECURE_PROTOCOLS && len == sizeof(DWORD) && data && err == ERROR_INVALID_PARAMETER) {
         want = *(const DWORD *)data;
         if (!(want & ~known & (0x200 | 0x800 | 0x2000))) return FALSE;
-        want = (want & known) | (VX_KUSER_NT_MINOR < 1 ? 0x80 : 0x800);
+        want = (want & known) | ((VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR < 1) ? 0x80 : 0x800);
         return WinHttpSetOption(h, option, &want, sizeof(want));
     }
-    /* Absorb Win8.1/10/11-only WinHTTP options cleanly (HTTP/2, decompression, TFO, TLS False Start) */
+    /* Absorb Win10-only HTTP/2 / TLS False Start hint options (133 = ENABLE_HTTP_PROTOCOL,
+     * 135 = TLS_FALSE_START), but NEVER fake WINHTTP_OPTION_DECOMPRESSION (118) or callers
+     * will receive raw gzip bytes thinking WinHTTP decompressed them! */
     if ((err == ERROR_INVALID_PARAMETER || err == ERROR_WINHTTP_INVALID_OPTION) &&
-        (option == 101 || option == 118 || option == 133 || option == 135 || option == 136 || option == 142 || option == 143)) {
+        (option == 133 || option == 135)) {
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
@@ -136,12 +144,12 @@ VX_EXPORT BOOL WINAPI vx_WinHttpQueryOption(HINTERNET h, DWORD option, LPVOID da
     if (!ok && option == 134 /* WINHTTP_OPTION_HTTP_PROTOCOL_USED */) {
         DWORD err = GetLastError();
         if ((err == ERROR_INVALID_PARAMETER || err == ERROR_WINHTTP_INVALID_OPTION) && len) {
-            if (*len < sizeof(DWORD)) {
+            if (!data || *len < sizeof(DWORD)) {
                 *len = sizeof(DWORD);
                 SetLastError(ERROR_INSUFFICIENT_BUFFER);
                 return FALSE;
             }
-            if (data) *(DWORD *)data = 0;                 /* HTTP/1.1 */
+            *(DWORD *)data = 0;                 /* HTTP/1.1 */
             *len = sizeof(DWORD);
             SetLastError(ERROR_SUCCESS);
             return TRUE;
@@ -278,24 +286,42 @@ static DWORD WINAPI resolve_proc(LPVOID p)
 {
     resolver *r = p;
     WINHTTP_PROXY_INFO info;
-    DWORD err = 0;
+    DWORD err = 0, cb_flags = 0;
+    WINHTTP_STATUS_CALLBACK cb = NULL;
+    DWORD_PTR cb_ctx = 0;
+    BOOL closed = FALSE;
     WINHTTP_ASYNC_RESULT ar;
     vx_memset(&info, 0, sizeof(info));
     if (!WinHttpGetProxyForUrl(r->session, r->url, &r->opts, &info)) err = GetLastError();
+    /* Acquire g_rlock exclusive around r->info replacement and callback snapshot
+     * to prevent UAF with concurrent WinHttpGetProxyResult / SetStatusCallback. */
+    AcquireSRWLockExclusive(&g_rlock);
     info_free(&r->info);
     if (!err) { r->info = info; r->done = TRUE; }
+    cb = r->cb;
+    cb_flags = r->flags;
+    cb_ctx = r->ctx;
+    closed = r->closed;
     InterlockedExchange(&r->busy, 0);               /* (WinHttpGetProxyResult works from here on) */
-    if (r->closed || !r->cb) { res_release(r); return 0; }     /* closed meanwhile: no callback */
+    ReleaseSRWLockExclusive(&g_rlock);
+    if (closed || !cb) { res_release(r); return 0; }
     if (!err) {
-        if (r->flags & VX_FLAG_GETPROXYFORURL_COMPLETE)
-            r->cb((HINTERNET)r, r->ctx, VX_STATUS_GETPROXYFORURL_COMPLETE, NULL, 0);
-    } else if (r->flags & WINHTTP_CALLBACK_FLAG_REQUEST_ERROR) {
+        if (cb_flags & VX_FLAG_GETPROXYFORURL_COMPLETE)
+            cb((HINTERNET)r, cb_ctx, VX_STATUS_GETPROXYFORURL_COMPLETE, NULL, 0);
+    } else if (cb_flags & WINHTTP_CALLBACK_FLAG_REQUEST_ERROR) {
         ar.dwResult = VX_API_GET_PROXY_FOR_URL;
         ar.dwError = err;
-        r->cb((HINTERNET)r, r->ctx, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, &ar, sizeof(ar));
+        cb((HINTERNET)r, cb_ctx, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, &ar, sizeof(ar));
     }
     res_release(r);                                  /* the callback may have closed it */
     return 0;
+}
+
+VX_EXPORT DWORD WINAPI vx_WinHttpResetAutoProxy(HINTERNET session, DWORD flags)
+{
+    VX_TRACE("WinHttpResetAutoProxy");
+    (void)flags;
+    return session ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
 }
 
 VX_EXPORT DWORD WINAPI vx_WinHttpCreateProxyResolver(HINTERNET session, HINTERNET *out)

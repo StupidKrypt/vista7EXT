@@ -14,3 +14,4 @@
 #define IDC_BAR      108
 #define IDC_TRAY     109
 #define IDC_UPDATES  110
+#define IDC_RESTART  111

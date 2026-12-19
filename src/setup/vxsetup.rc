@@ -60,7 +60,8 @@ STYLE DS_PAGE | WS_CHILD
 CAPTION "VistaExt Setup"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "", IDC_TEXT, 0, 0, 290, 96
-    CONTROL "", IDC_UPDATES, "SysLink", WS_TABSTOP, 0, 99, 290, 18
-    CONTROL "Show VistaExt's &icon next to the clock", IDC_TRAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 125, 290, 10
+    LTEXT "", IDC_TEXT, 0, 0, 290, 82
+    CONTROL "", IDC_UPDATES, "SysLink", WS_TABSTOP, 0, 86, 290, 18
+    CONTROL "Show VistaExt's &icon next to the clock", IDC_TRAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 110, 290, 10
+    CONTROL "&Restart your computer now", IDC_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 124, 290, 10
 END

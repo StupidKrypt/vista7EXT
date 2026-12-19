@@ -25,7 +25,7 @@ SPEC_ARCH = {'i686': 'i386', 'x86_64': 'x86_64'}
 TARGET_MAP = {'kernel32': 'kernelvx', 'kernelex': 'kernelvx', 'kernelbase': 'kernelvx',
               'advapi32': 'advapivx', 'advapinew': 'advapivx',
               'user32': 'uservx', 'shell32': 'shellvx', 'd3dkmt': 'gdivx',
-              'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx', 'dcomp': 'dcmpvx',
+              'gdi32': 'gdivx', 'version': 'versvx', 'powrprof': 'powrvx', 'dwmapi': 'dwmvx', 'dcomp': 'dcvx',
               'mfplat': 'mfpvx', 'mf': 'mx', 'uxtheme': 'uxtvx',
               'ntdll': 'ntvx', 'ws2_32': 'ws2vx', 'cfgmgr32': 'cfgmgrvx', 'ole32': 'olevx'}
 # functions One-Core-API's specs leave out of a contract
@@ -39,26 +39,27 @@ APISET_EXTRA = {
     'api-ms-win-core-processthreads-l1-1-2': {'GetThreadInformation': 'kernelvx'},
     'api-ms-win-core-processthreads-l1-1-3': {'GetProcessDefaultCpuSets': 'kernelvx', 'GetThreadSelectedCpuSets': 'kernelvx'},
     'api-ms-win-core-windowserrorreporting-l1-1-1': {'WerRegisterExcludedMemoryBlock': 'kernelvx', 'WerUnregisterExcludedMemoryBlock': 'kernelvx'},
+}
+# x64-only extra exports for existing API-set specs
+APISET_EXTRA_X64 = {
     'api-ms-win-core-rtlsupport-l1-2-0': {'RtlAddGrowableFunctionTable': 'ntvx', 'RtlDeleteGrowableFunctionTable': 'ntvx', 'RtlGrowFunctionTable': 'ntvx'},
 }
 # Newer contracts One-Core-API has no spec for: (the contract it extends, added functions)
+# Note: api-ms-win-core-memory-l1-1-5/6 (VirtualAlloc2/MapViewOfFile3/UnmapViewOfFile2)
+# and api-ms-win-core-console-l1-2-1 (CreatePseudoConsole) are intentionally omitted:
+# V8/Chromium/Electron probe for VirtualAlloc2/placeholder contracts and CHECK-crash on
+# VirtualFree(MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER), and terminals probe ConPTY.
 APISET_NEW = {
     'api-ms-win-core-fibers-l1-1-2': ('api-ms-win-core-fibers-l1-1-1', {'FlsGetValue2': 'kernelvx'}),
     'api-ms-win-power-setting-l1-1-1': ('api-ms-win-power-setting-l1-1-0',
                                         {'PowerRegisterForEffectivePowerModeNotifications': 'kernelvx',
                                          'PowerUnregisterFromEffectivePowerModeNotifications': 'kernelvx'}),
-    'api-ms-win-core-memory-l1-1-5': ('api-ms-win-core-memory-l1-1-4', {'UnmapViewOfFile2': 'kernelvx'}),
-    'api-ms-win-core-memory-l1-1-6': ('api-ms-win-core-memory-l1-1-5', {
-        'VirtualAlloc2': 'kernelvx', 'VirtualAlloc2FromApp': 'kernelvx',
-        'MapViewOfFile3': 'kernelvx', 'MapViewOfFile3FromApp': 'kernelvx'}),
-    'api-ms-win-core-memory-l1-1-7': ('api-ms-win-core-memory-l1-1-6', {'CreateFileMapping2': 'kernelvx'}),
+    'api-ms-win-core-memory-l1-1-7': ('api-ms-win-core-memory-l1-1-4', {'CreateFileMapping2': 'kernelvx'}),
     'api-ms-win-core-sysinfo-l1-2-3': ('api-ms-win-core-sysinfo-l1-2-1', {
         'SetComputerNameA': 'kernelvx', 'SetComputerNameW': 'kernelvx', 'SetComputerNameExA': 'kernelvx'}),
     'api-ms-win-core-com-l1-1-2': ('api-ms-win-core-com-l1-1-1', {'CoFileTimeNow': 'olevx'}),
     'api-ms-win-shcore-scaling-l1-1-2': ('api-ms-win-shcore-scaling-l1-1-1', {'GetDpiForShellUIComponent': 'shcore'}),
     'api-ms-win-security-base-l1-2-2': ('api-ms-win-security-base-l1-2-0', {'DeriveCapabilitySidsFromName': 'advapivx'}),
-    'api-ms-win-core-console-l1-2-1': ('api-ms-win-core-console-l1-2-0', {
-        'CreatePseudoConsole': 'kernelvx', 'ClosePseudoConsole': 'kernelvx', 'ResizePseudoConsole': 'kernelvx'}),
     'api-ms-win-core-file-l1-2-4': ('api-ms-win-core-file-l1-2-2', {'GetTempPath2A': 'kernelvx', 'GetTempPath2W': 'kernelvx'}),
     'api-ms-win-core-processthreads-l1-1-7': ('api-ms-win-core-processthreads-l1-1-3', {'GetMachineTypeAttributes': 'kernelvx'}),
     'api-ms-win-core-processthreads-l1-1-8': ('api-ms-win-core-processthreads-l1-1-7', {'TlsGetValue2': 'kernelvx'}),
@@ -69,7 +70,7 @@ APISET_NEW = {
     'api-ms-win-core-xstate-l2-1-1': ('api-ms-win-core-xstate-l2-1-0', {'InitializeContext2': 'kernelvx'}),
     'api-ms-win-core-processtopology-obsolete-l1-1-1': ('api-ms-win-core-processtopology-obsolete-l1-1-0', {'GetActiveProcessorGroupCount': 'kernelvx'}),
     'api-ms-win-core-systemtopology-l1-1-1': ('api-ms-win-core-systemtopology-l1-1-0', {'GetNumaProximityNodeEx': 'kernelvx'}),
-    'api-ms-win-core-localization-l1-2-3': ('api-ms-win-core-localization-l1-2-2', {'GetUserDefaultGeoName': 'kernelvx'}),
+    'api-ms-win-core-localization-l1-2-3': ('api-ms-win-core-localization-l1-2-2', {'GetUserDefaultGeoName': 'kernelvx', 'GetGeoInfoEx': 'kernelvx'}),
     'api-ms-win-core-kernel32-legacy-l1-1-6': ('api-ms-win-core-kernel32-legacy-l1-1-5', {'GetMaximumProcessorCount': 'kernelvx'}),
     'api-ms-win-core-datetime-l1-1-2': ('api-ms-win-core-datetime-l1-1-1', {'GetDurationFormatEx': 'kernelvx'}),
     'api-ms-win-core-libraryloader-l1-2-3': ('api-ms-win-core-libraryloader-l1-2-2', {'EnumResourceNamesA': 'kernelvx'}),
@@ -89,6 +90,9 @@ APISET_NEW = {
         'Wow64GetThreadContext': 'kernelvx', 'Wow64SetThreadContext': 'kernelvx', 'Wow64SuspendThread': 'kernelvx'}),
     'api-ms-win-core-commandlinetoargv-l1-1-0': (None, {'CommandLineToArgvW': 'shellvx'}),
     'api-ms-win-core-debug-minidump-l1-1-0': (None, {'MiniDumpWriteDump': 'dbghelp'}),
+    'api-ms-win-security-dpapi-l1-1-0': (None, {
+        'CryptProtectData': 'crypt32', 'CryptUnprotectData': 'crypt32',
+        'CryptProtectMemory': 'crypt32', 'CryptUnprotectMemory': 'crypt32'}),
 }
 # (One-Core-API has no spec of this one at all. These four are what
 # advapi32 has in ANSI beside api-ms-win-security-sddl-l1-1-0.)
@@ -122,11 +126,11 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore'}
 # them, and its own library name, uses the private name. (Vista has no
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
-    'vista': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx'},
-    'win7': {'combase': 'combvx', 'dcomp': 'dcmpvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx'},
-    'win8': {'shcore': 'shcrvx', 'dcomp': 'dcmpvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
+    'vista': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
+              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx', 'dpapi': 'dpvx'},
+    'win7': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
+             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx'},
+    'win8': {'shcore': 'shcrvx', 'dcomp': 'dcvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
 _OS = None      # this run's Windows (set from --os)
 
@@ -313,13 +317,14 @@ def impl_symbols(objs, arch):
     return out
 
 
-def other_os_only(dll, os_):
-    """Names the real DLL has only on the other Windows (Vista vs 7): the
-    companion for this Windows must not forward them (they'd point at
-    nothing). Names in no list (from Wine or One-Core-API) are kept."""
+def other_os_only(dll, os_, arch=None):
+    """Names the real DLL has only on another Windows or architecture (e.g.
+    32-bit-only dbghelp exports like MapDebugInformation): the companion for
+    this Windows/arch must not forward them (they'd point at nothing)."""
     if not os_:
         return set()
-    return real_exports(dll) - real_exports(dll, os_)
+    tag = '%s-%s' % (os_, '32' if arch == 'i686' else '64') if arch else os_
+    return real_exports(dll) - real_exports(dll, tag)
 
 
 # companion -> the Windows DLL it stands in for
@@ -330,10 +335,10 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
         'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof',
-        'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme'}
+        'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mfpvx', 'mx', 'uxtvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -350,6 +355,45 @@ WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi', 'BCryptKey
                         'CreateFileMappingFromApp'},
            'versvx': {'GetFileVersionInfoExA'},
            'uservx': {'SetWindowCompositionAttribute', 'GetWindowCompositionAttribute'}}
+
+
+# Names newer Windows export from one DLL that VistaExt implements in another
+# companion: Windows 10's advapi32 has EnumDynamicTimeZoneInformation (its
+# documented DLL), VistaExt has it in kernelvx; kernel32 has
+# CheckTokenMembershipEx, VistaExt has it in advapivx. Where this build's
+# Windows DLL lacks the name, the companion forwards it to VistaExt's other
+# DLL (by its private name on this Windows), so a program importing it from
+# the documented DLL loads. Where Windows has it, Windows' own stays.
+CROSS = {
+    'kernelvx': {'CheckTokenMembershipEx': 'advapivx', 'CheckTokenCapability': 'advapivx',
+                 'CreateProcessAsUserA': 'advapivx'},
+    'advapivx': {'EnumDynamicTimeZoneInformation': 'kernelvx',
+                 'GetDynamicTimeZoneInformationEffectiveYears': 'kernelvx'},
+    'olevx': {'CoRegisterActivationFilter': 'combase'},
+    'powrvx': {'PowerSettingRegisterNotification': 'kernelvx', 'PowerSettingUnregisterNotification': 'kernelvx',
+               'PowerDeterminePlatformRoleEx': 'kernelvx'},
+    'mfpvx': {'MFGetSupportedMimeTypes': 'mx', 'MFGetSupportedSchemes': 'mx', 'MFCreateSourceResolver': 'mx'},
+}
+
+
+def cross_forwards(comp, arch, impl, fwd, os_):
+    """CROSS for this build: only names this Windows' own DLL lacks. Returns
+    the names added (forward_fixes, made from Windows' DLLs alone, would drop
+    them: no Windows DLL resolves them, VistaExt's does)"""
+    added = set()
+    if comp not in CROSS or not os_ or comp not in BASE:
+        return added
+    tag = '%s-%s' % (os_, '32' if arch == 'i686' else '64')
+    here = real_exports(BASE[comp], tag)
+    if comp == 'kernelvx':
+        here = here | real_exports('kernelbase', tag)
+    if not here:
+        return added
+    for n, target in CROSS[comp].items():
+        if n not in impl and n not in here:
+            fwd[n] = '%s.%s' % (private(target), n)
+            added.add(n)
+    return added
 
 
 def has_os_data(os_):
@@ -383,18 +427,24 @@ def forwards_for(comp, arch, outdir, os_=None):
     f = forwards_all(comp, arch, outdir)
     base = BASE.get(comp)
     if base:
-        for n in other_os_only(base, os_):
+        for n in other_os_only(base, os_, arch):
             if f.get(n, '').split('.', 1)[0] == base:
                 del f[n]
     if comp == 'kernelvx' and os_:
+        tag = '%s-%s' % (os_, '32' if arch == 'i686' else '64')
         # Newer Windows' kernel32 has functions this Windows keeps only in
         # advapi32 (Windows 7 moved OpenProcessToken, SetThreadToken and the
-        # Reg* functions there): a program looking them up in kernel32 finds
-        # them through kernelvx, as on that Windows.
-        here_k, here_a = real_exports('kernel32', os_), real_exports('advapi32', os_)
+        # Reg* functions there) or kernelbase (Windows 8 EnumDynamicTimeZoneInformation):
+        # a program looking them up through kernelvx finds them cleanly.
+        here_k, here_a = real_exports('kernel32', tag), real_exports('advapi32', tag)
+        here_kb = real_exports('kernelbase', tag)
         for n in (real_exports('kernel32') - here_k) & here_a:
             if n not in f or f[n].split('.', 1)[0] == 'kernel32':
                 f[n] = 'advapi32.' + n
+        if here_kb:
+            for n, tgt in list(f.items()):
+                if tgt == 'kernel32.' + n and n not in here_k and n in here_kb:
+                    f[n] = 'kernelbase.' + n
     return f
 
 
@@ -558,6 +608,16 @@ def keep_ordinals(comp, arch, impl, fwd, os_=None):
             ords[name] = num
         else:
             by_number[num] = '%s.#%d' % (dll, num)
+    if comp == 'uxtvx':
+        # Never let lld auto-assign newly added exports into Win10's dark-mode
+        # ordinal range (104, 106, 132..139; e.g. Win7 uxtheme ends at @138 so
+        # auto-assignment would put OpenThemeDataForDpi at @139!).
+        used = set(ords.values()) | set(by_number.keys())
+        nxt = max(used | {199}) + 1
+        for n in sorted(impl):
+            if n not in ords:
+                ords[n] = nxt
+                nxt += 1
     return ords, by_number
 
 
@@ -576,10 +636,11 @@ def cmd_component(a):
         for n in ords:
             fwd.setdefault(n, 'ws2_32.' + n)
     fwd = apply_forward_fixes(a.comp + '.dll', impl, fwd)
+    cross = cross_forwards(a.comp, a.arch, impl, fwd, a.os)
     by_number = {}
     if a.comp in ORDINAL_DLL:
         ords, by_number = keep_ordinals(a.comp, a.arch, impl, fwd, a.os)
-    write_def(a.out, a.comp + '.dll', impl, fwd, ords, by_number)
+    write_def(a.out, a.comp + '.dll', impl, fwd, ords, by_number, sure=cross)
     print('%s-%s/%s: %d implemented, %d forwarded (%d of them Windows\' own instead of VistaExt\'s), '
           '%d export numbers kept' % (a.os, a.arch, a.comp, len(impl), len(set(fwd) - set(impl)), len(native),
                                       len(ords) + len(by_number)))
@@ -627,8 +688,8 @@ SEEN = os.path.join(ROOT, 'third_party', 'apiset-imports.txt')
 # set's spec already forwards to (Windows DLLs with an export list here)
 SEEN_HOSTS = ('kernel32', 'kernelbase', 'user32', 'ntdll', 'advapi32', 'shell32', 'shlwapi', 'shcore', 'gdi32',
               'combase', 'ole32', 'dwmapi', 'uiautomationcore', 'powrprof', 'ws2_32', 'userenv', 'version',
-              'bcrypt', 'ncrypt', 'dnsapi', 'winhttp', 'cfgmgr32', 'setupapi', 'wintrust', 'dbghelp', 'dxgi',
-              'd3d11', 'dwrite', 'netapi32', 'tbs', 'msi')
+              'bcrypt', 'bcryptprimitives', 'ncrypt', 'dnsapi', 'winhttp', 'cfgmgr32', 'setupapi', 'wintrust',
+              'dbghelp', 'dxgi', 'd3d11', 'dwrite', 'dcomp', 'mfplat', 'mf', 'uxtheme', 'netapi32', 'tbs', 'msi')
 
 
 def seen_pairs():
@@ -690,6 +751,11 @@ def cmd_apisets(a):
                 target = 'olevx'        # Windows 8 has a combase: olevx is the companion of both
             if target == 'kernelvx':
                 target = kernel_host(func, kvx, a.os)
+            elif target in COMPANIONS and func not in host_exports(outbin, target):
+                if func in code:
+                    target = code[func]
+                elif kvx.get(func, 'x') is None:
+                    target = 'kernelvx'
             elif target not in COMPANIONS and func in code:
                 target = code[func]     # a newer function of another system DLL that a companion adds
             elif target not in COMPANIONS and kvx.get(func, 'x') is None:
@@ -697,6 +763,9 @@ def cmd_apisets(a):
             fwd[exp] = '%s.%s' % (target, func)
         for exp, dll in APISET_EXTRA.get(name, {}).items():
             fwd.setdefault(exp, '%s.%s' % (dll, exp))
+        if a.arch == 'x86_64':
+            for exp, dll in APISET_EXTRA_X64.get(name, {}).items():
+                fwd.setdefault(exp, '%s.%s' % (dll, exp))
         for exp, dll in APISET_OVERRIDE.get(name, {}).items():
             fwd[exp] = '%s.%s' % (dll, exp)
         if a.os in ('vista', 'win7'):
@@ -713,9 +782,10 @@ def cmd_apisets(a):
             if exp in fwd:
                 continue
             for h in hosts:
-                have = host_exports(outbin, h) if (h in COMPANIONS and os.path.exists(os.path.join(outbin, private(h) + '.dll'))) else real_exports(BASE.get(h, h), a.os)
+                has_comp = h in COMPANIONS and os.path.exists(os.path.join(outbin, private(h) + '.dll'))
+                have = host_exports(outbin, h) if has_comp else real_exports(BASE.get(h, h), a.os)
                 if exp in have:
-                    fwd[exp] = '%s.%s' % (h, exp)
+                    fwd[exp] = '%s.%s' % (h if has_comp else BASE.get(h, h), exp)
                     break
         if not fwd:
             continue
@@ -741,6 +811,10 @@ def cmd_apisets(a):
             have.setdefault(exp, t)
     unnamed = {}
     added = 0
+    # Contracts whose names must NOT be advertised to IsApiSetImplemented/LoadLibrary/
+    # PEB ApiSetMap (apps probe them and commit to unemulatable Win10+ kernel features
+    # like VirtualAlloc2 placeholder splitting or ConPTY).
+    no_named = {'api-ms-win-core-memory-l1-1-5', 'api-ms-win-core-memory-l1-1-6', 'api-ms-win-core-console-l1-2-1'}
     for name, funcs in sorted(seen_pairs().items()):
         fwd = sets.get(name)
         named = fwd is not None
@@ -750,7 +824,7 @@ def cmd_apisets(a):
             lower = [(set_family(n)[1], n) for n in sets
                      if set_family(n)[0] == fam and ver and set_family(n)[1][0] == ver[0] and set_family(n)[1] < ver]
             fwd = dict(sets[max(lower)[1]]) if lower else {}
-            named = bool(lower)
+            named = bool(lower) and name not in no_named
         hosts = []
         for t in fwd.values():
             h = t.split('.', 1)[0]

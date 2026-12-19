@@ -112,7 +112,19 @@ FARPROC vx_native(const WCHAR *module, const char *name)
     }
     if (off) return NULL;
     h = GetModuleHandleW(module);
-    if (!h) h = LoadLibraryW(module);
+    if (!h) {
+        /* Load non-KnownDLL system modules by full System32 path to prevent
+         * DLL planting from the application's directory. */
+        WCHAR p[MAX_PATH];
+        UINT n = GetSystemDirectoryW(p, MAX_PATH - 48);
+        if (n && n < MAX_PATH - 48) {
+            p[n] = '\\';
+            vx_wcscpyn(p + n + 1, module, MAX_PATH - n - 1);
+            h = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        } else {
+            h = LoadLibraryW(module);
+        }
+    }
     return h ? GetProcAddress(h, name) : NULL;
 }
 
@@ -230,6 +242,14 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
         if (!vx_wcsicmp(tok, L"WEBVIEW2")) { out->webview2 = TRUE; continue; }
         if (!vx_wcsicmp(tok, L"OFF")) { out->off = TRUE; continue; }
         if (!vx_wcsicmp(tok, L"REAL")) { out->real = TRUE; out->ver = NULL; continue; }
+        if (!vx_wcsicmp(tok, L"GPU"))          { out->shims |= VX_SHIM_GPU; continue; }
+        if (!vx_wcsicmp(tok, L"NO_DWRITE"))    { out->shims |= VX_SHIM_NO_DWRITE; continue; }
+        if (!vx_wcsicmp(tok, L"NO_FONTALIAS")) { out->shims |= VX_SHIM_NO_FONTALIAS; continue; }
+        if (!vx_wcsicmp(tok, L"NO_TLS"))       { out->shims |= VX_SHIM_NO_TLS; continue; }
+        if (!vx_wcsicmp(tok, L"NO_DPI"))       { out->shims |= VX_SHIM_NO_DPI; continue; }
+        if (!vx_wcsicmp(tok, L"NO_MITIG"))     { out->shims |= VX_SHIM_NO_MITIG; continue; }
+        if (!vx_wcsicmp(tok, L"NO_AFUNIX"))    { out->shims |= VX_SHIM_NO_AFUNIX; continue; }
+        if (!vx_wcsicmp(tok, L"NO_DXGI"))      { out->shims |= VX_SHIM_NO_DXGI; continue; }
         for (i = 0; i < vx_osver_count; i++)
             if (!vx_wcsicmp(tok, vx_osvers[i].token)) { out->ver = &vx_osvers[i]; out->real = FALSE; }
     }
@@ -275,8 +295,10 @@ int vx_restart_state(void)
 BOOL vx_global_version(WCHAR *buf, DWORD cch)
 {
     HKEY k;
-    DWORD type, cb = (cch - 1) * sizeof(WCHAR);
+    DWORD type, cb;
     LONG r;
+    if (!buf || !cch) return FALSE;
+    cb = (cch - 1) * sizeof(WCHAR);
     buf[0] = 0;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
     r = RegQueryValueExW(k, VX_REG_GLOBALVER, NULL, &type, (BYTE *)buf, &cb);
@@ -326,7 +348,9 @@ BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
              * stops at its own check without it. VS Code ended after 0.2 s;
              * told Windows 10 it runs, and it gains nothing from 11. A version
              * set for the program itself is kept. */
-            if (out->ver->major == 10 && out->ver->build >= 22000 && !vx_wcsnicmp(out->args, VX_CHROMIUM_ARGS, vx_wcslen(VX_CHROMIUM_ARGS)))
+            if (out->ver->major == 10 && out->ver->build >= 22000 &&
+                (!vx_wcsnicmp(out->args, VX_CHROMIUM_ARGS, vx_wcslen(VX_CHROMIUM_ARGS)) ||
+                 !vx_wcsnicmp(out->args, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS))))
                 out->ver = vx_find_osver(L"WIN10");
 #endif
             return TRUE;
@@ -415,15 +439,213 @@ LONG vx_choose_layer(const WCHAR *path, const WCHAR *layer)
 }
 
 /* Build a layer string from its parts. */
-void vx_make_layer(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, const WCHAR *args)
+static const struct { DWORD bit; const WCHAR *tok; } g_shim_toks[] = {
+    { VX_SHIM_GPU,          L"GPU" },
+    { VX_SHIM_NO_DWRITE,    L"NO_DWRITE" },
+    { VX_SHIM_NO_FONTALIAS, L"NO_FONTALIAS" },
+    { VX_SHIM_NO_TLS,       L"NO_TLS" },
+    { VX_SHIM_NO_DPI,       L"NO_DPI" },
+    { VX_SHIM_NO_MITIG,     L"NO_MITIG" },
+    { VX_SHIM_NO_AFUNIX,    L"NO_AFUNIX" },
+    { VX_SHIM_NO_DXGI,      L"NO_DXGI" },
+};
+
+void vx_format_shims(DWORD shims, WCHAR *out, SIZE_T cch)
 {
+    SIZE_T i;
+    if (!out || !cch) return;
+    out[0] = 0;
+    for (i = 0; i < sizeof(g_shim_toks) / sizeof(g_shim_toks[0]); i++) {
+        if (shims & g_shim_toks[i].bit) {
+            if (out[0]) vx_wcscatn(out, L" ", cch);
+            vx_wcscatn(out, g_shim_toks[i].tok, cch);
+        }
+    }
+}
+
+void vx_make_layer_ex(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, DWORD shims, const WCHAR *args)
+{
+    WCHAR st[128];
     out[0] = 0;
     if (ver) vx_wcscatn(out, ver->token, cch);
     if (webview2) { if (out[0]) vx_wcscatn(out, L" ", cch); vx_wcscatn(out, L"WEBVIEW2", cch); }
+    if (shims) {
+        vx_format_shims(shims, st, 128);
+        if (st[0]) { if (out[0]) vx_wcscatn(out, L" ", cch); vx_wcscatn(out, st, cch); }
+    }
     if (args && *args) {
         if (out[0]) vx_wcscatn(out, L" ", cch);
         vx_wcscatn(out, L"ARGS:", cch);
         vx_wcscatn(out, args, cch);
+    }
+}
+
+void vx_make_layer(WCHAR *out, SIZE_T cch, const vx_osver *ver, BOOL webview2, const WCHAR *args)
+{
+    vx_make_layer_ex(out, cch, ver, webview2, 0, args);
+}
+
+DWORD vx_process_shims(void)
+{
+    static volatile LONG state;
+    static DWORD cached;
+    if (state == 2) return cached;
+    if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+        DWORD e = GetLastError();
+        WCHAR exe[MAX_PATH], layer[1024];
+        DWORD shims = 0;
+        DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+        if (n && n < MAX_PATH && vx_lookup_layer(exe, layer, 1024)) {
+            vx_layer *l = (vx_layer *)HeapAlloc(GetProcessHeap(), 0, sizeof(*l));
+            if (l) {
+                vx_parse_layer(layer, l);
+                shims = l->shims;
+                HeapFree(GetProcessHeap(), 0, l);
+            }
+        }
+        cached = shims;
+        InterlockedExchange(&state, 2);
+        SetLastError(e);
+        return shims;
+    }
+    while (state != 2) Sleep(0);
+    return cached;
+}
+
+/* ---- Persistent app/folder metadata (HKLM\SOFTWARE\VistaExt\Meta) ---- */
+static void cat2(WCHAR *out, SIZE_T cch, WORD v)
+{
+    WCHAR t[3];
+    t[0] = (WCHAR)('0' + (v / 10) % 10);
+    t[1] = (WCHAR)('0' + v % 10);
+    t[2] = 0;
+    vx_wcscatn(out, t, cch);
+}
+
+static void cat4(WCHAR *out, SIZE_T cch, WORD v)
+{
+    WCHAR t[5];
+    t[0] = (WCHAR)('0' + (v / 1000) % 10);
+    t[1] = (WCHAR)('0' + (v / 100) % 10);
+    t[2] = (WCHAR)('0' + (v / 10) % 10);
+    t[3] = (WCHAR)('0' + v % 10);
+    t[4] = 0;
+    vx_wcscatn(out, t, cch);
+}
+
+void vx_meta_default_name(const WCHAR *path, WCHAR *out, SIZE_T cch)
+{
+    SIZE_T n, start, end;
+    if (!out || !cch) return;
+    out[0] = 0;
+    if (!path || !*path) return;
+    n = vx_wcslen(path);
+    end = n;
+    while (end > 0 && (path[end - 1] == '\\' || path[end - 1] == '/')) end--;
+    start = end;
+    while (start > 0 && path[start - 1] != '\\' && path[start - 1] != '/') start--;
+    if (end > start) {
+        SIZE_T len = end - start;
+        if (len >= cch) len = cch - 1;
+        vx_memcpy(out, path + start, len * sizeof(WCHAR));
+        out[len] = 0;
+    } else {
+        vx_wcscpyn(out, path, cch);
+    }
+}
+
+static void sanitize_meta_field(const WCHAR *in, WCHAR *out, SIZE_T cch)
+{
+    SIZE_T i = 0;
+    if (!cch) return;
+    if (in) {
+        for (; in[i] && i + 1 < cch; i++)
+            out[i] = (in[i] == '|' || in[i] == '\r' || in[i] == '\n') ? ' ' : in[i];
+    }
+    out[i] = 0;
+}
+
+BOOL vx_meta_read(const WCHAR *path, vx_meta *out)
+{
+    HKEY k;
+    WCHAR raw[256], *p, *q;
+    DWORD type, cb = sizeof(raw);
+    if (!path || !out) return FALSE;
+    vx_memset(out, 0, sizeof(*out));
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_META, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k))
+        return FALSE;
+    if (RegQueryValueExW(k, path, NULL, &type, (BYTE *)raw, &cb) || type != REG_SZ) {
+        RegCloseKey(k);
+        return FALSE;
+    }
+    RegCloseKey(k);
+    raw[cb / sizeof(WCHAR) < 256 ? cb / sizeof(WCHAR) : 255] = 0;
+    /* Format: Name|YYYY-MM-DD HH:MM:SS|source|app|folder */
+    p = raw;
+    for (q = p; *q && *q != '|'; q++) ;
+    if (*q == '|') *q++ = 0;
+    vx_wcscpyn(out->name, p, sizeof(out->name) / sizeof(WCHAR));
+    p = q;
+    for (q = p; *q && *q != '|'; q++) ;
+    if (*q == '|') *q++ = 0;
+    vx_wcscpyn(out->added, p, sizeof(out->added) / sizeof(WCHAR));
+    p = q;
+    for (q = p; *q && *q != '|'; q++) ;
+    if (*q == '|') *q++ = 0;
+    vx_wcscpyn(out->source, p, sizeof(out->source) / sizeof(WCHAR));
+    out->is_folder = !vx_wcsicmp(q, L"folder");
+    return TRUE;
+}
+
+LONG vx_meta_write(const WCHAR *path, const WCHAR *name, const WCHAR *source, BOOL is_folder)
+{
+    HKEY k;
+    LONG r;
+    vx_meta existing;
+    WCHAR clean_name[128], clean_src[16], added[32], buf[256];
+    BOOL had = vx_meta_read(path, &existing);
+    if (name && *name) sanitize_meta_field(name, clean_name, 128);
+    else if (had && existing.name[0]) vx_wcscpyn(clean_name, existing.name, 128);
+    else vx_meta_default_name(path, clean_name, 128);
+
+    if (had && existing.added[0]) {
+        vx_wcscpyn(added, existing.added, 32);
+    } else {
+        SYSTEMTIME st;
+        GetSystemTime(&st);
+        added[0] = 0;
+        cat4(added, 32, st.wYear); vx_wcscatn(added, L"-", 32);
+        cat2(added, 32, st.wMonth); vx_wcscatn(added, L"-", 32);
+        cat2(added, 32, st.wDay); vx_wcscatn(added, L" ", 32);
+        cat2(added, 32, st.wHour); vx_wcscatn(added, L":", 32);
+        cat2(added, 32, st.wMinute); vx_wcscatn(added, L":", 32);
+        cat2(added, 32, st.wSecond);
+    }
+
+    if (source && *source) sanitize_meta_field(source, clean_src, 16);
+    else if (had && existing.source[0]) vx_wcscpyn(clean_src, existing.source, 16);
+    else vx_wcscpyn(clean_src, L"auto", 16);
+
+    buf[0] = 0;
+    vx_wcscatn(buf, clean_name, 256); vx_wcscatn(buf, L"|", 256);
+    vx_wcscatn(buf, added, 256);      vx_wcscatn(buf, L"|", 256);
+    vx_wcscatn(buf, clean_src, 256);  vx_wcscatn(buf, L"|", 256);
+    vx_wcscatn(buf, is_folder ? L"folder" : L"app", 256);
+
+    r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_META, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL);
+    if (r) return r;
+    r = RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)buf, (DWORD)((vx_wcslen(buf) + 1) * sizeof(WCHAR)));
+    RegCloseKey(k);
+    return r;
+}
+
+void vx_meta_delete(const WCHAR *path)
+{
+    HKEY k;
+    if (!path || !*path) return;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_META, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegDeleteValueW(k, path);
+        RegCloseKey(k);
     }
 }
 

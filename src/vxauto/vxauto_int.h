@@ -67,7 +67,10 @@ void reg_failed(LONG e, const WCHAR *key, const WCHAR *name);
 void set_dword(const WCHAR *name, DWORD v); /* HKLM\SOFTWARE\VistaExt */
 void set_reports(BOOL on);
 void set_setups(BOOL on);
+void set_auto(BOOL on);
+void set_gpu(BOOL on);
 int set_version(const WCHAR *tok);
+int reset_defaults(void);
 void need_restart(void);
 BOOL restart_needed(void);
 void status_text(WCHAR *out, SIZE_T cch);

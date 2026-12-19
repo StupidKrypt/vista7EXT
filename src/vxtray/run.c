@@ -34,7 +34,10 @@ int run_with_vistaext(void)
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     WCHAR full[MAX_PATH], req[MAX_PATH + 16], rep[256], win[MAX_PATH], *line;
     const WCHAR *args = rest_of_line(3);
-    if (!argv || argc < 3 || !GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) return 2;
+    {
+        DWORD n;
+        if (!argv || argc < 3 || !(n = GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) || n >= MAX_PATH) return 2;
+    }
     vx_wcscpyn(req, L"OPENWITH ", MAX_PATH + 16);
     vx_wcscatn(req, full, MAX_PATH + 16);
     if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5) && rep[5] >= '0' && rep[5] <= '9') {

@@ -24,8 +24,10 @@ static void build_cmdline(void)
     vx_wcscatn(g_cmdW, L" ", n);
     vx_wcscatn(g_cmdW, g_layer.args, n);
     na = WideCharToMultiByte(CP_ACP, 0, g_cmdW, -1, NULL, 0, NULL, NULL);
-    g_cmdA = HeapAlloc(GetProcessHeap(), 0, na);
-    if (g_cmdA) WideCharToMultiByte(CP_ACP, 0, g_cmdW, -1, g_cmdA, na, NULL, NULL);
+    if (na > 0) {
+        g_cmdA = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)na);
+        if (g_cmdA) WideCharToMultiByte(CP_ACP, 0, g_cmdW, -1, g_cmdA, na, NULL, NULL);
+    }
 }
 
 static BOOL has_type_switch(const WCHAR *c)
@@ -100,17 +102,12 @@ static BOOL starts(const WCHAR *s, const WCHAR *with)
 }
 static void set_env_crt(const WCHAR *name, const WCHAR *val)
 {
-    static const WCHAR *const crts[] = { L"msvcrt.dll", L"ucrtbase.dll" };
-    SIZE_T i;
+    /* SetEnvironmentVariableW updates the PEB environment block directly.
+     * Because kernelvx.dll initializes before ucrtbase.dll's DllMain runs,
+     * calling ucrtbase!_wputenv_s here would touch an uninitialized CRT heap;
+     * ucrtbase reads the updated PEB environment when its own DllMain runs.
+     * Only msvcrt.dll may already be initialized earlier in the graph. */
     SetEnvironmentVariableW(name, val);
-    for (i = 0; i < sizeof(crts) / sizeof(crts[0]); i++) {
-        HMODULE h = GetModuleHandleW(crts[i]);
-        if (h) {
-            int (__cdecl *fn)(const WCHAR *, const WCHAR *) =
-                (int (__cdecl *)(const WCHAR *, const WCHAR *))(void *)GetProcAddress(h, "_wputenv_s");
-            if (fn) fn(name, val);
-        }
-    }
 }
 
 static void qt6_gdi_fonts(const WCHAR *exe)
@@ -152,6 +149,10 @@ static void qt6_gdi_fonts(const WCHAR *exe)
  * bar. A Gecko program has xul.dll next to it; its children inherit these. */
 static void gecko_without_sandbox(const WCHAR *exe)
 {
+#if VX_OS >= 602
+    (void)exe;
+    return;
+#else
     static const WCHAR *const kinds[] = { L"MOZ_DISABLE_CONTENT_SANDBOX", L"MOZ_DISABLE_GPU_SANDBOX", L"MOZ_DISABLE_RDD_SANDBOX",
                                           L"MOZ_DISABLE_UTILITY_SANDBOX", L"MOZ_DISABLE_GMP_SANDBOX", L"MOZ_DISABLE_VR_SANDBOX" };
     WCHAR xul[MAX_PATH];
@@ -170,6 +171,7 @@ static void gecko_without_sandbox(const WCHAR *exe)
     VX_TRACE("a Gecko program: its sandbox is off");
     for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
         if (!GetEnvironmentVariableW(kinds[i], NULL, 0)) SetEnvironmentVariableW(kinds[i], L"1");
+#endif
 }
 
 /* ---- start-up ----------------------------------------------------------- */

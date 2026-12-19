@@ -125,6 +125,7 @@ static RTL_USER_PROCESS_PARAMETERS *package_params(const RTL_USER_PROCESS_PARAME
             np->dwFillAttribute = pp->dwFillAttribute;
             np->dwFlags = pp->dwFlags;
             np->wShowWindow = pp->wShowWindow;
+            np->EnvironmentSize = pp->EnvironmentSize;
             trace_w("msiexec gets a fixed package:", fixed, wlen(fixed));
         }
         RtlFreeHeap(heap, 0, fixed);
@@ -166,8 +167,10 @@ static NTSTATUS NTAPI hook_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MA
     /* (one made for a newer Windows starts from here as it is, without vxrun) */
     st = vx_start((vx_cup_fn)g_real_cup, ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs, ours, NULL);
     /* its first thread does not run yet (Windows starts it afterwards) */
-    if (st >= 0 && tell && g_reports)
-        tell_child(*ph, params_text(pp, &pp->CommandLine), pp->CommandLine.Length / sizeof(WCHAR));
+    if (st >= 0 && tell && g_reports && ph && *ph && pp && pp->CommandLine.Length) {
+        const WCHAR *cl = params_text(pp, &pp->CommandLine);
+        if (cl) tell_child(*ph, cl, pp->CommandLine.Length / sizeof(WCHAR));
+    }
     if (np) RtlDestroyProcessParameters(np);
     return st;
 }

@@ -50,9 +50,10 @@ extern WCHAR g_oldver[64];                       /* its version ("" if unknown) 
 extern int g_cmp;                                /* it against this one: <0 older, 0 the same, >0 newer */
 
 /* the windows */
-int  wizard(BOOL noauto, BOOL *uninstall);       /* the exit code (4: cancelled); or the user chose Uninstall */
+int  wizard(BOOL noauto, BOOL *uninstall, BOOL *rp); /* the exit code (4: cancelled); or the user chose Uninstall */
 int  uninstall_window(uninstall_job *j);         /* asks, removes, tells; the exit code */
 void setup_tell(const WCHAR *icon, const WCHAR *point, const WCHAR *text);
 BOOL setup_ask(const WCHAR *point, const WCHAR *text, const WCHAR *yes);
 void start_tray(void);
+void request_restart(HWND parent);
 #endif

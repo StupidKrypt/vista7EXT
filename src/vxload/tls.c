@@ -77,7 +77,7 @@ void secur32_loaded(BYTE *base, const UNICODE_STRING *full)
     };
     void *real[SEC_COUNT], *hook[SEC_COUNT];
     unsigned i, n = 0;
-    if (g_dll || !is_file(full, SEC_DLL) || env_set(L"VX_NO_TLS")) return;
+    if (g_dll || !in_windows(full) || !is_file(full, SEC_DLL) || env_set(L"VX_NO_TLS")) return;
     for (i = 0; i < SEC_COUNT; i++) {                      /* all or none */
         DWORD size, *entry = export_entry(base, f[i].name, &size);
         if (!entry) { trace("TLS stays Windows' own: not found:", f[i].name, NULL); return; }

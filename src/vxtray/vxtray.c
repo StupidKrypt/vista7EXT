@@ -66,6 +66,7 @@ static void describe(const WCHAR *tok, WCHAR *out, SIZE_T cch)
 
 static BOOL setups(void) { return vx_setting(L"Setups", 0) != 0; }
 static BOOL reports(void) { return vx_setting(L"Reports", 1) != 0; }
+static BOOL autoreg(void) { return vx_setting(L"Auto", 1) != 0; }
 
 static void read_state(void)
 {
@@ -96,8 +97,10 @@ static void update_icon(BOOL add)
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(g_s.on ? 1 : 2), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                     GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
-    if (g_s.on) wsprintfW(tip, L"VistaExt - on\nPrograms are told %s", g_s.label);
-    else vx_wcscpyn(tip, L"VistaExt - off", 128);
+    if (g_s.on) {
+        vx_wcscpyn(tip, L"VistaExt - on\nPrograms are told ", 128);
+        vx_wcscatn(tip, g_s.label, 128);
+    } else vx_wcscpyn(tip, L"VistaExt - off", 128);
     if (g_s.restart) vx_wcscatn(tip, L"\nRestart Windows to finish", 128);
     else if (!g_s.on && g_s.waiting) vx_wcscatn(tip, L"\nWaiting for changed programs to close", 128);
     vx_wcscpyn(g_nid.szTip, tip, sizeof(g_nid.szTip) / sizeof(WCHAR));
@@ -127,6 +130,13 @@ static void say_setups(void)
                                           L"(except Microsoft's runtimes and updates, and driver packages)."
                                         : L"Setup programs now see this Windows' real version, unless they cannot run "
                                           L"on it without VistaExt.", NIIF_INFO);
+}
+
+static void say_autoreg(void)
+{
+    balloon(L"Auto-register installed apps", autoreg() ? L"On: newly installed programs are added to VistaExt automatically."
+                                                       : L"Off: new programs are not added automatically. Use VistaExt to add them manually.",
+            NIIF_INFO);
 }
 
 static void say_reports(void)
@@ -180,6 +190,7 @@ static void changed(int how, const WCHAR *req)
     }
     if (!vx_wcsnicmp(req, L"SETUPS", 6)) say_setups();
     else if (!vx_wcsnicmp(req, L"REPORTS", 7)) say_reports();
+    else if (!vx_wcsnicmp(req, L"AUTO", 4)) say_autoreg();
     else if (!vx_wcsnicmp(req, L"SETVER", 6)) say_version();
     else say_on_off();
 }
@@ -285,6 +296,7 @@ static HMENU main_menu(void)
     add_item(m, 0, IDM_TOGGLE, g_s.on ? L"&Turn off" : L"&Turn on");
     AppendMenuW(m, MF_POPUP | (g_s.on ? 0 : MF_GRAYED), (UINT_PTR)version_menu(), L"Windows &version told to programs");
     add_line(m);
+    add_item(m, autoreg() ? MF_CHECKED : 0, IDM_AUTOREG, L"Auto-re&gister new programs");
     add_item(m, reports() ? MF_CHECKED : 0, IDM_REPORTS, L"Automatic error &reports");
     add_item(m, autostart_on() ? MF_CHECKED : 0, IDM_AUTO, L"Show this icon when &Windows starts");
     help = CreatePopupMenu();
@@ -375,6 +387,7 @@ static void menu_command(int cmd)
         break;
     }
     case IDM_SETUPS: change(setups() ? L"SETUPS 0" : L"SETUPS 1", setups() ? L"/setups 0" : L"/setups 1"); break;
+    case IDM_AUTOREG: change(autoreg() ? L"AUTO 0" : L"AUTO 1", autoreg() ? L"/auto 0" : L"/auto 1"); break;
     case IDM_REPORTS: change(reports() ? L"REPORTS 0" : L"REPORTS 1", reports() ? L"/reports 0" : L"/reports 1"); break;
     case IDM_OPENREP: open_reports(); break;
     case IDM_CENTER: open_center(); break;

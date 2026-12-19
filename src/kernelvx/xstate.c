@@ -117,7 +117,11 @@ VX_EXPORT BOOL WINAPI vx_GetXStateFeaturesMask(PCONTEXT c, PDWORD64 mask)
 {
     VX_TRACE("GetXStateFeaturesMask");
     if (!c || !mask || !(c->ContextFlags & VX_CTX_XSTATE_BIT)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *mask = (c->ContextFlags & 0x8) ? 3 : 0;   /* x87 and SSE, when the floating-point group is held */
+#ifdef _WIN64
+    *mask = (c->ContextFlags & 0x8) ? 3 : 0;   /* x87 and SSE, when CONTEXT_FLOATING_POINT is held */
+#else
+    *mask = ((c->ContextFlags & 0x8) ? 1 : 0) | ((c->ContextFlags & 0x20) ? 2 : 0);
+#endif
     return TRUE;
 }
 #endif

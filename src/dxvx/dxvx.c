@@ -54,14 +54,25 @@ static inline void dx_free(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 
 static HMODULE get_dxgi(void)
 {
-    static HMODULE volatile mod;
-    HMODULE m = mod;
-    if (!m) {
-        m = GetModuleHandleW(DXGI_DLL);
-        if (!m) m = LoadLibraryW(DXGI_DLL);
-        if (m) mod = m;
+    static volatile LONG state;
+    static HMODULE mod;
+    if (state != 2) {
+        if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+            WCHAR p[MAX_PATH];
+            UINT n = GetSystemDirectoryW(p, MAX_PATH - 16);
+            HMODULE m = GetModuleHandleW(DXGI_DLL);
+            if (!m && n && n < MAX_PATH - 16) {
+                p[n] = '\\';
+                vx_wcscpyn(p + n + 1, DXGI_DLL, MAX_PATH - n - 1);
+                m = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
+            mod = m;
+            InterlockedExchange(&state, 2);
+        } else {
+            while (state != 2) Sleep(0);
+        }
     }
-    return m;
+    return mod;
 }
 
 /* ---- Forward wrapper constructors ----------------------------------------- */
@@ -479,20 +490,28 @@ static HRESULT STDMETHODCALLTYPE sc_parent(sc_wrap *w, REFIID iid, void **p)
 static HRESULT STDMETHODCALLTYPE sc_device(sc_wrap *w, REFIID iid, void **d) { return w->real->lpVtbl->GetDevice(w->real, iid, d); }
 static HRESULT STDMETHODCALLTYPE sc_present(sc_wrap *w, UINT sync, UINT fl)
 {
-    HRESULT hr = w->real->lpVtbl->Present(w->real, sync, fl & ~DXGI_PRESENT_ALLOW_TEARING);
+    UINT clean = fl & ~DXGI_PRESENT_ALLOW_TEARING;
+    HRESULT hr;
+    if (!w->real1) clean &= ~0x8u; /* DXGI_PRESENT_DO_NOT_WAIT (DXGI 1.2+) */
+    hr = w->real->lpVtbl->Present(w->real, sync, clean);
     if (SUCCEEDED(hr) && w->wait_sem) ReleaseSemaphore(w->wait_sem, 1, NULL);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE sc_getbuf(sc_wrap *w, UINT idx, REFIID iid, void **s)
     { return w->real->lpVtbl->GetBuffer(w->real, idx, iid, s); }
+static IDXGIOutput *unwrap_output(IDXGIOutput *o)
+{
+    if (o && *(const void **)o == g_out_vtbl) return ((out_wrap *)o)->real;
+    return o;
+}
 static HRESULT STDMETHODCALLTYPE sc_setfs(sc_wrap *w, BOOL fs, IDXGIOutput *t)
-    { return w->real->lpVtbl->SetFullscreenState(w->real, fs, t); }
+    { return w->real->lpVtbl->SetFullscreenState(w->real, fs, unwrap_output(t)); }
 static HRESULT STDMETHODCALLTYPE sc_getfs(sc_wrap *w, BOOL *fs, IDXGIOutput **t)
     { return w->real->lpVtbl->GetFullscreenState(w->real, fs, t); }
 static HRESULT STDMETHODCALLTYPE sc_desc0(sc_wrap *w, DXGI_SWAP_CHAIN_DESC *d) { return w->real->lpVtbl->GetDesc(w->real, d); }
 static UINT clean_sc_flags(sc_wrap *w, UINT fl)
 {
-    if (!w->real2) fl &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    if (!w->native_waitable) fl &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (!w->real4) fl &= ~DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     return fl;
 }
@@ -528,7 +547,8 @@ static HRESULT STDMETHODCALLTYPE sc_desc1(sc_wrap *w, DXGI_SWAP_CHAIN_DESC1 *d)
     d->SampleDesc = d0.SampleDesc; d->BufferUsage = d0.BufferUsage;
     d->BufferCount = d0.BufferCount; d->Scaling = DXGI_SCALING_STRETCH;
     d->SwapEffect = w->has_desc1 ? w->desc1.SwapEffect : d0.SwapEffect;
-    d->AlphaMode = DXGI_ALPHA_MODE_IGNORE; d->Flags = d0.Flags;
+    d->AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    d->Flags = d0.Flags | (w->wait_sem ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0);
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE sc_fsdesc(sc_wrap *w, DXGI_SWAP_CHAIN_FULLSCREEN_DESC *d)
@@ -567,7 +587,7 @@ static HRESULT STDMETHODCALLTYPE sc_present1(sc_wrap *w, UINT sync, UINT fl, con
     HRESULT hr;
     UINT clean = fl & ~DXGI_PRESENT_ALLOW_TEARING;
     if (w->real1) hr = w->real1->lpVtbl->Present1(w->real1, sync, clean, pp);
-    else hr = w->real->lpVtbl->Present(w->real, sync, clean);
+    else hr = w->real->lpVtbl->Present(w->real, sync, clean & ~0x8u);
     if (SUCCEEDED(hr) && w->wait_sem) ReleaseSemaphore(w->wait_sem, 1, NULL);
     return hr;
 }
@@ -605,9 +625,15 @@ static HRESULT STDMETHODCALLTYPE sc_getsrc(sc_wrap *w, UINT *wd, UINT *ht)
 }
 static HRESULT STDMETHODCALLTYPE sc_setlat(sc_wrap *w, UINT lat)
 {
+    UINT prev;
     if (w->real2 && w->native_waitable) return w->real2->lpVtbl->SetMaximumFrameLatency(w->real2, lat);
     if (!lat || lat > 16) return VX_DXGI_ERROR_INVALID_CALL;
+    prev = w->max_latency ? w->max_latency : 1;
     w->max_latency = lat;
+    /* Keep emulated semaphore count aligned when latency increases so callers
+     * waiting for N frames before Present do not deadlock on frame 2. */
+    if (w->wait_sem && lat > prev)
+        ReleaseSemaphore(w->wait_sem, (LONG)(lat - prev), NULL);
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE sc_getlat(sc_wrap *w, UINT *lat)
@@ -617,11 +643,26 @@ static HRESULT STDMETHODCALLTYPE sc_getlat(sc_wrap *w, UINT *lat)
     *lat = w->max_latency ? w->max_latency : 1;
     return S_OK;
 }
+static IUnknown *unwrap_device(IUnknown *u)
+{
+    typedef IUnknown *(WINAPI *unwrap_fn)(IUnknown *);
+    HMODULE d11;
+    unwrap_fn fn;
+    if (!u) return NULL;
+    d11 = GetModuleHandleW(L"d11vx.dll");
+    fn = d11 ? (unwrap_fn)(void *)GetProcAddress(d11, "VxD3D11UnwrapDevice") : NULL;
+    return fn ? fn(u) : u;
+}
+
 static HANDLE STDMETHODCALLTYPE sc_waitobj(sc_wrap *w)
 {
     HANDLE dup = NULL;
     if (w->real2 && w->native_waitable) return w->real2->lpVtbl->GetFrameLatencyWaitableObject(w->real2);
-    if (!w->wait_sem) w->wait_sem = CreateSemaphoreW(NULL, 1, 16, NULL);
+    if (!w->wait_sem) {
+        LONG init_cnt = (LONG)(w->max_latency ? w->max_latency : 1);
+        HANDLE sem = CreateSemaphoreW(NULL, init_cnt, 16, NULL);
+        if (sem && InterlockedCompareExchangePointer(&w->wait_sem, sem, NULL) != NULL) CloseHandle(sem);
+    }
     if (w->wait_sem) DuplicateHandle(GetCurrentProcess(), w->wait_sem, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
     return dup;
 }
@@ -651,7 +692,15 @@ static HRESULT STDMETHODCALLTYPE sc_setcs(sc_wrap *w, DXGI_COLOR_SPACE_TYPE cs)
 static HRESULT STDMETHODCALLTYPE sc_resize1(sc_wrap *w, UINT cnt, UINT wd, UINT ht, DXGI_FORMAT fmt, UINT fl, const UINT *nm, IUnknown *const *pq)
 {
     UINT cfl = clean_sc_flags(w, fl);
-    if (w->real3) return w->real3->lpVtbl->ResizeBuffers1(w->real3, cnt, wd, ht, fmt, cfl, nm, pq);
+    if (w->real3) {
+        if (pq && cnt > 0 && cnt <= 16) {
+            IUnknown *raw_pq[16];
+            UINT i;
+            for (i = 0; i < cnt; i++) raw_pq[i] = unwrap_device(pq[i]);
+            return w->real3->lpVtbl->ResizeBuffers1(w->real3, cnt, wd, ht, fmt, cfl, nm, raw_pq);
+        }
+        return w->real3->lpVtbl->ResizeBuffers1(w->real3, cnt, wd, ht, fmt, cfl, nm, pq);
+    }
     return w->real->lpVtbl->ResizeBuffers(w->real, cnt, wd, ht, fmt, cfl);
 }
 static HRESULT STDMETHODCALLTYPE sc_hdr(sc_wrap *w, DXGI_HDR_METADATA_TYPE t, UINT sz, void *d)
@@ -775,13 +824,17 @@ static HRESULT STDMETHODCALLTYPE fw_createsc0(fac_wrap *w, IUnknown *dev, DXGI_S
         copy.SwapEffect = w->real2 ? DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL : DXGI_SWAP_EFFECT_DISCARD;
     if (!w->real2 && copy.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
         copy.SwapEffect = DXGI_SWAP_EFFECT_SEQUENTIAL;
-    hr = w->real->lpVtbl->CreateSwapChain(w->real, dev, &copy, &raw);
-    if (FAILED(hr) && copy.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) {
-        copy.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-        hr = w->real->lpVtbl->CreateSwapChain(w->real, dev, &copy, &raw);
+    {
+        IUnknown *raw_dev = unwrap_device(dev);
+        hr = w->real->lpVtbl->CreateSwapChain(w->real, raw_dev, &copy, &raw);
+        if (FAILED(hr) && copy.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) {
+            copy.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            copy.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            hr = w->real->lpVtbl->CreateSwapChain(w->real, raw_dev, &copy, &raw);
+        }
     }
     if (FAILED(hr) || !raw) return hr;
-    native_wait = w->real3 != NULL && want_wait;
+    native_wait = w->real3 != NULL && (copy.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0;
     if (want_wait && !native_wait) sem = CreateSemaphoreW(NULL, 1, 16, NULL);
     hr = wrap_swapchain(raw, copy.OutputWindow, NULL, NULL, sem, native_wait, &g_iid_sc0, (void **)out);
     DX_REL(raw);
@@ -831,15 +884,21 @@ static HRESULT STDMETHODCALLTYPE fw_createsc_hwnd(fac_wrap *w, IUnknown *dev, HW
     if (!w->real5) c1.Flags &= ~DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if (!w->real3) c1.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (w->real2) {
+        IDXGIOutput *raw_restr = unwrap_output(restr);
+        IUnknown *raw_dev = unwrap_device(dev);
         if (!w->real4 && c1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD)
             c1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        hr = w->real2->lpVtbl->CreateSwapChainForHwnd(w->real2, dev, hwnd, &c1, fsd, restr, &raw1);
+        if (!w->real3 && c1.Scaling == DXGI_SCALING_NONE)
+            c1.Scaling = DXGI_SCALING_STRETCH;
+        hr = w->real2->lpVtbl->CreateSwapChainForHwnd(w->real2, raw_dev, hwnd, &c1, fsd, raw_restr, &raw1);
         if (FAILED(hr) && (c1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || c1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD)) {
             c1.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-            hr = w->real2->lpVtbl->CreateSwapChainForHwnd(w->real2, dev, hwnd, &c1, fsd, restr, &raw1);
+            c1.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            if (c1.Scaling == DXGI_SCALING_NONE) c1.Scaling = DXGI_SCALING_STRETCH;
+            hr = w->real2->lpVtbl->CreateSwapChainForHwnd(w->real2, raw_dev, hwnd, &c1, fsd, raw_restr, &raw1);
         }
         if (FAILED(hr) || !raw1) return hr;
-        native_wait = w->real3 != NULL && want_wait;
+        native_wait = w->real3 != NULL && (c1.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0;
         if (want_wait && !native_wait) sem = CreateSemaphoreW(NULL, 1, 16, NULL);
         hr = wrap_swapchain((IDXGISwapChain *)raw1, hwnd, d1, fsd, sem, native_wait, &g_iid_sc1, (void **)out);
         DX_REL(raw1);
@@ -865,7 +924,7 @@ static HRESULT STDMETHODCALLTYPE fw_createsc_hwnd(fac_wrap *w, IUnknown *dev, HW
         d0.SwapEffect = (c1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || c1.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL)
                         ? DXGI_SWAP_EFFECT_SEQUENTIAL : DXGI_SWAP_EFFECT_DISCARD;
         d0.Flags = c1.Flags;
-        hr = w->real->lpVtbl->CreateSwapChain(w->real, dev, &d0, &raw0);
+        hr = w->real->lpVtbl->CreateSwapChain(w->real, unwrap_device(dev), &d0, &raw0);
         if (FAILED(hr) || !raw0) return hr;
         if (want_wait) sem = CreateSemaphoreW(NULL, 1, 16, NULL);
         hr = wrap_swapchain(raw0, hwnd, d1, fsd, sem, FALSE, &g_iid_sc1, (void **)out);
@@ -875,7 +934,7 @@ static HRESULT STDMETHODCALLTYPE fw_createsc_hwnd(fac_wrap *w, IUnknown *dev, HW
 }
 static HRESULT STDMETHODCALLTYPE fw_createsc_cw(fac_wrap *w, IUnknown *dev, IUnknown *cw, const DXGI_SWAP_CHAIN_DESC1 *d1, IDXGIOutput *r, IDXGISwapChain1 **out)
 {
-    if (w->real2) return w->real2->lpVtbl->CreateSwapChainForCoreWindow(w->real2, dev, cw, d1, r, out);
+    if (w->real2) return w->real2->lpVtbl->CreateSwapChainForCoreWindow(w->real2, unwrap_device(dev), cw, d1, unwrap_output(r), out);
     if (out) *out = NULL;
     return VX_DXGI_ERROR_UNSUPPORTED;
 }
@@ -913,7 +972,7 @@ static HRESULT STDMETHODCALLTYPE fw_createsc_comp(fac_wrap *w, IUnknown *dev, co
     if (!w->real3) c1.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (!w->real4 && c1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD)
         c1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    hr = w->real2->lpVtbl->CreateSwapChainForComposition(w->real2, dev, &c1, restr, &raw1);
+    hr = w->real2->lpVtbl->CreateSwapChainForComposition(w->real2, unwrap_device(dev), &c1, unwrap_output(restr), &raw1);
     if (FAILED(hr) || !raw1) return hr;
     native_wait = w->real3 != NULL && want_wait;
     if (want_wait && !native_wait) sem = CreateSemaphoreW(NULL, 1, 16, NULL);
@@ -922,6 +981,16 @@ static HRESULT STDMETHODCALLTYPE fw_createsc_comp(fac_wrap *w, IUnknown *dev, co
     return hr;
 }
 static UINT STDMETHODCALLTYPE fw_cflags(fac_wrap *w) { return w->real3 ? w->real3->lpVtbl->GetCreationFlags(w->real3) : w->flags; }
+static HRESULT get_adp_desc_safe(fac_wrap *w, IDXGIAdapter1 *a, DXGI_ADAPTER_DESC *d0)
+{
+    if (w->real1) {
+        DXGI_ADAPTER_DESC1 d1;
+        HRESULT hr = a->lpVtbl->GetDesc1(a, &d1);
+        if (SUCCEEDED(hr)) vx_memcpy(d0, &d1, sizeof(*d0));
+        return hr;
+    }
+    return ((IDXGIAdapter *)a)->lpVtbl->GetDesc((IDXGIAdapter *)a, d0);
+}
 static HRESULT STDMETHODCALLTYPE fw_by_luid(fac_wrap *w, LUID luid, REFIID iid, void **out)
 {
     UINT i;
@@ -937,11 +1006,11 @@ static HRESULT STDMETHODCALLTYPE fw_by_luid(fac_wrap *w, LUID luid, REFIID iid, 
     *out = NULL;
     for (i = 0; ; i++) {
         IDXGIAdapter1 *a = NULL;
-        DXGI_ADAPTER_DESC1 d;
+        DXGI_ADAPTER_DESC d;
         HRESULT hr = w->real1 ? w->real1->lpVtbl->EnumAdapters1(w->real1, i, &a)
                               : w->real->lpVtbl->EnumAdapters(w->real, i, (IDXGIAdapter **)&a);
         if (FAILED(hr) || !a) break;
-        if (SUCCEEDED(a->lpVtbl->GetDesc1(a, &d)) &&
+        if (SUCCEEDED(get_adp_desc_safe(w, a, &d)) &&
             d.AdapterLuid.LowPart == luid.LowPart && d.AdapterLuid.HighPart == luid.HighPart) {
             hr = wrap_adapter((IDXGIAdapter *)a, iid, out);
             DX_REL(a);
@@ -966,16 +1035,50 @@ static HRESULT STDMETHODCALLTYPE fw_warp(fac_wrap *w, REFIID iid, void **out)
     *out = NULL;
     for (i = 0; ; i++) {
         IDXGIAdapter1 *a = NULL;
-        DXGI_ADAPTER_DESC1 d;
+        DXGI_ADAPTER_DESC d;
         HRESULT hr = w->real1 ? w->real1->lpVtbl->EnumAdapters1(w->real1, i, &a)
                               : w->real->lpVtbl->EnumAdapters(w->real, i, (IDXGIAdapter **)&a);
         if (FAILED(hr) || !a) break;
-        if (SUCCEEDED(a->lpVtbl->GetDesc1(a, &d)) && d.VendorId == 0x1414 && d.DeviceId == 0x8c) {
+        if (SUCCEEDED(get_adp_desc_safe(w, a, &d)) && d.VendorId == 0x1414 && d.DeviceId == 0x8c) {
             hr = wrap_adapter((IDXGIAdapter *)a, iid, out);
             DX_REL(a);
             return hr;
         }
         DX_REL(a);
+    }
+    /* Vista/Win7 DXGI does not enumerate Microsoft Basic Render Driver (0x1414/0x8c)
+     * in EnumAdapters; fall back to creating a temporary D3D11 WARP device and
+     * querying its IDXGIDevice::GetAdapter. */
+    {
+        WCHAR p[MAX_PATH];
+        UINT n = GetSystemDirectoryW(p, MAX_PATH - 16);
+        HMODULE d11 = GetModuleHandleW(L"d3d11.dll");
+        if (!d11 && n && n < MAX_PATH - 16) {
+            p[n] = '\\';
+            vx_wcscpyn(p + n + 1, L"d3d11.dll", MAX_PATH - n - 1);
+            d11 = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
+        if (d11) {
+            typedef HRESULT (WINAPI *d11_create_fn)(IDXGIAdapter *, UINT, HMODULE, UINT, const UINT *, UINT, UINT, IUnknown **, UINT *, IUnknown **);
+            d11_create_fn cfn = (d11_create_fn)(void *)GetProcAddress(d11, "D3D11CreateDevice");
+            IUnknown *dev = NULL;
+            if (cfn && SUCCEEDED(cfn(NULL, 5 /* D3D_DRIVER_TYPE_WARP */, NULL, 0, NULL, 0, 7 /* D3D11_SDK_VERSION */, &dev, NULL, NULL)) && dev) {
+                static const GUID iid_dxgi_dev = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
+                IDXGIDevice *dd = NULL;
+                if (SUCCEEDED(dev->lpVtbl->QueryInterface(dev, &iid_dxgi_dev, (void **)&dd)) && dd) {
+                    IDXGIAdapter *raw = NULL;
+                    if (SUCCEEDED(dd->lpVtbl->GetAdapter(dd, &raw)) && raw) {
+                        HRESULT hr = wrap_adapter(raw, iid, out);
+                        DX_REL(raw);
+                        DX_REL(dd);
+                        DX_REL(dev);
+                        return hr;
+                    }
+                    DX_REL(dd);
+                }
+                DX_REL(dev);
+            }
+        }
     }
     return VX_DXGI_ERROR_NOT_FOUND;
 }
@@ -1006,14 +1109,14 @@ static HRESULT STDMETHODCALLTYPE fw_by_pref(fac_wrap *w, UINT idx, DXGI_GPU_PREF
     *out = NULL;
     for (i = 0; n < 16; i++) {
         IDXGIAdapter1 *a = NULL;
-        DXGI_ADAPTER_DESC1 d;
+        DXGI_ADAPTER_DESC d;
         hr = w->real1 ? w->real1->lpVtbl->EnumAdapters1(w->real1, i, &a)
                               : w->real->lpVtbl->EnumAdapters(w->real, i, (IDXGIAdapter **)&a);
         if (FAILED(hr) || !a) break;
         list[n].a = a;
         list[n].vram = 0;
         list[n].is_sw = 0;
-        if (SUCCEEDED(a->lpVtbl->GetDesc1(a, &d))) {
+        if (SUCCEEDED(get_adp_desc_safe(w, a, &d))) {
             list[n].vram = d.DedicatedVideoMemory;
             list[n].is_sw = (d.VendorId == 0x1414 && d.DeviceId == 0x8c) ? 1 : 0;
         }
@@ -1087,20 +1190,44 @@ static HRESULT create_wrapped_factory(const char *proc, UINT flags, BOOL has_fla
     if (!out) return VX_DXGI_ERROR_INVALID_CALL;
     *out = NULL;
     if (!d) return VX_DXGI_ERROR_UNSUPPORTED;
+    if (vx_shim_off(VX_SHIM_NO_DXGI)) {
+        if (has_flags) {
+            f2_fn f2 = (f2_fn)(void *)GetProcAddress(d, "CreateDXGIFactory2");
+            if (f2) return f2(flags, riid, out);
+        }
+        {
+            f1_fn f1 = (f1_fn)(void *)GetProcAddress(d, proc);
+            if (!f1) f1 = (f1_fn)(void *)GetProcAddress(d, "CreateDXGIFactory1");
+            if (!f1) f1 = (f1_fn)(void *)GetProcAddress(d, "CreateDXGIFactory");
+            return f1 ? f1(riid, out) : VX_DXGI_ERROR_UNSUPPORTED;
+        }
+    }
     if (has_flags) {
         f2_fn f2 = (f2_fn)(void *)GetProcAddress(d, "CreateDXGIFactory2");
         if (f2) {
-            hr = f2(flags, &g_iid_fac0, (void **)&raw);
+            /* Win8.1 CreateDXGIFactory2 requires IID_IDXGIFactory2+ (rejects IID_IDXGIFactory)! */
+            hr = f2(flags, &g_iid_fac2, (void **)&raw);
+            if (FAILED(hr)) hr = f2(flags, &g_iid_fac1, (void **)&raw);
             if (SUCCEEDED(hr) && raw) {
                 hr = wrap_factory(raw, flags, riid, out);
                 raw->lpVtbl->Release(raw);
                 return hr;
             }
-            if (hr != E_NOINTERFACE) return hr;
         }
     }
     {
-        f1_fn f1 = (f1_fn)(void *)GetProcAddress(d, proc);
+        /* Prefer CreateDXGIFactory1(IID_IDXGIFactory1) so DXGI 1.1/1.2+ interfaces
+         * remain queryable on Win7+PU / Win8 / Win8.1 even when caller called CreateDXGIFactory. */
+        f1_fn f1 = (f1_fn)(void *)GetProcAddress(d, "CreateDXGIFactory1");
+        if (f1) {
+            hr = f1(&g_iid_fac1, (void **)&raw);
+            if (SUCCEEDED(hr) && raw) {
+                hr = wrap_factory(raw, flags, riid, out);
+                raw->lpVtbl->Release(raw);
+                return hr;
+            }
+        }
+        f1 = (f1_fn)(void *)GetProcAddress(d, proc);
         if (!f1) f1 = (f1_fn)(void *)GetProcAddress(d, "CreateDXGIFactory");
         if (!f1) return VX_DXGI_ERROR_UNSUPPORTED;
         hr = f1(&g_iid_fac0, (void **)&raw);
@@ -1155,4 +1282,29 @@ VX_EXPORT HRESULT WINAPI vx_DXGIDeclareAdapterRemovalSupport(void)
 {
     VX_NATIVE_UPDATE(DXGI_DLL, DXGIDeclareAdapterRemovalSupport, HRESULT, (void), ());
     return S_OK;
+}
+
+/* Internal interop helpers used by d11vx.dll so D3D11CreateDevice ->
+ * QueryInterface(IDXGIDevice) -> GetAdapter -> GetParent(IDXGIFactory2..6)
+ * preserves dxvx wrappers end-to-end instead of bypassing dxvx.dll. */
+VX_EXPORT IDXGIAdapter *WINAPI vx_VxDxgiUnwrapAdapter(IDXGIAdapter *a)
+{
+    if (a && *(const void **)a == g_adp_vtbl) return ((adp_wrap *)a)->real;
+    return a;
+}
+
+VX_EXPORT HRESULT WINAPI vx_VxDxgiWrapAdapter(IDXGIAdapter *raw, REFIID iid, void **out)
+{
+    if (!raw || !out) return E_POINTER;
+    if (*(const void **)raw == g_adp_vtbl)
+        return ((IUnknown *)raw)->lpVtbl->QueryInterface((IUnknown *)raw, iid ? iid : &g_iid_adp0, out);
+    return wrap_adapter(raw, iid ? iid : &g_iid_adp0, out);
+}
+
+VX_EXPORT HRESULT WINAPI vx_VxDxgiWrapSwapChain(IDXGISwapChain *raw, REFIID iid, void **out)
+{
+    if (!raw || !out) return E_POINTER;
+    if (*(const void **)raw == g_sc_vtbl)
+        return ((IUnknown *)raw)->lpVtbl->QueryInterface((IUnknown *)raw, iid ? iid : &g_iid_sc0, out);
+    return wrap_swapchain(raw, NULL, NULL, NULL, NULL, FALSE, iid ? iid : &g_iid_sc0, out);
 }

@@ -345,10 +345,9 @@ static HRESULT STDMETHODCALLTYPE acc_hc(void *i, BYTE *v)
 static HRESULT STDMETHODCALLTYPE acc_scheme(void *i, HSTR *v)
 {
     HIGHCONTRASTW hc = { sizeof(hc) };
-    WCHAR scheme[128] = L"";
-    hc.lpszDefaultScheme = scheme;
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON))
-        return mk_str(scheme, v);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+        (hc.dwFlags & HCF_HIGHCONTRASTON) && hc.lpszDefaultScheme)
+        return mk_str(hc.lpszDefaultScheme, v);
     return mk_str(L"", v);
 }
 static const void *const vt_acc[10] = {
@@ -409,10 +408,15 @@ static HRESULT STDMETHODCALLTYPE hv_q(hvec_obj *v, REFIID iid, void **out)
            IsEqualIID(iid, &iid_vec_hstr) ? v : NULL;
     return *out ? S_OK : E_NOINTERFACE;
 }
+static SRWLOCK g_lang_lock = SRWLOCK_INIT;
 static HRESULT STDMETHODCALLTYPE hv_at(hvec_obj *v, UINT32 idx, HSTR *out)
 {
+    WCHAR tmp[85];
     if (idx >= v->count) return E_BOUNDS;
-    return mk_str(v->item, out);
+    AcquireSRWLockShared(&g_lang_lock);
+    vx_wcscpyn(tmp, v->item, 85);
+    ReleaseSRWLockShared(&g_lang_lock);
+    return mk_str(tmp, out);
 }
 static HRESULT STDMETHODCALLTYPE hv_size(hvec_obj *v, UINT32 *n) { if (!n) return E_POINTER; *n = v->count; return S_OK; }
 static HRESULT STDMETHODCALLTYPE hv_idxof(hvec_obj *v, HSTR val, UINT32 *idx, BYTE *found)
@@ -425,7 +429,12 @@ static HRESULT STDMETHODCALLTYPE hv_many(hvec_obj *v, UINT32 start, UINT32 cap, 
     if (!got) return E_POINTER;
     *got = 0;
     if (start < v->count && cap > 0 && items) {
-        HRESULT hr = mk_str(v->item, &items[0]);
+        WCHAR tmp[85];
+        HRESULT hr;
+        AcquireSRWLockShared(&g_lang_lock);
+        vx_wcscpyn(tmp, v->item, 85);
+        ReleaseSRWLockShared(&g_lang_lock);
+        hr = mk_str(tmp, &items[0]);
         if (FAILED(hr)) return hr;
         *got = 1;
     }
@@ -444,8 +453,11 @@ static HRESULT STDMETHODCALLTYPE glob_langs(void *i, void **out)
 {
     WCHAR loc[85];
     if (!out) return E_POINTER;
-    if (GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_SNAME, loc, 85) && loc[0])
+    if (GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_SNAME, loc, 85) && loc[0]) {
+        AcquireSRWLockExclusive(&g_lang_lock);
         vx_wcscpyn(g_lang_vec.item, loc, 85);
+        ReleaseSRWLockExclusive(&g_lang_lock);
+    }
     *out = &g_lang_vec;
     return S_OK;
 }

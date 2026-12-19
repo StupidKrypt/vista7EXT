@@ -91,11 +91,9 @@ static vx_pss_snap *pss_lookup(HANDLE h, BOOL remove)
     vx_pss_snap *s = NULL;
     if (idx < 0x56500001u || idx >= 0x56500001u + 64) return NULL;
     idx -= 0x56500001u;
-    AcquireSRWLockExclusive(&g_pss_lock);
     s = g_pss_snaps[idx];
     if (s && s->magic != PSS_MAGIC) s = NULL;
     if (s && remove) g_pss_snaps[idx] = NULL;
-    ReleaseSRWLockExclusive(&g_pss_lock);
     return s;
 }
 
@@ -128,10 +126,12 @@ VX_EXPORT DWORD WINAPI vx_PssCaptureSnapshot(HANDLE proc, DWORD flags, DWORD ctx
     s->magic = PSS_MAGIC;
     s->flags = flags;
     vx_memset(&pbi, 0, sizeof(pbi));
-    if (NtQueryInformationProcess(proc, ProcessBasicInformation, &pbi, sizeof(pbi), NULL) < 0) {
-        DWORD e = GetLastError();
-        HeapFree(GetProcessHeap(), 0, s);
-        return e ? e : ERROR_ACCESS_DENIED;
+    {
+        NTSTATUS st = NtQueryInformationProcess(proc, ProcessBasicInformation, &pbi, sizeof(pbi), NULL);
+        if (st < 0) {
+            HeapFree(GetProcessHeap(), 0, s);
+            return RtlNtStatusToDosError(st);
+        }
     }
     s->proc.ExitStatus = (DWORD)pbi.ExitStatus;
     s->proc.PebBaseAddress = pbi.PebBaseAddress;
@@ -170,28 +170,33 @@ VX_EXPORT DWORD WINAPI vx_PssCaptureSnapshot(HANDLE proc, DWORD flags, DWORD ctx
 VX_EXPORT DWORD WINAPI vx_PssQuerySnapshot(HANDLE snap, DWORD cls, void *buf, DWORD len)
 {
     vx_pss_snap *s;
+    DWORD rc = ERROR_NOT_SUPPORTED;
 #if VX_OS >= 602
     VX_NATIVE_UPDATE(L"kernel32.dll", PssQuerySnapshot, DWORD, (HANDLE s, DWORD c, void *b, DWORD l), (snap, cls, buf, len));
 #endif
     VX_TRACE("PssQuerySnapshot");
-    if (!(s = pss_lookup(snap, FALSE))) return ERROR_INVALID_HANDLE;
     if (!buf) return ERROR_INVALID_PARAMETER;
+    AcquireSRWLockShared(&g_pss_lock);
+    if (!(s = pss_lookup(snap, FALSE))) { ReleaseSRWLockShared(&g_pss_lock); return ERROR_INVALID_HANDLE; }
     switch (cls) {
     case VX_PSS_QUERY_PROCESS_INFORMATION:
-        if (len < sizeof(s->proc)) return ERROR_BAD_LENGTH;
-        vx_memcpy(buf, &s->proc, sizeof(s->proc));
-        return ERROR_SUCCESS;
+        if (len < sizeof(s->proc)) rc = ERROR_BAD_LENGTH;
+        else { vx_memcpy(buf, &s->proc, sizeof(s->proc)); rc = ERROR_SUCCESS; }
+        break;
     case VX_PSS_QUERY_HANDLE_INFORMATION:
-        if (len < sizeof(DWORD)) return ERROR_BAD_LENGTH;
-        *(DWORD *)buf = s->handles;
-        return ERROR_SUCCESS;
+        if (len < sizeof(DWORD)) rc = ERROR_BAD_LENGTH;
+        else { *(DWORD *)buf = s->handles; rc = ERROR_SUCCESS; }
+        break;
     case VX_PSS_QUERY_THREAD_INFORMATION:
-        if (len < sizeof(DWORD)) return ERROR_BAD_LENGTH;
-        *(DWORD *)buf = 0;
-        return ERROR_SUCCESS;
+        if (len < sizeof(DWORD)) rc = ERROR_BAD_LENGTH;
+        else { *(DWORD *)buf = 0; rc = ERROR_SUCCESS; }
+        break;
     default:
-        return ERROR_NOT_SUPPORTED;
+        rc = ERROR_NOT_SUPPORTED;
+        break;
     }
+    ReleaseSRWLockShared(&g_pss_lock);
+    return rc;
 }
 
 VX_EXPORT DWORD WINAPI vx_PssFreeSnapshot(HANDLE proc, HANDLE snap)
@@ -202,8 +207,11 @@ VX_EXPORT DWORD WINAPI vx_PssFreeSnapshot(HANDLE proc, HANDLE snap)
 #endif
     (void)proc;
     VX_TRACE("PssFreeSnapshot");
-    if (!(s = pss_lookup(snap, TRUE))) return ERROR_INVALID_HANDLE;
-    s->magic = 0;
+    AcquireSRWLockExclusive(&g_pss_lock);
+    s = pss_lookup(snap, TRUE);
+    if (s) s->magic = 0;
+    ReleaseSRWLockExclusive(&g_pss_lock);
+    if (!s) return ERROR_INVALID_HANDLE;
     HeapFree(GetProcessHeap(), 0, s);
     return ERROR_SUCCESS;
 }
@@ -219,10 +227,17 @@ VX_EXPORT DWORD WINAPI vx_PssDuplicateSnapshot(HANDLE src_proc, HANDLE snap, HAN
     VX_TRACE("PssDuplicateSnapshot");
     if (!out) return ERROR_INVALID_PARAMETER;
     *out = NULL;
-    if (!(s = pss_lookup(snap, FALSE))) return ERROR_INVALID_HANDLE;
     dup = HeapAlloc(GetProcessHeap(), 0, sizeof(*dup));
     if (!dup) return ERROR_NOT_ENOUGH_MEMORY;
-    vx_memcpy(dup, s, sizeof(*dup));
+    AcquireSRWLockExclusive(&g_pss_lock);
+    s = pss_lookup(snap, (flags & 0x1u) != 0 /* PSS_DUPLICATE_CLOSE_SOURCE */);
+    if (s) {
+        vx_memcpy(dup, s, sizeof(*dup));
+        if (flags & 0x1u) s->magic = 0;
+    }
+    ReleaseSRWLockExclusive(&g_pss_lock);
+    if (!s) { HeapFree(GetProcessHeap(), 0, dup); return ERROR_INVALID_HANDLE; }
+    if (flags & 0x1u) HeapFree(GetProcessHeap(), 0, s);
     if (!(h = pss_register(dup))) { HeapFree(GetProcessHeap(), 0, dup); return ERROR_NO_SYSTEM_RESOURCES; }
     *out = h;
     return ERROR_SUCCESS;
@@ -249,11 +264,52 @@ VX_EXPORT DWORD WINAPI vx_PssWalkMarkerFree(HANDLE walk)
 }
 VX_EXPORT DWORD WINAPI vx_PssWalkSnapshot(HANDLE snap, DWORD cls, HANDLE walk, void *buf, DWORD len)
 {
+    BOOL ok;
 #if VX_OS >= 602
     VX_NATIVE_UPDATE(L"kernel32.dll", PssWalkSnapshot, DWORD, (HANDLE s, DWORD c, HANDLE w, void *b, DWORD l), (snap, cls, walk, buf, len));
 #endif
     VX_TRACE("PssWalkSnapshot");
     (void)cls; (void)buf; (void)len;
-    if (!pss_lookup(snap, FALSE) || walk != (HANDLE)(ULONG_PTR)0x56570001u) return ERROR_INVALID_HANDLE;
+    AcquireSRWLockShared(&g_pss_lock);
+    ok = pss_lookup(snap, FALSE) != NULL;
+    ReleaseSRWLockShared(&g_pss_lock);
+    if (!ok || walk != (HANDLE)(ULONG_PTR)0x56570001u) return ERROR_INVALID_HANDLE;
     return ERROR_NO_MORE_ITEMS;
 }
+
+/* The walk marker's position (Windows 8.1). A snapshot here has no handle,
+ * thread or region lists to walk (PssWalkSnapshot: no more items), so the
+ * marker is always at the start; moving it is allowed. The older names
+ * (Tell, Seek, Rewind) are the same functions. */
+#define VX_WALK ((HANDLE)(ULONG_PTR)0x56570001u)
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerGetPosition(HANDLE walk, ULONG_PTR *pos)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"kernel32.dll", PssWalkMarkerGetPosition, DWORD, (HANDLE w, ULONG_PTR *p), (walk, pos));
+#endif
+    VX_TRACE("PssWalkMarkerGetPosition");
+    if (walk != VX_WALK) return ERROR_INVALID_HANDLE;
+    if (!pos) return ERROR_INVALID_PARAMETER;
+    *pos = 0;
+    return ERROR_SUCCESS;
+}
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerSetPosition(HANDLE walk, ULONG_PTR pos)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"kernel32.dll", PssWalkMarkerSetPosition, DWORD, (HANDLE w, ULONG_PTR p), (walk, pos));
+#endif
+    VX_TRACE("PssWalkMarkerSetPosition");
+    (void)pos;
+    return walk == VX_WALK ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+}
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerSeekToBeginning(HANDLE walk)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"kernel32.dll", PssWalkMarkerSeekToBeginning, DWORD, (HANDLE w), (walk));
+#endif
+    VX_TRACE("PssWalkMarkerSeekToBeginning");
+    return walk == VX_WALK ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+}
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerTell(HANDLE walk, ULONG_PTR *pos) { return vx_PssWalkMarkerGetPosition(walk, pos); }
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerSeek(HANDLE walk, ULONG_PTR pos) { return vx_PssWalkMarkerSetPosition(walk, pos); }
+VX_EXPORT DWORD WINAPI vx_PssWalkMarkerRewind(HANDLE walk) { return vx_PssWalkMarkerSeekToBeginning(walk); }

@@ -38,14 +38,17 @@ rem expansion on, a "!" in its path (a user name in Temp) would get lost.
 pushd "%~dp0" || exit /b 1
 setlocal enabledelayedexpansion
 rem Options: /quiet (no questions or pauses: VistaExtSetup.exe uses it),
-rem /force (also on Windows other than Vista to 8.1), /noauto (without the VistaExt service).
+rem /force (also on Windows other than Vista to 8.1), /noauto (without the VistaExt service),
+rem /reboot (restart Windows after a successful install).
 set "QUIET="
 set "FORCE="
 set "NOAUTO="
+set "REBOOT="
 for %%a in (%*) do (
     if /i "%%~a"=="/quiet" set "QUIET=1"
     if /i "%%~a"=="/force" set "FORCE=1"
     if /i "%%~a"=="/noauto" set "NOAUTO=1"
+    if /i "%%~a"=="/reboot" set "REBOOT=1"
 )
 
 rem Administrator check: "net session" needs the Server service, so fltmc
@@ -120,7 +123,7 @@ type nul > "%NEWLIST%"
 rem switched off (an update while VistaExt is off): its system files wait in
 rem VistaExt.off; the new ones go there too, and it stays off
 set "ISOFF="
-reg query "HKLM\SOFTWARE\VistaExt" /v Enabled 2>nul | find "0x0" >nul && set "ISOFF=1"
+reg query "HKLM\SOFTWARE\VistaExt" /v Enabled 2>nul | findstr /r /c:" 0x0$" >nul && set "ISOFF=1"
 rem old copies an earlier update had to set aside (deleted if nothing has them loaded now)
 for %%d in ("%windir%\System32" "%windir%\SysWOW64" "%windir%\System32\VistaExt.off" "%windir%\SysWOW64\VistaExt.off" "%VX%") do (
     if exist "%%~d\*.vxold*" del /f /q "%%~d\*.vxold*" >nul 2>&1
@@ -133,14 +136,22 @@ rem overwritten. The service is only stopped, not removed, so it is still
 rem there if this install is interrupted. An update keeps the earlier choice:
 rem installed without the service, it stays without. (Without its settings
 rem VistaExt was removed, and this file waits for the restart.)
+if not defined NOAUTO (
+    reg query "HKLM\SOFTWARE\VistaExt" /v NoAuto 2>nul | findstr /r /c:" 0x1$" >nul && set "NOAUTO=1"
+)
 if exist "%VX%\vxauto.exe" (
-    sc query VistaExtAuto >nul 2>&1 || (reg query "HKLM\SOFTWARE\VistaExt" /v Build >nul 2>&1 && reg query "HKLM\SOFTWARE\VistaExt" /v Version >nul 2>&1 && set "NOAUTO=1")
+    if not defined NOAUTO (
+        reg query "HKLM\SOFTWARE\VistaExt" /v NoAuto >nul 2>&1 || (
+            sc query VistaExtAuto >nul 2>&1 || (reg query "HKLM\SOFTWARE\VistaExt" /v Build >nul 2>&1 && reg query "HKLM\SOFTWARE\VistaExt" /v Version >nul 2>&1 && set "NOAUTO=1")
+        )
+    )
     net stop VistaExtAuto >nul 2>&1
     if defined NOAUTO "%VX%\vxauto.exe" /uninstall >nul 2>&1
 )
 rem (asked to close first: killed, it leaves its icon in the notification area)
 taskkill /im vxtray.exe >nul 2>&1 && ping -n 3 127.0.0.1 >nul
 taskkill /f /im vxtray.exe >nul 2>&1
+taskkill /im vxcenter.exe >nul 2>&1
 rem crash windows waiting for a program (vxwatch.exe) would keep their file in use
 taskkill /f /im vxwatch.exe >nul 2>&1
 call :install_dir "%SRC%\%NATIVE%" "%windir%\System32"
@@ -158,13 +169,24 @@ rem sets: the 260 of 1.3 and 1.4 (vxs-*.dll, vxe-*.dll) go as well.
 if exist "%LIST%" for /f "usebackq delims=" %%f in ("%LIST%") do (
     findstr /i /x /c:"%%f" "%NEWLIST%" >nul 2>&1 || call :remove_stale "%%f"
 )
-copy /y "%NEWLIST%" "%LIST%" >nul && del /f /q "%NEWLIST%" >nul 2>&1
+copy /y "%NEWLIST%" "%LIST%" >nul
+if errorlevel 1 (
+    echo   warning: could not update installed.txt
+    set /a FAILED+=1
+) else (
+    del /f /q "%NEWLIST%" >nul 2>&1
+)
 
 echo Installing the tools to %VX% ...
-for %%f in (vxcenter.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
+for %%f in (vxcenter.exe vxctl.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
 rem which build is installed (this cmd is the 64-bit one on 64-bit Windows,
 rem so this is the registry's 64-bit view, where VistaExt keeps its settings)
 reg add "HKLM\SOFTWARE\VistaExt" /v Build /d "!OSB!-%NATIVE%" /f >nul
+if defined NOAUTO (
+    reg add "HKLM\SOFTWARE\VistaExt" /v NoAuto /t REG_DWORD /d 1 /f >nul
+) else (
+    reg add "HKLM\SOFTWARE\VistaExt" /v NoAuto /t REG_DWORD /d 0 /f >nul
+)
 rem switched on (an update keeps "off" if the user switched it off); the
 rem Windows version programs are told: Windows 10 unless the user chose
 rem another before (the VistaExt window and the tray icon change both)
@@ -228,7 +250,17 @@ if not "!FAILED!"=="0" (
 )
 echo Done. Open "VistaExt" from the Start menu, or right-click a program
 echo and choose "Open with VistaExt".
-if not defined QUIET pause
+if defined REBOOT (
+    echo Restarting Windows...
+    shutdown /r /t 5 /c "VistaExt installation restart" || echo Could not restart automatically. Please restart Windows manually.
+    exit /b 0
+)
+if not defined QUIET (
+    set "DO_REBOOT="
+    set /p "DO_REBOOT=Restart your computer now? [y/N]: "
+    if /i "!DO_REBOOT!"=="y" shutdown /r /t 5 /c "VistaExt installation restart" || echo Could not restart automatically. Please restart Windows manually.
+    if /i "!DO_REBOOT!"=="yes" shutdown /r /t 5 /c "VistaExt installation restart" || echo Could not restart automatically. Please restart Windows manually.
+)
 exit /b 0
 
 rem ---------------------------------------------------------------------------

@@ -106,7 +106,8 @@ def update_ords(dll, os_, dirs):
     with open(p, 'w') as out:
         out.writelines(head)
         for o in sorted(rows):
-            out.write('%d %s\n' % (o, ' '.join(rows[o])))
+            if rows[o]:
+                out.write('%d %s\n' % (o, ' '.join(rows[o])))
     print('%s.ords: %d ordinals' % (dll, len(rows)))
 
 

@@ -43,19 +43,31 @@ static struct {
     HRESULT (WINAPI *from_window)(HWND, DWORD, REFIID, void **);
     HRESULT (WINAPI *children)(IAccessible *, LONG, LONG, VARIANT *, LONG *);
     void (WINAPI *free_string)(BSTR);
+    HRESULT (WINAPI *variant_clear)(VARIANT *);
 } g_acc;
+
+static HMODULE load_sys_dll(const WCHAR *name)
+{
+    WCHAR p[MAX_PATH];
+    UINT n = GetSystemDirectoryW(p, MAX_PATH);
+    if (!n || n >= MAX_PATH - 20) return NULL;
+    vx_wcscatn(p, L"\\", MAX_PATH);
+    vx_wcscatn(p, name, MAX_PATH);
+    return LoadLibraryW(p);
+}
 
 static BOOL acc_ready(void)
 {
     static BOOL tried;
     if (!tried) {
-        HMODULE a = LoadLibraryW(L"oleacc.dll"), o = LoadLibraryW(L"oleaut32.dll"), c = LoadLibraryW(L"ole32.dll");
+        HMODULE a = load_sys_dll(L"oleacc.dll"), o = load_sys_dll(L"oleaut32.dll"), c = load_sys_dll(L"ole32.dll");
         HRESULT (WINAPI *init)(void *, DWORD) = c ? (void *)GetProcAddress(c, "CoInitializeEx") : NULL;
         tried = TRUE;
         if (a && o && init && SUCCEEDED(init(NULL, COINIT_APARTMENTTHREADED))) {
             g_acc.from_window = (void *)GetProcAddress(a, "AccessibleObjectFromWindow");
             g_acc.children = (void *)GetProcAddress(a, "AccessibleChildren");
             g_acc.free_string = (void *)GetProcAddress(o, "SysFreeString");
+            g_acc.variant_clear = (void *)GetProcAddress(o, "VariantClear");
         }
     }
     return g_acc.from_window && g_acc.children && g_acc.free_string;
@@ -64,6 +76,7 @@ static BOOL acc_ready(void)
 /* static texts only: not the buttons (they are windows) nor anything typed */
 static void free_variant_fields(VARIANT *v)
 {
+    if (g_acc.variant_clear) { g_acc.variant_clear(v); return; }
     if (V_VT(v) == VT_BSTR && V_BSTR(v)) { g_acc.free_string(V_BSTR(v)); V_BSTR(v) = NULL; }
     else if (V_VT(v) == VT_DISPATCH && V_DISPATCH(v)) { IDispatch_Release(V_DISPATCH(v)); V_DISPATCH(v) = NULL; }
     V_VT(v) = VT_EMPTY;
@@ -98,8 +111,8 @@ static void acc_walk(IAccessible *a, box *b, int depth)
                 IAccessible_Release(c);
             }
             IDispatch_Release(V_DISPATCH(&v[i]));
-        } else if (V_VT(&v[i]) == VT_BSTR && V_BSTR(&v[i])) {
-            g_acc.free_string(V_BSTR(&v[i]));
+        } else {
+            free_variant_fields(&v[i]);
         }
     }
 }

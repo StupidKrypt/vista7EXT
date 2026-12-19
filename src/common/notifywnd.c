@@ -54,7 +54,7 @@ static DWORD WINAPI notify_thread(LPVOID p)
                          w->toplevel ? NULL : HWND_MESSAGE, NULL, w->module, NULL);
     }
     SetEvent(a->ready);                 /* a is gone after this */
-    if (!w->hwnd) return 0;
+    if (!w->hwnd || !getmsg || !dispatch) return 0;
     while (getmsg(&m, NULL, 0, 0) > 0) dispatch(&m);
     return 0;
 }

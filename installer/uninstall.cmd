@@ -13,7 +13,11 @@ if defined PROCESSOR_ARCHITEW6432 (
 )
 setlocal enabledelayedexpansion
 set "QUIET="
-for %%a in (%*) do if /i "%%~a"=="/quiet" set "QUIET=1"
+set "REBOOT="
+for %%a in (%*) do (
+    if /i "%%~a"=="/quiet" set "QUIET=1"
+    if /i "%%~a"=="/reboot" set "REBOOT=1"
+)
 rem Administrator check: "net session" needs the Server service, so fltmc
 rem (which also needs administrator rights) is tried as well.
 set "ADMIN="
@@ -32,15 +36,29 @@ set "VX=%ProgramFiles%\VistaExt"
 if not exist "%VX%\vxauto.exe" (
     echo !VX!\vxauto.exe is missing. Cleaning up VistaExt directly...
     taskkill /f /im vxtray.exe >nul 2>&1
+    taskkill /im vxcenter.exe >nul 2>&1
     taskkill /f /im vxwatch.exe >nul 2>&1
     sc stop VistaExtAuto >nul 2>&1
     sc delete VistaExtAuto >nul 2>&1
+    if exist "%VX%\installed.txt" for /f "usebackq delims=" %%f in ("%VX%\installed.txt") do (
+        for %%p in ("%%f" "%%~dpfVistaExt.off\%%~nxf") do if exist "%%~p" (
+            findstr /m /l /c:"VistaExt-owned-file" "%%~p" >nul 2>&1 && del /f /q "%%~p" >nul 2>&1
+        )
+    )
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /f >nul 2>&1
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VistaExt" /f >nul 2>&1
     reg delete "HKLM\SOFTWARE\VistaExt" /f >nul 2>&1
+    reg delete "HKLM\SOFTWARE\Wow6432Node\VistaExt" /f >nul 2>&1
     if exist "%VX%\WebView2" rd /s /q "%VX%\WebView2" >nul 2>&1
     for %%f in ("%VX%\*") do if /i not "%%~ff"=="%~f0" del /f /q "%%~ff" >nul 2>&1
-    if not defined QUIET pause
+    if defined REBOOT (
+        shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+    ) else if not defined QUIET (
+        set "DO_REBOOT="
+        set /p "DO_REBOOT=Restart your computer now? [y/N]: "
+        if /i "!DO_REBOOT!"=="y" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+        if /i "!DO_REBOOT!"=="yes" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+    )
     if /i "%~dp0"=="%VX%\" (goto) 2>nul & del /f /q "%~f0" & rd "%VX%"
     rd "%VX%" >nul 2>&1
     exit /b 0
@@ -49,6 +67,7 @@ echo This removes VistaExt and puts every changed program back the way it was.
 echo Close all programs that use VistaExt first.
 if not defined QUIET pause
 
+taskkill /im vxcenter.exe >nul 2>&1
 "%VX%\vxauto.exe" /remove
 set "RC=!errorlevel!"
 if not "!RC!"=="0" if not "!RC!"=="1" if not "!RC!"=="3" (
@@ -56,10 +75,22 @@ if not "!RC!"=="0" if not "!RC!"=="1" if not "!RC!"=="3" (
     echo Removing VistaExt did not finish ^(code !RC!^).
     echo Restart Windows and run uninstall.cmd again.
 )
-if not defined QUIET pause
 rem some files are in use: vxauto.exe and this script stay for another run
-if "!RC!"=="3" exit /b 0
-if not "!RC!"=="0" exit /b !RC!
+if "!RC!"=="3" (
+    if defined REBOOT (
+        shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+    ) else if not defined QUIET (
+        set "DO_REBOOT="
+        set /p "DO_REBOOT=Restart your computer now to finish removal? [y/N]: "
+        if /i "!DO_REBOOT!"=="y" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+        if /i "!DO_REBOOT!"=="yes" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+    )
+    exit /b 0
+)
+if not "!RC!"=="0" (
+    if not defined QUIET pause
+    exit /b !RC!
+)
 del /f /q "%VX%\vxauto.exe" >nul 2>&1
 if exist "%VX%\vxauto.exe" (
     rem a virus scanner can hold a program that has just ended for a moment
@@ -67,8 +98,17 @@ if exist "%VX%\vxauto.exe" (
     del /f /q "%VX%\vxauto.exe" >nul 2>&1
 )
 if exist "%VX%\WebView2" rd /s /q "%VX%\WebView2" >nul 2>&1
+if defined REBOOT (
+    shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+) else if not defined QUIET (
+    set "DO_REBOOT="
+    set /p "DO_REBOOT=Restart your computer now? [y/N]: "
+    if /i "!DO_REBOOT!"=="y" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+    if /i "!DO_REBOOT!"=="yes" shutdown /r /t 5 /c "VistaExt uninstall restart" || echo Could not restart automatically. Please restart Windows manually.
+)
 rem When running from the installed copy, delete this script and the (now
 rem empty) folder last: "(goto)" ends the script before cmd reads further.
 if /i "%~dp0"=="%VX%\" (goto) 2>nul & del /f /q "%~f0" & rd "%VX%"
 if exist "%VX%\uninstall.cmd" del /f /q "%VX%\uninstall.cmd" >nul 2>&1
 rd "%VX%" >nul 2>&1
+exit /b 0

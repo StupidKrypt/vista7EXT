@@ -23,10 +23,10 @@ set "SRC=%~f1"
 set "SRCN=%~nx1"
 set "ARCH=%~2"
 if not defined ARCH (
-    echo "%SRCN%" | find /i "x64" >nul && set "ARCH=x64"
+    if /i not "%SRCN:x64=%"=="%SRCN%" set "ARCH=x64"
 )
 if not defined ARCH (
-    echo "%SRCN%" | find /i "x86" >nul && set "ARCH=x86"
+    if /i not "%SRCN:x86=%"=="%SRCN%" set "ARCH=x86"
 )
 if /i not "%ARCH%"=="x86" if /i not "%ARCH%"=="x64" (
     echo Add x86 or x64 after the folder name.
@@ -46,7 +46,8 @@ xcopy "%SRC%" "%DEST%\" /e /i /q /y >nul || (echo Copy failed. & exit /b 1)
 
 echo Patching the runtime for this Windows version ...
 "%VX%\vxpatch.exe" /q /wv2runtime:%ARCH% "%DEST%"
-if errorlevel 2 exit /b 1
+set "RC=%errorlevel%"
+if not "%RC%"=="0" if not "%RC%"=="1" exit /b 1
 echo.
 echo Done. In the VistaExt window, choose the WebView2 program and tick
 echo "Uses Microsoft WebView2", then click Apply.

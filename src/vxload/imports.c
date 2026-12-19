@@ -4,16 +4,36 @@
 #include "../common/companions.h"
 
 /* the INT of an import: names imported (NULL entry = by number) */
-typedef struct { const BYTE *base; DWORD rva; BOOL is64; } thunks;
+typedef struct {
+    const BYTE *base;
+    DWORD rva;
+    DWORD img_sz;
+    BOOL is64;
+    BOOL is_va;
+    ULONG_PTR va_base;
+} thunks;
 
 static BOOL thunk_at(const thunks *t, DWORD i, const char **name)
 {
+    DWORD step = t->is64 ? 8 : 4;
     ULONGLONG v;
+    if (i > (t->img_sz - t->rva) / step - 1) return FALSE;
     if (t->is64) v = ((const ULONGLONG *)(t->base + t->rva))[i];
     else v = ((const DWORD *)(t->base + t->rva))[i];
     if (!v) return FALSE;
-    if (t->is64 ? (v >> 63) : (v >> 31)) *name = NULL;
-    else *name = (const char *)(t->base + (DWORD)v + 2);
+    if (t->is64 ? (v >> 63) : (v >> 31)) {
+        *name = NULL;
+    } else {
+        DWORD hrva;
+        if (t->is_va) {
+            if (v < t->va_base || v - t->va_base + 3 > t->img_sz) return FALSE;
+            hrva = (DWORD)(v - t->va_base);
+        } else {
+            if (v + 3 > t->img_sz) return FALSE;
+            hrva = (DWORD)v;
+        }
+        *name = (const char *)(t->base + hrva + 2);
+    }
     return TRUE;
 }
 
@@ -75,7 +95,7 @@ static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
 }
 
 /* the program's own folder: the .exe's (where the loader looks first) */
-static BOOL in_program_dir(const char *name)
+BOOL in_program_dir(const char *name)
 {
     const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
@@ -166,7 +186,10 @@ static void poke_batch(void *dst, const void *src, SIZE_T n)
         void *p = pg;
         SIZE_T sz = 4096;
         poke_end();
-        if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &g_pk_old) < 0) return;
+        if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_EXECUTE_READWRITE, &g_pk_old) < 0) {
+            p = pg; sz = 4096;
+            if (NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_READWRITE, &g_pk_old) < 0) return;
+        }
         g_pk_page = pg;
     }
     for (i = 0; i < n; i++) ((BYTE *)dst)[i] = ((const BYTE *)src)[i];
@@ -175,6 +198,7 @@ static void poke_batch(void *dst, const void *src, SIZE_T n)
 static void rename_import(BYTE *base, DWORD name_rva, const char *to)
 {
     char *dll = (char *)(base + name_rva);
+    if (slen(to) > slen(dll)) return;
     trace("import", dll, to);
     poke_batch(dll, to, slen(to) + 1);
 }
@@ -188,17 +212,19 @@ static void rewrite_image(BYTE *base)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
     IMAGE_DATA_DIRECTORY *dir = directories(base);
-    DWORD img_sz;
+    DWORD img_sz, ndir;
     BOOL is64, changed = FALSE;
     if (!nh || !dir) return;
     is64 = nh->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     img_sz = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.SizeOfImage
                   : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.SizeOfImage;
-    if (rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
+    ndir = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.NumberOfRvaAndSizes
+                : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.NumberOfRvaAndSizes;
+    if (ndir > 1 && rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
         for (; (ULONG_PTR)((BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {
             DWORD trva = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
-            thunks t = { base, trva, is64 };
+            thunks t = { base, trva, img_sz, is64, FALSE, 0 };
             const char *to;
             if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
             if (!rva_ok(img_sz, id->Name, 2) || !rva_ok(img_sz, trva, is64 ? 8 : 4) ||
@@ -211,19 +237,37 @@ static void rewrite_image(BYTE *base)
             changed = TRUE;
         }
     }
-    if (rva_ok(img_sz, dir[13].VirtualAddress, 32)) {               /* delay-loaded: the program's helper reads the name later */
+    if (ndir > 13 && rva_ok(img_sz, dir[13].VirtualAddress, 32)) {               /* delay-loaded: the program's helper reads the name later */
         DWORD *dd = (DWORD *)(base + dir[13].VirtualAddress);
+        ULONG_PTR img_base = is64 ? (ULONG_PTR)((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.ImageBase
+                                  : (ULONG_PTR)((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.ImageBase;
         for (; (ULONG_PTR)((BYTE *)(dd + 8) - base) <= img_sz && dd[1]; dd += 8) {
-            thunks t = { base, dd[4], is64 };
+            BOOL is_rva = (dd[0] & 1) != 0;
+            ULONG_PTR vbase = img_base;
+            DWORD name_rva, int_rva;
+            thunks t;
             const char *to;
-            if (!(dd[0] & 1) || !rva_ok(img_sz, dd[1], 2) || !rva_ok(img_sz, dd[4], is64 ? 8 : 4)) continue;
-            if ((to = target((const char *)base + dd[1], &t))) {
-                rename_import(base, dd[1], to);
+            if (is_rva) {
+                name_rva = dd[1];
+                int_rva  = dd[4];
+            } else {
+                ULONG_PTR nva = (ULONG_PTR)dd[1], iva = (ULONG_PTR)dd[4];
+                if (nva >= (ULONG_PTR)base && nva < (ULONG_PTR)base + img_sz)
+                    vbase = (ULONG_PTR)base;
+                if (nva < vbase || iva < vbase || nva - vbase >= img_sz || iva - vbase >= img_sz) continue;
+                name_rva = (DWORD)(nva - vbase);
+                int_rva  = (DWORD)(iva - vbase);
+            }
+            t.base = base; t.rva = int_rva; t.img_sz = img_sz;
+            t.is64 = is64; t.is_va = !is_rva; t.va_base = vbase;
+            if (!rva_ok(img_sz, name_rva, 2) || !rva_ok(img_sz, int_rva, is64 ? 8 : 4)) continue;
+            if ((to = target((const char *)base + name_rva, &t))) {
+                rename_import(base, name_rva, to);
                 if (dd[7]) { DWORD zero = 0; poke_batch(&dd[7], &zero, sizeof(zero)); }
             }
         }
     }
-    if (changed && dir[11].VirtualAddress) {          /* bound import table: drop it */
+    if (changed && ndir > 11 && dir[11].VirtualAddress) {          /* bound import table: drop it */
         IMAGE_DATA_DIRECTORY none = { 0, 0 };
         poke_batch(&dir[11], &none, sizeof(none));
     }

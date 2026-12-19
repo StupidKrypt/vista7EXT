@@ -35,10 +35,9 @@ static BOOL objects_of(HANDLE a, HANDLE b, PVOID *oa, PVOID *ob)
         VirtualFree(t, 0, MEM_RELEASE);
         t = NULL;
         if (st != ST_LENGTH_MISMATCH) break;
-        cb = need >= cb ? cb * 2 : cb * 2;
-        if (cb < need) cb = need + (1 << 18);
+        cb = need > cb ? need + (1 << 18) : cb * 2;
     }
-    if (!t) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    if (!t) { SetLastError(RtlNtStatusToDosError(st ? st : (NTSTATUS)0xC0000022L)); return FALSE; }
     for (i = 0; i < t->Count && !(*oa && *ob); i++) {
         if (t->e[i].Pid != pid) continue;
         if (t->e[i].Handle == (ULONG_PTR)a) *oa = t->e[i].Object;
@@ -71,6 +70,10 @@ VX_EXPORT BOOL WINAPI vx_CompareObjectHandles(HANDLE first, HANDLE second)
     if (!DuplicateHandle(me, first, me, &a, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         if (first && first != INVALID_HANDLE_VALUE && GetConsoleMode(first, &fl)) {
             if (first == second) return TRUE;
+            if (!second || second == INVALID_HANDLE_VALUE || (!GetHandleInformation(second, &fl) && !GetConsoleMode(second, &fl))) {
+                SetLastError(ERROR_INVALID_HANDLE);
+                return FALSE;
+            }
             SetLastError(ERROR_NOT_SAME_OBJECT);
             return FALSE;
         }
@@ -79,6 +82,10 @@ VX_EXPORT BOOL WINAPI vx_CompareObjectHandles(HANDLE first, HANDLE second)
     if (!DuplicateHandle(me, second, me, &b, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         err = GetLastError();
         CloseHandle(a);
+        if (second && second != INVALID_HANDLE_VALUE && GetConsoleMode(second, &fl)) {
+            SetLastError(ERROR_NOT_SAME_OBJECT);
+            return FALSE;
+        }
         SetLastError(err);
         return FALSE;
     }

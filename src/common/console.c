@@ -10,10 +10,14 @@ void con_write(const WCHAR *s)
     static HANDLE conout;
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!h || h == INVALID_HANDLE_VALUE) {         /* a windowed tool attached to its caller's console */
-        if (!conout) conout = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                          NULL, OPEN_EXISTING, 0, NULL);
+        if (!conout) {
+            HANDLE c = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   NULL, OPEN_EXISTING, 0, NULL);
+            if (c != INVALID_HANDLE_VALUE) conout = c;
+        }
         h = conout;
     }
+    if (!h || h == INVALID_HANDLE_VALUE) return;
     DWORD mode, n, len = (DWORD)vx_wcslen(s);
     if (GetConsoleMode(h, &mode)) {
         WriteConsoleW(h, s, len, &n, NULL);

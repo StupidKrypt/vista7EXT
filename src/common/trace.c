@@ -1,6 +1,6 @@
 #include "vx.h"
 
-int vx_tracing = 0;
+int vx_tracing = -1;
 
 void vx_trace_init(void)
 {
@@ -16,6 +16,7 @@ void vx_trace(const char *what)
     char b[200] = "vx: ";
     SIZE_T n = 4;
     DWORD e = GetLastError();
+    if (vx_tracing < 0) vx_trace_init();
     if (vx_tracing > 0) {
         while (*what && n < sizeof(b) - 2) b[n++] = *what++;     /* no wsprintf: not every DLL has user32 */
         b[n++] = '\n';

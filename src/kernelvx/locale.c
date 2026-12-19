@@ -54,7 +54,7 @@ VX_EXPORT int WINAPI vx_ResolveLocaleName(LPCWSTR name, LPWSTR out, int cch)
     if (name != tmp) vx_wcscpyn(tmp, name, LOCALE_NAME_MAX_LENGTH);
     for (;;) {
         if ((lcid = LocaleNameToLCID(tmp, 0))) break;
-        while (n && tmp[n - 1] != '-') n--;            /* drop the last "-part" */
+        while (n && tmp[n - 1] != '-' && tmp[n - 1] != '_') n--;   /* drop the last "-part" or "_part" */
         if (!n) break;
         tmp[--n] = 0;
     }
@@ -76,16 +76,119 @@ VX_EXPORT int WINAPI vx_ResolveLocaleName(LPCWSTR name, LPWSTR out, int cch)
 }
 #endif
 
+#if VX_OS < 601
+/* Vista rejects LOCALE_ALLOW_NEUTRAL_NAMES (0x08000000, added in Win7),
+ * breaking .NET, Python, Qt 6, and UCRT on Vista. Strip it on retry. */
+VX_EXPORT LCID WINAPI vx_LocaleNameToLCID(LPCWSTR name, DWORD flags)
+{
+    LCID r = LocaleNameToLCID(name, flags);
+    if (!r && (flags & 0x08000000u)) r = LocaleNameToLCID(name, flags & ~0x08000000u);
+    return r;
+}
+
+VX_EXPORT int WINAPI vx_LCIDToLocaleName(LCID lcid, LPWSTR name, int cch, DWORD flags)
+{
+    int r = LCIDToLocaleName(lcid, name, cch, flags);
+    if (!r && (flags & 0x08000000u)) r = LCIDToLocaleName(lcid, name, cch, flags & ~0x08000000u);
+    return r;
+}
+#endif
+
 VX_EXPORT int WINAPI vx_GetUserDefaultGeoName(LPWSTR buf, int cch)
 {
+    int n;
     VX_TRACE("GetUserDefaultGeoName");
-    int n = GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), GEO_ISO2, buf, cch, 0);
+    if (cch < 0 || (cch > 0 && !buf)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    n = GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), GEO_ISO2, buf, cch, 0);
     if (!n) {
         if (buf && cch >= 4) { vx_wcscpyn(buf, L"001", cch); return 4; }
-        if (!buf || !cch) return 4;
+        if (!cch) return 4;
         SetLastError(ERROR_INSUFFICIENT_BUFFER);
     }
     return n;
+}
+
+typedef struct {
+    const WCHAR *want;
+    GEOID found;
+} geo_find_ctx;
+
+static SRWLOCK g_geo_lock = SRWLOCK_INIT;
+static geo_find_ctx *g_geo_cur;
+
+static BOOL CALLBACK geo_find_cb(GEOID id)
+{
+    WCHAR buf[16];
+    if (!g_geo_cur || !g_geo_cur->want) return FALSE;
+    if (GetGeoInfoW(id, GEO_ISO2, buf, 16, 0) > 0 && !vx_wcsicmp(buf, g_geo_cur->want)) {
+        g_geo_cur->found = id;
+        return FALSE;
+    }
+    if (GetGeoInfoW(id, GEO_ISO3, buf, 16, 0) > 0 && !vx_wcsicmp(buf, g_geo_cur->want)) {
+        g_geo_cur->found = id;
+        return FALSE;
+    }
+    if (GetGeoInfoW(id, GEO_ISO_UN_NUMBER, buf, 16, 0) > 0 && !vx_wcsicmp(buf, g_geo_cur->want)) {
+        g_geo_cur->found = id;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static GEOID resolve_geo_name(LPCWSTR location)
+{
+    static struct { WCHAR name[16]; GEOID id; } cache[16];
+    static unsigned next;
+    geo_find_ctx ctx;
+    unsigned i;
+    if (!location || !location[0]) return GEOID_NOT_AVAILABLE;
+    AcquireSRWLockShared(&g_geo_lock);
+    for (i = 0; i < 16; i++) {
+        if (cache[i].id && !vx_wcsicmp(cache[i].name, location)) {
+            GEOID hit = cache[i].id;
+            ReleaseSRWLockShared(&g_geo_lock);
+            return hit;
+        }
+    }
+    ReleaseSRWLockShared(&g_geo_lock);
+    AcquireSRWLockExclusive(&g_geo_lock);
+    for (i = 0; i < 16; i++) {
+        if (cache[i].id && !vx_wcsicmp(cache[i].name, location)) {
+            GEOID hit = cache[i].id;
+            ReleaseSRWLockExclusive(&g_geo_lock);
+            return hit;
+        }
+    }
+    ctx.want = location;
+    ctx.found = GEOID_NOT_AVAILABLE;
+    g_geo_cur = &ctx;
+    EnumSystemGeoID(GEOCLASS_NATION, 0, geo_find_cb);
+    if (ctx.found == GEOID_NOT_AVAILABLE)
+        EnumSystemGeoID(GEOCLASS_REGION, 0, geo_find_cb);
+    g_geo_cur = NULL;
+    if (ctx.found != GEOID_NOT_AVAILABLE && vx_wcslen(location) < 16) {
+        unsigned slot = next++ & 15;
+        vx_wcscpyn(cache[slot].name, location, 16);
+        cache[slot].id = ctx.found;
+    }
+    ReleaseSRWLockExclusive(&g_geo_lock);
+    return ctx.found;
+}
+
+VX_EXPORT int WINAPI vx_GetGeoInfoEx(PWSTR location, GEOTYPE type, PWSTR data, int cch)
+{
+    GEOID id;
+    VX_TRACE("GetGeoInfoEx");
+    if (!location || !location[0] || cch < 0 || (cch > 0 && !data)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    id = resolve_geo_name(location);
+    if (id == GEOID_NOT_AVAILABLE) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return GetGeoInfoW(id, type, data, cch, 0);
 }
 
 /* FindStringOrdinal (Windows 7) */
@@ -99,9 +202,9 @@ VX_EXPORT int WINAPI vx_FindStringOrdinal(DWORD flags, LPCWSTR src, int cs, LPCW
 {
     VX_TRACE("FindStringOrdinal");
     int i;
-    if (!src || !val) { SetLastError(ERROR_INVALID_PARAMETER); return -1; }
-    if (cs < 0) cs = (int)vx_wcslen(src);
-    if (cv < 0) cv = (int)vx_wcslen(val);
+    if (!src || !val || cs < -1 || cv < -1) { SetLastError(ERROR_INVALID_PARAMETER); return -1; }
+    if (cs == -1) cs = (int)vx_wcslen(src);
+    if (cv == -1) cv = (int)vx_wcslen(val);
     SetLastError(ERROR_SUCCESS);
     if (cv > cs) return -1;
     switch (flags) {
@@ -138,6 +241,7 @@ static void read_sz(HKEY k, const WCHAR *v, WCHAR *out, DWORD cch)
     } else out[0] = 0;
 }
 
+#if VX_OS < 602
 VX_EXPORT DWORD WINAPI vx_EnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_TIME_ZONE_INFORMATION tz)
 {
     VX_TRACE("EnumDynamicTimeZoneInformation");
@@ -150,10 +254,10 @@ VX_EXPORT DWORD WINAPI vx_EnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_T
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones",
                       0, KEY_READ, &root)) return ERROR_NO_MORE_ITEMS;
     r = RegEnumKeyExW(root, index, name, &cch, NULL, NULL, NULL, NULL);
-    if (r) { RegCloseKey(root); return ERROR_NO_MORE_ITEMS; }
+    if (r) { RegCloseKey(root); return (DWORD)r; }
     r = RegOpenKeyExW(root, name, 0, KEY_READ, &k);
     RegCloseKey(root);
-    if (r) return r;
+    if (r) return (DWORD)r;
     vx_memset(tz, 0, sizeof(*tz));
     vx_wcscpyn(tz->TimeZoneKeyName, name, 128);
     read_sz(k, L"Std", tz->StandardName, 32);
@@ -170,12 +274,213 @@ VX_EXPORT DWORD WINAPI vx_EnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_T
     return ERROR_SUCCESS;
 }
 
-#if VX_OS < 602
 VX_EXPORT DWORD WINAPI vx_GetDynamicTimeZoneInformationEffectiveYears(const PDYNAMIC_TIME_ZONE_INFORMATION tz, LPDWORD first, LPDWORD last)
 {
+    WCHAR key[260];
+    HKEY k;
+    DWORD f = 0, l = 0, cb, type;
+    LONG r;
     VX_TRACE("GetDynamicTimeZoneInformationEffectiveYears");
-    if (!tz || !first || !last) return ERROR_INVALID_PARAMETER;
+    if (!tz || !first || !last || !tz->TimeZoneKeyName[0]) return ERROR_INVALID_PARAMETER;
     *first = *last = 0;
-    return ERROR_FILE_NOT_FOUND;
+    vx_wcscpyn(key, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\", 260);
+    vx_wcscatn(key, tz->TimeZoneKeyName, 260);
+    vx_wcscatn(key, L"\\Dynamic DST", 260);
+    if ((r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k))) return (DWORD)r;
+    cb = sizeof(f);
+    r = RegQueryValueExW(k, L"FirstEntry", NULL, &type, (BYTE *)&f, &cb);
+    if (!r && type == REG_DWORD) {
+        cb = sizeof(l);
+        r = RegQueryValueExW(k, L"LastEntry", NULL, &type, (BYTE *)&l, &cb);
+    }
+    RegCloseKey(k);
+    if (r || type != REG_DWORD) return ERROR_FILE_NOT_FOUND;
+    *first = f;
+    *last = l;
+    return ERROR_SUCCESS;
 }
 #endif
+
+/* ---- EnumSystemGeoNames / SetUserGeoName (Windows 10 1709+) ---------------- */
+typedef struct {
+    BOOL (CALLBACK *proc)(PWSTR, LPARAM);
+    LPARAM data;
+} geo_enum_ctx;
+
+static SRWLOCK g_geo_enum_lock = SRWLOCK_INIT;
+static geo_enum_ctx *g_geo_enum_cur;
+
+static BOOL CALLBACK geo_enum_tramp(GEOID id)
+{
+    WCHAR iso[16];
+    if (!g_geo_enum_cur || !g_geo_enum_cur->proc) return FALSE;
+    if (GetGeoInfoW(id, GEO_ISO2, iso, 16, 0) > 0 && iso[0])
+        return g_geo_enum_cur->proc(iso, g_geo_enum_cur->data);
+    if (GetGeoInfoW(id, GEO_ISO_UN_NUMBER, iso, 16, 0) > 0 && iso[0])
+        return g_geo_enum_cur->proc(iso, g_geo_enum_cur->data);
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_EnumSystemGeoNames(GEOCLASS cls, BOOL (CALLBACK *proc)(PWSTR, LPARAM), LPARAM data)
+{
+    geo_enum_ctx ctx;
+    BOOL r;
+    VX_TRACE("EnumSystemGeoNames");
+    if (!proc) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    ctx.proc = proc;
+    ctx.data = data;
+    AcquireSRWLockExclusive(&g_geo_enum_lock);
+    g_geo_enum_cur = &ctx;
+    r = EnumSystemGeoID(cls, 0, geo_enum_tramp);
+    g_geo_enum_cur = NULL;
+    ReleaseSRWLockExclusive(&g_geo_enum_lock);
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetUserGeoName(PWSTR name)
+{
+    GEOID id;
+    VX_TRACE("SetUserGeoName");
+    if (!name || !name[0]) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    id = resolve_geo_name(name);
+    if (id == GEOID_NOT_AVAILABLE) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return SetUserGeoID(id);
+}
+
+#if VX_OS < 601
+/* ---- SetProcessPreferredUILanguages / GetProcessPreferredUILanguages (Win7+) ---- */
+static SRWLOCK g_puil_lock = SRWLOCK_INIT;
+static WCHAR *g_puil_buf;
+static ULONG g_puil_cch;
+static ULONG g_puil_num;
+
+VX_EXPORT BOOL WINAPI vx_SetProcessPreferredUILanguages(DWORD flags, PCZZWSTR langs, PULONG num)
+{
+    VX_TRACE("SetProcessPreferredUILanguages");
+    (void)flags;
+    if (!langs || !langs[0]) {
+        WCHAR *old;
+        AcquireSRWLockExclusive(&g_puil_lock);
+        old = g_puil_buf;
+        g_puil_buf = NULL; g_puil_cch = 0; g_puil_num = 0;
+        ReleaseSRWLockExclusive(&g_puil_lock);
+        if (old) HeapFree(GetProcessHeap(), 0, old);
+        if (num) *num = 0;
+        return TRUE;
+    }
+    {
+        const WCHAR *p = langs;
+        ULONG cnt = 0, cch;
+        WCHAR *copy, *old;
+        while (*p) {
+            cnt++;
+            while (*p) p++;
+            p++;
+        }
+        cch = (ULONG)(p - langs) + 1;
+        copy = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, cch * sizeof(WCHAR));
+        if (!copy) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        vx_memcpy(copy, langs, cch * sizeof(WCHAR));
+        AcquireSRWLockExclusive(&g_puil_lock);
+        old = g_puil_buf;
+        g_puil_buf = copy;
+        g_puil_cch = cch;
+        g_puil_num = cnt;
+        ReleaseSRWLockExclusive(&g_puil_lock);
+        if (old) HeapFree(GetProcessHeap(), 0, old);
+        if (num) *num = cnt;
+        return TRUE;
+    }
+}
+
+VX_EXPORT BOOL WINAPI vx_GetProcessPreferredUILanguages(DWORD flags, PULONG num, PZZWSTR buf, PULONG cch)
+{
+    VX_TRACE("GetProcessPreferredUILanguages");
+    if (!num || !cch) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    AcquireSRWLockShared(&g_puil_lock);
+    if (g_puil_buf && g_puil_cch) {
+        *num = g_puil_num;
+        if (!buf || *cch < g_puil_cch) {
+            *cch = g_puil_cch;
+            ReleaseSRWLockShared(&g_puil_lock);
+            if (!buf && *cch) return TRUE;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        vx_memcpy(buf, g_puil_buf, g_puil_cch * sizeof(WCHAR));
+        *cch = g_puil_cch;
+        ReleaseSRWLockShared(&g_puil_lock);
+        return TRUE;
+    }
+    ReleaseSRWLockShared(&g_puil_lock);
+    return GetUserPreferredUILanguages(flags, num, buf, cch);
+}
+#endif
+
+/* ---- time zones with rules that change by year (Windows 7) ------------------
+ * SystemTimeToTzSpecificLocalTimeEx and TzSpecificLocalTimeToSystemTimeEx are
+ * the functions without Ex for a dynamic time zone: its rules for the year of
+ * the time given. Vista has GetTimeZoneInformationForYear, which gives exactly
+ * those (NULL: the current zone), and the conversion is then Vista's own. */
+VX_EXPORT BOOL WINAPI vx_SystemTimeToTzSpecificLocalTimeEx(const DYNAMIC_TIME_ZONE_INFORMATION *dtz,
+                                                          const SYSTEMTIME *utc, LPSYSTEMTIME local)
+{
+    TIME_ZONE_INFORMATION tz;
+    VX_TRACE("SystemTimeToTzSpecificLocalTimeEx");
+    if (!utc || !local) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetTimeZoneInformationForYear(utc->wYear, (DYNAMIC_TIME_ZONE_INFORMATION *)dtz, &tz)) return FALSE;
+    return SystemTimeToTzSpecificLocalTime(&tz, utc, local);
+}
+
+VX_EXPORT BOOL WINAPI vx_TzSpecificLocalTimeToSystemTimeEx(const DYNAMIC_TIME_ZONE_INFORMATION *dtz,
+                                                          const SYSTEMTIME *local, LPSYSTEMTIME utc)
+{
+    TIME_ZONE_INFORMATION tz;
+    VX_TRACE("TzSpecificLocalTimeToSystemTimeEx");
+    if (!utc || !local) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetTimeZoneInformationForYear(local->wYear, (DYNAMIC_TIME_ZONE_INFORMATION *)dtz, &tz)) return FALSE;
+    return TzSpecificLocalTimeToSystemTime(&tz, local, utc);
+}
+
+/* Windows 10 2004: a local file time as a local system time and back. Both
+ * sides are in the same zone, so nothing is shifted (the zone only matters to
+ * Windows 10's leap seconds, which these Windows do not have). */
+VX_EXPORT BOOL WINAPI vx_LocalFileTimeToLocalSystemTime(const TIME_ZONE_INFORMATION *tz, const FILETIME *ft, SYSTEMTIME *st)
+{
+    VX_TRACE("LocalFileTimeToLocalSystemTime");
+    (void)tz;
+    return FileTimeToSystemTime(ft, st);
+}
+
+VX_EXPORT BOOL WINAPI vx_LocalSystemTimeToLocalFileTime(const TIME_ZONE_INFORMATION *tz, const SYSTEMTIME *st, FILETIME *ft)
+{
+    VX_TRACE("LocalSystemTimeToLocalFileTime");
+    (void)tz;
+    return SystemTimeToFileTime(st, ft);
+}
+
+/* IsValidNLSVersion (Windows 7): is a sort version a program stored (with its
+ * index, for example) still the one this Windows sorts by? Only the major
+ * version counts (the low byte changes with fixes that keep the order), and a
+ * custom sort's GUID must be the current one. FALSE with error 0: not valid. */
+VX_EXPORT DWORD WINAPI vx_IsValidNLSVersion(NLS_FUNCTION fn, LPCWSTR locale, NLSVERSIONINFOEX *ver)
+{
+    NLSVERSIONINFOEX cur;
+    static const GUID zero;
+    DWORD ok;
+    VX_TRACE("IsValidNLSVersion");
+    if (fn != COMPARE_STRING || !ver ||
+        (ver->dwNLSVersionInfoSize != sizeof(NLSVERSIONINFOEX) &&
+         ver->dwNLSVersionInfoSize != FIELD_OFFSET(NLSVERSIONINFOEX, dwEffectiveId))) {   /* the old form */
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    vx_memset(&cur, 0, sizeof(cur));
+    cur.dwNLSVersionInfoSize = sizeof(cur);
+    if (!GetNLSVersionEx(fn, locale, &cur)) return FALSE;
+    ok = (cur.dwNLSVersion & ~0xFFu) == (ver->dwNLSVersion & ~0xFFu);
+    if (ok && ver->dwNLSVersionInfoSize == sizeof(NLSVERSIONINFOEX) && !IsEqualGUID(&ver->guidCustomVersion, &zero))
+        ok = IsEqualGUID(&ver->guidCustomVersion, &cur.guidCustomVersion);
+    if (!ok) SetLastError(ERROR_SUCCESS);
+    return ok;
+}

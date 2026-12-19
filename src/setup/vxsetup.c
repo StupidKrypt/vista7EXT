@@ -32,6 +32,8 @@
 #include <sddl.h>
 #include <shellapi.h>
 #include <objbase.h>
+#include <oleauto.h>
+#include <wbemcli.h>
 #include <commctrl.h>
 
 #define VX_ARP_KEY L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VistaExt"
@@ -417,11 +419,87 @@ typedef BOOL (WINAPI *srset_fn)(rp_info *, rp_status *);
 static INT64 g_rp_seq;
 static srset_fn g_srset;
 static BOOL g_rp_uninstall;   /* the restore point is for removing VistaExt */
+static BOOL g_rp_wmi;         /* created via WMI SystemRestore (atomic single call) */
 
-/* 0: done; otherwise a Windows error code. At the end (not <begin>), a
- * restore point that is not worth keeping (nothing was changed) is deleted:
- * that is what CANCELLED_OPERATION does. */
-static DWORD restore_point(BOOL begin, BOOL keep)
+/* WMI ROOT\DEFAULT\SystemRestore::CreateRestorePoint: runs out-of-process in
+ * native 64-bit wmiprvse.exe, which is required on 64-bit Windows Vista/7/8
+ * because 32-bit WOW64 processes cannot call srclient.dll!SRSetRestorePointW.
+ * Returns 0 on success, a Win32 error code if SystemRestore returned one, or
+ * the COM/WMI HRESULT (0x8xxxxxxx) if WMI itself could not be reached. */
+static DWORD wmi_restore_point(const WCHAR *desc, LONG rp_type, BOOL *wmi_ran)
+{
+    static const GUID clsid_wbem = { 0x4590f811, 0x1d3a, 0x11d0, { 0x89, 0x1f, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24 } };
+    static const GUID iid_wbem   = { 0xdc12a687, 0x737f, 0x11cf, { 0x88, 0x4d, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24 } };
+    IWbemLocator *loc = NULL;
+    IWbemServices *svc = NULL;
+    IWbemClassObject *cls = NULL, *in_def = NULL, *in_inst = NULL, *out_inst = NULL;
+    BSTR ns = NULL, cname = NULL, mname = NULL;
+    HRESULT hr;
+    DWORD err = ERROR_GEN_FAILURE;
+    *wmi_ran = FALSE;
+    hr = CoCreateInstance(&clsid_wbem, NULL, CLSCTX_INPROC_SERVER, &iid_wbem, (void **)&loc);
+    if (FAILED(hr) || !loc) return (DWORD)hr;
+    ns = SysAllocString(L"ROOT\\DEFAULT");
+    cname = SysAllocString(L"SystemRestore");
+    mname = SysAllocString(L"CreateRestorePoint");
+    if (!ns || !cname || !mname) { err = ERROR_OUTOFMEMORY; goto done; }
+    hr = loc->lpVtbl->ConnectServer(loc, ns, NULL, NULL, NULL, 0, NULL, NULL, &svc);
+    if (FAILED(hr) || !svc) { err = (DWORD)hr; goto done; }
+    CoSetProxyBlanket((IUnknown *)svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, NULL,
+                      RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE);
+    hr = svc->lpVtbl->GetObject(svc, cname, 0, NULL, &cls, NULL);
+    if (FAILED(hr) || !cls) { err = (DWORD)hr; goto done; }
+    hr = cls->lpVtbl->GetMethod(cls, mname, 0, &in_def, NULL);
+    if (FAILED(hr) || !in_def) { err = (DWORD)hr; goto done; }
+    hr = in_def->lpVtbl->SpawnInstance(in_def, 0, &in_inst);
+    if (FAILED(hr) || !in_inst) { err = (DWORD)hr; goto done; }
+    {
+        VARIANT v;
+        vx_memset(&v, 0, sizeof(v));
+        v.vt = VT_BSTR;
+        v.bstrVal = SysAllocString(desc);
+        if (!v.bstrVal) { err = ERROR_OUTOFMEMORY; goto done; }
+        hr = in_inst->lpVtbl->Put(in_inst, L"Description", 0, &v, 0);
+        VariantClear(&v);
+        if (FAILED(hr)) { err = (DWORD)hr; goto done; }
+
+        v.vt = VT_I4;
+        v.lVal = rp_type;
+        hr = in_inst->lpVtbl->Put(in_inst, L"RestorePointType", 0, &v, 0);
+        if (FAILED(hr)) { err = (DWORD)hr; goto done; }
+
+        v.vt = VT_I4;
+        v.lVal = 100; /* BEGIN_SYSTEM_CHANGE */
+        hr = in_inst->lpVtbl->Put(in_inst, L"EventType", 0, &v, 0);
+        if (FAILED(hr)) { err = (DWORD)hr; goto done; }
+    }
+    hr = svc->lpVtbl->ExecMethod(svc, cname, mname, 0, NULL, in_inst, &out_inst, NULL);
+    if (FAILED(hr)) { err = (DWORD)hr; goto done; }
+    *wmi_ran = TRUE;
+    err = 0;
+    if (out_inst) {
+        VARIANT rv;
+        vx_memset(&rv, 0, sizeof(rv));
+        if (SUCCEEDED(out_inst->lpVtbl->Get(out_inst, L"ReturnValue", 0, &rv, NULL, NULL))) {
+            if (rv.vt == VT_I4) err = (DWORD)rv.lVal;
+            else if (rv.vt == VT_UI4) err = rv.ulVal;
+            VariantClear(&rv);
+        }
+    }
+done:
+    if (out_inst) out_inst->lpVtbl->Release(out_inst);
+    if (in_inst) in_inst->lpVtbl->Release(in_inst);
+    if (in_def) in_def->lpVtbl->Release(in_def);
+    if (cls) cls->lpVtbl->Release(cls);
+    if (svc) svc->lpVtbl->Release(svc);
+    if (loc) loc->lpVtbl->Release(loc);
+    if (ns) SysFreeString(ns);
+    if (cname) SysFreeString(cname);
+    if (mname) SysFreeString(mname);
+    return err;
+}
+
+static DWORD sr_restore_point(BOOL begin, BOOL keep)
 {
     rp_info ri;
     rp_status st;
@@ -445,26 +523,73 @@ static DWORD restore_point(BOOL begin, BOOL keep)
     return 0;
 }
 
+/* 0: done; otherwise a Windows error code or HRESULT. On 64-bit Windows
+ * (WOW64), use WMI SystemRestore::CreateRestorePoint first so the call runs
+ * natively in 64-bit wmiprvse.exe instead of failing in 32-bit srclient.dll. */
+static DWORD restore_point(BOOL begin, BOOL keep)
+{
+    BOOL wow = FALSE;
+    const WCHAR *desc = g_rp_uninstall ? L"Before removing VistaExt" : L"Before installing VistaExt";
+    LONG rp_type = g_rp_uninstall ? 1 /* APPLICATION_UNINSTALL */ : 0 /* APPLICATION_INSTALL */;
+    if (!begin) {
+        if (g_rp_wmi) return 0; /* WMI CreateRestorePoint commits atomically in one call */
+        return sr_restore_point(FALSE, keep);
+    }
+    g_rp_wmi = FALSE;
+    IsWow64Process(GetCurrentProcess(), &wow);
+    if (wow) {
+        BOOL wmi_ran = FALSE;
+        DWORD we = wmi_restore_point(desc, rp_type, &wmi_ran);
+        if (!we) { g_rp_wmi = TRUE; return 0; }
+        /* If SystemRestore itself answered (e.g. ERROR_SERVICE_DISABLED), report
+         * that directly; only fall back to srclient if WMI itself failed. */
+        if (wmi_ran) return we;
+        {
+            DWORD se = sr_restore_point(TRUE, keep);
+            return se ? we : 0;
+        }
+    }
+    {
+        DWORD se = sr_restore_point(TRUE, keep);
+        if (!se) return 0;
+        if (se == ERROR_BAD_ENVIRONMENT || se == ERROR_NOT_SUPPORTED || se == ERROR_GEN_FAILURE) {
+            BOOL wmi_ran = FALSE;
+            DWORD we = wmi_restore_point(desc, rp_type, &wmi_ran);
+            if (!we) { g_rp_wmi = TRUE; return 0; }
+        }
+        return se;
+    }
+}
+
 static const WCHAR *rp_reason(DWORD e)
 {
     switch (e) {
-    case ERROR_SERVICE_DISABLED: return L"System Restore is turned off on this PC (Control Panel > System > System Protection).";
+    case ERROR_SERVICE_DISABLED:
+    case 0x80070422u:
+        return L"System Restore (or Volume Shadow Copy) is turned off on this PC (Control Panel > System > System Protection).";
+    case ERROR_SERVICE_NOT_ACTIVE:
+    case 0x80070426u:
+        return L"The System Restore or Volume Shadow Copy (VSS) service is not running.";
     case ERROR_DISK_FULL:        return L"There is not enough free disk space for a restore point.";
     case ERROR_ACCESS_DENIED:    return L"Windows refused (access denied).";
     case ERROR_TIMEOUT:          return L"Windows did not answer in time.";
+    case ERROR_ALREADY_EXISTS:   return L"Windows skipped it because a restore point was already created recently.";
+    case ERROR_BAD_ENVIRONMENT:
+    case ERROR_NOT_SUPPORTED:    return L"Windows reported that System Restore is not supported in this environment.";
     }
-    return L"Windows reported an error.";
+    return L"Windows reported an error while creating the restore point.";
 }
 
 /* a restore point, if wanted; FALSE: it failed, and the user gives up */
 static BOOL begin_restore_point(BOOL wanted, BOOL *made, const ui_calls *ui)
 {
     DWORD e;
-    WCHAR why[300];
+    WCHAR why[360];
     if (!wanted) return TRUE;
     if (ui) ui->say(ui->wnd, L"Creating a System Restore point. This can take a minute or two...");
     if (!(e = restore_point(TRUE, TRUE))) { *made = TRUE; return TRUE; }
-    wsprintfW(why, L"%s (error %u)", rp_reason(e), e);
+    if (e >= 0x80000000u) wsprintfW(why, L"%s (0x%08X)", rp_reason(e), (unsigned)e);
+    else wsprintfW(why, L"%s (error %u)", rp_reason(e), (unsigned)e);
     return !ui || ui->rp_failed(ui->wnd, why, g_rp_uninstall);
 }
 
@@ -503,7 +628,8 @@ void install_run(install_job *j, const ui_calls *ui)
         vx_real_version(&maj, &min);
         IsWow64Process(GetCurrentProcess(), &wow);              /* (setup itself is 32-bit) */
         wsprintfW(t, L"%s VistaExt for Windows %s (%s)...", g_existing ? L"Updating" : L"Installing",
-                  min == 0 ? L"Vista" : min == 1 ? L"7" : min == 2 ? L"8" : L"8.1", wow ? L"64-bit" : L"32-bit");
+                  maj != 6 ? L"10+" : min == 0 ? L"Vista" : min == 1 ? L"7" : min == 2 ? L"8" : L"8.1",
+                  wow ? L"64-bit" : L"32-bit");
         ui->say(ui->wnd, t);
     }
     unpack_and_install(j);
@@ -538,9 +664,9 @@ static int do_install(BOOL noauto, BOOL rp)
     g_existing = installed_version(g_oldver, 64);
     g_cmp = g_existing ? cmp_version(g_oldver, VX_THIS_VERSION) : -1;
     if (!g_quiet) {
-        BOOL remove = FALSE;
-        int r = wizard(noauto, &remove);
-        return remove ? do_uninstall(FALSE, TRUE) : r;
+        BOOL remove = FALSE, remove_rp = TRUE;
+        int r = wizard(noauto, &remove, &remove_rp);
+        return remove ? do_uninstall(FALSE, remove_rp) : r;
     }
     j.noauto = noauto;
     j.rp = rp;
@@ -698,12 +824,16 @@ static BOOL continue_from_temp(const WCHAR *vx, BOOL rp)
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     GetModuleFileNameW(NULL, self, MAX_PATH);
-    if (vx_wcsnicmp(self, vx, vx_wcslen(vx))) return FALSE;
+    {
+        SIZE_T n = vx_wcslen(vx);
+        if (vx_wcsnicmp(self, vx, n) || (self[n] != '\\' && self[n] != 0)) return FALSE;
+    }
     GetTempPathW(MAX_PATH, tmp);
     if (!private_dir(tmp, L"VistaExtUninstall", dir)) return FALSE;
     wsprintfW(copy, L"%s\\VistaExtSetup.exe", dir);
     if (!CopyFileW(self, copy, FALSE)) { RemoveDirectoryW(dir); return FALSE; }
-    wsprintfW(c, L"\"%s\" /uninstall /fromtemp%s%s", copy, g_quiet ? L" /quiet" : L"", rp ? L" /restorepoint" : L"");
+    wsprintfW(c, L"\"%s\" /uninstall /fromtemp%s%s", copy, g_quiet ? L" /quiet" : L"",
+              rp ? L" /restorepoint" : L" /norestorepoint");
     vx_memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     if (!CreateProcessW(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { remove_tree(dir); return FALSE; }
@@ -725,7 +855,7 @@ static int do_uninstall(BOOL fromtemp, BOOL rp)
         if (!g_quiet) setup_tell(TD_INFORMATION_ICON, L"VistaExt is not installed", L"Its files are not on this PC.");
         return 0;
     }
-    j.rp = rp || !g_quiet;
+    j.rp = rp;
     j.nprogs = affected_programs(j.progs, 1500, 12);
     if (!g_quiet) return uninstall_window(&j);
     uninstall_run(&j, NULL);
@@ -778,7 +908,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
 {
     int argc = 0, i;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE;
+    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE, norp = FALSE;
     safe_dll_search();
     native_environment();
     for (i = 1; argv && i < argc; i++) {
@@ -787,12 +917,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
         else if (!vx_wcsicmp(argv[i], L"/noauto")) noauto = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/fromtemp")) fromtemp = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/restorepoint")) rp = TRUE;
+        else if (!vx_wcsicmp(argv[i], L"/norestorepoint")) norp = TRUE;
     }
     /* System Restore and Explorer are reached through COM */
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, NULL,
                          EOAC_DYNAMIC_CLOAKING, NULL);
-    return uninstall ? do_uninstall(fromtemp, rp) : do_install(noauto, rp);
+    return uninstall ? do_uninstall(fromtemp, norp ? FALSE : (rp || !g_quiet)) : do_install(noauto, rp);
 }
 
 void WinMainCRTStartup(void)

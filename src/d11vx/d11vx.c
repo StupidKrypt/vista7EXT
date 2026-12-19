@@ -68,6 +68,14 @@ struct dev_wrap {
     ID3D11Device4 *real4;
     ID3D11Device5 *real5;
     LONG refs;
+    /* Embedded secondary IDXGIDevice4 interface preserving COM IUnknown identity */
+    const void *const *dxd_vtbl;
+    IDXGIDevice *dxgi0;
+    IDXGIDevice1 *dxgi1;
+    IDXGIDevice2 *dxgi2;
+    IDXGIDevice3 *dxgi3;
+    IDXGIDevice4 *dxgi4;
+    UINT max_lat;
 };
 _Static_assert(offsetof(dev_wrap, real) == sizeof(void *), "dev_wrap.real offset mismatch");
 
@@ -335,7 +343,7 @@ static void STDMETHODCALLTYPE cw_clearview(ctx_wrap *w, ID3D11View *v, const FLO
     ID3D11RenderTargetView *rtv = NULL;
     ID3D11DepthStencilView *dsv = NULL;
     if (w->real1) { w->real1->lpVtbl->ClearView(w->real1, v, col, rc, n); return; }
-    if (!v) return;
+    if (!v || !col) return;
     if (SUCCEEDED(v->lpVtbl->QueryInterface(v, &g_iid_rtv, (void **)&rtv)) && rtv) {
         w->real->lpVtbl->ClearRenderTargetView(w->real, rtv, col);
         D11_REL(rtv);
@@ -433,6 +441,235 @@ static HRESULT wrap_ctx(ID3D11DeviceContext *base, ID3D11Device *dev_real, REFII
     return hr;
 }
 
+/* Interop with dxvx.dll so D3D11CreateDevice <-> IDXGIDevice::GetAdapter <->
+ * IDXGIAdapter::GetParent(IDXGIFactory2..6) never bypasses dxvx wrappers. */
+static HMODULE get_dxvx_mod(void)
+{
+    static volatile LONG st;
+    static HMODULE mod;
+    if (st != 2) {
+        if (InterlockedCompareExchange(&st, 1, 0) == 0) {
+            HMODULE m = GetModuleHandleW(L"dxvx.dll");
+            if (!m) {
+                WCHAR p[MAX_PATH];
+                UINT n = GetSystemDirectoryW(p, MAX_PATH - 16);
+                if (n && n < MAX_PATH - 16) {
+                    p[n] = '\\';
+                    vx_wcscpyn(p + n + 1, L"dxvx.dll", MAX_PATH - n - 1);
+                    m = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+            mod = m;
+            InterlockedExchange(&st, 2);
+        } else {
+            while (st != 2) Sleep(0);
+        }
+    }
+    return mod;
+}
+
+static IDXGIAdapter *dxvx_unwrap_adapter(IDXGIAdapter *a)
+{
+    typedef IDXGIAdapter *(WINAPI *fn_t)(IDXGIAdapter *);
+    HMODULE m;
+    fn_t f;
+    if (!a) return NULL;
+    m = GetModuleHandleW(L"dxvx.dll");
+    f = m ? (fn_t)(void *)GetProcAddress(m, "VxDxgiUnwrapAdapter") : NULL;
+    return f ? f(a) : a;
+}
+
+static HRESULT dxvx_wrap_adapter(IDXGIAdapter *raw, IDXGIAdapter **out)
+{
+    typedef HRESULT (WINAPI *fn_t)(IDXGIAdapter *, REFIID, void **);
+    HMODULE m = get_dxvx_mod();
+    fn_t f = m ? (fn_t)(void *)GetProcAddress(m, "VxDxgiWrapAdapter") : NULL;
+    if (f) return f(raw, NULL, (void **)out);
+    raw->lpVtbl->AddRef(raw);
+    *out = raw;
+    return S_OK;
+}
+
+static void dxvx_wrap_swapchain_inplace(IDXGISwapChain **psc)
+{
+    typedef HRESULT (WINAPI *fn_t)(IDXGISwapChain *, REFIID, void **);
+    HMODULE m;
+    fn_t f;
+    IDXGISwapChain *wrapped = NULL;
+    if (!psc || !*psc) return;
+    m = get_dxvx_mod();
+    f = m ? (fn_t)(void *)GetProcAddress(m, "VxDxgiWrapSwapChain") : NULL;
+    if (f && SUCCEEDED(f(*psc, NULL, (void **)&wrapped)) && wrapped) {
+        (*psc)->lpVtbl->Release(*psc);
+        *psc = wrapped;
+    }
+}
+
+/* Embedded IDXGIDevice..IDXGIDevice4 interface on dev_wrap so GetAdapter()
+ * and GetParent(IDXGIAdapter) return dxvx-wrapped adapters while preserving
+ * strict COM IUnknown identity with ID3D11Device. */
+static const GUID g_iid_dxgiobj  = { 0xaec22fb8, 0x76f3, 0x4639, { 0x9b, 0xe0, 0x28, 0xeb, 0x43, 0xa6, 0x7a, 0x2e } };
+static const GUID g_iid_dxgi_dev0 = { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
+static const GUID g_iid_dxgi_dev1 = { 0x77db970f, 0x6276, 0x48ba, { 0xba, 0x28, 0x07, 0x01, 0x43, 0xb4, 0x39, 0x2c } };
+static const GUID g_iid_dxgi_dev2 = { 0x05008617, 0xfbfd, 0x4051, { 0xa7, 0x90, 0x14, 0x48, 0x84, 0xb4, 0xf6, 0xa9 } };
+static const GUID g_iid_dxgi_dev3 = { 0x6007896c, 0x3244, 0x4afd, { 0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23 } };
+static const GUID g_iid_dxgi_dev4 = { 0x95b4f95f, 0xd8da, 0x4ca4, { 0x9e, 0xe6, 0x3b, 0x76, 0xd5, 0x96, 0x8a, 0x10 } };
+
+static HRESULT STDMETHODCALLTYPE dw_qi(dev_wrap *w, REFIID iid, void **out);
+static ULONG STDMETHODCALLTYPE dw_addref(dev_wrap *w);
+static ULONG STDMETHODCALLTYPE dw_release(dev_wrap *w);
+static const void *const g_dxd_vtbl[21];
+
+static dev_wrap *dxd_owner(void *self)
+{
+    return (dev_wrap *)((BYTE *)self - offsetof(dev_wrap, dxd_vtbl));
+}
+
+static BOOL is_dxgi_dev_iid(REFIID iid)
+{
+    return IsEqualGUID(iid, &g_iid_dxgiobj) ||
+           IsEqualGUID(iid, &g_iid_dxgi_dev0) || IsEqualGUID(iid, &g_iid_dxgi_dev1) ||
+           IsEqualGUID(iid, &g_iid_dxgi_dev2) || IsEqualGUID(iid, &g_iid_dxgi_dev3) ||
+           IsEqualGUID(iid, &g_iid_dxgi_dev4);
+}
+
+static HRESULT STDMETHODCALLTYPE dxd_qi(void *self, REFIID iid, void **out)
+{
+    dev_wrap *w = dxd_owner(self);
+    return dw_qi(w, iid, out);
+}
+static ULONG STDMETHODCALLTYPE dxd_addref(void *self) { return dw_addref(dxd_owner(self)); }
+static ULONG STDMETHODCALLTYPE dxd_release(void *self) { return dw_release(dxd_owner(self)); }
+static HRESULT STDMETHODCALLTYPE dxd_setpriv(void *self, REFGUID g, UINT sz, const void *p)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->SetPrivateData(w->dxgi0, g, sz, p); }
+static HRESULT STDMETHODCALLTYPE dxd_setprivif(void *self, REFGUID g, const IUnknown *p)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->SetPrivateDataInterface(w->dxgi0, g, p); }
+static HRESULT STDMETHODCALLTYPE dxd_getpriv(void *self, REFGUID g, UINT *sz, void *p)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->GetPrivateData(w->dxgi0, g, sz, p); }
+static HRESULT STDMETHODCALLTYPE dxd_getpar(void *self, REFIID iid, void **out)
+{
+    dev_wrap *w = dxd_owner(self);
+    IDXGIAdapter *raw = NULL;
+    HRESULT hr = w->dxgi0->lpVtbl->GetAdapter(w->dxgi0, &raw);
+    if (SUCCEEDED(hr) && raw) {
+        IDXGIAdapter *wa = NULL;
+        if (SUCCEEDED(dxvx_wrap_adapter(raw, &wa)) && wa) {
+            hr = wa->lpVtbl->QueryInterface(wa, iid, out);
+            wa->lpVtbl->Release(wa);
+            raw->lpVtbl->Release(raw);
+            if (SUCCEEDED(hr)) return hr;
+        } else {
+            raw->lpVtbl->Release(raw);
+        }
+    }
+    return w->dxgi0->lpVtbl->GetParent(w->dxgi0, iid, out);
+}
+static HRESULT STDMETHODCALLTYPE dxd_getadp(void *self, IDXGIAdapter **out)
+{
+    dev_wrap *w = dxd_owner(self);
+    IDXGIAdapter *raw = NULL;
+    HRESULT hr;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    hr = w->dxgi0->lpVtbl->GetAdapter(w->dxgi0, &raw);
+    if (FAILED(hr) || !raw) return hr;
+    hr = dxvx_wrap_adapter(raw, out);
+    raw->lpVtbl->Release(raw);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE dxd_createsurf(void *self, const DXGI_SURFACE_DESC *d, UINT n, DXGI_USAGE u, const DXGI_SHARED_RESOURCE *sr, IDXGISurface **s)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->CreateSurface(w->dxgi0, d, n, u, sr, s); }
+static HRESULT STDMETHODCALLTYPE dxd_queryres(void *self, IUnknown *const *r, DXGI_RESIDENCY *s, UINT n)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->QueryResourceResidency(w->dxgi0, r, s, n); }
+static HRESULT STDMETHODCALLTYPE dxd_setprio(void *self, INT p)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->SetGPUThreadPriority(w->dxgi0, p); }
+static HRESULT STDMETHODCALLTYPE dxd_getprio(void *self, INT *p)
+    { dev_wrap *w = dxd_owner(self); return w->dxgi0->lpVtbl->GetGPUThreadPriority(w->dxgi0, p); }
+/* IDXGIDevice1 */
+static HRESULT STDMETHODCALLTYPE dxd_setmaxlat(void *self, UINT lat)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi1) return w->dxgi1->lpVtbl->SetMaximumFrameLatency(w->dxgi1, lat);
+    if (lat > 16) return E_INVALIDARG;
+    w->max_lat = lat ? lat : 3;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dxd_getmaxlat(void *self, UINT *lat)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi1) return w->dxgi1->lpVtbl->GetMaximumFrameLatency(w->dxgi1, lat);
+    if (!lat) return E_POINTER;
+    *lat = w->max_lat ? w->max_lat : 3;
+    return S_OK;
+}
+/* IDXGIDevice2 */
+static HRESULT STDMETHODCALLTYPE dxd_offer(void *self, UINT n, IDXGIResource *const *res, DXGI_OFFER_RESOURCE_PRIORITY p)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi2) return w->dxgi2->lpVtbl->OfferResources(w->dxgi2, n, res, p);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dxd_reclaim(void *self, UINT n, IDXGIResource *const *res, BOOL *disc)
+{
+    dev_wrap *w = dxd_owner(self);
+    UINT i;
+    if (w->dxgi2) return w->dxgi2->lpVtbl->ReclaimResources(w->dxgi2, n, res, disc);
+    if (disc) for (i = 0; i < n; i++) disc[i] = FALSE;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dxd_enqev(void *self, HANDLE ev)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi2) return w->dxgi2->lpVtbl->EnqueueSetEvent(w->dxgi2, ev);
+    if (!ev) return E_INVALIDARG;
+    SetEvent(ev);
+    return S_OK;
+}
+/* IDXGIDevice3 */
+static void STDMETHODCALLTYPE dxd_trim(void *self)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi3) w->dxgi3->lpVtbl->Trim(w->dxgi3);
+}
+/* IDXGIDevice4 */
+static HRESULT STDMETHODCALLTYPE dxd_offer1(void *self, UINT n, IDXGIResource *const *res, DXGI_OFFER_RESOURCE_PRIORITY p, UINT fl)
+{
+    dev_wrap *w = dxd_owner(self);
+    if (w->dxgi4) return w->dxgi4->lpVtbl->OfferResources1(w->dxgi4, n, res, p, fl);
+    if (w->dxgi2) return w->dxgi2->lpVtbl->OfferResources(w->dxgi2, n, res, p);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dxd_reclaim1(void *self, UINT n, IDXGIResource *const *res, DXGI_RECLAIM_RESOURCE_RESULTS *res_out)
+{
+    dev_wrap *w = dxd_owner(self);
+    UINT i;
+    if (w->dxgi4) return w->dxgi4->lpVtbl->ReclaimResources1(w->dxgi4, n, res, res_out);
+    if (w->dxgi2) {
+        BOOL tmp[16], *disc = n <= 16 ? tmp : (BOOL *)d11_zalloc(n * sizeof(BOOL));
+        HRESULT hr;
+        if (!disc) return E_OUTOFMEMORY;
+        hr = w->dxgi2->lpVtbl->ReclaimResources(w->dxgi2, n, res, disc);
+        if (SUCCEEDED(hr) && res_out) {
+            for (i = 0; i < n; i++) res_out[i] = disc[i] ? DXGI_RECLAIM_RESOURCE_RESULT_DISCARDED : DXGI_RECLAIM_RESOURCE_RESULT_OK;
+        }
+        if (disc != tmp) d11_free(disc);
+        return hr;
+    }
+    if (res_out) for (i = 0; i < n; i++) res_out[i] = DXGI_RECLAIM_RESOURCE_RESULT_OK;
+    return S_OK;
+}
+
+static const void *const g_dxd_vtbl[21] = {
+    (void *)dxd_qi, (void *)dxd_addref, (void *)dxd_release,
+    (void *)dxd_setpriv, (void *)dxd_setprivif, (void *)dxd_getpriv, (void *)dxd_getpar,
+    (void *)dxd_getadp, (void *)dxd_createsurf, (void *)dxd_queryres, (void *)dxd_setprio, (void *)dxd_getprio,
+    (void *)dxd_setmaxlat, (void *)dxd_getmaxlat,
+    (void *)dxd_offer, (void *)dxd_reclaim, (void *)dxd_enqev,
+    (void *)dxd_trim,
+    (void *)dxd_offer1, (void *)dxd_reclaim1,
+    NULL
+};
+
 /* ---- ID3D11Device5 wrapper ------------------------------------------------ */
 static HRESULT STDMETHODCALLTYPE dw_qi(dev_wrap *w, REFIID iid, void **out)
 {
@@ -447,6 +684,11 @@ static HRESULT STDMETHODCALLTYPE dw_qi(dev_wrap *w, REFIID iid, void **out)
         *out = w;
         return S_OK;
     }
+    if (w->dxgi0 && is_dxgi_dev_iid(iid)) {
+        InterlockedIncrement(&w->refs);
+        *out = &w->dxd_vtbl;
+        return S_OK;
+    }
     if (IsEqualGUID(iid, &g_iid_mt)) {
         if (SUCCEEDED(w->real->lpVtbl->QueryInterface(w->real, iid, out))) return S_OK;
         return make_mt_fallback(out);
@@ -458,6 +700,8 @@ static ULONG STDMETHODCALLTYPE dw_release(dev_wrap *w)
 {
     LONG n = InterlockedDecrement(&w->refs);
     if (!n) {
+        D11_REL(w->dxgi4); D11_REL(w->dxgi3); D11_REL(w->dxgi2);
+        D11_REL(w->dxgi1); D11_REL(w->dxgi0);
         D11_REL(w->real5); D11_REL(w->real4); D11_REL(w->real3);
         D11_REL(w->real2); D11_REL(w->real1); D11_REL(w->real);
         d11_free(w);
@@ -708,6 +952,8 @@ static HRESULT wrap_dev(ID3D11Device *base, REFIID iid, void **out)
     w = d11_zalloc(sizeof(*w));
     if (!w) return E_OUTOFMEMORY;
     w->vtbl = g_dev_vtbl_full;
+    w->dxd_vtbl = g_dxd_vtbl;
+    w->max_lat = 3;
     w->refs = 1;
     (w->real = base)->lpVtbl->AddRef(base);
     base->lpVtbl->QueryInterface(base, &g_iid_dev1, (void **)&w->real1);
@@ -715,9 +961,24 @@ static HRESULT wrap_dev(ID3D11Device *base, REFIID iid, void **out)
     base->lpVtbl->QueryInterface(base, &g_iid_dev3, (void **)&w->real3);
     base->lpVtbl->QueryInterface(base, &g_iid_dev4, (void **)&w->real4);
     base->lpVtbl->QueryInterface(base, &g_iid_dev5, (void **)&w->real5);
+    base->lpVtbl->QueryInterface(base, &g_iid_dxgi_dev0, (void **)&w->dxgi0);
+    base->lpVtbl->QueryInterface(base, &g_iid_dxgi_dev1, (void **)&w->dxgi1);
+    base->lpVtbl->QueryInterface(base, &g_iid_dxgi_dev2, (void **)&w->dxgi2);
+    base->lpVtbl->QueryInterface(base, &g_iid_dxgi_dev3, (void **)&w->dxgi3);
+    base->lpVtbl->QueryInterface(base, &g_iid_dxgi_dev4, (void **)&w->dxgi4);
     hr = dw_qi(w, iid ? iid : &g_iid_dev0, out);
     dw_release(w);
     return hr;
+}
+
+/* Internal interop helper used by dxvx.dll so native dxgi.dll receives the real
+ * underlying ID3D11Device/IDXGIDevice instead of our COM wrappers. */
+VX_EXPORT IUnknown *WINAPI vx_VxD3D11UnwrapDevice(IUnknown *u)
+{
+    if (!u) return NULL;
+    if (*(const void **)u == g_dev_vtbl_full) return (IUnknown *)((dev_wrap *)u)->real;
+    if (*(const void **)u == g_dxd_vtbl) return (IUnknown *)dxd_owner(u)->real;
+    return u;
 }
 
 /* ---- D3D11CreateDevice / D3D11CreateDeviceAndSwapChain ---------------------- */
@@ -732,37 +993,51 @@ static UINT sanitize_levels(const D3D_FEATURE_LEVEL *in, UINT n, D3D_FEATURE_LEV
 
 static BOOL warp_fallback_enabled(void)
 {
-    WCHAR v[4];
-    return GetEnvironmentVariableW(L"VX_WARP_FALLBACK", v, 4) > 0;
+    WCHAR v[8] = {0};
+    DWORD n = GetEnvironmentVariableW(L"VX_WARP_FALLBACK", v, 8);
+    return n > 0 && !(n == 1 && v[0] == L'0');
 }
 
 VX_EXPORT HRESULT WINAPI vx_D3D11CreateDevice(IDXGIAdapter *adp, D3D_DRIVER_TYPE drv, HMODULE sw, UINT flags,
                                               const D3D_FEATURE_LEVEL *lvls, UINT nlvls, UINT sdk,
                                               ID3D11Device **dev_out, D3D_FEATURE_LEVEL *fl_out, ID3D11DeviceContext **ctx_out)
 {
-    D3D_FEATURE_LEVEL buf[16];
+    D3D_FEATURE_LEVEL buf[16], buf110[16];
     const D3D_FEATURE_LEVEL *use_lvls = lvls;
     UINT use_n = nlvls, use_flags = flags;
+    IDXGIAdapter *raw_adp = dxvx_unwrap_adapter(adp);
     ID3D11Device *raw_dev = NULL;
     ID3D11DeviceContext *raw_ctx = NULL;
     HRESULT hr;
+    if (vx_shim_off(VX_SHIM_NO_DXGI))
+        return D3D11CreateDevice(raw_adp, drv, sw, flags, lvls, nlvls, sdk, dev_out, fl_out, ctx_out);
 #if VX_OS < 601
-    use_flags &= ~0x800u; /* D3D11_CREATE_DEVICE_VIDEO_SUPPORT */
+    use_flags &= ~(0x800u | 0x400u | 0x100u); /* VIDEO_SUPPORT | DEBUGGABLE | DISABLE_GPU_TIMEOUT */
 #endif
-    if (lvls && nlvls && nlvls <= 16) {
-        UINT k = sanitize_levels(lvls, nlvls, buf, 16, 0xb100u /* 11_1 */);
+    if (lvls && nlvls) {
+        UINT k = sanitize_levels(lvls, nlvls > 16 ? 16 : nlvls, buf, 16, 0xb100u /* 11_1 */);
         if (k) { use_lvls = buf; use_n = k; }
     }
-    hr = D3D11CreateDevice(adp, drv, sw, use_flags, use_lvls, use_n, sdk,
+    hr = D3D11CreateDevice(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk,
                            dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
+#if VX_OS < 602
+    /* Win7 SP1 without KB2670838 rejects VIDEO_SUPPORT / DEBUGGABLE / DISABLE_GPU_TIMEOUT. */
+    if ((hr == E_INVALIDARG || hr == VX_DXGI_ERROR_UNSUPPORTED) && (use_flags & 0xD00u)) {
+        use_flags &= ~0xD00u;
+        hr = D3D11CreateDevice(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk,
+                               dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
+    }
+#endif
     if (hr == E_INVALIDARG && use_lvls && use_n) {
-        UINT k = sanitize_levels(use_lvls, use_n, buf, 16, 0xb000u /* 11_0 */);
+        UINT k = sanitize_levels(use_lvls, use_n, buf110, 16, 0xb000u /* 11_0 */);
         if (k && k < use_n) {
-            hr = D3D11CreateDevice(adp, drv, sw, use_flags, buf, k, sdk,
+            use_lvls = buf110; use_n = k;
+            hr = D3D11CreateDevice(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk,
                                    dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
         }
     }
-    if (hr == VX_DXGI_ERROR_UNSUPPORTED && !adp && drv == D3D_DRIVER_TYPE_HARDWARE && warp_fallback_enabled()) {
+    if ((hr == VX_DXGI_ERROR_UNSUPPORTED || hr == E_FAIL) &&
+        (drv == D3D_DRIVER_TYPE_HARDWARE || (raw_adp && drv == D3D_DRIVER_TYPE_UNKNOWN)) && warp_fallback_enabled()) {
         hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, use_flags, use_lvls, use_n, sdk,
                                dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
     }
@@ -773,14 +1048,19 @@ VX_EXPORT HRESULT WINAPI vx_D3D11CreateDevice(IDXGIAdapter *adp, D3D_DRIVER_TYPE
         return hr;
     }
     if (dev_out) {
-        if (raw_dev) { wrap_dev(raw_dev, &g_iid_dev0, (void **)dev_out); D11_REL(raw_dev); }
-        else *dev_out = NULL;
+        if (raw_dev) {
+            if (FAILED(wrap_dev(raw_dev, &g_iid_dev0, (void **)dev_out))) *dev_out = raw_dev;
+            else D11_REL(raw_dev);
+        } else *dev_out = NULL;
     }
     if (ctx_out) {
         if (raw_ctx) {
-            ID3D11Device *dr = *dev_out ? ((dev_wrap *)*dev_out)->real : NULL;
-            wrap_ctx(raw_ctx, dr, &g_iid_ctx0, (void **)ctx_out);
-            D11_REL(raw_ctx);
+            ID3D11Device *dr = (dev_out && *dev_out && *(const void **)*dev_out == g_dev_vtbl_full) ? ((dev_wrap *)*dev_out)->real : NULL;
+            ID3D11Device *got_dr = NULL;
+            if (!dr) { raw_ctx->lpVtbl->GetDevice(raw_ctx, &got_dr); dr = got_dr; }
+            if (FAILED(wrap_ctx(raw_ctx, dr, &g_iid_ctx0, (void **)ctx_out))) *ctx_out = raw_ctx;
+            else D11_REL(raw_ctx);
+            D11_REL(got_dr);
         } else *ctx_out = NULL;
     }
     return hr;
@@ -793,33 +1073,52 @@ VX_EXPORT HRESULT WINAPI vx_D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adp, D3D
 {
     DXGI_SWAP_CHAIN_DESC sc_copy;
     const DXGI_SWAP_CHAIN_DESC *use_sc = sc_desc;
-    D3D_FEATURE_LEVEL buf[16];
+    D3D_FEATURE_LEVEL buf[16], buf110[16];
     const D3D_FEATURE_LEVEL *use_lvls = lvls;
     UINT use_n = nlvls, use_flags = flags;
+    IDXGIAdapter *raw_adp = dxvx_unwrap_adapter(adp);
     ID3D11Device *raw_dev = NULL;
     ID3D11DeviceContext *raw_ctx = NULL;
     HRESULT hr;
+    if (vx_shim_off(VX_SHIM_NO_DXGI))
+        return D3D11CreateDeviceAndSwapChain(raw_adp, drv, sw, flags, lvls, nlvls, sdk, sc_desc, sc_out, dev_out, fl_out, ctx_out);
 #if VX_OS < 601
-    use_flags &= ~0x800u;
+    use_flags &= ~(0x800u | 0x400u | 0x100u);
 #endif
     if (sc_desc) {
         sc_copy = *sc_desc;
         if ((int)sc_copy.SwapEffect == 4 /* FLIP_DISCARD */) sc_copy.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+#if VX_OS < 602
+        if ((int)sc_copy.SwapEffect == 3 /* FLIP_SEQUENTIAL */) sc_copy.SwapEffect = DXGI_SWAP_EFFECT_SEQUENTIAL;
+#endif
         sc_copy.Flags &= ~0x240u; /* WAITABLE_OBJECT | ALLOW_TEARING */
         use_sc = &sc_copy;
     }
-    if (lvls && nlvls && nlvls <= 16) {
-        UINT k = sanitize_levels(lvls, nlvls, buf, 16, 0xb100u);
+    if (lvls && nlvls) {
+        UINT k = sanitize_levels(lvls, nlvls > 16 ? 16 : nlvls, buf, 16, 0xb100u);
         if (k) { use_lvls = buf; use_n = k; }
     }
-    hr = D3D11CreateDeviceAndSwapChain(adp, drv, sw, use_flags, use_lvls, use_n, sdk, use_sc, sc_out,
+    hr = D3D11CreateDeviceAndSwapChain(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk, use_sc, sc_out,
                                        dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
+#if VX_OS < 602
+    if ((hr == E_INVALIDARG || hr == VX_DXGI_ERROR_UNSUPPORTED) && (use_flags & 0xD00u)) {
+        use_flags &= ~0xD00u;
+        hr = D3D11CreateDeviceAndSwapChain(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk, use_sc, sc_out,
+                                           dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
+    }
+#endif
     if (hr == E_INVALIDARG && use_lvls && use_n) {
-        UINT k = sanitize_levels(use_lvls, use_n, buf, 16, 0xb000u);
+        UINT k = sanitize_levels(use_lvls, use_n, buf110, 16, 0xb000u);
         if (k && k < use_n) {
-            hr = D3D11CreateDeviceAndSwapChain(adp, drv, sw, use_flags, buf, k, sdk, use_sc, sc_out,
+            use_lvls = buf110; use_n = k;
+            hr = D3D11CreateDeviceAndSwapChain(raw_adp, drv, sw, use_flags, use_lvls, use_n, sdk, use_sc, sc_out,
                                                dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
         }
+    }
+    if ((hr == VX_DXGI_ERROR_UNSUPPORTED || hr == E_FAIL) &&
+        (drv == D3D_DRIVER_TYPE_HARDWARE || (raw_adp && drv == D3D_DRIVER_TYPE_UNKNOWN)) && warp_fallback_enabled()) {
+        hr = D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_WARP, NULL, use_flags, use_lvls, use_n, sdk, use_sc, sc_out,
+                                           dev_out ? &raw_dev : NULL, fl_out, ctx_out ? &raw_ctx : NULL);
     }
     if (FAILED(hr)) {
         D11_REL(raw_dev); D11_REL(raw_ctx);
@@ -827,15 +1126,21 @@ VX_EXPORT HRESULT WINAPI vx_D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adp, D3D
         if (ctx_out) *ctx_out = NULL;
         return hr;
     }
+    dxvx_wrap_swapchain_inplace(sc_out);
     if (dev_out) {
-        if (raw_dev) { wrap_dev(raw_dev, &g_iid_dev0, (void **)dev_out); D11_REL(raw_dev); }
-        else *dev_out = NULL;
+        if (raw_dev) {
+            if (FAILED(wrap_dev(raw_dev, &g_iid_dev0, (void **)dev_out))) *dev_out = raw_dev;
+            else D11_REL(raw_dev);
+        } else *dev_out = NULL;
     }
     if (ctx_out) {
         if (raw_ctx) {
-            ID3D11Device *dr = *dev_out ? ((dev_wrap *)*dev_out)->real : NULL;
-            wrap_ctx(raw_ctx, dr, &g_iid_ctx0, (void **)ctx_out);
-            D11_REL(raw_ctx);
+            ID3D11Device *dr = (dev_out && *dev_out && *(const void **)*dev_out == g_dev_vtbl_full) ? ((dev_wrap *)*dev_out)->real : NULL;
+            ID3D11Device *got_dr = NULL;
+            if (!dr) { raw_ctx->lpVtbl->GetDevice(raw_ctx, &got_dr); dr = got_dr; }
+            if (FAILED(wrap_ctx(raw_ctx, dr, &g_iid_ctx0, (void **)ctx_out))) *ctx_out = raw_ctx;
+            else D11_REL(raw_ctx);
+            D11_REL(got_dr);
         } else *ctx_out = NULL;
     }
     return hr;

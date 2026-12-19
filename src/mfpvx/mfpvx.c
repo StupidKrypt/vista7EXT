@@ -490,6 +490,7 @@ VX_EXPORT HRESULT WINAPI vx_MFTEnumEx(
 
 VX_EXPORT HRESULT WINAPI vx_MFAllocateWorkQueueEx(MFASYNC_WORKQUEUE_TYPE WorkQueueType, DWORD *pdwWorkQueue)
 {
+    VX_NATIVE_UPDATE(L"mfplat.dll", MFAllocateWorkQueueEx, HRESULT, (MFASYNC_WORKQUEUE_TYPE t, DWORD *q), (WorkQueueType, pdwWorkQueue));
     typedef HRESULT (WINAPI *fn_t)(DWORD *);
     fn_t p_alloc = (fn_t)(void *)mfplat_proc("MFAllocateWorkQueue");
     VX_TRACE("MFAllocateWorkQueueEx");
@@ -512,9 +513,13 @@ VX_EXPORT HRESULT WINAPI vx_MFTEnum2(
     IMFActivate ***pppMFTActivate,
     UINT32 *pcMFTActivate)
 {
+    /* Mask Win10-only flags (UNTRUSTED_STOREMFT, SORTANDFILTER_APPROVED_ONLY=0xC0, etc.)
+     * that Win7/8 MFTEnumEx rejects with E_INVALIDARG. Valid Win7 bits are 0x0000007F. */
+    UINT32 safe_flags = Flags & 0x0000007Fu;
     VX_TRACE("MFTEnum2");
+    (void)pAttributes;
 #if VX_OS < 601
-    return vx_MFTEnumEx(guidCategory, Flags, pInputType, pOutputType, pppMFTActivate, pcMFTActivate);
+    return vx_MFTEnumEx(guidCategory, safe_flags, pInputType, pOutputType, pppMFTActivate, pcMFTActivate);
 #else
     typedef HRESULT (WINAPI *fn_t)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
                                    const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
@@ -524,7 +529,7 @@ VX_EXPORT HRESULT WINAPI vx_MFTEnum2(
         if (pcMFTActivate) *pcMFTActivate = 0;
         return E_NOTIMPL;
     }
-    return fn(guidCategory, Flags, pInputType, pOutputType, pppMFTActivate, pcMFTActivate);
+    return fn(guidCategory, safe_flags, pInputType, pOutputType, pppMFTActivate, pcMFTActivate);
 #endif
 }
 
@@ -753,12 +758,14 @@ static HRESULT STDMETHODCALLTYPE dm_reset_device(IMFDXGIDeviceManager *This, IUn
 
     if (!pUnkDevice || resetToken != m->reset_token) return E_INVALIDARG;
 
+    EnterCriticalSection(&m->dev_cs);
     EnterCriticalSection(&m->state_cs);
     old = m->device;
     pUnkDevice->lpVtbl->AddRef(pUnkDevice);
     m->device = pUnkDevice;
     m->generation++;
     LeaveCriticalSection(&m->state_cs);
+    LeaveCriticalSection(&m->dev_cs);
 
     if (old) old->lpVtbl->Release(old);
     return S_OK;
@@ -784,15 +791,16 @@ static HRESULT STDMETHODCALLTYPE dm_unlock_device(IMFDXGIDeviceManager *This, HA
 {
     dxgi_devmgr *m = (dxgi_devmgr *)This;
     int idx;
+    (void)fSaveState;
 
     if (!hDevice) return E_HANDLE;
+    if (m->lock_count <= 0 || m->lock_owner_tid != GetCurrentThreadId())
+        return E_INVALIDARG;
+
     EnterCriticalSection(&m->state_cs);
     idx = dxgi_find_handle(m, hDevice);
     LeaveCriticalSection(&m->state_cs);
     if (idx < 0) return E_HANDLE;
-
-    if (m->lock_count <= 0 || m->lock_owner_tid != GetCurrentThreadId())
-        return E_INVALIDARG;
 
     m->lock_count--;
     if (m->lock_count == 0) m->lock_owner_tid = 0;

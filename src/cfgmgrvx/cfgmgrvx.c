@@ -137,7 +137,7 @@ static BOOL deliver_handle(int action, const VX_DEV_HANDLE *d)
     vx_creg *r;
     BOOL ok = TRUE;
     BYTE *ev = NULL;
-    DWORD size = 8, datasize = 0;
+    DWORD size = 8 + sizeof(GUID) + 8, datasize = 0;
     if (action == A_CUSTOMEVENT) {
         /* EventGuid, NameOffset, DataSize, Data[] */
         datasize = d->size > (DWORD)((const BYTE *)d->data - (const BYTE *)d) ? d->size - (DWORD)((const BYTE *)d->data - (const BYTE *)d) : 0;
@@ -207,7 +207,7 @@ static LRESULT CALLBACK cwnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (!hdr || hdr[0] < 8) break;
         if (hdr[1] == DBT_TYP_INTERFACE && hdr[0] >= sizeof(VX_DEV_IF) && (wp == DBT_ARRIVAL || wp == DBT_REMOVECOMPLETE))
             deliver_interface(wp == DBT_ARRIVAL ? A_IF_ARRIVAL : A_IF_REMOVAL, (const VX_DEV_IF *)lp);
-        else if (hdr[1] == DBT_TYP_HANDLE && hdr[0] >= 36) {
+        else if (hdr[1] == DBT_TYP_HANDLE && hdr[0] >= FIELD_OFFSET(VX_DEV_HANDLE, data)) {
             int a = wp == DBT_QUERYREMOVE ? A_QUERYREMOVE : wp == DBT_QUERYREMOVEFAIL ? A_QUERYREMOVEFAILED :
                     wp == DBT_REMOVEPENDING ? A_REMOVEPENDING : wp == DBT_REMOVECOMPLETE ? A_REMOVECOMPLETE :
                     wp == DBT_CUSTOM ? A_CUSTOMEVENT : -1;
@@ -298,17 +298,27 @@ static struct {
 
 static BOOL setupapi(void)
 {
-    static volatile LONG state;             /* 1: there, 2: not */
-    HMODULE m;
-    if (!state) {                           /* (two threads at once find the same) */
-        m = LoadLibraryW(L"setupapi.dll");
+    static volatile LONG state;             /* 0: uninit, 1: initing, 2: ok, 3: failed */
+    if (state < 2) {
+        if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+            WCHAR sp[MAX_PATH];
+            UINT sn = GetSystemDirectoryW(sp, MAX_PATH - 20);
+            HMODULE m = NULL;
+            if (sn && sn < MAX_PATH - 20) {
+                sp[sn] = '\\';
+                vx_wcscpyn(sp + sn + 1, L"setupapi.dll", MAX_PATH - sn - 1);
+                m = LoadLibraryExW(sp, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            }
 #define F(member, name) (*(FARPROC *)&g_su.member = m ? GetProcAddress(m, name) : NULL) != NULL
-        state = F(create, "SetupDiCreateDeviceInfoList") && F(destroy, "SetupDiDestroyDeviceInfoList") &&
-                F(open, "SetupDiOpenDeviceInfoW") && F(open_if, "SetupDiOpenDeviceInterfaceW") &&
-                F(get, "SetupDiGetDevicePropertyW") && F(get_if, "SetupDiGetDeviceInterfacePropertyW") ? 1 : 2;
+            InterlockedExchange(&state, (F(create, "SetupDiCreateDeviceInfoList") && F(destroy, "SetupDiDestroyDeviceInfoList") &&
+                    F(open, "SetupDiOpenDeviceInfoW") && F(open_if, "SetupDiOpenDeviceInterfaceW") &&
+                    F(get, "SetupDiGetDevicePropertyW") && F(get_if, "SetupDiGetDeviceInterfacePropertyW")) ? 2 : 3);
 #undef F
+        } else {
+            while (state == 1) Sleep(0);
+        }
     }
-    return state == 1;
+    return state == 2;
 }
 
 /* of the device (id) or of the interface (path) */

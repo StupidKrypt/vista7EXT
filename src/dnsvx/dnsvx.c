@@ -198,15 +198,17 @@ VX_EXPORT DNS_STATUS WINAPI vx_DnsCancelQuery(VX_DNS_QUERY_CANCEL *cancel)
     id = ((LONG *)cancel->Reserved)[1];
     AcquireSRWLockExclusive(&g_jlock);
     for (j = g_jobs; j && j->id != id; j = j->next) ;
-    if (j) InterlockedExchange(&j->cancelled, 1);
+    if (j && InterlockedExchange(&j->cancelled, 1) != 0) j = NULL;
     ReleaseSRWLockExclusive(&g_jlock);
-    return j ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;         /* finished already, or never started */
+    return j ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;         /* finished already, cancelled already, or never started */
 }
 #endif
 
+/* Windows 11 windns.h DNS_APPLICATION_SETTINGS: 16 bytes (ULONG Version + pad + ULONG64 Flags). */
 typedef struct {
-    DWORD Flags;
-    DWORD Unused;
+    ULONG Version;
+    ULONG Reserved;
+    ULONG64 Flags;
 } VX_DNS_APPLICATION_SETTINGS;
 
 VX_EXPORT DWORD WINAPI vx_DnsGetApplicationSettings(DWORD *pcServers, PVOID *ppServers, VX_DNS_APPLICATION_SETTINGS *pSettings)
@@ -216,7 +218,15 @@ VX_EXPORT DWORD WINAPI vx_DnsGetApplicationSettings(DWORD *pcServers, PVOID *ppS
                      (pcServers, ppServers, pSettings));
     if (pcServers) *pcServers = 0;
     if (ppServers) *ppServers = NULL;
-    if (pSettings) vx_memset(pSettings, 0, sizeof(*pSettings));
+    if (pSettings) pSettings->Flags = 0; /* preserve caller's Version field */
+    return ERROR_SUCCESS;
+}
+
+VX_EXPORT DWORD WINAPI vx_DnsSetApplicationSettings(DWORD cServers, const void *pServers, const VX_DNS_APPLICATION_SETTINGS *pSettings)
+{
+    VX_NATIVE_UPDATE(DNSAPI, DnsSetApplicationSettings, DWORD,
+                     (DWORD, const void *, const VX_DNS_APPLICATION_SETTINGS *), (cServers, pServers, pSettings));
+    (void)cServers; (void)pServers; (void)pSettings;
     return ERROR_SUCCESS;
 }
 

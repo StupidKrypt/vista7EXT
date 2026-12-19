@@ -22,7 +22,7 @@ static HMODULE load(const char *dll)
 {
     char p[MAX_PATH];
     UINT n;
-    if (!lstrcmpiA(dll, "comctl32.dll")) return LoadLibraryA(dll);
+    if (!vx_stricmp(dll, "comctl32.dll")) return LoadLibraryA(dll);
     n = GetSystemDirectoryA(p, MAX_PATH - 40);
     if (!n || n >= MAX_PATH - 40) return NULL;
     p[n] = '\\';
@@ -38,10 +38,13 @@ FARPROC WINAPI __delayLoadHelper2(const ImgDelayDescr *d, FARPROC *slot)
     SIZE_T i = (SIZE_T)(slot - (FARPROC *)(base + d->rvaIAT));
     const IMAGE_THUNK_DATA *name = (const IMAGE_THUNK_DATA *)(base + d->rvaINT) + i;
     FARPROC f = NULL;
-    if (!m && (m = load((const char *)(base + d->rvaDLLName))))
-        if (InterlockedExchangePointer((void **)mod, m)) FreeLibrary(m);       /* (another thread was faster) */
+    if (!m && (m = load((const char *)(base + d->rvaDLLName)))) {
+        HMODULE prev = (HMODULE)InterlockedCompareExchangePointer((void *volatile *)mod, m, NULL);
+        if (prev) { FreeLibrary(m); m = prev; }       /* (another thread was faster) */
+    }
     if (m) f = GetProcAddress(m, IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) ? (const char *)IMAGE_ORDINAL(name->u1.Ordinal)
                                  : (const char *)((const IMAGE_IMPORT_BY_NAME *)(base + name->u1.AddressOfData))->Name);
     if (!f) ExitProcess(ERROR_PROC_NOT_FOUND);
-    return *slot = f;
+    InterlockedExchangePointer((void *volatile *)slot, (void *)f);
+    return f;
 }

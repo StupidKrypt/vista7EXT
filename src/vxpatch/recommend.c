@@ -24,7 +24,8 @@ static BOOL chromium_in(const WCHAR *dir, int depth)
     BOOL found = FALSE;
     if ((exists_in(dir, L"icudtl.dat") &&
          (exists_in(dir, L"v8_context_snapshot.bin") || exists_in(dir, L"snapshot_blob.bin"))) ||
-        exists_in(dir, L"chrome_elf.dll") || exists_in(dir, L"resources\\app.asar") ||
+        exists_in(dir, L"chrome_elf.dll") || exists_in(dir, L"msedge_elf.dll") ||
+        exists_in(dir, L"libcef.dll") || exists_in(dir, L"resources\\app.asar") ||
         (exists_in(dir, L"chrome_100_percent.pak") && exists_in(dir, L"libEGL.dll")))
         return TRUE;
     if (depth >= 1) return FALSE;
@@ -32,7 +33,7 @@ static BOOL chromium_in(const WCHAR *dir, int depth)
     vx_wcscatn(pat, L"\\*", MAX_PATH);
     if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || fd.cFileName[0] == '.') continue;
         vx_wcscpyn(sub, dir, MAX_PATH);
         vx_wcscatn(sub, L"\\", MAX_PATH);
         vx_wcscatn(sub, fd.cFileName, MAX_PATH);

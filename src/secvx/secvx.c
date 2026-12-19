@@ -104,6 +104,7 @@ static BOOL acquire(const void *package, BOOL wide, ULONG use, void *auth, PCred
 {
     cred *c;
     DWORD flags = 0, low = BR_TLS10;
+    if (vx_shim_off(VX_SHIM_NO_TLS)) return FALSE;
     if (!h || use != SECPKG_CRED_OUTBOUND || !is_schannel(package, wide)) return FALSE;
     if (auth) {
         const SCHANNEL_CRED *a = auth;
@@ -544,7 +545,7 @@ static BOOL own_tls(void)
     DWORD major, minor;
     WCHAR v[4];
     vx_real_version(&major, &minor);
-    return major == 6 && minor == 2 && !GetEnvironmentVariableW(L"VX_SCHANNEL", v, 4);
+    return major == 6 && minor == 2 && !GetEnvironmentVariableW(L"VX_SCHANNEL", v, 4) && !vx_shim_off(VX_SHIM_NO_TLS);
 }
 
 /* (under g_cs) what g_real calls for Windows' own: newcred.c's functions

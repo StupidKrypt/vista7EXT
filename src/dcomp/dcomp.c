@@ -1,4 +1,4 @@
-/* dcomp.dll / dcmpvx.dll - DirectComposition for Vista, 7, 8 and 8.1.
+/* dcomp.dll / dcvx.dll - DirectComposition for Vista, 7, 8 and 8.1.
  *
  * - Default mode: returns DXGI_ERROR_UNSUPPORTED on Vista/7 and Win8.0 (for
  *   Device2+) while forwarding Win8.0's DCompositionCreateDevice and
@@ -57,6 +57,7 @@ typedef struct { const void *const *vtbl; LONG refs; HWND hwnd; dc_vis *root; } 
 typedef struct dc_dev {
     const void *const *vtbl_dev1;
     const void *const *vtbl_desk;
+    const void *const *vtbl_dev3;
     LONG refs;
     IUnknown *dxgi;
     CRITICAL_SECTION cs;
@@ -84,6 +85,7 @@ static ULONG STDMETHODCALLTYPE dcv_release(dc_vis *v)
     }
     return (ULONG)n;
 }
+static HRESULT STDMETHODCALLTYPE dcv_0(void *self) { (void)self; return S_OK; }
 static HRESULT STDMETHODCALLTYPE dcv_1(void *self, ULONG_PTR a) { (void)self; (void)a; return S_OK; }
 static HRESULT STDMETHODCALLTYPE dcv_2(void *self, ULONG_PTR a, ULONG_PTR b) { (void)self; (void)a; (void)b; return S_OK; }
 static HRESULT STDMETHODCALLTYPE dcv_3(void *self, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c) { (void)self; (void)a; (void)b; (void)c; return S_OK; }
@@ -100,7 +102,7 @@ static const void *const g_dcv_vtbl[22] = {
     (void *)dcv_1, (void *)dcv_1, (void *)dcv_1, (void *)dcv_1,
     (void *)dcv_1, (void *)dcv_1, (void *)dcv_1, (void *)dcv_1,
     (void *)dcv_setcontent,
-    (void *)dcv_3, (void *)dcv_1, (void *)dcv_1, (void *)dcv_1,
+    (void *)dcv_3, (void *)dcv_1, (void *)dcv_0, (void *)dcv_1,
     (void *)dcv_1, (void *)dcv_1
 };
 
@@ -149,14 +151,20 @@ static HRESULT dc_qi_common(dc_dev *d, REFIID iid, void **out)
         *out = &d->vtbl_dev1;
         return S_OK;
     }
-    if (IsEqualGUID(iid, &g_dc_iid_dev2) || IsEqualGUID(iid, &g_dc_iid_desk) || IsEqualGUID(iid, &g_dc_iid_dev3)) {
+    if (IsEqualGUID(iid, &g_dc_iid_dev2) || IsEqualGUID(iid, &g_dc_iid_desk)) {
         InterlockedIncrement(&d->refs);
         *out = &d->vtbl_desk;
+        return S_OK;
+    }
+    if (IsEqualGUID(iid, &g_dc_iid_dev3)) {
+        InterlockedIncrement(&d->refs);
+        *out = &d->vtbl_dev3;
         return S_OK;
     }
     return E_NOINTERFACE;
 }
 static dc_dev *dc_from_desk(void *p) { return (dc_dev *)((BYTE *)p - offsetof(dc_dev, vtbl_desk)); }
+static dc_dev *dc_from_dev3(void *p) { return (dc_dev *)((BYTE *)p - offsetof(dc_dev, vtbl_dev3)); }
 
 static HRESULT STDMETHODCALLTYPE dc1_qi(dc_dev *d, REFIID iid, void **out) { return dc_qi_common(d, iid, out); }
 static ULONG STDMETHODCALLTYPE dc1_addref(dc_dev *d) { return (ULONG)InterlockedIncrement(&d->refs); }
@@ -173,6 +181,9 @@ static ULONG STDMETHODCALLTYPE dc1_release(dc_dev *d)
 static HRESULT STDMETHODCALLTYPE dc2_qi(void *p, REFIID iid, void **out) { return dc_qi_common(dc_from_desk(p), iid, out); }
 static ULONG STDMETHODCALLTYPE dc2_addref(void *p) { return dc1_addref(dc_from_desk(p)); }
 static ULONG STDMETHODCALLTYPE dc2_release(void *p) { return dc1_release(dc_from_desk(p)); }
+static HRESULT STDMETHODCALLTYPE dc3_qi(void *p, REFIID iid, void **out) { return dc_qi_common(dc_from_dev3(p), iid, out); }
+static ULONG STDMETHODCALLTYPE dc3_addref(void *p) { return dc1_addref(dc_from_dev3(p)); }
+static ULONG STDMETHODCALLTYPE dc3_release(void *p) { return dc1_release(dc_from_dev3(p)); }
 
 static HRESULT STDMETHODCALLTYPE dc_commit(void *self) { return S_OK; }
 static HRESULT STDMETHODCALLTYPE dc_wait(void *self) { return S_OK; }
@@ -235,7 +246,7 @@ static const void *const g_dc1_vtbl[27] = {
     (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_chkstate
 };
 
-static const void *const g_dc2_vtbl[37] = {
+static const void *const g_dc2_vtbl[27] = {
     (void *)dc2_qi, (void *)dc2_addref, (void *)dc2_release,
     (void *)dc_commit, (void *)dc_wait, (void *)dc_stats,
     (void *)dc_makevis,
@@ -244,10 +255,24 @@ static const void *const g_dc2_vtbl[37] = {
     (void *)dc_unsup1, (void *)dc_unsup3, (void *)dc_unsup1, (void *)dc_unsup1,
     (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup3, (void *)dc_unsup1,
     (void *)dc_unsup1, (void *)dc_unsup1,
-    (void *)dc_maketarget, (void *)dc_unsup2, (void *)dc_unsup2,
+    (void *)dc_maketarget, (void *)dc_unsup2, (void *)dc_unsup2
+};
+
+/* Separate IDCompositionDevice3 vtable (sibling of IDCompositionDesktopDevice;
+ * slots 24..36 are 1-arg Create*Effect methods, NOT CreateTargetForHwnd). */
+static const void *const g_dc3_vtbl[37] = {
+    (void *)dc3_qi, (void *)dc3_addref, (void *)dc3_release,
+    (void *)dc_commit, (void *)dc_wait, (void *)dc_stats,
+    (void *)dc_makevis,
+    (void *)dc_unsup2, (void *)dc_unsup5, (void *)dc_unsup5,
+    (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1,
+    (void *)dc_unsup1, (void *)dc_unsup3, (void *)dc_unsup1, (void *)dc_unsup1,
+    (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup3, (void *)dc_unsup1,
+    (void *)dc_unsup1, (void *)dc_unsup1,
     (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1,
     (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1,
-    (void *)dc_unsup1, (void *)dc_unsup1
+    (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1, (void *)dc_unsup1,
+    (void *)dc_unsup1
 };
 
 static HRESULT make_bridge_dev(IUnknown *dxgi, REFIID iid, void **out)
@@ -260,6 +285,7 @@ static HRESULT make_bridge_dev(IUnknown *dxgi, REFIID iid, void **out)
     if (!d) return E_OUTOFMEMORY;
     d->vtbl_dev1 = g_dc1_vtbl;
     d->vtbl_desk = g_dc2_vtbl;
+    d->vtbl_dev3 = g_dc3_vtbl;
     d->refs = 1;
     if ((d->dxgi = dxgi)) dxgi->lpVtbl->AddRef(dxgi);
     InitializeCriticalSection(&d->cs);
@@ -296,8 +322,7 @@ VX_EXPORT HRESULT WINAPI vx_DCompositionCreateDevice3(IUnknown *rendering, REFII
     VX_NATIVE_UPDATE(L"dcomp.dll", DCompositionCreateDevice3, HRESULT, (IUnknown *r, REFIID i, void **d), (rendering, iid, dev));
     {
         typedef HRESULT (WINAPI *fn_t)(IUnknown *, REFIID, void **);
-        HMODULE m = GetModuleHandleW(L"dcomp.dll");
-        fn_t fn = m ? (fn_t)GetProcAddress(m, "DCompositionCreateDevice2") : NULL;
+        fn_t fn = (fn_t)(void *)vx_native(L"dcomp.dll", "DCompositionCreateDevice2");
         if (fn && (!iid || IsEqualGUID(iid, &g_dc_iid_dev1) || IsEqualGUID(iid, &g_dc_iid_dev2) || IsEqualGUID(iid, &g_dc_iid_desk))) {
             HRESULT hr = fn(rendering, iid, dev);
             if (SUCCEEDED(hr)) return hr;
@@ -308,8 +333,21 @@ VX_EXPORT HRESULT WINAPI vx_DCompositionCreateDevice3(IUnknown *rendering, REFII
     return none(dev);
 }
 
-VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseWheelToHwnd(IUnknown *visual, HWND w, BOOL on) { return none(NULL); }
-VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseDragToHwnd(IUnknown *visual, HWND w, BOOL on) { return none(NULL); }
+VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseWheelToHwnd(IUnknown *visual, HWND w, BOOL on)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"dcomp.dll", DCompositionAttachMouseWheelToHwnd, HRESULT, (IUnknown *v, HWND h, BOOL b), (visual, w, on));
+#endif
+    return none(NULL);
+}
+
+VX_EXPORT HRESULT WINAPI vx_DCompositionAttachMouseDragToHwnd(IUnknown *visual, HWND w, BOOL on)
+{
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(L"dcomp.dll", DCompositionAttachMouseDragToHwnd, HRESULT, (IUnknown *v, HWND h, BOOL b), (visual, w, on));
+#endif
+    return none(NULL);
+}
 
 VX_EXPORT HRESULT WINAPI vx_DCompositionCreateSynchronizationObject(PVOID *sync)
 {
@@ -317,12 +355,17 @@ VX_EXPORT HRESULT WINAPI vx_DCompositionCreateSynchronizationObject(PVOID *sync)
     return none(sync);
 }
 
-VX_EXPORT HRESULT WINAPI vx_DCompositionWaitForCompositorClock(UINT count, const HANDLE *handles, DWORD timeout)
+VX_EXPORT DWORD WINAPI vx_DCompositionWaitForCompositorClock(UINT count, const HANDLE *handles, DWORD timeout)
 {
+    DWORD cap = timeout < 16 ? timeout : 16;
     VX_TRACE("DCompositionWaitForCompositorClock");
-    if (count && !handles) return E_INVALIDARG;
-    if (!count || !handles) { Sleep(timeout < 16 ? timeout : 16); return STATUS_WAIT_0; }
-    return (HRESULT)WaitForMultipleObjects(count, handles, FALSE, timeout);
+    if (count && !handles) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }
+    if (!count || !handles) { Sleep(cap); return timeout < 16 ? WAIT_TIMEOUT : WAIT_OBJECT_0; }
+    {
+        DWORD r = WaitForMultipleObjects(count, handles, FALSE, cap);
+        if (r == WAIT_TIMEOUT) return timeout < 16 ? WAIT_TIMEOUT : (WAIT_OBJECT_0 + count);
+        return r;
+    }
 }
 
 VX_EXPORT HRESULT WINAPI vx_DCompositionGetFrameId(int type, ULONGLONG *id)

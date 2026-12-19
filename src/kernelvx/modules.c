@@ -201,7 +201,7 @@ static FARPROC from_api_set(HMODULE h, LPCSTR name)
     WCHAR w[80], path[MAX_PATH];
     HMODULE c;
     unsigned i;
-    if (!n || ((n[0] | 32) != 'a' && (n[0] | 32) != 'e') || n[3] != '-') return NULL;       /* api-..., ext-... */
+    if (!n || !n[0] || !n[1] || !n[2] || ((n[0] | 32) != 'a' && (n[0] | 32) != 'e') || n[3] != '-') return NULL;       /* api-..., ext-... */
     for (i = 0; n[i] && i < 79; i++) w[i] = (BYTE)n[i];
     w[i] = 0;
     if (n[i] || !private_dll(w, path, TRUE)) return NULL;
@@ -227,7 +227,177 @@ static BOOL told_ten(void)
 static BOOL is_uxtheme(HMODULE h)
 {
     const char *n = export_name(h, TRUE);                  /* (a function was found in it: a loaded image) */
-    return n && !ascii_wicmp(n, L"uxtheme.dll");
+    return n && (!ascii_wicmp(n, L"uxtheme.dll") || !ascii_wicmp(n, L"uxtvx.dll"));
+}
+
+/* APIs whose presence via GetProcAddress causes runtimes (V8/Chromium/Electron,
+ * .NET, Rust) to commit to Win10+ kernel features that Vista/7/8.1 cannot
+ * emulate (e.g. virtual-memory placeholder splitting via VirtualFree 0x8002). */
+static BOOL hidden_probe(LPCSTR name)
+{
+    return !vx_strcmp(name, "VirtualAlloc2") || !vx_strcmp(name, "VirtualAlloc2FromApp") ||
+           !vx_strcmp(name, "MapViewOfFile3") || !vx_strcmp(name, "MapViewOfFile3FromApp") ||
+           !vx_strcmp(name, "UnmapViewOfFile2") ||
+           !vx_strcmp(name, "MFCreateDXGIDeviceManager") || !vx_strcmp(name, "MFLockDXGIDeviceManager");
+}
+
+/* Dynamic GetProcAddress fallbacks for DLLs that lack static winexports
+ * forwarder tables (iphlpapi.dll, crypt32.dll) — only returned when the real
+ * Windows DLL returned ERROR_PROC_NOT_FOUND, so native exports are never overridden. */
+typedef struct {
+    DWORD ConnectivityLevel; /* 1 = None, 2 = LocalAccess, 4 = InternetAccess */
+    DWORD ConnectivityCost;  /* 1 = NetworkConnectivityCostHintUnrestricted */
+    BOOLEAN ApproachingDataLimit;
+    BOOLEAN OverDataLimit;
+    BOOLEAN Roaming;
+} VX_NL_NETWORK_CONNECTIVITY_HINT;
+
+static DWORD WINAPI shim_GetNetworkConnectivityHint(VX_NL_NETWORK_CONNECTIVITY_HINT *hint)
+{
+    typedef DWORD (WINAPI *best_if_fn)(DWORD, PDWORD);
+    typedef DWORD (WINAPI *num_if_fn)(PDWORD);
+    static best_if_fn volatile p_best;
+    static num_if_fn volatile p_num;
+    static volatile LONG init;
+    DWORD idx = 0, nif = 0;
+    VX_TRACE("iphlpapi!GetNetworkConnectivityHint");
+    if (!hint) return ERROR_INVALID_PARAMETER;
+    if (!init) {
+        HMODULE iph = GetModuleHandleW(L"iphlpapi.dll");
+        if (iph) {
+            p_best = (best_if_fn)(void *)GetProcAddress(iph, "GetBestInterface");
+            p_num  = (num_if_fn)(void *)GetProcAddress(iph, "GetNumberOfInterfaces");
+        }
+        InterlockedExchange(&init, 1);
+    }
+    hint->ConnectivityCost = 1; /* NetworkConnectivityCostHintUnrestricted */
+    hint->ApproachingDataLimit = FALSE;
+    hint->OverDataLimit = FALSE;
+    hint->Roaming = FALSE;
+    if (p_best && p_best(0x08080808u, &idx) == ERROR_SUCCESS && idx)
+        hint->ConnectivityLevel = 4; /* NetworkConnectivityLevelHintInternetAccess */
+    else if (p_num && p_num(&nif) == ERROR_SUCCESS && nif > 1)
+        hint->ConnectivityLevel = 2; /* NetworkConnectivityLevelHintLocalAccess */
+    else
+        hint->ConnectivityLevel = p_best ? 1 : 4;
+    return ERROR_SUCCESS;
+}
+
+static DWORD WINAPI shim_GetNetworkConnectivityHintForInterface(DWORD idx, VX_NL_NETWORK_CONNECTIVITY_HINT *hint)
+{
+    typedef DWORD (WINAPI *best_if_fn)(DWORD, PDWORD);
+    DWORD best = 0;
+    VX_TRACE("iphlpapi!GetNetworkConnectivityHintForInterface");
+    if (!hint || !idx) return ERROR_INVALID_PARAMETER;
+    hint->ConnectivityCost = 1;
+    hint->ApproachingDataLimit = FALSE;
+    hint->OverDataLimit = FALSE;
+    hint->Roaming = FALSE;
+    {
+        HMODULE iph = GetModuleHandleW(L"iphlpapi.dll");
+        best_if_fn p_best = iph ? (best_if_fn)(void *)GetProcAddress(iph, "GetBestInterface") : NULL;
+        if (p_best && p_best(0x08080808u, &best) == ERROR_SUCCESS && best == idx)
+            hint->ConnectivityLevel = 4; /* InternetAccess */
+        else
+            hint->ConnectivityLevel = 2; /* LocalAccess */
+    }
+    return ERROR_SUCCESS;
+}
+
+typedef void (WINAPI *vx_net_hint_cb)(PVOID, VX_NL_NETWORK_CONNECTIVITY_HINT);
+typedef struct {
+    vx_net_hint_cb cb;
+    PVOID ctx;
+} vx_net_notify_slot;
+
+static vx_net_notify_slot g_net_slots[64];
+static volatile LONG g_net_slot_next;
+
+static void WINAPI route_change_adapter(PVOID caller_ctx, PVOID row, DWORD notify_type)
+{
+    vx_net_notify_slot *slot = (vx_net_notify_slot *)caller_ctx;
+    VX_NL_NETWORK_CONNECTIVITY_HINT h;
+    (void)row; (void)notify_type;
+    if (!slot || !slot->cb) return;
+    shim_GetNetworkConnectivityHint(&h);
+    slot->cb(slot->ctx, h);
+}
+
+static DWORD WINAPI shim_NotifyNetworkConnectivityHintChange(
+    vx_net_hint_cb cb, PVOID ctx, BOOLEAN initial, HANDLE *nh)
+{
+    typedef DWORD (WINAPI *notify_route_fn)(USHORT, PVOID, PVOID, BOOLEAN, HANDLE *);
+    HMODULE iph;
+    notify_route_fn p_nr;
+    DWORD r;
+    vx_net_notify_slot *slot;
+    VX_TRACE("iphlpapi!NotifyNetworkConnectivityHintChange");
+    if (!cb || !nh) return ERROR_INVALID_PARAMETER;
+    *nh = NULL;
+    /* Delegate to native iphlpapi!NotifyRouteChange2 (Vista+) so the returned
+     * handle is genuinely owned by iphlpapi and safely cancellable by native
+     * iphlpapi!CancelMibChangeNotify2(*nh) without crashing or leaking. */
+    iph = GetModuleHandleW(L"iphlpapi.dll");
+    p_nr = iph ? (notify_route_fn)(void *)GetProcAddress(iph, "NotifyRouteChange2") : NULL;
+    if (!p_nr) return ERROR_NOT_SUPPORTED;
+    slot = &g_net_slots[(ULONG)InterlockedIncrement(&g_net_slot_next) & 63u];
+    slot->cb = cb;
+    slot->ctx = ctx;
+    r = p_nr(0 /* AF_UNSPEC */, (PVOID)(void *)route_change_adapter, slot, FALSE, nh);
+    if (r != ERROR_SUCCESS) return r;
+    if (initial) {
+        VX_NL_NETWORK_CONNECTIVITY_HINT h;
+        shim_GetNetworkConnectivityHint(&h);
+        cb(ctx, h);
+    }
+    return ERROR_SUCCESS;
+}
+
+static DWORD WINAPI shim_GetCurrentThreadCompartmentId(void)
+{
+    return 1; /* DEFAULT_COMPARTMENT_ID */
+}
+
+static DWORD WINAPI shim_SetCurrentThreadCompartmentId(DWORD id)
+{
+    return (id == 0 || id == 1) ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+}
+
+static BOOL WINAPI shim_CertIsWeakHash(DWORD type, LPCWSTR name, DWORD flags, const void *key,
+                                       const FILETIME *ts, LPCWSTR oid)
+{
+    VX_TRACE("crypt32!CertIsWeakHash");
+    (void)type; (void)flags; (void)key; (void)ts; (void)oid;
+    if (!name || !name[0]) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    /* Standard CNG weak hash names and legacy PKCS/RSA/SHA1 OIDs. */
+    if (!vx_wcsicmp(name, L"MD2") || !vx_wcsicmp(name, L"MD4") ||
+        !vx_wcsicmp(name, L"MD5") || !vx_wcsicmp(name, L"SHA1") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.2.2") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.2.4") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.2.5") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.1.1.2") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.1.1.3") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.1.1.4") ||
+        !vx_wcsicmp(name, L"1.2.840.113549.1.1.5") ||
+        !vx_wcsicmp(name, L"1.3.14.3.2.26"))
+        return TRUE;
+    return FALSE;
+}
+
+static FARPROC dynamic_shim(HMODULE h, LPCSTR name)
+{
+    const char *en = export_name(h, TRUE);
+    if (!en) return NULL;
+    if (!ascii_wicmp(en, L"iphlpapi.dll")) {
+        if (!vx_strcmp(name, "GetNetworkConnectivityHint")) return (FARPROC)(void *)shim_GetNetworkConnectivityHint;
+        if (!vx_strcmp(name, "GetNetworkConnectivityHintForInterface")) return (FARPROC)(void *)shim_GetNetworkConnectivityHintForInterface;
+        if (!vx_strcmp(name, "NotifyNetworkConnectivityHintChange")) return (FARPROC)(void *)shim_NotifyNetworkConnectivityHintChange;
+        if (!vx_strcmp(name, "GetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_GetCurrentThreadCompartmentId;
+        if (!vx_strcmp(name, "SetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_SetCurrentThreadCompartmentId;
+    } else if (!ascii_wicmp(en, L"crypt32.dll")) {
+        if (!vx_strcmp(name, "CertIsWeakHash")) return (FARPROC)(void *)shim_CertIsWeakHash;
+    }
+    return NULL;
 }
 
 /* GetProcAddress for a system DLL that has a VistaExt companion:
@@ -256,17 +426,29 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
         return p;
     }
     err = GetLastError();
+    /* On Vista, GetModuleHandle("kernelbase.dll") returns kernelvx.dll itself,
+     * so GetProcAddress(kernelvx, "VirtualAlloc2") succeeds before companion_of.
+     * Block hidden_probe symbols on our own companion DLLs too so V8/Chromium
+     * never commits to Win10 virtual-memory placeholder splitting. */
+    if (hidden_probe(name)) {
+        const char *en = export_name(h, p != NULL || err == ERROR_PROC_NOT_FOUND);
+        if (en && (!ascii_wicmp(en, L"kernelvx.dll") || !ascii_wicmp(en, L"mfpvx.dll") || !ascii_wicmp(en, L"vxapi.dll"))) {
+            SetLastError(ERROR_PROC_NOT_FOUND);
+            return NULL;
+        }
+    }
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
         if (!p && err == ERROR_PROC_NOT_FOUND) {
-            if ((p = from_api_set(h, name))) err = 0;
+            if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name))) err = 0;
             else note_missing(h, name);
         }
         SetLastError(err);
         return p;
     }
     if (p && !implemented(m, name)) { SetLastError(err); return p; }   /* the usual case: nothing to change */
+    if (!p && hidden_probe(name)) { SetLastError(err); return NULL; }
     c = GetProcAddress(comp, name);
     if (p) {
         if (c && (BYTE *)c >= lo && (BYTE *)c < hi) p = c;  /* implemented by VistaExt */
@@ -337,10 +519,16 @@ static BOOL ieq_w(const WCHAR *a, const WCHAR *b, SIZE_T n)     /* the first n c
 static UINT sys_dir_cached(WCHAR *out, DWORD cap)
 {
     static WCHAR cached[MAX_PATH];
+    static volatile LONG state;             /* 0 uninit, 1 writing, 2 ready */
     static DWORD cached_len;
-    if (!cached_len) {
-        UINT n = GetSystemDirectoryW(cached, MAX_PATH);
-        if (n && n < MAX_PATH) cached_len = n;
+    if (state != 2) {
+        if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+            UINT n = GetSystemDirectoryW(cached, MAX_PATH);
+            if (n && n < MAX_PATH) cached_len = n;
+            InterlockedExchange(&state, 2);
+        } else {
+            while (state != 2) SwitchToThread();
+        }
     }
     if (!cached_len || cached_len >= cap) return 0;
     vx_memcpy(out, cached, (cached_len + 1) * sizeof(WCHAR));
@@ -429,6 +617,7 @@ VX_EXPORT HMODULE WINAPI vx_GetModuleHandleW(LPCWSTR name)
     DWORD e;
     if (h || !name) return h;
     e = GetLastError();
+    /* Never call LoadLibrary from GetModuleHandle (unsafe under loader lock). */
     if (private_dll(name, alt, FALSE) && (h = GetModuleHandleW(alt))) return h;
     SetLastError(e);
     return NULL;
@@ -475,7 +664,10 @@ static HMODULE load_from(const WCHAR *dir, LPCWSTR name, HANDLE file, DWORD plai
     if (path[vx_wcslen(path) - 1] != '\\') vx_wcscatn(path, L"\\", MAX_PATH);
     vx_wcscatn(path, name, MAX_PATH);
     if (!ext) vx_wcscatn(path, L".dll", MAX_PATH);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return NULL;
+    {
+        DWORD attr = GetFileAttributesW(path);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
+    }
     *tried = TRUE;
     return LoadLibraryExW(path, file, plain | LOAD_WITH_ALTERED_SEARCH_PATH);
 }
@@ -602,8 +794,12 @@ VX_EXPORT BOOL WINAPI vx_SetDefaultDllDirectories(DWORD flags)
     if (vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
 #endif
     VX_NATIVE_UPDATE(K32, SetDefaultDllDirectories, BOOL, (DWORD), (flags));
-    if (!(flags & VX_SEARCH_MASK)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    g_default_dirs = flags & VX_SEARCH_MASK;
+    /* Valid flags for SetDefaultDllDirectories are strictly 0x0200|0x0400|0x0800|0x1000. */
+    if (!flags || (flags & ~(DWORD)(VX_SEARCH_APP_DIR | VX_SEARCH_USER_DIRS | VX_SEARCH_SYSTEM32 | VX_SEARCH_DEFAULT_DIRS))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    g_default_dirs = flags;
     /* Removing the current directory from the search path is the main
      * security point of this API; SetDllDirectory("") does that on Vista. */
     SetDllDirectoryW(L"");
@@ -623,7 +819,11 @@ VX_EXPORT PVOID WINAPI vx_AddDllDirectory(PCWSTR dir)
     DWORD n, dl;
     dll_dir *rec;
     VX_NATIVE_UPDATE(K32, AddDllDirectory, PVOID, (PCWSTR), (dir));
-    if (!dir || !has_path(dir)) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    if (!dir || !((dir[0] && dir[1] == ':' && (dir[2] == '\\' || dir[2] == '/')) ||
+                  (dir[0] == '\\' && dir[1] == '\\'))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
     dl = (DWORD)vx_wcslen(dir);
     if (!(rec = HeapAlloc(GetProcessHeap(), 0, sizeof(*rec) + dl * sizeof(WCHAR)))) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -697,13 +897,31 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddressForCaller(HMODULE h, LPCSTR name, PVOI
 }
 
 #if VX_OS < 602
+typedef struct {
+    BOOL ImportByName;
+    union { LPCSTR Name; DWORD Ordinal; };
+} VX_DELAYLOAD_PROC_DESCRIPTOR;
+
+typedef struct {
+    ULONG Size;
+    const void *DelayloadDescriptor;
+    PVOID *ThunkAddress;
+    LPCSTR TargetDllName;
+    VX_DELAYLOAD_PROC_DESCRIPTOR TargetApiDescriptor;
+    PVOID TargetModuleBase;
+    PVOID Unused;
+    ULONG LastError;
+} VX_DELAYLOAD_INFO;
+
 VX_EXPORT PVOID WINAPI vx_ResolveDelayLoadedAPI(PVOID base, const void *desc, PVOID fail_dll, PVOID fail_sys, PVOID *thunk, DWORD flags)
 {
     typedef PVOID (WINAPI *fn_t)(PVOID, const void *, PVOID, PVOID, PVOID *, DWORD);
+    typedef PVOID (WINAPI *fail_dll_fn_t)(ULONG, VX_DELAYLOAD_INFO *);
+    typedef PVOID (WINAPI *fail_sys_fn_t)(LPCSTR, LPCSTR);
     static fn_t volatile p_fn;
     static LONG volatile checked;
     VX_TRACE("ResolveDelayLoadedAPI");
-    (void)fail_dll; (void)fail_sys; (void)flags;
+    (void)flags;
     if (!checked) {
         HMODULE k = GetModuleHandleW(K32);
         if (k) p_fn = (fn_t)GetProcAddress(k, "ResolveDelayLoadedAPI");
@@ -711,34 +929,113 @@ VX_EXPORT PVOID WINAPI vx_ResolveDelayLoadedAPI(PVOID base, const void *desc, PV
     }
     if (p_fn) return p_fn(base, desc, fail_dll, fail_sys, thunk, flags);
     if (!base || !desc || !thunk) return NULL;
-    const DWORD *dd = desc;
-    const char *dll = (dd[0] & 1) ? (const char *)((const BYTE *)base + dd[1]) : (const char *)(ULONG_PTR)dd[1];
-    HMODULE mod = vx_LoadLibraryExW(NULL, NULL, 0); /* unreachable placeholder; resolve ANSI name cleanly: */
-    (void)mod;
     {
-        HMODULE hm = NULL;
-        DWORD *iat = (DWORD *)((BYTE *)base + dd[3]);
-        DWORD *intbl = (DWORD *)((BYTE *)base + dd[4]);
-        ULONG_PTR *iat_p = (ULONG_PTR *)iat;
-        ULONG_PTR *int_p = (ULONG_PTR *)intbl;
-        SIZE_T idx = (SIZE_T)(thunk - (PVOID *)iat_p);
+        static SRWLOCK g_delay_lock = SRWLOCK_INIT;
+        const DWORD *dd = desc;
+        BOOL rva = (dd[0] & 1) != 0;
+        const char *dll  = dd[1] ? (rva ? (const char *)((const BYTE *)base + dd[1]) : (const char *)(ULONG_PTR)dd[1]) : NULL;
+        HMODULE *phmod   = dd[2] ? (rva ? (HMODULE *)((BYTE *)base + dd[2]) : (HMODULE *)(ULONG_PTR)dd[2]) : NULL;
+        PVOID *iat_p     = dd[3] ? (rva ? (PVOID *)((BYTE *)base + dd[3]) : (PVOID *)(ULONG_PTR)dd[3]) : NULL;
+        ULONG_PTR *int_p = dd[4] ? (rva ? (ULONG_PTR *)((BYTE *)base + dd[4]) : (ULONG_PTR *)(ULONG_PTR)dd[4]) : NULL;
+        HMODULE hm = phmod ? *phmod : NULL;
         FARPROC fn = NULL;
-        if (dll) hm = vx_LoadLibraryA(dll);
-        if (hm) {
-            ULONG_PTR val = int_p[idx];
-            LPCSTR sym = (val >> (sizeof(ULONG_PTR) * 8 - 1)) ? (LPCSTR)(val & 0xFFFF)
-                                                               : (LPCSTR)((const BYTE *)base + (DWORD)val + 2);
-            fn = vx_GetProcAddress(hm, sym);
+        ULONG_PTR val;
+        BOOL by_ord;
+        LPCSTR sym;
+        DWORD err = 0;
+        if (!iat_p || !int_p || thunk < iat_p) return NULL;
+        val = int_p[(SIZE_T)(thunk - iat_p)];
+        by_ord = (val >> (sizeof(ULONG_PTR) * 8 - 1)) != 0;
+        sym = by_ord ? (LPCSTR)(val & 0xFFFF)
+                     : (LPCSTR)(rva ? ((const BYTE *)base + (DWORD)val + 2)
+                                    : ((const BYTE *)(ULONG_PTR)val + 2));
+        if (!hm && dll) {
+            hm = vx_LoadLibraryA(dll);
+            if (!hm) err = GetLastError();
+            if (hm && phmod) {
+                DWORD old;
+                AcquireSRWLockExclusive(&g_delay_lock);
+                if (VirtualProtect(phmod, sizeof(*phmod), PAGE_READWRITE, &old)) {
+                    HMODULE prev = (HMODULE)InterlockedCompareExchangePointer((PVOID *)phmod, hm, NULL);
+                    VirtualProtect(phmod, sizeof(*phmod), old, &old);
+                    ReleaseSRWLockExclusive(&g_delay_lock);
+                    if (prev) { FreeLibrary(hm); hm = prev; }
+                } else {
+                    ReleaseSRWLockExclusive(&g_delay_lock);
+                }
+            }
         }
-        if (fn) { *thunk = (PVOID)(ULONG_PTR)fn; return (PVOID)(ULONG_PTR)fn; }
+        if (hm) {
+            fn = vx_GetProcAddress(hm, sym);
+            if (!fn) err = GetLastError();
+        }
+        /* Standard Win32 delay-load failure callbacks:
+         *  - fail_dll(Reason = 3 dliFailLoadLib / 4 dliFailGetProc, &DELAYLOAD_INFO)
+         *  - fail_sys(pszDllName, pszProcName) */
+        if (!fn && fail_dll) {
+            VX_DELAYLOAD_INFO info;
+            vx_memset(&info, 0, sizeof(info));
+            info.Size = sizeof(info);
+            info.DelayloadDescriptor = desc;
+            info.ThunkAddress = thunk;
+            info.TargetDllName = dll;
+            info.TargetApiDescriptor.ImportByName = !by_ord;
+            if (by_ord) info.TargetApiDescriptor.Ordinal = (DWORD)(val & 0xFFFF);
+            else info.TargetApiDescriptor.Name = sym;
+            info.TargetModuleBase = hm;
+            info.LastError = err ? err : (hm ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND);
+            fn = (FARPROC)((fail_dll_fn_t)fail_dll)(hm ? 4u : 3u, &info);
+        }
+        if (!fn && fail_sys)
+            fn = (FARPROC)((fail_sys_fn_t)fail_sys)(dll, sym);
+        if (fn) {
+            DWORD old;
+            AcquireSRWLockExclusive(&g_delay_lock);
+            if (VirtualProtect(thunk, sizeof(*thunk), PAGE_READWRITE, &old)) {
+                InterlockedExchangePointer(thunk, (PVOID)(ULONG_PTR)fn);
+                VirtualProtect(thunk, sizeof(*thunk), old, &old);
+            }
+            ReleaseSRWLockExclusive(&g_delay_lock);
+            return (PVOID)(ULONG_PTR)fn;
+        }
     }
     return NULL;
 }
 
 VX_EXPORT HRESULT WINAPI vx_ResolveDelayLoadsFromDll(PVOID base, LPCSTR target_dll, DWORD flags)
 {
+    typedef HRESULT (WINAPI *fn_t)(PVOID, LPCSTR, DWORD);
+    static fn_t volatile p_fn;
+    static LONG volatile checked;
     VX_TRACE("ResolveDelayLoadsFromDll");
-    (void)base; (void)target_dll; (void)flags;
+    if (!checked) {
+        HMODULE k = GetModuleHandleW(K32);
+        if (k) p_fn = (fn_t)GetProcAddress(k, "ResolveDelayLoadsFromDll");
+        InterlockedExchange(&checked, 1);
+    }
+    if (p_fn) return p_fn(base, target_dll, flags);
+    if (!base) return E_INVALIDARG;
+    {
+        IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+        IMAGE_NT_HEADERS *nt;
+        IMAGE_DATA_DIRECTORY dd;
+        const DWORD *d;
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) return E_INVALIDARG;
+        nt = (IMAGE_NT_HEADERS *)((BYTE *)base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE) return E_INVALIDARG;
+        dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+        if (!dd.VirtualAddress) return S_OK;
+        for (d = (const DWORD *)((BYTE *)base + dd.VirtualAddress); d[1]; d += 8) {
+            BOOL rva = (d[0] & 1) != 0;
+            const char *dll  = d[1] ? (rva ? (const char *)((const BYTE *)base + d[1]) : (const char *)(ULONG_PTR)d[1]) : NULL;
+            PVOID *iat       = d[3] ? (rva ? (PVOID *)((BYTE *)base + d[3]) : (PVOID *)(ULONG_PTR)d[3]) : NULL;
+            ULONG_PTR *int_p = d[4] ? (rva ? (ULONG_PTR *)((BYTE *)base + d[4]) : (ULONG_PTR *)(ULONG_PTR)d[4]) : NULL;
+            if (!iat || !int_p) continue;
+            if (target_dll && dll && vx_stricmp(dll, target_dll)) continue;
+            for (; *int_p; int_p++, iat++)
+                vx_ResolveDelayLoadedAPI(base, d, NULL, NULL, iat, flags);
+        }
+    }
     return S_OK;
 }
 #endif

@@ -18,13 +18,22 @@ static HMODULE volatile g_be_mod;
 
 static FARPROC backend(const char *name)
 {
-    if (!g_be_state) {
-        WCHAR path[MAX_PATH];
-        HMODULE m = NULL;
-        DWORD n = GetEnvironmentVariableW(L"VX_D3D12_BACKEND", path, MAX_PATH);
-        if (n && n < MAX_PATH) m = LoadLibraryW(path);
-        g_be_mod = m;
-        InterlockedExchange(&g_be_state, 1);
+    if (g_be_state != 2) {
+        if (InterlockedCompareExchange(&g_be_state, 1, 0) == 0) {
+            WCHAR path[MAX_PATH];
+            HMODULE m = NULL, self = NULL;
+            DWORD n = GetEnvironmentVariableW(L"VX_D3D12_BACKEND", path, MAX_PATH);
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)(void *)backend, &self);
+            if (n && n < MAX_PATH && !(n == 1 && path[0] == L'0')) {
+                m = LoadLibraryW(path);
+                if (m && m == self) { FreeLibrary(m); m = NULL; }
+            }
+            g_be_mod = m;
+            InterlockedExchange(&g_be_state, 2);
+        } else {
+            while (g_be_state != 2) Sleep(0);
+        }
     }
     return g_be_mod ? GetProcAddress(g_be_mod, name) : NULL;
 }

@@ -107,10 +107,12 @@ static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void 
     if (!v || !(type & vtypes)) return VerifyVersionInfoW(vi, type, mask);
     if (delphi_wants_avx(vi, type, caller)) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
     if (type & vtypes) {
+        static const DWORD tbit[5] = { VER_MAJORVERSION, VER_MINORVERSION, VER_BUILDNUMBER, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
         DWORD first = (type & VER_MAJORVERSION) ? VER_MAJORVERSION : (type & VER_MINORVERSION) ? VER_MINORVERSION :
                       (type & VER_BUILDNUMBER) ? VER_BUILDNUMBER :
                       (type & VER_SERVICEPACKMAJOR) ? VER_SERVICEPACKMAJOR : VER_SERVICEPACKMINOR;
         BYTE cond = cond_of(mask, first);
+        BOOL uniform = (cond >= VER_GREATER && cond <= VER_LESS_EQUAL);
         DWORD fields[5][2] = {
             { (type & VER_MAJORVERSION)     ? v->major   : 0, (type & VER_MAJORVERSION)     ? vi->dwMajorVersion    : 0 },
             { (type & VER_MINORVERSION)     ? v->minor   : 0, (type & VER_MINORVERSION)     ? vi->dwMinorVersion    : 0 },
@@ -119,7 +121,11 @@ static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void 
             { 0,                                              (type & VER_SERVICEPACKMINOR) ? vi->wServicePackMinor : 0 }
         };
         int cmp = 0, i;
-        if (cond >= VER_GREATER && cond <= VER_LESS_EQUAL) {
+        if (uniform) {
+            for (i = 0; i < 5; i++)
+                if ((type & tbit[i]) && cond_of(mask, tbit[i]) != cond) { uniform = FALSE; break; }
+        }
+        if (uniform) {
             for (i = 0; i < 5; i++) {
                 if (fields[i][0] != fields[i][1]) { cmp = fields[i][0] < fields[i][1] ? -1 : 1; break; }
             }
@@ -130,7 +136,6 @@ static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void 
             }
         } else {
             for (i = 0; i < 5; i++) {
-                static const DWORD tbit[5] = { VER_MAJORVERSION, VER_MINORVERSION, VER_BUILDNUMBER, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
                 if ((type & tbit[i]) && !cmp_cond(fields[i][0], fields[i][1], cond_of(mask, tbit[i]))) {
                     SetLastError(ERROR_OLD_WIN_VERSION);
                     return FALSE;

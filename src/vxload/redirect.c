@@ -8,7 +8,7 @@
 
 /* Both reach 2 GB at most on x64: a small jump, placed right after the DLL, goes on
  * to the function. (A DLL that is unloaded and loaded again gets the same ones.) */
-static void *jump_near(BYTE *base, SIZE_T size, void *target)
+static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_below)
 {
 #ifdef _WIN64
     enum { DLLS = 16 };
@@ -24,9 +24,11 @@ static void *jump_near(BYTE *base, SIZE_T size, void *target)
     for (p = pages[i]; p && p < pages[i] + used[i]; p += 16)
         if (*(void **)(p + 6) == target) { RtlReleaseSRWLockExclusive(&lock); return p; }
     if (!owner[i]) {
+        /* PE export RVAs are unsigned 32-bit offsets from base, so export_hook
+         * requires a page strictly above base. Signed rel32 jumps (stub_hook on
+         * high-VA Win8/8.1 ntdll) may also allocate within 2 GB below base. */
         ULONG_PTR a = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
         ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000;
-        ULONG_PTR lo = (ULONG_PTR)base > 0x7FFF0000 ? (ULONG_PTR)base - 0x7FFF0000 : 0x10000;
         for (; a < hi; a += 0x10000) {
             void *q = (void *)a;
             SIZE_T sz = 4096;
@@ -36,7 +38,8 @@ static void *jump_near(BYTE *base, SIZE_T size, void *target)
                 break;
             }
         }
-        if (!owner[i] && (ULONG_PTR)base > 0x20000) {
+        if (!owner[i] && allow_below && (ULONG_PTR)base > 0x20000) {
+            ULONG_PTR lo = (ULONG_PTR)base > 0x7FFF0000 ? (ULONG_PTR)base - 0x7FFF0000 : 0x10000;
             for (a = ((ULONG_PTR)base - 0x10000) & ~(ULONG_PTR)0xFFFF; a >= lo; a -= 0x10000) {
                 void *q = (void *)a;
                 SIZE_T sz = 4096;
@@ -52,15 +55,20 @@ static void *jump_near(BYTE *base, SIZE_T size, void *target)
     }
     if (used[i] + 16 > 4096) { RtlReleaseSRWLockExclusive(&lock); return NULL; }
     p = pages[i] + used[i];
-    used[i] += 16;
     *(void **)(code + 6) = target;
     poke(p, code, 14);
+    used[i] += 16;
     RtlReleaseSRWLockExclusive(&lock);
     return p;
 #else
-    (void)base; (void)size;
+    (void)base; (void)size; (void)allow_below;
     return target;
 #endif
+}
+
+static void *jump_near(BYTE *base, SIZE_T size, void *target)
+{
+    return jump_near_ex(base, size, target, FALSE);
 }
 
 /* the export table's entry for a function of the DLL; NULL: not there, or
@@ -195,8 +203,13 @@ BOOL stub_hook(const char *name, void *hook, void **real)
     NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
     *real = copy;
     /* a 5-byte jump at its start: to the hook (x86), or to a jump to it
-     * placed within 2 GB of ntdll (x64) */
-    if (!(target = jump_near(m->DllBase, m->SizeOfImage, hook))) { *real = NULL; return FALSE; }
+     * placed within 2 GB of ntdll (x64, searching both above and below base) */
+    if (!(target = jump_near_ex(m->DllBase, m->SizeOfImage, hook, TRUE))) {
+        SIZE_T fsz = 0;
+        NtFreeVirtualMemory(NtCurrentProcess(), (void **)&copy, &fsz, MEM_RELEASE);
+        *real = NULL;
+        return FALSE;
+    }
     jmp[0] = 0xE9;
     *(LONG *)(jmp + 1) = (LONG)(target - (p + 5));
     poke(p, jmp, 5);

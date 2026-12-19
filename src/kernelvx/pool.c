@@ -259,3 +259,64 @@ VX_EXPORT void WINAPI vx_CloseThreadpoolCleanupGroupMembers(PTP_CLEANUP_GROUP gr
 }
 
 #endif
+
+/* ---- QueryThreadpoolStackInformation / SetThreadpoolStackInformation
+ * (Windows 7): the stack size of a pool's threads. Vista's pool makes its
+ * threads with the program's own stack size (from its header) and cannot be
+ * told another. So Query gives what was set, else the header's sizes, and
+ * Set is kept for Query. A pool asked for larger stacks than the program's
+ * own still runs its callbacks on the program's own: what Vista would have
+ * given them in any case. */
+typedef struct { SIZE_T StackReserve, StackCommit; } vx_tp_stack;
+static SRWLOCK g_stack_lock = SRWLOCK_INIT;
+static struct { PTP_POOL pool; vx_tp_stack st; } g_stacks[32];
+
+static void image_stack(vx_tp_stack *st)
+{
+    BYTE *b = (BYTE *)GetModuleHandleW(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    st->StackReserve = (SIZE_T)nt->OptionalHeader.SizeOfStackReserve;
+    st->StackCommit = (SIZE_T)nt->OptionalHeader.SizeOfStackCommit;
+}
+
+VX_EXPORT BOOL WINAPI vx_QueryThreadpoolStackInformation(PTP_POOL pool, vx_tp_stack *info)
+{
+    int i;
+    VX_TRACE("QueryThreadpoolStackInformation");
+    if (!pool || !info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    image_stack(info);
+    AcquireSRWLockShared(&g_stack_lock);
+    for (i = 0; i < (int)ARRAYSIZE(g_stacks); i++)
+        if (g_stacks[i].pool == pool) { *info = g_stacks[i].st; break; }
+    ReleaseSRWLockShared(&g_stack_lock);
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_SetThreadpoolStackInformation(PTP_POOL pool, vx_tp_stack *info)
+{
+    int i, slot = -1;
+    VX_TRACE("SetThreadpoolStackInformation");
+    if (!pool || !info || info->StackCommit > info->StackReserve) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    AcquireSRWLockExclusive(&g_stack_lock);
+    for (i = 0; i < (int)ARRAYSIZE(g_stacks); i++) {
+        if (g_stacks[i].pool == pool) { slot = i; break; }
+        if (!g_stacks[i].pool && slot < 0) slot = i;
+    }
+    if (slot >= 0) { g_stacks[slot].pool = pool; g_stacks[slot].st = *info; }
+    ReleaseSRWLockExclusive(&g_stack_lock);
+    return TRUE;    /* (no slot left: Query gives the header's sizes, which is what the pool uses) */
+}
+
+/* A closed pool's address can be reused by the next one: forget its sizes.
+ * (Windows 7 and later have their own Query/Set: nothing to forget there.) */
+#if VX_OS < 601
+VX_EXPORT void WINAPI vx_CloseThreadpool(PTP_POOL pool)
+{
+    int i;
+    AcquireSRWLockExclusive(&g_stack_lock);
+    for (i = 0; i < (int)ARRAYSIZE(g_stacks); i++)
+        if (g_stacks[i].pool == pool) g_stacks[i].pool = NULL;
+    ReleaseSRWLockExclusive(&g_stack_lock);
+    CloseThreadpool(pool);
+}
+#endif

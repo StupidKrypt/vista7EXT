@@ -12,6 +12,7 @@
 #include "../common/prereq.h"
 #include <prsht.h>
 #include <shellapi.h>
+#include <objbase.h>
 
 /* (Vista's; not in every prsht.h) */
 #ifndef PSM_SETNEXTTEXTW
@@ -49,6 +50,44 @@ void start_tray(void)
     if (!vx_run_as_user(exe, NULL, NULL)) ShellExecuteW(NULL, NULL, exe, NULL, NULL, SW_SHOWNORMAL);
 }
 
+/* Optional restart requested by the user: acquire SE_SHUTDOWN_NAME properly
+ * (checking GetLastError() == ERROR_SUCCESS since AdjustTokenPrivileges returns
+ * TRUE with ERROR_NOT_ALL_ASSIGNED if the privilege is absent) and reboot
+ * gracefully with a planned installation reason. Never forces a restart if
+ * acquiring the privilege or initiating reboot fails. */
+void request_restart(HWND parent)
+{
+    HANDLE tok = NULL;
+    TOKEN_PRIVILEGES tp;
+    BOOL priv_ok = FALSE, reboot_ok = FALSE;
+    const DWORD reason = 0x00040000u /* SHTDN_REASON_MAJOR_APPLICATION */
+                       | 0x00000002u /* SHTDN_REASON_MINOR_INSTALLATION */
+                       | 0x80000000u /* SHTDN_REASON_FLAG_PLANNED */;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+        vx_memset(&tp, 0, sizeof(tp));
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValueW(NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+            SetLastError(0);
+            if (AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS)
+                priv_ok = TRUE;
+        }
+        CloseHandle(tok);
+    }
+    if (priv_ok) {
+        reboot_ok = ExitWindowsEx(EWX_REBOOT, reason);
+        if (!reboot_ok)
+            reboot_ok = InitiateSystemShutdownExW(NULL, NULL, 0, FALSE, TRUE, reason);
+    }
+    if (!reboot_ok) {
+        WCHAR msg[256];
+        wsprintfW(msg, L"VistaExt could not restart Windows automatically (error %u).\n\n"
+                       L"Please restart your computer manually from the Start menu when convenient.",
+                  (unsigned)GetLastError());
+        ui_tell(parent, TD_WARNING_ICON, L"Please restart your computer manually", msg);
+    }
+}
+
 static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 {
     return ui_ask(wnd, TD_WARNING_ICON, L"The restore point could not be created", why,
@@ -57,7 +96,7 @@ static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 
 /* ---- the wizard ------------------------------------------------------------------- */
 static install_job g_job;
-static BOOL g_done, g_remove;
+static BOOL g_done, g_remove, g_remove_rp = TRUE;
 static WCHAR g_missing[6000];               /* the Microsoft updates this Windows lacks */
 
 static void buttons(HWND page, DWORD which) { SendMessageW(GetParent(page), PSM_SETWIZBUTTONS, 0, (LPARAM)which); }
@@ -180,6 +219,7 @@ static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
             go_to(h, IDD_PROGRESS);
         } else if (LOWORD(wp) == IDC_REMOVE) {
+            g_remove_rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
             g_remove = TRUE;                /* after this window: its own question */
             PostMessageW(GetParent(h), PSM_PRESSBUTTON, PSBTN_CANCEL, 0);
         }
@@ -203,7 +243,9 @@ static void say_on_page(HWND page, const WCHAR *what) { SetDlgItemTextW(page, ID
 static DWORD WINAPI install_thread(LPVOID p)
 {
     ui_calls ui = { (HWND)p, say_on_page, rp_failed };
+    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     install_run(&g_job, &ui);
+    if (SUCCEEDED(com)) CoUninitialize();
     PostMessageW((HWND)p, WM_DONE, 0, 0);
     return 0;
 }
@@ -282,6 +324,13 @@ static void fill_done(HWND h)
     else ShowWindow(GetDlgItem(h, IDC_UPDATES), SW_HIDE);
     ShowWindow(GetDlgItem(h, IDC_TRAY), ok ? SW_SHOW : SW_HIDE);
     CheckDlgButton(h, IDC_TRAY, ok ? BST_CHECKED : BST_UNCHECKED);
+    ShowWindow(GetDlgItem(h, IDC_RESTART), ok ? SW_SHOW : SW_HIDE);
+    if (ok) {
+        SetDlgItemTextW(h, IDC_RESTART, (g_job.inuse || g_job.noservice)
+                        ? L"&Restart your computer now (recommended)"
+                        : L"&Restart your computer now");
+    }
+    CheckDlgButton(h, IDC_RESTART, BST_UNCHECKED); /* always optional, never forced */
 }
 
 static INT_PTR CALLBACK done_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -296,13 +345,15 @@ static INT_PTR CALLBACK done_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
     } else if (n->code == PSN_WIZFINISH) {
         if (!g_job.code) {
             BOOL on = IsDlgButtonChecked(h, IDC_TRAY) == BST_CHECKED;
+            BOOL reboot = IsDlgButtonChecked(h, IDC_RESTART) == BST_CHECKED;
             HKEY k;
             DWORD v = on ? 1 : 0;
             if (!RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\VistaExt\\Tray", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
                 RegSetValueExW(k, L"Autostart", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
                 RegCloseKey(k);
             }
-            if (on) start_tray();
+            if (reboot) request_restart(GetParent(h));
+            else if (on) start_tray();
         }
     } else if (n->idFrom == IDC_UPDATES && (n->code == NM_CLICK || n->code == NM_RETURN)) show_missing(h);
     return FALSE;
@@ -322,7 +373,7 @@ static void add_page(PROPSHEETHEADERW *sh, HPROPSHEETPAGE *pages, int id, DLGPRO
     if ((pages[sh->nPages] = CreatePropertySheetPageW(&p))) sh->nPages++;
 }
 
-int wizard(BOOL noauto, BOOL *uninstall)
+int wizard(BOOL noauto, BOOL *uninstall, BOOL *rp)
 {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS };
     PROPSHEETHEADERW sh;
@@ -330,6 +381,8 @@ int wizard(BOOL noauto, BOOL *uninstall)
     DWORD maj = 0, min = 0;
     InitCommonControlsEx(&icc);
     g_job.noauto = noauto;
+    g_remove = FALSE;
+    g_remove_rp = TRUE;
     vx_memset(&sh, 0, sizeof(sh));
     sh.dwSize = sizeof(sh);
     sh.dwFlags = PSH_WIZARD | PSH_AEROWIZARD | PSH_USEICONID;
@@ -344,6 +397,7 @@ int wizard(BOOL noauto, BOOL *uninstall)
     add_page(&sh, pages, IDD_DONE, done_page, L"VistaExt is installed");
     if (PropertySheetW(&sh) < 0) return 1;
     *uninstall = g_remove;
+    if (rp) *rp = g_remove_rp;
     return g_done ? (int)g_job.code : 4;
 }
 
@@ -353,8 +407,10 @@ static BOOL ask_uninstall(const uninstall_job *j)
     TASKDIALOGCONFIG c;
     TASKDIALOG_BUTTON b = { 100, L"&Uninstall" };
     ui_task_init(&c, NULL, TD_WARNING_ICON, L"Uninstall VistaExt?",
-                 L"Programs it changed are put back as they were, and its settings are removed. Windows makes a restore point first.\n\n"
-                 L"Your programs stay on this PC. Those that need VistaExt will no longer start. Close them before you continue.");
+                 j->rp ? L"Programs it changed are put back as they were, and its settings are removed. Windows makes a restore point first.\n\n"
+                         L"Your programs stay on this PC. Those that need VistaExt will no longer start. Close them before you continue."
+                       : L"Programs it changed are put back as they were, and its settings are removed.\n\n"
+                         L"Your programs stay on this PC. Those that need VistaExt will no longer start. Close them before you continue.");
     c.pszWindowTitle = L"Uninstall VistaExt";
     c.cButtons = 1;
     c.pButtons = &b;
@@ -368,7 +424,8 @@ static BOOL ask_uninstall(const uninstall_job *j)
     return ui_task(&c, NULL) == 100;
 }
 
-static void say_in_dialog(HWND dlg, const WCHAR *what) { PostMessageW(dlg, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)what); }
+/* SendMessageW (synchronous): callers may pass stack-allocated text buffers */
+static void say_in_dialog(HWND dlg, const WCHAR *what) { SendMessageW(dlg, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, (LPARAM)what); }
 
 typedef struct { uninstall_job *j; HWND dlg; BOOL done; LONG refs; } removal;
 
@@ -381,7 +438,9 @@ static DWORD WINAPI uninstall_thread(LPVOID p)
 {
     removal *r = p;
     ui_calls ui = { r->dlg, say_in_dialog, rp_failed };
+    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     uninstall_run(r->j, &ui);
+    if (SUCCEEDED(com)) CoUninitialize();
     r->done = TRUE;
     PostMessageW(r->dlg, TDM_ENABLE_BUTTON, IDCANCEL, TRUE);
     PostMessageW(r->dlg, TDM_CLICK_BUTTON, IDCANCEL, 0);
@@ -408,6 +467,7 @@ static void tell_uninstalled(const uninstall_job *j)
 {
     static WCHAR t[1200];
     TASKDIALOGCONFIG c;
+    BOOL reboot = FALSE;
     if (j->code) {
         wsprintfW(t, j->running ? L"Programs it changed are running. Close them, or restart Windows, and uninstall VistaExt again.\n\n"
                                   L"Until then it is turned off.\n\nDetails: %s"
@@ -422,10 +482,12 @@ static void tell_uninstalled(const uninstall_job *j)
         vx_wcscatn(t, L"\n\nThe folder with the error reports (VistaExt Diagnostics, in ProgramData) is kept. Delete it when you no "
                       L"longer need it.", 1200);
         ui_task_init(&c, NULL, TD_INFORMATION_ICON, L"VistaExt was removed", t);
+        c.pszVerificationText = j->later ? L"Restart your computer now (recommended)" : L"Restart your computer now";
     }
     c.pszWindowTitle = L"Uninstall VistaExt";
     c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-    ui_task(&c, NULL);
+    ui_task(&c, !j->code ? &reboot : NULL);
+    if (!j->code && reboot) request_restart(NULL);
 }
 
 int uninstall_window(uninstall_job *j)

@@ -51,11 +51,12 @@ build_bearssl() {
 priv_name() {
     case "$1:$2" in
         vista:combase|win7:combase) echo combvx ;;
-        *:dcomp)                    echo dcmpvx ;;
+        *:dcomp)                    echo dcvx ;;
         *:shcore)                   echo shcrvx ;;
         *:d3d12)                    echo d3dvx ;;
         *:dxcore)                   echo dxcrvx ;;
         vista:xinput1_4|win7:xinput1_4) echo xinpvx ;;
+        vista:dpapi|win7:dpapi)     echo dpvx ;;
         *:icuuc)                    echo icuvx ;;
         vista:kernelbase)           echo kernelvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
@@ -69,7 +70,7 @@ build_arch() {
     local DELAY_DIR=$ROOT/out/obj/delay-$arch
     local vxos; case $os in vista) vxos=600 ;; win7) vxos=601 ;; win8) vxos=602 ;; esac
     local LIB=/usr/lib/wine/$winarch-windows
-    local entry=DllMainCRTStartup cmain=mainCRTStartup wmain=wWinMainCRTStartup
+    local entry=DllMainCRTStartup
     [ "$arch" = i686 ] && entry=DllMainCRTStartup@12
     mkdir -p "$OUT" "$OBJ"
     rm -f "$OUT"/*.dll "$OBJ"/*.def        # no stale DLL or .def from an earlier build
@@ -148,10 +149,12 @@ build_arch() {
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase, tbs, and xinput1_4
+    # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, and dpapi
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
-        "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32")
+        "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
+        "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
+        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
@@ -230,7 +233,7 @@ build_arch() {
     rm -f "$OBJ/libvxpatch.a"
     llvm-ar rcs "$OBJ/libvxpatch.a" "${pl[@]}"
     clang "${CFLAGS[@]}" -c src/common/console.c -o "$OBJ/console.o"
-    for t in vxpatch msifix vxauto; do
+    for t in vxpatch msifix vxauto vxctl; do
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/$t/$t.rc -o "$OBJ/$t.res.o"
         clang "${CFLAGS[@]}" -c src/$t/$t.c -o "$OBJ/$t.o"
     done
@@ -244,6 +247,8 @@ build_arch() {
 
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxpatch.exe" "$OBJ/vxpatch.o" "$OBJ/vxpatch.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv -lversion
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxctl.exe" "$OBJ/vxctl.o" "$OBJ/vxctl.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lole32 -lwtsapi32 -luserenv -lversion
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
     local svc=()
@@ -327,7 +332,8 @@ done
 [ $fail = 0 ] || exit 1
 
 big=0
-for f in $(for os in $OSES; do echo out/$os-x64/*.dll out/$os-x64/*.exe; done); do      # (see CFLAGS)
+for f in $(for os in $OSES; do echo out/$os-x64/*.dll; [ "$ONLY" != dlls ] && echo out/$os-x64/*.exe; done); do      # (see CFLAGS)
+    [ -f "$f" ] || continue
     llvm-readobj --sections "$f" | grep -q 'Name: .pdata' && continue
     llvm-objdump -d --no-show-raw-insn "$f" | grep -qE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' || continue        # nothing to unwind
     echo "error: $f has no unwind data"; big=1
@@ -337,9 +343,14 @@ done
 # Wine's import libraries put some functions in the DLL newer Windows has
 # them in (OpenThreadToken: kernel32 on 8+, advapi32 on Vista/7). Check every
 # program against the real Vista and 7 export lists.
-python3 -I tools/vistacheck.py $(for os in $OSES; do echo out/$os-{x86,x64}/*.exe out/$os-{x86,x64}/vxload.dll; done) \
-    out/obj/VistaExtSetup-stub.exe || {
-    echo "error: a program imports something Windows Vista or 7 lacks (link order?)"; exit 1; }
+if [ "$ONLY" != dlls ]; then
+    python3 -I tools/vistacheck.py $(for os in $OSES; do echo out/$os-{x86,x64}/*.exe out/$os-{x86,x64}/vxload.dll; done) \
+        out/obj/VistaExtSetup-stub.exe || {
+        echo "error: a program imports something Windows Vista or 7 lacks (link order?)"; exit 1; }
+else
+    python3 -I tools/vistacheck.py $(for os in $OSES; do echo out/$os-{x86,x64}/vxload.dll; done) || {
+        echo "error: vxload imports something Windows Vista or 7 lacks"; exit 1; }
+fi
 for os in $OSES; do
     python3 -I tools/vistacheck.py --os $os out/$os-{x86,x64}/*.dll || {
         echo "error: a $os DLL imports something $os lacks"; exit 1; }

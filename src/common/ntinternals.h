@@ -14,6 +14,7 @@
  * kernelvx writes them when a version is set for the program. */
 #ifdef _WIN64
 #define VX_TEB_PEB          0x60
+#define VX_PEB_LOADERLOCK   0x110   /* PRTL_CRITICAL_SECTION LoaderLock */
 #define VX_PEB_MAJOR        0x118   /* ULONG  OSMajorVersion */
 #define VX_PEB_MINOR        0x11C   /* ULONG  OSMinorVersion */
 #define VX_PEB_BUILD        0x120   /* USHORT OSBuildNumber */
@@ -22,6 +23,7 @@
 #define VX_TEB_DEALLOCSTACK 0x1478  /* PVOID DeallocationStack: the stack's lowest address */
 #else
 #define VX_TEB_PEB          0x30
+#define VX_PEB_LOADERLOCK   0xA0
 #define VX_PEB_MAJOR        0xA4
 #define VX_PEB_MINOR        0xA8
 #define VX_PEB_BUILD        0xAC

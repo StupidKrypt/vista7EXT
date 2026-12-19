@@ -8,14 +8,19 @@ typedef struct {
     HANDLE hTemplateFile;
 } VX_CREATEFILE2_EXTENDED_PARAMETERS;
 
+#if VX_OS < 602
 VX_EXPORT HANDLE WINAPI vx_CreateFile2(LPCWSTR name, DWORD access, DWORD share, DWORD disp,
         VX_CREATEFILE2_EXTENDED_PARAMETERS *p)
 {
+    DWORD flags;
     VX_TRACE("CreateFile2");
     if (!p) return CreateFileW(name, access, share, NULL, disp, FILE_ATTRIBUTE_NORMAL, NULL);
-    return CreateFileW(name, access, share, p->lpSecurityAttributes, disp,
-                       p->dwFileAttributes | p->dwFileFlags | p->dwSecurityQosFlags, p->hTemplateFile);
+    if (p->dwSize < sizeof(*p)) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    /* Strip Win8/10-only FILE_FLAG_SESSION_AWARE (0x00800000). */
+    flags = p->dwFileAttributes | (p->dwFileFlags & ~0x00800000u) | p->dwSecurityQosFlags;
+    return CreateFileW(name, access, share, p->lpSecurityAttributes, disp, flags, p->hTemplateFile);
 }
+#endif
 
 typedef struct {
     DWORD dwSize, dwCopyFlags;
@@ -58,9 +63,11 @@ static DWORD CALLBACK copy2_progress(LARGE_INTEGER total, LARGE_INTEGER done, LA
     return a == COPYFILE2_PROGRESS_PAUSE ? PROGRESS_STOP : (DWORD)a;
 }
 
+#if VX_OS < 602
 VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTENDED_PARAMETERS *p)
 {
     VX_TRACE("CopyFile2");
+    if (p && p->dwSize < sizeof(*p)) return E_INVALIDARG;
     DWORD flags = p ? p->dwCopyFlags & (COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_RESTARTABLE |
                   COPY_FILE_OPEN_SOURCE_FOR_WRITE | COPY_FILE_ALLOW_DECRYPTED_DESTINATION |
                   COPY_FILE_COPY_SYMLINK | COPY_FILE_NO_BUFFERING) : 0;
@@ -73,6 +80,78 @@ VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTEN
                     p ? p->pfCancel : NULL, flags))
         return S_OK;
     return HRESULT_FROM_WIN32(GetLastError());
+}
+#else
+/* Windows 8/8.1 CopyFile2 rejects Win10/11 COPYFILE2_EXTENDED_PARAMETERS_V2
+ * (dwSize > sizeof(V1)) and Win10-only copy flags with E_INVALIDARG. */
+VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTENDED_PARAMETERS *p)
+{
+    HRESULT hr = CopyFile2(src, dst, (COPYFILE2_EXTENDED_PARAMETERS *)p);
+    if (hr == E_INVALIDARG && p && p->dwSize >= sizeof(*p)) {
+        VX_COPYFILE2_EXTENDED_PARAMETERS v1 = *p;
+        v1.dwSize = sizeof(v1);
+        v1.dwCopyFlags &= (COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_RESTARTABLE |
+                           COPY_FILE_OPEN_SOURCE_FOR_WRITE | COPY_FILE_ALLOW_DECRYPTED_DESTINATION |
+                           COPY_FILE_COPY_SYMLINK | COPY_FILE_NO_BUFFERING |
+                           0x00004000u /* COPY_FILE_REQUEST_SECURITY_PRIVILEGES */ |
+                           0x00008000u /* COPY_FILE_RESUME_FROM_PAUSE */ |
+                           0x00020000u /* COPY_FILE_NO_OFFLOAD */);
+        hr = CopyFile2(src, dst, (COPYFILE2_EXTENDED_PARAMETERS *)&v1);
+    }
+    return hr;
+}
+#endif
+
+/* CreateSymbolicLinkW/A: strip Win10 1703 SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE (0x2)
+ * on ERROR_INVALID_PARAMETER (fixes Rust/Cargo, Python, Node/pnpm, Git, modern installers). */
+VX_EXPORT BOOLEAN WINAPI vx_CreateSymbolicLinkW(LPCWSTR link, LPCWSTR target, DWORD flags)
+{
+    BOOLEAN r = CreateSymbolicLinkW(link, target, flags);
+    if (!r && (flags & 0x2u) && GetLastError() == ERROR_INVALID_PARAMETER)
+        r = CreateSymbolicLinkW(link, target, flags & ~0x2u);
+    return r;
+}
+
+VX_EXPORT BOOLEAN WINAPI vx_CreateSymbolicLinkA(LPCSTR link, LPCSTR target, DWORD flags)
+{
+    BOOLEAN r = CreateSymbolicLinkA(link, target, flags);
+    if (!r && (flags & 0x2u) && GetLastError() == ERROR_INVALID_PARAMETER)
+        r = CreateSymbolicLinkA(link, target, flags & ~0x2u);
+    return r;
+}
+
+/* FindFirstFileExW/A: strip Win10 1809 FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY (0x4)
+ * on all OSes, plus FindExInfoBasic & FIND_FIRST_EX_LARGE_FETCH (0x2) on Vista. */
+VX_EXPORT HANDLE WINAPI vx_FindFirstFileExW(LPCWSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
+                                            LPVOID filter, DWORD flags)
+{
+#if VX_OS < 601
+    HANDLE h = FindFirstFileExW(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
+                                flags & ~(FIND_FIRST_EX_LARGE_FETCH | 0x4u));
+    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAW *)data)->cAlternateFileName[0] = 0;
+    return h;
+#else
+    HANDLE h = FindFirstFileExW(name, level, data, op, filter, flags);
+    if (h == INVALID_HANDLE_VALUE && (flags & 0x4u) && GetLastError() == ERROR_INVALID_PARAMETER)
+        h = FindFirstFileExW(name, level, data, op, filter, flags & ~0x4u);
+    return h;
+#endif
+}
+
+VX_EXPORT HANDLE WINAPI vx_FindFirstFileExA(LPCSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
+                                            LPVOID filter, DWORD flags)
+{
+#if VX_OS < 601
+    HANDLE h = FindFirstFileExA(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
+                                flags & ~(FIND_FIRST_EX_LARGE_FETCH | 0x4u));
+    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAA *)data)->cAlternateFileName[0] = 0;
+    return h;
+#else
+    HANDLE h = FindFirstFileExA(name, level, data, op, filter, flags);
+    if (h == INVALID_HANDLE_VALUE && (flags & 0x4u) && GetLastError() == ERROR_INVALID_PARAMETER)
+        h = FindFirstFileExA(name, level, data, op, filter, flags & ~0x4u);
+    return h;
+#endif
 }
 
 VX_EXPORT DWORD WINAPI vx_GetTempPath2W(DWORD n, LPWSTR buf) { VX_TRACE("GetTempPath2W"); return GetTempPathW(n, buf); }
@@ -180,30 +259,33 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
         *(ULONG *)buf = a;
         return TRUE;
     }
-    case 23: /* FileCaseSensitiveInfo (Win10 1803): 1 ULONG Flags */
+    case 23: { /* FileCaseSensitiveInfo (Win10 1803): 1 ULONG Flags */
+        BY_HANDLE_FILE_INFORMATION bhi;
         if (size < 4) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
+        if (!GetFileInformationByHandle(h, &bhi)) return FALSE;
         *(ULONG *)buf = 0;
         return TRUE;
-    case 24: { /* FileNormalizedNameInfo: DWORD FileNameLength; WCHAR FileName[1] */
-        DWORD n = GetFinalPathNameByHandleW(h, (WCHAR *)((BYTE *)buf + 4), size > 4 ? (size - 4) / sizeof(WCHAR) : 0, 0);
-        if (!n) return FALSE;
-        if (size < 4 + (n + 1) * sizeof(WCHAR)) { SetLastError(ERROR_MORE_DATA); return FALSE; }
-        *(DWORD *)buf = n * sizeof(WCHAR);
-        return TRUE;
     }
-    case 25: { /* FileStatInfo (Win10 1709): 72 bytes */
-        struct { ULONGLONG fid[1]; LARGE_INTEGER cr, la, lw, ch, asz, eof; DWORD attr, rep; } *st = buf;
-        if (size < sizeof(*st)) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
-        if (!GetFileInformationByHandle(h, &bhi)) return FALSE;
-        vx_memset(st, 0, sizeof(*st));
-        st->fid[0] = ((ULONGLONG)bhi.nFileIndexHigh << 32) | bhi.nFileIndexLow;
-        st->cr.LowPart = bhi.ftCreationTime.dwLowDateTime; st->cr.HighPart = (LONG)bhi.ftCreationTime.dwHighDateTime;
-        st->la.LowPart = bhi.ftLastAccessTime.dwLowDateTime; st->la.HighPart = (LONG)bhi.ftLastAccessTime.dwHighDateTime;
-        st->lw.LowPart = bhi.ftLastWriteTime.dwLowDateTime; st->lw.HighPart = (LONG)bhi.ftLastWriteTime.dwHighDateTime;
-        st->ch = st->lw;
-        st->eof.LowPart = bhi.nFileSizeLow; st->eof.HighPart = (LONG)bhi.nFileSizeHigh;
-        st->asz.QuadPart = (st->eof.QuadPart + 4095) & ~4095LL;
-        st->attr = bhi.dwFileAttributes;
+    case 24: { /* FileNormalizedNameInfo: DWORD FileNameLength; WCHAR FileName[1] (volume-relative path) */
+        WCHAR tmp[MAX_PATH + 8], *dyn = NULL, *use = tmp;
+        DWORD cap = MAX_PATH + 8;
+        DWORD n = GetFinalPathNameByHandleW(h, use, cap, VOLUME_NAME_NONE);
+        if (!n) return FALSE;
+        if (n >= cap) {
+            dyn = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)(n + 1) * sizeof(WCHAR));
+            if (!dyn) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+            use = dyn;
+            n = GetFinalPathNameByHandleW(h, use, n + 1, VOLUME_NAME_NONE);
+            if (!n) { DWORD e2 = GetLastError(); HeapFree(GetProcessHeap(), 0, dyn); SetLastError(e2); return FALSE; }
+        }
+        if (size < 4 + n * sizeof(WCHAR)) {
+            if (dyn) HeapFree(GetProcessHeap(), 0, dyn);
+            SetLastError(ERROR_MORE_DATA);
+            return FALSE;
+        }
+        *(DWORD *)buf = n * sizeof(WCHAR);
+        vx_memcpy((BYTE *)buf + 4, use, n * sizeof(WCHAR));
+        if (dyn) HeapFree(GetProcessHeap(), 0, dyn);
         return TRUE;
     }
     }
@@ -215,63 +297,63 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
  * FileRenameInfoEx (22) down to Vista FileDispositionInfo (4) / FileRenameInfo (3). */
 VX_EXPORT BOOL WINAPI vx_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_CLASS cls, LPVOID buf, DWORD size)
 {
+    DWORD err;
     if (SetFileInformationByHandle(h, cls, buf, size)) return TRUE;
+    err = GetLastError();
+    if (err != ERROR_INVALID_PARAMETER && err != ERROR_INVALID_FUNCTION && err != ERROR_NOT_SUPPORTED) {
+        SetLastError(err);
+        return FALSE;
+    }
     if ((int)cls == 21 /* FileDispositionInfoEx */) {
-        DWORD fl = (buf && size >= sizeof(DWORD)) ? *(const DWORD *)buf : 0;
+        DWORD fl;
         FILE_DISPOSITION_INFO fdi;
-        if (fl & 0x10 /* FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE */) {
-            BY_HANDLE_FILE_INFORMATION bhi;
+        BY_HANDLE_FILE_INFORMATION bhi;
+        BOOL cleared_ro = FALSE, ok;
+        if (!buf || size < sizeof(DWORD)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        fl = *(const DWORD *)buf;
+        if ((fl & 0x10 /* FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE */) && (fl & 0x1)) {
             if (GetFileInformationByHandle(h, &bhi) && (bhi.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
                 FILE_BASIC_INFO bi;
                 vx_memset(&bi, 0, sizeof(bi));
                 bi.FileAttributes = (bhi.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY) ? (bhi.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY) : FILE_ATTRIBUTE_NORMAL;
-                SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi));
+                cleared_ro = SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi));
             }
         }
         fdi.DeleteFile = (fl & 0x1 /* FILE_DISPOSITION_FLAG_DELETE */) ? TRUE : FALSE;
-        return SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
-    }
-    if ((int)cls == 22 /* FileRenameInfoEx */ && buf && size >= sizeof(FILE_RENAME_INFO)) {
-        typedef struct { DWORD Flags; HANDLE RootDirectory; DWORD FileNameLength; WCHAR FileName[1]; } VX_RENAME_EX;
-        const VX_RENAME_EX *rx = buf;
-        FILE_RENAME_INFO *ri = HeapAlloc(GetProcessHeap(), 0, size);
-        BOOL ok;
-        if (!ri) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
-        vx_memcpy(ri, buf, size);
-        ri->ReplaceIfExists = (rx->Flags & 1 /* FILE_RENAME_FLAG_REPLACE_IF_EXISTS */) ? TRUE : FALSE;
-        ok = SetFileInformationByHandle(h, FileRenameInfo, ri, size);
-        HeapFree(GetProcessHeap(), 0, ri);
+        ok = SetFileInformationByHandle(h, FileDispositionInfo, &fdi, sizeof(fdi));
+        if (!ok && cleared_ro) {
+            DWORD e2 = GetLastError();
+            FILE_BASIC_INFO bi;
+            vx_memset(&bi, 0, sizeof(bi));
+            bi.FileAttributes = bhi.dwFileAttributes;
+            SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi));
+            SetLastError(e2);
+        }
         return ok;
     }
+    if ((int)cls == 22 /* FileRenameInfoEx */) {
+        typedef struct { DWORD Flags; HANDLE RootDirectory; DWORD FileNameLength; WCHAR FileName[1]; } VX_RENAME_EX;
+        const VX_RENAME_EX *rx = buf;
+        FILE_RENAME_INFO *ri;
+        BOOL ok;
+        DWORD e2;
+        if (!buf || size < sizeof(FILE_RENAME_INFO)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        ri = HeapAlloc(GetProcessHeap(), 0, size);
+        if (!ri) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        vx_memcpy(ri, buf, size);
+        vx_memset(&ri->ReplaceIfExists, 0, sizeof(DWORD));
+        ri->ReplaceIfExists = (rx->Flags & 1 /* FILE_RENAME_FLAG_REPLACE_IF_EXISTS */) ? TRUE : FALSE;
+        ok = SetFileInformationByHandle(h, FileRenameInfo, ri, size);
+        e2 = GetLastError();
+        HeapFree(GetProcessHeap(), 0, ri);
+        SetLastError(e2);
+        return ok;
+    }
+    SetLastError(err);
     return FALSE;
 }
 
-#if VX_OS < 601
-/* FindFirstFileEx: FindExInfoBasic (no short names) and
- * FIND_FIRST_EX_LARGE_FETCH came with Windows 7 (documented at
- * FINDEX_INFO_LEVELS and FindFirstFileExW); Vista refuses the call with
- * ERROR_INVALID_PARAMETER, measured. Every program written in Rust lists
- * folders with FindExInfoBasic and has no fallback: Discord's media module
- * stopped the whole program. Both only save time, so the plain form answers;
- * the short name is cleared, as Windows 7 leaves it. */
-VX_EXPORT HANDLE WINAPI vx_FindFirstFileExW(LPCWSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
-                                            LPVOID filter, DWORD flags)
-{
-    HANDLE h = FindFirstFileExW(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
-                                flags & ~FIND_FIRST_EX_LARGE_FETCH);
-    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAW *)data)->cAlternateFileName[0] = 0;
-    return h;
-}
 
-VX_EXPORT HANDLE WINAPI vx_FindFirstFileExA(LPCSTR name, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
-                                            LPVOID filter, DWORD flags)
-{
-    HANDLE h = FindFirstFileExA(name, level == FindExInfoBasic ? FindExInfoStandard : level, data, op, filter,
-                                flags & ~FIND_FIRST_EX_LARGE_FETCH);
-    if (h != INVALID_HANDLE_VALUE && level == FindExInfoBasic) ((WIN32_FIND_DATAA *)data)->cAlternateFileName[0] = 0;
-    return h;
-}
-#endif
 
 /* ---- SetFileCompletionNotificationModes ----------------------------------------
  * Vista refuses it (ERROR_ACCESS_DENIED) for a handle without write access;
@@ -295,3 +377,205 @@ VX_EXPORT BOOL WINAPI vx_SetFileCompletionNotificationModes(HANDLE h, UCHAR flag
     return TRUE;
 }
 #endif
+
+/* ---- GetFileInformationByName (Windows 11 22H2 / api-ms-win-core-file-l2-1-4) ---- */
+typedef struct {
+    LARGE_INTEGER FileId;
+    LARGE_INTEGER CreationTime;
+    LARGE_INTEGER LastAccessTime;
+    LARGE_INTEGER LastWriteTime;
+    LARGE_INTEGER ChangeTime;
+    LARGE_INTEGER AllocationSize;
+    LARGE_INTEGER EndOfFile;
+    ULONG FileAttributes;
+    ULONG ReparseTag;
+    ULONG NumberOfLinks;
+    ACCESS_MASK EffectiveAccess;
+} VX_FILE_STAT_INFO;
+
+typedef struct {
+    VX_FILE_STAT_INFO Base;
+    ULONG LxFlags, LxUid, LxGid, LxMode, LxDeviceIdMajor, LxDeviceIdMinor;
+} VX_FILE_STAT_LX_INFO;
+
+typedef struct {
+    LARGE_INTEGER FileId;
+    LARGE_INTEGER CreationTime;
+    LARGE_INTEGER LastAccessTime;
+    LARGE_INTEGER LastWriteTime;
+    LARGE_INTEGER ChangeTime;
+    LARGE_INTEGER AllocationSize;
+    LARGE_INTEGER EndOfFile;
+    ULONG FileAttributes;
+    ULONG ReparseTag;
+    ULONG NumberOfLinks;
+    ULONG DeviceType;
+    ULONG DeviceCharacteristics;
+    ULONG Reserved;
+    LARGE_INTEGER VolumeSerialNumber;
+    BYTE FileId128[16];
+} VX_FILE_STAT_BASIC_INFO;
+
+VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID buf, DWORD size)
+{
+    HANDLE h;
+    FILE_BASIC_INFO bi;
+    FILE_STANDARD_INFO si;
+    BY_HANDLE_FILE_INFORMATION bhi;
+    DWORD err;
+    VX_TRACE("GetFileInformationByName");
+    if (!name || !name[0] || !buf) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (cls == 2 /* FileCaseSensitiveByNameInfo */) {
+        if (size < sizeof(ULONG)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES) return FALSE;
+        *(ULONG *)buf = 0;
+        return TRUE;
+    }
+    if (cls != 0 && cls != 1 && cls != 3) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if ((cls == 0 && size < sizeof(VX_FILE_STAT_INFO)) ||
+        (cls == 1 && size < sizeof(VX_FILE_STAT_LX_INFO)) ||
+        (cls == 3 && size < sizeof(VX_FILE_STAT_BASIC_INFO))) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    h = CreateFileW(name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        h = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h == INVALID_HANDLE_VALUE) return FALSE;
+    }
+    vx_memset(&bi, 0, sizeof(bi));
+    vx_memset(&si, 0, sizeof(si));
+    vx_memset(&bhi, 0, sizeof(bhi));
+    if (!GetFileInformationByHandle(h, &bhi)) {
+        err = GetLastError();
+        CloseHandle(h);
+        SetLastError(err);
+        return FALSE;
+    }
+    GetFileInformationByHandleEx(h, FileBasicInfo, &bi, sizeof(bi));
+    GetFileInformationByHandleEx(h, FileStandardInfo, &si, sizeof(si));
+    {
+        ULONG reparse_tag = 0;
+        if (bhi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            WIN32_FIND_DATAW fd;
+            HANDLE fh = FindFirstFileW(name, &fd);
+            if (fh != INVALID_HANDLE_VALUE) { reparse_tag = fd.dwReserved0; FindClose(fh); }
+        }
+        if (cls == 0 || cls == 1) {
+            VX_FILE_STAT_INFO *out = (VX_FILE_STAT_INFO *)buf;
+            vx_memset(buf, 0, cls == 1 ? sizeof(VX_FILE_STAT_LX_INFO) : sizeof(VX_FILE_STAT_INFO));
+            out->FileId.LowPart = bhi.nFileIndexLow;
+            out->FileId.HighPart = (LONG)bhi.nFileIndexHigh;
+            out->CreationTime = bi.CreationTime.QuadPart ? bi.CreationTime : (LARGE_INTEGER){ .u = { bhi.ftCreationTime.dwLowDateTime, (LONG)bhi.ftCreationTime.dwHighDateTime } };
+            out->LastAccessTime = bi.LastAccessTime.QuadPart ? bi.LastAccessTime : (LARGE_INTEGER){ .u = { bhi.ftLastAccessTime.dwLowDateTime, (LONG)bhi.ftLastAccessTime.dwHighDateTime } };
+            out->LastWriteTime = bi.LastWriteTime.QuadPart ? bi.LastWriteTime : (LARGE_INTEGER){ .u = { bhi.ftLastWriteTime.dwLowDateTime, (LONG)bhi.ftLastWriteTime.dwHighDateTime } };
+            out->ChangeTime = bi.ChangeTime.QuadPart ? bi.ChangeTime : out->LastWriteTime;
+            out->AllocationSize = si.AllocationSize;
+            out->EndOfFile.LowPart = bhi.nFileSizeLow;
+            out->EndOfFile.HighPart = (LONG)bhi.nFileSizeHigh;
+            out->FileAttributes = bhi.dwFileAttributes;
+            out->ReparseTag = reparse_tag;
+            out->NumberOfLinks = bhi.nNumberOfLinks ? bhi.nNumberOfLinks : 1;
+            out->EffectiveAccess = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+        } else {
+            VX_FILE_STAT_BASIC_INFO *out = (VX_FILE_STAT_BASIC_INFO *)buf;
+            vx_memset(out, 0, sizeof(*out));
+            out->FileId.LowPart = bhi.nFileIndexLow;
+            out->FileId.HighPart = (LONG)bhi.nFileIndexHigh;
+            out->CreationTime = bi.CreationTime.QuadPart ? bi.CreationTime : (LARGE_INTEGER){ .u = { bhi.ftCreationTime.dwLowDateTime, (LONG)bhi.ftCreationTime.dwHighDateTime } };
+            out->LastAccessTime = bi.LastAccessTime.QuadPart ? bi.LastAccessTime : (LARGE_INTEGER){ .u = { bhi.ftLastAccessTime.dwLowDateTime, (LONG)bhi.ftLastAccessTime.dwHighDateTime } };
+            out->LastWriteTime = bi.LastWriteTime.QuadPart ? bi.LastWriteTime : (LARGE_INTEGER){ .u = { bhi.ftLastWriteTime.dwLowDateTime, (LONG)bhi.ftLastWriteTime.dwHighDateTime } };
+            out->ChangeTime = bi.ChangeTime.QuadPart ? bi.ChangeTime : out->LastWriteTime;
+            out->AllocationSize = si.AllocationSize;
+            out->EndOfFile.LowPart = bhi.nFileSizeLow;
+            out->EndOfFile.HighPart = (LONG)bhi.nFileSizeHigh;
+            out->FileAttributes = bhi.dwFileAttributes;
+            out->ReparseTag = reparse_tag;
+            out->NumberOfLinks = bhi.nNumberOfLinks ? bhi.nNumberOfLinks : 1;
+            out->VolumeSerialNumber.QuadPart = (LONGLONG)bhi.dwVolumeSerialNumber;
+            vx_memcpy(out->FileId128, &out->FileId, sizeof(out->FileId));
+        }
+    }
+    CloseHandle(h);
+    return TRUE;
+}
+
+/* ---- GetDiskSpaceInformation (Windows 10 1803) ------------------------------
+ * The space on a volume counted in allocation units, for all of it and for
+ * the caller (quotas). Vista's GetDiskFreeSpace(Ex) has the same numbers in
+ * clusters and bytes; storage pools and reserves do not exist here (0). */
+/* n / d without the C runtime's 64-bit division (32-bit builds link none) */
+static ULONGLONG div_units(ULONGLONG n, ULONGLONG d)
+{
+#ifdef _WIN64
+    return n / d;
+#else
+    ULONGLONG q = 0, r = 0;
+    int i;
+    for (i = 63; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1);
+        if (r >= d) { r -= d; q |= 1ULL << i; }
+    }
+    return q;
+#endif
+}
+
+VX_EXPORT HRESULT WINAPI vx_GetDiskSpaceInformationW(LPCWSTR root, DISK_SPACE_INFORMATION *info)
+{
+    DWORD spc, bps, freec, totalc;
+    ULARGE_INTEGER callerfree, callertotal, totalfree;
+    ULONGLONG unit;
+    VX_TRACE("GetDiskSpaceInformationW");
+    if (!info) return E_INVALIDARG;
+    if (!GetDiskFreeSpaceW(root, &spc, &bps, &freec, &totalc) ||
+        !GetDiskFreeSpaceExW(root, &callerfree, &callertotal, &totalfree))
+        return HRESULT_FROM_WIN32(GetLastError());
+    unit = (ULONGLONG)spc * bps;
+    if (!unit) return E_FAIL;
+    vx_memset(info, 0, sizeof(*info));
+    info->CallerTotalAllocationUnits = div_units(callertotal.QuadPart, unit);
+    info->CallerAvailableAllocationUnits = div_units(callerfree.QuadPart, unit);
+    info->ActualTotalAllocationUnits = info->CallerTotalAllocationUnits;
+    info->ActualAvailableAllocationUnits = div_units(totalfree.QuadPart, unit);
+    if (info->ActualAvailableAllocationUnits > info->ActualTotalAllocationUnits)
+        info->ActualAvailableAllocationUnits = info->ActualTotalAllocationUnits;
+    info->UsedAllocationUnits = info->ActualTotalAllocationUnits - info->ActualAvailableAllocationUnits;
+    info->SectorsPerAllocationUnit = spc;
+    info->BytesPerSector = bps;
+    return S_OK;
+}
+
+VX_EXPORT HRESULT WINAPI vx_GetDiskSpaceInformationA(LPCSTR root, DISK_SPACE_INFORMATION *info)
+{
+    WCHAR *w = NULL;
+    HRESULT hr;
+    VX_TRACE("GetDiskSpaceInformationA");
+    if (root) {
+        UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
+        int n = MultiByteToWideChar(cp, 0, root, -1, NULL, 0);
+        if (n <= 0) return HRESULT_FROM_WIN32(GetLastError());
+        if (!(w = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n * sizeof(WCHAR)))) return E_OUTOFMEMORY;
+        MultiByteToWideChar(cp, 0, root, -1, w, n);
+    }
+    hr = vx_GetDiskSpaceInformationW(w, info);
+    if (w) HeapFree(GetProcessHeap(), 0, w);
+    return hr;
+}
+
+/* ---- ReadDirectoryChangesExW (Windows 10 1709) ------------------------------
+ * The plain records (ReadDirectoryNotifyInformation) are ReadDirectoryChangesW's.
+ * The extended ones carry each file's attributes, times, size and id, which
+ * the file system here does not report with the change: refused, so the
+ * program asks for the plain records (what it does on Windows before 1709). */
+VX_EXPORT BOOL WINAPI vx_ReadDirectoryChangesExW(HANDLE dir, LPVOID buf, DWORD len, BOOL subtree, DWORD filter,
+                                                LPDWORD returned, LPOVERLAPPED ov,
+                                                LPOVERLAPPED_COMPLETION_ROUTINE done, int cls)
+{
+    VX_TRACE("ReadDirectoryChangesExW");
+    if (cls == 1 /* ReadDirectoryNotifyInformation */)
+        return ReadDirectoryChangesW(dir, buf, len, subtree, filter, returned, ov, done);
+    SetLastError(cls == 2 /* ReadDirectoryNotifyExtendedInformation */ ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+    return FALSE;
+}

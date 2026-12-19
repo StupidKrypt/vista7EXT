@@ -41,11 +41,14 @@ static void apply(job *j, vxp_log_fn log, void *ctx)
         wsprintfW(m, L"Could not save the settings (error %d).", (int)r);
         log(ctx, m);
         j->st.failed++;
-    } else if (!vx_wcsicmp(j->layer, VX_LAYER_NOTHING)) {
-        log(ctx, L"Settings saved: none of its own (its folder's do not count for it).");
-    } else if (j->layer[0]) {
-        wsprintfW(m, L"Settings saved: %s", j->layer);
-        log(ctx, m);
+    } else {
+        if (j->isdir && j->layer[0]) vx_meta_write(j->key, NULL, L"manual", TRUE);
+        if (!vx_wcsicmp(j->layer, VX_LAYER_NOTHING))
+            log(ctx, L"Settings saved: none of its own (its folder's do not count for it).");
+        else if (j->layer[0]) {
+            wsprintfW(m, L"Settings saved: %s", j->layer);
+            log(ctx, m);
+        }
     }
 }
 
@@ -59,9 +62,13 @@ void job_do(job *j, vxp_log_fn log, void *ctx)
     vxp_work_begin(INFINITE);                              /* (the service may be at work) */
     if (j->op == OP_APPLY) apply(j, log, ctx);
     else {
-        if (j->isdir) j->restored = vxp_restore_dir(j->path, log, ctx, &j->failed);
-        else if ((j->restored = vxp_restore_file(j->path, log, ctx)) < 0) { j->restored = 0; j->failed = 1; }
+        DWORD a = GetFileAttributesW(j->path);
+        if (a != INVALID_FILE_ATTRIBUTES) {
+            if (j->isdir) j->restored = vxp_restore_dir(j->path, log, ctx, &j->failed);
+            else if ((j->restored = vxp_restore_file(j->path, log, ctx)) < 0) { j->restored = 0; j->failed = 1; }
+        }
         vx_choose_layer(j->key, L"OFF");                   /* the service leaves it alone from now on */
+        vx_meta_delete(j->key);
     }
     vxp_work_end();
 }
@@ -72,10 +79,12 @@ static BOOL g_got;
 
 void job_as_admin(job *j, HWND wnd)
 {
-    WCHAR args[MAX_PATH + 700];
+    WCHAR args[MAX_PATH + 700], hbuf[32];
     DWORD code;
     int how;
-    wsprintfW(args, L"/job %u %d \"%s\" ", (DWORD)(ULONG_PTR)wnd, j->op, j->path);
+    hbuf[0] = 0;
+    vx_cat_num(hbuf, 32, (ULONG_PTR)wnd);
+    wsprintfW(args, L"/job %s %d \"%s\" ", hbuf, j->op, j->path);
     vx_wcscatn(args, j->layer, MAX_PATH + 700);
     g_job = j;
     g_got = FALSE;
@@ -104,6 +113,7 @@ static void send(HWND wnd, ULONG_PTR what, const void *data, SIZE_T size)
 {
     COPYDATASTRUCT cd;
     DWORD_PTR r;
+    if (!wnd) return;
     cd.dwData = what;
     cd.cbData = (DWORD)size;
     cd.lpData = (void *)data;
@@ -120,15 +130,22 @@ int job_child(void)
     int argc = 0;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     HWND wnd;
-    DWORD a, n = 0;
+    DWORD a;
+    ULONG_PTR n = 0;
     const WCHAR *s;
     if (!argv || argc < 5) return 2;
-    for (s = argv[2]; *s >= '0' && *s <= '9'; s++) n = n * 10 + (DWORD)(*s - '0');
-    wnd = (HWND)(ULONG_PTR)n;
+    for (s = argv[2]; *s >= '0' && *s <= '9'; s++) n = n * 10 + (ULONG_PTR)(*s - '0');
+    wnd = (HWND)n;
     j.op = argv[3][0] - '0';
-    if ((j.op != OP_APPLY && j.op != OP_UNDO) || !vxp_full_path(argv[4], j.path) || vxp_off_limits(j.path) ||
-        (a = GetFileAttributesW(j.path)) == INVALID_FILE_ATTRIBUTES) return 2;
-    j.isdir = (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if ((j.op != OP_APPLY && j.op != OP_UNDO) || !vxp_full_path(argv[4], j.path) || vxp_off_limits(j.path)) return 2;
+    a = GetFileAttributesW(j.path);
+    if (a == INVALID_FILE_ATTRIBUTES && j.op == OP_APPLY) return 2;
+    j.isdir = (a != INVALID_FILE_ATTRIBUTES) ? ((a & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                                             : (j.path[0] && j.path[vx_wcslen(j.path) - 1] == '\\');
+    {
+        SIZE_T len = vx_wcslen(j.path);
+        if (j.isdir && len > 3 && j.path[len - 1] == '\\') j.path[len - 1] = 0;
+    }
     vx_wcscpyn(j.key, j.path, MAX_PATH);
     if (j.isdir) vx_wcscatn(j.key, L"\\", MAX_PATH);
     vx_wcscpyn(j.layer, rest_of_line(5), 600);

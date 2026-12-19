@@ -16,7 +16,7 @@ static BYTE *signature_block(const WCHAR *path, DWORD *len)
     DWORD got = 0, size, nt, off = 0, cb = 0;
     if (f == INVALID_HANDLE_VALUE) return NULL;
     size = GetFileSize(f, NULL);
-    if (ReadFile(f, hdr, sizeof(hdr), &got, NULL) && got >= 0x40 && hdr[0] == 'M' && hdr[1] == 'Z' &&
+    if (ReadFile(f, hdr, sizeof(hdr), &got, NULL) && got >= 0x100 && hdr[0] == 'M' && hdr[1] == 'Z' &&
         (nt = *(DWORD *)(hdr + 0x3C)) <= got - 0x100 && *(DWORD *)(hdr + nt) == IMAGE_NT_SIGNATURE) {
         WORD magic = *(WORD *)(hdr + nt + 24);
         /* DataDirectory[4] (security): after the optional header's fixed part */
@@ -86,7 +86,7 @@ BOOL by_microsoft(const WCHAR *path)
     int e = embedded_by_microsoft(path);
     if (e >= 0) return e == 1;
     if (CryptCATAdminAcquireContext(&ca, NULL, 0)) {
-        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
         if (f != INVALID_HANDLE_VALUE) {
             BYTE hash[64];
             DWORD hl = sizeof(hash);

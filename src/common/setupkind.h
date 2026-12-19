@@ -44,6 +44,8 @@ static BOOL version_strings_have(const WCHAR *path, const WCHAR **words, int nw)
     return r;
 }
 
+static char sk_low(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
 /* the program's manifest has one of these words (installer engines name themselves there) */
 static BOOL manifest_has(const WCHAR *path, const char *const *marks, int nm)
 {
@@ -59,7 +61,7 @@ static BOOL manifest_has(const WCHAR *path, const char *const *marks, int nm)
             SIZE_T ml = vx_strlen(marks[j]);
             for (i = 0; i + ml <= n && !found; i++) {
                 SIZE_T k = 0;
-                while (k < ml && (t[i + k] | 32) == (marks[j][k] | 32)) k++;
+                while (k < ml && sk_low(t[i + k]) == sk_low(marks[j][k])) k++;
                 found = k == ml;
             }
         }

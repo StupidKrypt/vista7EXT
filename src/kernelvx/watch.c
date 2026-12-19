@@ -71,11 +71,12 @@ static BOOL printable(BYTE c) { return c >= 0x20 && c < 0x7f; }
 
 static void stack_message(ULONG_PTR sp)
 {
-    ULONG_PTR top = (ULONG_PTR)((NT_TIB *)NtCurrentTeb())->StackBase, end = sp + 16384, i;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    ULONG_PTR top = (ULONG_PTR)tib->StackBase, lim = (ULONG_PTR)tib->StackLimit, end = sp + 16384, i;
     const BYTE *m = (const BYTE *)sp;
     int step;
-    if (!sp || sp >= top) return;
-    if (end > top) end = top;
+    if (!sp || sp < lim || sp >= top) return;
+    if (end < sp || end > top) end = top;
     for (step = 1; step <= 2; step++) {
         ULONG_PTR run = 0, start = 0, align;
         for (align = 0; align < (ULONG_PTR)step; align++) {
