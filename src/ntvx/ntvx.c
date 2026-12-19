@@ -146,6 +146,26 @@ VX_EXPORT void NTAPI vx_RtlGetDeviceFamilyInfoEnum(ULONGLONG *uap, DWORD *family
     if (form) *form = 0;        /* DEVICEFAMILYDEVICEFORM_UNKNOWN */
 }
 
+/* Windows 10: the same as names, "Windows.Desktop" and "Unknown"; the sizes
+ * are in bytes, with the 0. Too small: both sizes needed, nothing written.
+ * Edge Update looks it up in ntdll. */
+VX_EXPORT NTSTATUS NTAPI vx_RtlConvertDeviceFamilyInfoToString(DWORD *family_size, DWORD *form_size, WCHAR *family, WCHAR *form)
+{
+    static const WCHAR desktop[] = L"Windows.Desktop", unknown[] = L"Unknown";
+    VX_TRACE("RtlConvertDeviceFamilyInfoToString");
+    if (!family_size || !form_size) return (NTSTATUS)0xC000000DL;                 /* STATUS_INVALID_PARAMETER */
+    if (*family_size < sizeof(desktop) || *form_size < sizeof(unknown) || !family || !form) {
+        *family_size = sizeof(desktop);
+        *form_size = sizeof(unknown);
+        return (NTSTATUS)0xC0000023L;                 /* STATUS_BUFFER_TOO_SMALL */
+    }
+    vx_memcpy(family, desktop, sizeof(desktop));
+    vx_memcpy(form, unknown, sizeof(unknown));
+    *family_size = sizeof(desktop);
+    *form_size = sizeof(unknown);
+    return 0;
+}
+
 /* RtlGetNtVersionNumbers: Windows' own one returns numbers built into ntdll,
  * not the PEB, so a program told another version would see two different
  * versions. When VistaExt changed the PEB (a version setting), this answers

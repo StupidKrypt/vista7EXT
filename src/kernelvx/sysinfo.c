@@ -645,3 +645,29 @@ VX_EXPORT BOOL WINAPI vx_SetComputerNameEx2W(COMPUTER_NAME_FORMAT type, DWORD fl
     if (flags) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return SetComputerNameExW(type, name);
 }
+
+/* Windows 10: has Windows' first-run setup (OOBE) finished? Its updater
+ * (Edge Update, built on Google's Omaha) looks it up in kernel32 and, when it
+ * is missing, stops with the lookup's error, 0x8007007F: Edge's offline .msi
+ * failed on Windows 7 that way. Windows keeps the setup's state in
+ * HKLM\SYSTEM\Setup: SystemSetupInProgress (Windows being installed) and
+ * OOBEInProgress (its first-run screens) are 1 until it is done. */
+static DWORD setup_value(HKEY k, const WCHAR *name)
+{
+    DWORD v = 0, type, cb = sizeof(v);
+    return !RegQueryValueExW(k, name, NULL, &type, (BYTE *)&v, &cb) && type == REG_DWORD && cb == sizeof(v) ? v : 0;
+}
+
+VX_EXPORT BOOL WINAPI vx_OOBEComplete(BOOL *complete)
+{
+    HKEY k;
+    BOOL done = TRUE;
+    VX_TRACE("OOBEComplete");
+    if (!complete) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k)) {
+        done = !setup_value(k, L"SystemSetupInProgress") && !setup_value(k, L"OOBEInProgress");
+        RegCloseKey(k);
+    }
+    *complete = done;
+    return TRUE;
+}
