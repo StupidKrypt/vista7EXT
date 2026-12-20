@@ -355,4 +355,6 @@ for os in $OSES; do
     python3 -I tools/vistacheck.py --os $os out/$os-{x86,x64}/*.dll || {
         echo "error: a $os DLL imports something $os lacks"; exit 1; }
 done
+# a name a VX_FEW companion has must be in VX_FEW_ADDED, or no program reaches it
+python3 -I tools/fewcheck.py $OSES || { echo "error: add those names to VX_FEW_ADDED (src/common/companions.h)"; exit 1; }
 echo "done: $(for os in $OSES; do echo -n "out/$os-x86 out/$os-x64 "; done)"

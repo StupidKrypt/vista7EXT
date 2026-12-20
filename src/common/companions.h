@@ -62,6 +62,8 @@
  * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
  * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
  * Vista and 7 powrprof -> powrvx (Windows 8's).
+ * Every name such a companion has that this Windows' DLL lacks must be in
+ * VX_FEW_ADDED, or no program is sent to it (tools/fewcheck.py checks).
  * Chromium and Electron programs load these on demand (delay-load), and
  * whoever looks them up with GetProcAddress gets Windows' answer. */
 #define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW)
@@ -78,13 +80,16 @@
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
-                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
+                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
+                       "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
+                       VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
-                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", VX_FEW_ALL_ADDED }
+                       "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
+                       "PowerDeterminePlatformRoleEx", VX_FEW_ALL_ADDED }
 #else
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
