@@ -20,6 +20,9 @@
 #define _WIN32_WINNT 0x0600
 #include <windows.h>
 #include <tlhelp32.h>
+/* psapi.dll's GetProcessMemoryInfo: the kit runs on a plain Vista, without
+ * VistaExt, and kernel32 has it (K32GetProcessMemoryInfo) only from Windows 7 */
+#define PSAPI_VERSION 1
 #include <psapi.h>
 #include <bcrypt.h>
 #include "../../src/common/vx.h"

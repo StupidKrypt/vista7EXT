@@ -47,7 +47,7 @@ set "H=%KIT%\vxvm\bin\%OSA%\vxhwcheck.exe"
 set "NF=%KIT%\vxvm\bin\%OSA%\nofault.exe"
 set "VX=%ProgramFiles%\VistaExt"
 if not exist "%H%" (
-    echo The kit is incomplete: %H% is missing. Unpack the whole zip and run it again.
+    echo The kit is incomplete: !H! is missing. Unpack the whole zip and run it again.
     pause
     exit /b 1
 )
@@ -78,7 +78,18 @@ set /a HOURS=HOURS+0
 if !HOURS! lss 0 set "HOURS=0"
 if !HOURS! gtr 72 set "HOURS=72"
 
-for /f "delims=" %%s in ('"%H%" stamp') do set "STAMP=%%s"
+set "STAMP="
+for /f "delims=" %%s in ('"%H%" stamp 2^>nul') do set "STAMP=%%s"
+rem no date from the helper: it cannot run here (a function this Windows lacks,
+rem blocked by antivirus...); without it, nothing below can work
+if not defined STAMP (
+    echo.
+    echo The kit's helper ^(vxvm\bin\%OSA%\vxhwcheck.exe^) cannot run on this PC,
+    echo so the test cannot run. Please send a photo of any error message
+    echo Windows showed, and the kit's VERSION.txt.
+    pause
+    exit /b 1
+)
 set "R=%OUTBASE%\VistaExt test %COMPUTERNAME% %STAMP%"
 mkdir "%R%\system" "%R%\vistaext" "%R%\apps" "%R%\soak" "%R%\events" 2>nul
 set "S=%R%\SUMMARY.txt"
@@ -398,10 +409,11 @@ goto :eof
 
 :runapps
 rem runapps <label>: each program for 60 seconds, then closed
+set "RUNLBL=%~1"
 for /f "usebackq delims=" %%f in ("%APPS%\torun.txt") do (
     "%H%" app 60 "%%f" > "%APPS%\run-%~1-%%~nf.txt" 2>&1
     for /f "tokens=1*" %%a in ('findstr /b "RESULT" "%APPS%\run-%~1-%%~nf.txt"') do (
-        >> "%APPS%\results.txt" echo %~1 %%~nxf: %%b
+        >> "%APPS%\results.txt" echo !RUNLBL! %%~nxf: %%b
         if "%~1"=="first" call :sum "  %%~nxf: %%b"
     )
     ping -n 6 127.0.0.1 >nul

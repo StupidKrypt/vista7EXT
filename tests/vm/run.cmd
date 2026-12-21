@@ -464,7 +464,7 @@ ping -n 4 127.0.0.1 >nul
 ping -n 5 127.0.0.1 >nul
 if defined BYHAND (
     echo.
-    echo Results: %R%\results.txt
+    echo Results: !R!\results.txt
     pause
     exit /b 0
 )
@@ -763,7 +763,7 @@ set "HW=1"
 if !NEWW! GTR 0 (
     set "HW=0"
     rem a new watcher is still there: whose, and what is on screen
-    2>nul >COM1 echo SHOT helper-%A%
+    2>nul >COM1 echo SHOT helper-!A!
     ping -n 6 127.0.0.1 >nul
     >>"%LOG%" echo   !NEWW! new watcher^(s^); still running:
     wmic process where "name='vxwatch.exe' or name='crashtest.exe' or name='WerFault.exe'" get ProcessId,ParentProcessId,CommandLine /format:list 2>nul | find "=" >> "%LOG%"

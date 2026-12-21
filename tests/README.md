@@ -49,7 +49,12 @@ feature test. Each feature has its own folder and works alone, for example:
 - `tests/cpufeat/run.sh`: what an error report says about the processor: a
   processor with AVX on Vista (which cannot use it) is not "a processor
   without AVX"
-- `tests/hw/run.sh`: the hardware kit's helper
+- `tests/hw/run.sh`: the hardware kit's helper; that it imports nothing a
+  plain Vista lacks (`tests/hw/vistaimports.py`: it runs without VistaExt);
+  that the kit's batch files put no path into a `( )` block as `%VAR%`
+  (`tests/hw/cmdblocks.py`: a folder "VistaExtTestKit (1)" closed the window
+  at once); `RUN-TESTS.cmd` run from such a folder; the kit stopping with a
+  message when its helper cannot run
 - `tests/package/run.sh`: every file for System32/SysWOW64 carries the
   `VistaExt-owned-file` marker (without it an update leaves the old file)
 - `tests/install/run.sh`: the real `install.cmd` and `uninstall.cmd` in a
@@ -151,6 +156,8 @@ That folder, zipped, is what to send for bug fixes.
   in the kit, so they must not change the user's settings or remove anything.
 - A new kind of measurement: a command in `tests/hw/vxhwcheck.c`, a test of
   it in `tests/hw/run.sh`, a step in `tests/hw/RUN-TESTS.cmd`.
+- In the kit's batch files, inside `( ... )` use `!VAR!`, not `%VAR%`, for
+  anything that can hold a path; the helper may import only what Vista has.
 - Then `tests/vm/vm.sh kit` and try the zip on a real PC.
 
 ## 4. Analysis tools

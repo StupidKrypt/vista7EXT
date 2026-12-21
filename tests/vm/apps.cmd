@@ -358,7 +358,8 @@ reg query "HKLM\SOFTWARE\VistaExt" /v ReportRun 2>nul | find /i "!SET!" >nul && 
     2>nul >COM1 echo SHOT !TAG!-setup-2
 )
 rem a setup with pages (Steam's): Next, Next, Install, Finish
-for /l %%k in (1,1,%~4) do (
+set "NKEYS=%~4"
+for /l %%k in (1,1,!NKEYS!) do (
     2>nul >COM1 echo KEYS ret
     ping -n 21 127.0.0.1 >nul
     2>nul >COM1 echo SHOT !TAG!-setup-page%%k
@@ -450,7 +451,7 @@ for %%k in ("HKCU\Software" "HKLM\SOFTWARE" "HKLM\SOFTWARE\Wow6432Node") do reg 
 if defined LEFT (call :say "!TAG!: Programs and Features entry still there") else (call :say "!TAG!: Programs and Features entry removed")
 for %%d in ("%APPDATA%\!TAG!" "%LOCALAPPDATA%\!TAG!" "%ProgramFiles(x86)%\!TAG!" "%ProgramFiles%\!TAG!") do if exist "%%~d" (
     dir /s /b /a-d "%%~d" 2>nul | find /c /v "" > "%T%\n.txt"
-    for /f %%n in (%T%\n.txt) do call :say "!TAG!: %%~d still has %%n file(s)"
+    for /f "usebackq" %%n in ("!T!\n.txt") do call :say "!TAG!: %%~d still has %%n file(s)"
 )
 reg query "HKLM\SOFTWARE\VistaExt\Memory" 2>nul | find /i "!TAG!" > "%T%\m.txt"
 for /f %%c in ('find /c /v "" ^< "%T%\m.txt"') do call :say "!TAG!: VistaExt registrations left right after: %%c"
@@ -505,10 +506,12 @@ set "IMG=%~nx2"
 call :say "### !TAG!: its own pages: %~3"
 start "" /b "%B%\vxdbg.exe" 360 "!PROG!" --no-first-run > "%R%\!TAG!-pages-run.txt" 2>&1
 ping -n 46 127.0.0.1 >nul
-for %%p in (%~3) do (
+set "PAGES=%~3"
+set "PFX=%~4"
+for %%p in (!PAGES!) do (
     2>nul >COM1 echo KEYS ctrl-l
     ping -n 3 127.0.0.1 >nul
-    2>nul >COM1 echo TYPE %~4%%p
+    2>nul >COM1 echo TYPE !PFX!%%p
     ping -n 4 127.0.0.1 >nul
     2>nul >COM1 echo KEYS ret
     ping -n 16 127.0.0.1 >nul

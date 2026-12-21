@@ -19,6 +19,9 @@ tests/hw/build.sh "$T/bin" || { echo "FAIL: vxhwcheck builds"; exit 1; }
 for an in x64 x86; do
     H="$T/bin/$an/vxhwcheck.exe"
     [ -f "$H" ] || { check "$an vxhwcheck.exe builds" false; continue; }
+    # it runs without VistaExt: on a plain Vista, a Windows 7 import
+    # (K32GetProcessMemoryInfo, Beta 1.8 test 6) stopped it before it started
+    check "$an vxhwcheck.exe imports nothing Vista SP2 lacks" python3 tests/hw/vistaimports.py third_party/winexports "$H"
     wine "$H" stamp >"$T/stamp-$an.txt" 2>&1
     check "$an stamp: a date and time for file names" bash -c "tr -d '\r' <'$T/stamp-$an.txt' | grep -Eq '^20[0-9]{2}-[01][0-9]-[0-3][0-9]_[0-2][0-9][0-5][0-9]$'"
     m1=$(wine "$H" minutes 2>/dev/null | tr -d '\r'); sleep 61; m2=$(wine "$H" minutes 2>/dev/null | tr -d '\r')
@@ -62,6 +65,24 @@ for an in x64 x86; do
     check "$an stats: VistaExt's running programs with memory and handles" has "$T/stats-$an.txt" 'vxauto.exe pid [0-9]* ws [0-9]* KB private [0-9]* KB handles [0-9]* threads [0-9]*'
     wineserver -k 2>/dev/null; sleep 1
 done
+# The kit unpacked to "VistaExtTestKit (1)" (a second download of the zip):
+# a path put into a ( ... ) block with %VAR% ended the block at its ")", and
+# cmd closed the window at once (Beta 1.8 test 6, on a real Vista PC).
+check "kit's batch files: no path in a ( ) block as %VAR%" python3 tests/hw/cmdblocks.py tests/hw/RUN-TESTS.cmd tests/vm/run.cmd tests/vm/apps.cmd tests/vm/deps.cmd tests/vm/perf.cmd tests/vm/prepare.cmd
+printf '@echo off\r\nif 1==1 (\r\n    echo %%KIT%%\r\n)\r\n' > "$T/bad.cmd"
+check "the scan finds one (so it is not blind)" bash -c "! python3 tests/hw/cmdblocks.py '$T/bad.cmd' >/dev/null"
+K="$WINEPREFIX/drive_c/dl/VistaExtTestKit (1)"; rm -rf "$WINEPREFIX/drive_c/dl"
+mkdir -p "$K/vxvm/bin/x64" "$K/vxvm/bin/x86"; cp tests/hw/RUN-TESTS.cmd "$K/"
+: > "$K/vxvm/bin/x64/vxhwcheck.exe"; : > "$K/vxvm/bin/x86/vxhwcheck.exe"
+echo | wine cmd /c 'C:\dl\VistaExtTestKit (1)\RUN-TESTS.cmd' >"$T/parens.txt" 2>&1
+check "RUN-TESTS.cmd in a folder \"VistaExtTestKit (1)\" runs (here: up to \"VistaExt is not installed\")" has "$T/parens.txt" 'VistaExt is not installed on this PC'
+# VistaExt there, but the helper cannot start (here: an empty file; on the
+# Vista PC: "Entry Point Not Found"): the kit says so and stops, instead of
+# leaving an empty results folder
+mkdir -p "$WINEPREFIX/drive_c/Program Files/VistaExt"; : > "$WINEPREFIX/drive_c/Program Files/VistaExt/vxauto.exe"
+printf '2\r\n\r\n' | wine cmd /c 'C:\dl\VistaExtTestKit (1)\RUN-TESTS.cmd' /out 'C:\dl\results' >"$T/nohelper.txt" 2>&1
+check "a helper that cannot run is reported, and the kit stops" bash -c "tr -d '\r' <'$T/nohelper.txt' | grep -q 'cannot run on this PC' && ! tr -d '\r' <'$T/nohelper.txt' | grep -q '1/6'"
+rm -rf "$WINEPREFIX/drive_c/Program Files/VistaExt"
 echo
 [ $fail = 0 ] && echo "all hardware-kit helper checks passed" || echo "$fail hardware-kit helper check(s) failed"
 exit $fail
