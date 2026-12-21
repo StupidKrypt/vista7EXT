@@ -597,6 +597,39 @@ BOOL vx_meta_read(const WCHAR *path, vx_meta *out)
     return TRUE;
 }
 
+static int added_num(const WCHAR *p, int n)
+{
+    int v = 0;
+    for (; n; n--, p++) {
+        if (*p < '0' || *p > '9') return -1;
+        v = v * 10 + (*p - '0');
+    }
+    return v;
+}
+
+void vx_meta_added_local(const WCHAR *utc, WCHAR *out, SIZE_T cch)
+{
+    SYSTEMTIME u, l;
+    int y, mo, d, h, mi, se;
+    vx_wcscpyn(out, utc ? utc : L"", cch);
+    if (!utc || vx_wcslen(utc) < 19 || utc[4] != '-' || utc[7] != '-' || utc[10] != ' ' || utc[13] != ':' || utc[16] != ':') return;
+    y = added_num(utc, 4); mo = added_num(utc + 5, 2); d = added_num(utc + 8, 2);
+    h = added_num(utc + 11, 2); mi = added_num(utc + 14, 2); se = added_num(utc + 17, 2);
+    if (y < 1601 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 59) return;
+    vx_memset(&u, 0, sizeof(u));
+    u.wYear = (WORD)y; u.wMonth = (WORD)mo; u.wDay = (WORD)d;
+    u.wHour = (WORD)h; u.wMinute = (WORD)mi; u.wSecond = (WORD)se;
+    /* (the rule of that date: summer time or not) */
+    if (!SystemTimeToTzSpecificLocalTime(NULL, &u, &l) || cch < 20) return;
+    out[0] = 0;
+    cat4(out, cch, l.wYear); vx_wcscatn(out, L"-", cch);
+    cat2(out, cch, l.wMonth); vx_wcscatn(out, L"-", cch);
+    cat2(out, cch, l.wDay); vx_wcscatn(out, L" ", cch);
+    cat2(out, cch, l.wHour); vx_wcscatn(out, L":", cch);
+    cat2(out, cch, l.wMinute); vx_wcscatn(out, L":", cch);
+    cat2(out, cch, l.wSecond);
+}
+
 LONG vx_meta_write(const WCHAR *path, const WCHAR *name, const WCHAR *source, BOOL is_folder)
 {
     HKEY k;

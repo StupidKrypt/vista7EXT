@@ -64,6 +64,55 @@ expset *locate(job *j, const char *dll)
     return s && s->found ? s : NULL;
 }
 
+/* A DLL that is neither in the program's folder nor in System32 can still
+ * be loaded through a side-by-side assembly: the program's own (a folder
+ * beside it with the DLL and that folder's <name>.manifest: Chrome's and
+ * Brave's Application\<version>\chrome_elf.dll) or Windows' store
+ * (%windir%\WinSxS: gdiplus.dll, which Vista and 7 have only there). Where
+ * it is goes into where. A guess only for the store: whether the program
+ * asks for that assembly is in its manifest. */
+static BOOL side_by_side(job *j, const char *dll, WCHAR *where /* MAX_PATH */)
+{
+    WCHAR pat[MAX_PATH], f[MAX_PATH], wdll[64], base[64];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    SIZE_T n, k;
+    BOOL found = FALSE;
+    for (n = 0; dll[n] && n < 63; n++) wdll[n] = (WCHAR)(unsigned char)dll[n];
+    wdll[n] = 0;
+    vx_wcscpyn(base, wdll, 64);
+    for (k = vx_wcslen(base); k && base[k - 1] != '.'; k--) ;
+    if (k) base[k - 1] = 0;
+    if (j->appdir[0] && vx_wcslen(j->appdir) < MAX_PATH - 80) {
+        join(pat, j->appdir, "*");
+        if ((h = FindFirstFileW(pat, &fd)) != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+                if (vx_wcslen(j->appdir) + 2 * vx_wcslen(fd.cFileName) + 80 >= MAX_PATH) continue;
+                wsprintfW(f, L"%s\\%s\\%s.manifest", j->appdir, fd.cFileName, fd.cFileName);
+                if (!file_exists(f)) continue;
+                wsprintfW(f, L"%s\\%s\\%s", j->appdir, fd.cFileName, wdll);
+                if (file_exists(f)) { vx_wcscpyn(where, f, MAX_PATH); found = TRUE; }
+            } while (!found && FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        if (found) return TRUE;
+    }
+    n = GetWindowsDirectoryW(pat, MAX_PATH);
+    if (!n || n + vx_wcslen(base) + 40 >= MAX_PATH) return FALSE;
+    wsprintfW(pat + n, L"\\WinSxS\\%s_*%s*", j->p->is64 ? L"amd64" : L"x86", base);
+    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        pat[n] = 0;
+        if (n + vx_wcslen(fd.cFileName) + vx_wcslen(wdll) + 12 >= MAX_PATH) continue;
+        wsprintfW(f, L"%s\\WinSxS\\%s\\%s", pat, fd.cFileName, wdll);
+        if (file_exists(f)) { vx_wcscpyn(where, f, MAX_PATH); found = TRUE; }
+    } while (!found && FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+
 static BOOL apiset_lookup_v2(const BYTE *sec, DWORD ssz, const char *short_name, char *host, DWORD hcap)
 {
     typedef struct { DWORD NameOffset, NameLength, DataOffset; } e2_t;
@@ -544,6 +593,11 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
     if (!real || !real->found) {
         join(path, j->appdir, dll);
         if (m < 0 && file_exists(path)) return;              /* ships with the program */
+        if (m < 0 && side_by_side(j, dll, path)) {
+            header(j);
+            vxlog(j->log, L"  %s: side by side, %s%s", wdll, path, delay ? L" (loaded on demand)" : L"");
+            return;
+        }
         if (m < 0) {
             header(j);
             vxlog(j->log, L"  %s: DLL not found on this system%s", wdll, delay ? L" (loaded on demand)" : L"");

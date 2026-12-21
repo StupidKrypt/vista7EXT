@@ -83,6 +83,9 @@ LONG vx_meta_write(const WCHAR *path, const WCHAR *name, const WCHAR *source, BO
 BOOL vx_meta_read(const WCHAR *path, vx_meta *out);
 void vx_meta_delete(const WCHAR *path);
 void vx_meta_default_name(const WCHAR *path, WCHAR *out, SIZE_T cch);
+/* "Added" is kept in UTC ("YYYY-MM-DD hh:mm:ss"): the same in this PC's local
+ * time, for showing (anything else is copied as it is) */
+void vx_meta_added_local(const WCHAR *utc, WCHAR *out, SIZE_T cch);
 
 /* Parse a layer string such as L"WIN10 WEBVIEW2 ARGS:--no-sandbox". */
 void vx_parse_layer(const WCHAR *s, vx_layer *out);

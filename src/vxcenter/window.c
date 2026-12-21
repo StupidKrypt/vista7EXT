@@ -284,7 +284,8 @@ static void add_list_row(const WCHAR *path, const WCHAR *reg_kind, BOOL is_folde
     int row;
     if (vx_meta_read(path, &m)) {
         vx_wcscpyn(name, m.name, 128);
-        vx_wcscpyn(added, m.added[0] ? m.added : L"-", 32);
+        if (m.added[0]) vx_meta_added_local(m.added, added, 32);
+        else vx_wcscpyn(added, L"-", 32);
         vx_wcscpyn(src, m.source[0] ? m.source : (reg_kind && reg_kind[0] ? reg_kind : L"auto"), 24);
     } else {
         vx_meta_default_name(path, name, 128);
@@ -294,7 +295,7 @@ static void add_list_row(const WCHAR *path, const WCHAR *reg_kind, BOOL is_folde
         else vx_wcscpyn(src, is_folder ? L"manual" : L"auto", 24);
     }
     if (src[0] >= 'a' && src[0] <= 'z') src[0] -= 32;
-    /* Shorten UTC timestamp "YYYY-MM-DD HH:MM:SS" -> "YYYY-MM-DD HH:MM" for compact column */
+    /* "YYYY-MM-DD HH:MM:SS" -> "YYYY-MM-DD HH:MM" for a compact column */
     if (vx_wcslen(added) >= 16) added[16] = 0;
 
     vx_wcscpyn(probe, path, MAX_PATH);
