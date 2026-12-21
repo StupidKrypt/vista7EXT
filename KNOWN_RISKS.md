@@ -641,7 +641,7 @@ Windows 10 cookie and cache functions (Edge only); InteractionContext
 
 - Per-path IFEO filtering (`UseFilter`, Windows 7 and later) would stop the verifier being switched on for other programs of the same name. It wasn't used because Vista doesn't support it.
 
-## Changes from the code audit (AUDIT.md)
+## Changes from the code audit (2026-11-24)
 
 - **Programs called setup.exe can be set up now.** Vista, 7 and 8 all have
   System32\oobe\Setup.exe, which made VistaExt refuse every program of that

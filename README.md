@@ -80,95 +80,30 @@ Output: six builds (`out/vista-x64`, `-x86`, `out/win7-…`, `out/win8-…`), an
 
 `tools/gen.py` writes each DLL's `.def`, per build. It turns every compiled `vx_Name` function into the export `Name`. The name lists come from Wine's builds of the DLLs, One-Core-API's API-set specs (`third_party/oca-apisets`), and the real Vista, 7 and 8 DLLs' names and export numbers (`third_party/winexports`). Each build forwards only names its Windows has, and keeps that Windows' export numbers, so programs importing by number get the same function as without VistaExt.
 
-## Tests
+## Testing
 
-### Under Wine
+### On your own PC
 
-```bash
-tests/run_wine.sh
-```
+Install VistaExt and use your programs. If something fails, the release's
+`vx-diagnostics.cmd` (in `VistaExt.zip`, and installed in VistaExt's folder)
+collects what is needed for a report.
 
-```bash
-tests/run_msi.sh
-```
+For an in-depth test on a real Vista, 7, 8 or 8.1 PC, use the **hardware
+test kit** (`VistaExtTestKit.zip`): unpack it, right-click `RUN-TESTS.cmd`,
+"Run as administrator", and choose how many hours. It tests the VistaExt
+installed on the PC (it never installs or removes it and changes none of
+your settings): Windows' updates and DLLs, VistaExt's files and service,
+test programs that need functions of Windows 8 to 11, the programs you list,
+and all of it again and again for hours. At the end a results folder is on
+the desktop; zip it and attach it to your report. The kit's `README.txt`
+explains it, including nightly runs and several PCs.
 
-`run_wine.sh` builds a fake "Vista" system folder (Wine's kernel32/user32 with every VistaExt function removed) and a test program that imports functions of newer Windows. For both architectures it checks that:
+### For developers
 
-- the program fails to load without VistaExt
-- with it, all checks pass (Wine has no Application Verifier, so there `vxpatch /rewrite`, kept for this test only, writes the names into the file)
-- the Windows 10, 7 and folder-wide 8.1 settings are reported correctly
-- the WebView2 runtime folder reaches the program
-- `/undo` restores the original
-
-It also runs two tests of single parts, which work alone too: `tests/path/run.sh` compares the `PathCch*` functions with 27,323 recorded answers of Windows 8's own DLL, and `tests/lookup/run.sh` checks the name lookups that don't wait (`GetAddrInfoExW`).
-
-Some checks need a display. `gamescope --backend headless -- tests/run_wine.sh` gives them one that you don't see.
-
-`run_msi.sh` builds a package that requires Windows 8.1, 10 and Installer 5.0, then checks `msifix` as on Vista and as on 7.
-
-Wine is not Vista: its fake "Vista" lacks every function VistaExt wraps, and Wine's `msi.dll` drops replaced streams, so the virtual-machine tests below are the real check.
-
-### On real Windows Vista, 7 and 8 (virtual machines)
-
-**VM commands run only when asked for:** `SKIP_VM_TESTS=false tests/vm/vm.sh test <vm>`. Without it, every command that would boot a VM prints "SKIPPED". `VX_VM_ONLY=reports` tests only the error reports and the right-click menus.
-
-`tests/vm/vm.sh` installs Windows unattended from your own installation disc into a QEMU/KVM virtual machine, once per Windows version. Each test run then boots a throw-away copy with a test CD, and Windows runs the whole cycle by itself: `install.cmd`, the tests, `uninstall.cmd`, then it shuts down. The results are copied back and printed. The VMs have no network, run as a 30-day trial without a product key, and log on as Administrator with a blank password: they are for testing only.
-
-```bash
-tests/vm/vm.sh install vista64 <Vista SP2 x64 DVD>.iso "Windows Vista ULTIMATE"
-```
-
-```bash
-tests/vm/vm.sh test vista64
-```
-
-The install takes about 10 minutes with KVM; a test run takes about 3. Use `x86` as a fourth argument for a 32-bit disc. The edition is the image name on the disc (`Windows 7 ULTIMATE`, `Windows Vista BUSINESS`, ...). Needs `qemu-system-x86_64` with KVM, `genisoimage`, `mtools`, `dosfstools` and ImageMagick; run `./build.sh`, `./package.sh` and `tests/run_wine.sh` first. Results are in `out/vm/<name>/results`, including a picture of VistaExt Center (`center.png`). While a VM runs, its screen is on VNC at `127.0.0.1` (the port is printed).
-
-In each VM, `tests/vm/run.cmd` checks, for 64- and 32-bit programs:
-
-- installing: what is added, what is left alone, installing again over it
-- the test program: Windows refuses it without VistaExt; with it every check passes, the file is unchanged, and a program of the same name elsewhere is left alone
-- programs made for a newer Windows, started in every way (Explorer, a command prompt, a service, each other, with and without full rights)
-- the told version everywhere a program can ask; `vxpatch`, its settings, undo
-- setups saved to Downloads, the helpers they unpack and start, setups that refuse this Windows, driver packages, Microsoft's own
-- the tray icon, the window, the right-click menus (opened and read), the crash window, the error reports
-- on and off, also interrupted and in Safe Mode
-- `msifix` with Windows Installer itself
-- uninstalling, with programs running and with a restart
-
-Results for the build after Beta 1.7 (commit 7e4b52b, 2026-12-12, not released yet): Vista SP2 x86 330/330 and x64 451/451, Windows 7 SP1 x86 328/328 and x64 449/449, Windows 8 x86 321/321 and x64 442/442, Windows 8.1 x86 319/319 and x64 440/440. Results for Beta 1.7 itself (2026-12-12): Vista SP2 x86 327/327 and x64 448/448, Windows 7 SP1 x86 325/325 and x64 446/446, Windows 8 x86 318/318 and x64 439/439, Windows 8.1 x86 316/316 and x64 437/437 ([pictures](docs/screenshots/tests/)). Earlier results (branch `overnight-2026-12-04`, 2026-12-05): Vista SP2 x64 448/448, Vista SP2 x86 327/327, Windows 7 SP1 x64 446/446, Windows 7 SP1 x86 325/325, Windows 8 x64 439/439; uninstalling with a restart and updating from Beta 1.4 pass on Vista x64 (2026-12-04 night build; Windows 7 x64 also). Beta 1.4 (2026-12-03): Vista x64 388/388, Vista x86 286/286, 7 x64 386/386, 7 x86 284/284, 8 x64 381/381, uninstalling on all five, updating from Beta 1.3 on all five and from Beta 1.1 on Vista x86 and 7 x86. That includes the in-memory mode, the crash window, the performance measurements, the global version through every API, the registry and WMI, setups in Downloads and their helpers, the on/off switch and Safe Mode (Windows restarts twice). The 64-bit VMs have Microsoft's C runtime update installed, as users have it.
-
-### Real programs
-
-```bash
-tests/vm/vm.sh apps win7x64
-```
-
-Boots a VM with network access and a CD made from `out/apps` (programs you downloaded and unpacked yourself; see `tests/vm/apps.cmd` for the layout). It installs Microsoft's C runtime update (and on Vista KB971512) from `out/apps/dl/prereq/*.msu`, restarting once if needed, then installs VistaExt with `VistaExtSetup.exe /quiet`. Each program is started twice: set up with plain `vxpatch` from `C:\Apps`, and copied into Program Files with no step at all, so only the VistaExt service acts. It takes a screenshot after a minute and records whether the program still runs; at the end it uninstalls with `VistaExtSetup.exe /uninstall /quiet` and checks that everything is gone. `VX_APPS="brave discord"` limits the run. Each start goes through `tests/vm/vxdbg.exe`, a small debugger that reports crashes (module + offset), exit codes and debug output, and `VX_TRACE=1` makes VistaExt report each replacement function a program calls and every function it looks up with `GetProcAddress`. `tools/gapscan.py <out.json> <name>=<program folder>` lists what a program's files import that Vista, 7 and 8 lack, and whether VistaExt has it, from copies of the real system folders in `out/apps/sys`.
-
-Microsoft Edge comes as Microsoft's offline MSI for businesses (`MicrosoftEdgeEnterpriseX64.msi` / `X86.msi` from Microsoft's Edge download page). `tools/unpack-omaha-msi.sh <msi> out/apps/x/edge-x64` (and `edge-x86`) unpacks it into the folder layout Edge's own setup installs, without running anything: the MSI holds Edge Update's installer, whose payload is LZMA with 7-Zip's BCJ2 filter (`tools/bcj2dec.c` undoes it), which holds Edge's setup, which holds the browser. `VX_APPS=setups tests/vm/vm.sh apps <vm>` installs VistaExt with its wizard on the VM's keyboard, then runs the real Spotify, Discord and Steam setups from Downloads (from `out/apps/dl`) and uninstalls them from Programs and Features; results in KNOWN_RISKS.md §11. `VX_APPS=edge tests/vm/vm.sh apps <vm>` then starts Edge on its own pages (settings, favorites, history: its WebUI 2.0 interface). In the test VMs only, Edge's policies switch off its first-run pages, sign-in, sync and default-browser question.
-
-### Keeping test VMs ready
-
-```bash
-tests/vm/vm.sh prepare win7x64
-```
-
-Once per VM: installs Microsoft's updates from `out/apps/dl/prereq` and keeps the disk as `prepared.qcow2`. Every later run starts from it, so no run has to install the updates and restart first (`VX_VM_CLEAN=1` starts from the bare `base.qcow2`). The disk of the last run stays as `run.qcow2` until the next run (`VX_VM_KEEP=0` deletes it), for a look afterwards.
-
-### Performance
-
-`tests/vm/vxbench.c` runs as part of `vm.sh test` (or alone: `VX_VM_ONLY=bench tests/vm/vm.sh test <vm>`). It measures the same operations on plain Windows and with VistaExt: process start, heap, locks, threads, `LoadLibrary`, `GetProcAddress`, shared memory, and VistaExt's own `WaitOnAddress` (next to the earlier design, in the same run) and precise clock. `KNOWN_RISKS.md` §8 has the numbers.
-
-### Video playback
-
-```bash
-tests/vm/vm.sh video win7x64
-```
-
-Brave and Firefox (from `out/apps`; `VX_VIDEO_APPS="brave firefox edge"` picks others) each open `tests/vm/video.html` with nothing but its URL on the command line. The page comes from `tests/vm/videoserve.py` on the host. It plays a 4K YouTube video through YouTube's public embed API, laid out at 3840x2160 so that YouTube itself picks 2160p if the browser keeps up. It measures the quality played, video seconds per wall-clock second, stalls and the page's own frame rate, and sends the results back. Nothing in it is specific to one browser: any browser, in a VM or on a real PC, can open the same page. The VM records the CPU load, and any crash VistaExt's crash window reports. Results: `out/vm/<name>/results/video`.
-
-The test CD also works on its own, for another VM program or a spare PC: `tests/vm/vm.sh testcd` writes `out/vm/test.iso`; insert it and run `\vxvm\run.cmd` as administrator. It installs and removes VistaExt, and puts the results in a folder on the desktop.
+The test suites (Wine on Linux, virtual machines, the hardware kit's
+sources) and the analysis tools are on the
+[`testing` branch](https://github.com/StupidKrypt/vista7EXT/tree/testing).
+Its `tests/README.md` explains how to run each level.
 
 ## Known limits
 

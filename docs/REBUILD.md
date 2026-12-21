@@ -10,7 +10,7 @@ Windows 8, which the steps below were not yet tested on; their suites pass
 
 ## What the bugs so far have in common
 
-Every entry of REVIEW.md, KNOWN_RISKS.md and the commit messages was sorted by
+Every entry of the review notes, KNOWN_RISKS.md and the commit messages was sorted by
 its cause. Five causes account for most of the work:
 
 1. **Program files are changed.** A program made for Windows 10 says so in its
@@ -264,7 +264,7 @@ Found with the suites and programs after step 4 (4 December 2026):
 - An error report named what a program would lack *without* VistaExt. Now it names what
   Windows said was missing.
 - `NtOpenKeyEx`: Windows 8's own ignores `REG_OPTION_OPEN_LINK`, only `OBJ_OPENLINK` in the
-  attributes opens a link (measured); REVIEW.md K-8 had assumed both.
+  attributes opens a link (measured); the review (K-8) had assumed both.
 - Files inside a package are rewritten, not registered. Step 3 had taken away that a
   program's header is lowered there, too, and such a program got neither the told version
   nor anyone who looks at the programs it starts. Chrome's .msi installs on Windows 8 since.
