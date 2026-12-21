@@ -43,6 +43,8 @@ if not exist "%VX%\vxauto.exe" (
     if exist "%VX%\installed.txt" for /f "usebackq delims=" %%f in ("%VX%\installed.txt") do (
         for %%p in ("%%f" "%%~dpfVistaExt.off\%%~nxf") do if exist "%%~p" (
             findstr /m /l /c:"VistaExt-owned-file" "%%~p" >nul 2>&1 && del /f /q "%%~p" >nul 2>&1
+            rem (vxprop.dll before Beta 1.8 test 6 had no marker; no Windows file has its name)
+            if /i "%%~nxp"=="vxprop.dll" del /f /q "%%~p" >nul 2>&1
         )
     )
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /f >nul 2>&1
