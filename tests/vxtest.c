@@ -16,6 +16,8 @@
 #include <dbghelp.h>
 #include <wintrust.h>
 #include <softpub.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
 /* The functions are declared by the SDK headers; the test links them
  * against its own import library that says they live in kernel32/user32. */
@@ -452,6 +454,86 @@ static void test_newer_apis(void)
     }
 }
 
+
+/* ActivateAudioInterfaceAsync's caller (Windows 8): an agile completion
+ * handler, told on another thread (Wine's uuid library lacks these two) */
+static const GUID k_iid_aa_handler = { 0x41d949ab, 0x9862, 0x444a, { 0x80, 0xf6, 0xc2, 0x61, 0x33, 0x4d, 0xa5, 0xeb } };
+static const GUID k_iid_audioclient = { 0x1cb9ad4c, 0xdbfa, 0x4c32, { 0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2 } };
+typedef struct { IActivateAudioInterfaceCompletionHandler h; HANDLE done; DWORD thread; LONG calls; } aa_handler;
+static HRESULT STDMETHODCALLTYPE aa_qi(IActivateAudioInterfaceCompletionHandler *t, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAgileObject) ||
+        IsEqualIID(iid, &k_iid_aa_handler)) { *out = t; return S_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE aa_ref(IActivateAudioInterfaceCompletionHandler *t) { return 1; }
+static HRESULT STDMETHODCALLTYPE aa_done(IActivateAudioInterfaceCompletionHandler *t, IActivateAudioInterfaceAsyncOperation *op)
+{
+    aa_handler *a = (aa_handler *)t;
+    a->thread = GetCurrentThreadId();
+    InterlockedIncrement(&a->calls);
+    SetEvent(a->done);
+    return S_OK;
+}
+static IActivateAudioInterfaceCompletionHandlerVtbl aa_vtbl = { aa_qi, aa_ref, aa_ref, aa_done };
+
+static void test_activate_audio(void)
+{
+    typedef HRESULT (WINAPI *act_t)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
+                                    IActivateAudioInterfaceAsyncOperation **);
+    act_t act = (act_t)impl(L"mmdvx.dll", "ActivateAudioInterfaceAsync");
+    aa_handler a;
+    IActivateAudioInterfaceAsyncOperation *op = NULL;
+    HRESULT hr, res = E_FAIL;
+    IUnknown *got = (IUnknown *)1;
+    /* Discord Phoenix's discord_media_core.dll imports it from mmdevapi (Vista, 7) */
+    CHECK(act != NULL, L"mmdvx: ActivateAudioInterfaceAsync (Windows 8's, for mmdevapi's imports)");
+    CHECK(any(L"mmdvx.dll", "DllGetClassObject") != NULL, L"mmdvx: mmdevapi's own functions forwarded");
+    if (!act) return;
+    a.h.lpVtbl = &aa_vtbl;
+    a.done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    a.thread = 0;
+    a.calls = 0;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    hr = act(L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", &k_iid_audioclient, NULL, &a.h, &op);
+    CHECK(hr == S_OK && op, L"ActivateAudioInterfaceAsync: the default speakers (DEVINTERFACE_AUDIO_RENDER) are asked for");
+    if (hr == S_OK && op) {
+        DWORD w = WaitForSingleObject(a.done, 10000);
+        CHECK(!w && a.calls == 1 && a.thread != GetCurrentThreadId(),
+              L"ActivateAudioInterfaceAsync: the handler is told once, on another thread");
+        hr = op->lpVtbl->GetActivateResult(op, &res, &got);
+        con_print(L"  info  ActivateAudioInterfaceAsync: 0x%08x (0x%08x is \"no such device\")\r\n", (UINT)res, (UINT)HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        CHECK(hr == S_OK && (SUCCEEDED(res) ? got != NULL : got == NULL) && res != E_NOTIMPL,
+              L"GetActivateResult: an IAudioClient, or Windows' reason (no audio device)");
+        if (SUCCEEDED(res) && got) {
+            IAudioClient *ac = NULL;
+            CHECK(SUCCEEDED(got->lpVtbl->QueryInterface(got, &k_iid_audioclient, (void **)&ac)) && ac,
+                  L"GetActivateResult: what it gives is an IAudioClient");
+            if (ac) ac->lpVtbl->Release(ac);
+            got->lpVtbl->Release(got);
+        }
+        op->lpVtbl->Release(op);
+    }
+    op = (IActivateAudioInterfaceAsyncOperation *)1;
+    CHECK(FAILED(act(L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", &k_iid_audioclient, NULL, NULL, &op)),
+          L"ActivateAudioInterfaceAsync: no handler, an error");
+    CHECK(FAILED(act(NULL, &k_iid_audioclient, NULL, &a.h, &op)), L"ActivateAudioInterfaceAsync: no device, an error");
+    /* Windows 10's process loopback ("VAD\\Process_Loopback"): told it fails */
+    ResetEvent(a.done);
+    op = NULL;
+    hr = act(L"VAD\\Process_Loopback", &k_iid_audioclient, NULL, &a.h, &op);
+    if (hr == S_OK && op) {
+        res = S_OK; got = (IUnknown *)1;
+        WaitForSingleObject(a.done, 10000);
+        CHECK(op->lpVtbl->GetActivateResult(op, &res, &got) == S_OK && FAILED(res) && !got,
+              L"ActivateAudioInterfaceAsync: Windows 10's process loopback fails through the handler");
+        op->lpVtbl->Release(op);
+    } else CHECK(FAILED(hr), L"ActivateAudioInterfaceAsync: Windows 10's process loopback fails");
+    CoUninitialize();
+    CloseHandle(a.done);
+}
+
 static void test_program_imports(void)
 {
     typedef struct { UINT h; LUID luid; ULONG sources; BOOL ppr; } info_t;
@@ -482,6 +564,20 @@ static void test_program_imports(void)
         o.luid.LowPart = 0xFFFFFFF0; o.luid.HighPart = 0x7FFFFFF0; o.h = 0;
         CHECK(op(&o) < 0, L"D3DKMTOpenAdapterFromLuid: an unknown card is refused");
     }
+
+    /* Windows 8.1: Discord's video-codec-probe.exe imports it (Chromium asks
+     * whether a card can show video on an overlay plane) */
+    p = any(L"gdi32.dll", "D3DKMTGetMultiPlaneOverlayCaps");
+    CHECK(p != NULL, L"D3DKMTGetMultiPlaneOverlayCaps is found through gdi32");
+    if (p) {
+        struct { UINT h, src, planes, rgb, yuv, caps; float stretch, shrink; } c;
+        vx_memset(&c, 0xAB, sizeof(c));
+        c.h = 0; c.src = 0;
+        CHECK(((LONG (WINAPI *)(void *))p)(&c) < 0, L"D3DKMTGetMultiPlaneOverlayCaps: no overlay planes here (an error)");
+        CHECK(((LONG (WINAPI *)(void *))p)(NULL) < 0, L"D3DKMTGetMultiPlaneOverlayCaps: no place for the answer, an error");
+    }
+
+    test_activate_audio();
 
     CHECK(inc && dec, L"CoIncrementMTAUsage and CoDecrementMTAUsage are found through ole32");
     if (inc && dec) {

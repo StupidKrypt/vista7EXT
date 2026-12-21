@@ -164,6 +164,10 @@ tests/lookup/run.sh; expect "GetAddrInfoExW without waiting" 0 $?
 
 note "Sorting the list of registered programs and folders"
 tests/listsort/run.sh; expect "Registered apps list sorts by the clicked column" 0 $?
+note "Error reports: what the processor lacks, and what this Windows has off (AVX on Vista)"
+tests/cpufeat/run.sh; expect "AVX on Vista is told as Windows' limit, not the processor's" 0 $?
+note "vxpatch /check: DLLs of side-by-side assemblies (WinSxS, the program's own)"
+tests/sxs/run.sh; expect "Side-by-side DLLs are not reported missing" 0 $?
 
 note "Check for updates (vxupd.exe and the window's button)"
 tests/update/run.sh; expect "Check for updates" 0 $?

@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 T=${TESTDIR:-$PWD/out/test}/listsort
+export TZ=America/New_York      # the list shows "Added" in local time
 export WINEPREFIX=$T/prefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
 mkdir -p "$T"
 [ -d "$WINEPREFIX/drive_c" ] || wineboot -i >/dev/null 2>&1
@@ -18,7 +19,7 @@ for a in x86_64:x86_64:x64 i686:i386:x86; do
         -o "$T/listsort-$winarch.exe" -ffunction-sections -Wl,--gc-sections -Wl,--entry=$entry -Wl,--subsystem,console \
         -lkernel32 -lntdll -luser32 -ladvapi32 -lshell32
     echo "List sorting, $winarch:"
-    timeout 120 wine "$T/listsort-$winarch.exe" "$(winepath -w "out/vista-$archname/vxcenter.exe")" || rc=1
+    timeout 120 wine "$T/listsort-$winarch.exe" "$(winepath -w "out/vista-$archname/vxcenter.exe")" "$(winepath -w "out/vista-$archname/vxctl.exe")" || rc=1
     wineserver -k 2>/dev/null || true
 done
 exit $rc

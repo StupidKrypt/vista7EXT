@@ -103,6 +103,45 @@ static void expect(HANDLE proc, const WCHAR *what, int col, const WCHAR *const w
     }
 }
 
+/* vxctl list shows the same local time, with seconds */
+static void vxctl_list_check(const WCHAR *vxctl)
+{
+    static char out[65536];
+    WCHAR cmd[600];
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    HANDLE rd, wr;
+    DWORD got, all = 0;
+    BOOL ok = FALSE;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    vx_memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wr;
+    wsprintfW(cmd, L"\"%s\" list", vxctl);
+    if (CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(wr);
+        while (all < sizeof(out) - 1 && ReadFile(rd, out + all, sizeof(out) - 1 - all, &got, NULL) && got) all += got;
+        out[all] = 0;
+        WaitForSingleObject(pi.hProcess, 10000);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    } else CloseHandle(wr);
+    CloseHandle(rd);
+    {
+        const char *want = "2026-03-01 05:00:00", *p;
+        for (p = out; *p && !ok; p++) {
+            const char *a = p, *b = want;
+            while (*b && *a == *b) a++, b++;
+            if (!*b) ok = TRUE;
+        }
+    }
+    con_print(L"%s: vxctl list shows Added in local time\r\n", ok ? L"PASS" : L"FAIL");
+    if (!ok) { g_fail++; con_print(L"   its output (%u bytes) has no \"2026-03-01 05:00:00\"\r\n", (unsigned)all); }
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     static const WCHAR *const by_name[ROWS]    = { L"alpha", L"bravo.exe", L"Charlie", L"Folder" };
@@ -157,10 +196,17 @@ int wmain(int argc, WCHAR **argv)
     }
     Sleep(300);
     expect(pi.hProcess, L"Refresh keeps Z to A by name", 0, by_name_rev);
+    /* "Added" is kept in UTC and shown in local time (run.sh sets New York:
+     * UTC-5 in winter); rows are Z to A by name now */
+    {
+        static const WCHAR *const added_local[ROWS] = { L"-", L"2025-12-31 18:59", L"-", L"2026-03-01 05:00" };
+        expect(pi.hProcess, L"Added is shown in local time", 2, added_local);
+    }
 
 done:
     if (w) PostMessageW(w, WM_CLOSE, 0, 0);
     if (WaitForSingleObject(pi.hProcess, 5000)) TerminateProcess(pi.hProcess, 1);
+    if (argc > 2) vxctl_list_check(argv[2]);
     entries(FALSE);
     con_print(g_fail ? L"%d list sorting check(s) failed\r\n" : L"all list sorting checks passed\r\n", g_fail);
     return g_fail ? 1 : 0;

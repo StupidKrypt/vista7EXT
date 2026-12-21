@@ -43,6 +43,12 @@ feature test. Each feature has its own folder and works alone, for example:
 - `tests/update/run.sh`: the Check for updates button
 - `tests/userfolder/run.sh`: user-registered folders override exclusions
 - `tests/listsort/run.sh`, `tests/lookup/run.sh`, `tests/path/run.sh`
+- `tests/sxs/run.sh`: `vxpatch /check` finds DLLs in side-by-side assemblies
+  (Windows' WinSxS, a program's own version folder) and still reports one
+  that is nowhere
+- `tests/cpufeat/run.sh`: what an error report says about the processor: a
+  processor with AVX on Vista (which cannot use it) is not "a processor
+  without AVX"
 - `tests/hw/run.sh`: the hardware kit's helper
 - `tests/package/run.sh`: every file for System32/SysWOW64 carries the
   `VistaExt-owned-file` marker (without it an update leaves the old file)
