@@ -728,21 +728,29 @@ call :run 120 "%W%\tlslocal.exe" !SECVX!
 call :expect "%A% TLS: in a program VistaExt runs !SECVX!" 0 !RC!
 rem crash window: a windowed program that stops itself after 4 s
 call :say "### %A%: crash window (picture: shots\crash-%A%.png)"
+rem crashtest takes "told Windows 10" for "restarted from the crash window"
+rem and ends at once: told this Windows' own version here, also on a PC whose
+rem VistaExt tells every program Windows 10 (a real PC, the hardware kit)
+reg add "HKCU\SOFTWARE\VistaExt\Layers" /v "%W%\crashtest.exe" /d REAL /f >nul 2>&1
+del "%W%\restarted-as-10.txt" 2>nul
+rem the crash windows already open (every windowed program VistaExt runs has
+rem one waiting) are noted first: only a new one is crashtest's, and only new
+rem ones are closed
+call :watch_mark
 start "" "%W%\crashtest.exe"
 ping -n 12 127.0.0.1 >nul
-tasklist /fi "imagename eq vxwatch.exe" 2>nul | find /i "vxwatch.exe" >nul
-call :expect "%A% crash window appears after the program crashed" 0 !errorlevel!
+call :new_watchers
+set "HW=1"
+if !NEWW! GTR 0 set "HW=0"
+call :expect "%A% crash window appears after the program crashed" 0 !HW!
 tasklist /fi "imagename eq crashtest.exe" 2>nul | find /i "crashtest.exe" >nul
 call :expect "%A% ... and the program itself is gone (no Windows error box holding it)" 1 !errorlevel!
 2>nul >COM1 echo SHOT crash-%A%
 ping -n 6 127.0.0.1 >nul
-taskkill /f /im vxwatch.exe >nul 2>&1
+call :new_watchers kill
 rem a helper process (started by the program itself) that crashes gets no
 rem window of its own: the main process is the one users see
-rem watchers of other windowed programs still running are counted first:
-rem only a new one would be the helper's
-set "N0=0"
-for /f %%n in ('tasklist /fi "imagename eq vxwatch.exe" 2^>nul ^| find /c /i "vxwatch.exe"') do set "N0=%%n"
+call :watch_mark
 start "" "%W%\crashtest.exe" /helper
 ping -n 6 127.0.0.1 >nul
 rem the program waits for its crashed helper (Windows Error Reporting may hold
@@ -750,23 +758,19 @@ rem it for a while); its own watcher runs, silently, until it ends: so wait for
 rem the program to end before looking for a crash window
 for /l %%w in (1,1,30) do (tasklist /fi "imagename eq crashtest.exe" 2>nul | find /i "crashtest.exe" >nul && ping -n 2 127.0.0.1 >nul)
 ping -n 4 127.0.0.1 >nul
-set "N1=0"
-for /f %%n in ('tasklist /fi "imagename eq vxwatch.exe" 2^>nul ^| find /c /i "vxwatch.exe"') do set "N1=%%n"
+call :new_watchers
 set "HW=1"
-if !N1! GTR !N0! (
+if !NEWW! GTR 0 (
     set "HW=0"
     rem a new watcher is still there: whose, and what is on screen
     2>nul >COM1 echo SHOT helper-%A%
     ping -n 6 127.0.0.1 >nul
-    >>"%LOG%" echo   watchers before !N0!, after !N1!; still running:
+    >>"%LOG%" echo   !NEWW! new watcher^(s^); still running:
     wmic process where "name='vxwatch.exe' or name='crashtest.exe' or name='WerFault.exe'" get ProcessId,ParentProcessId,CommandLine /format:list 2>nul | find "=" >> "%LOG%"
     wmic process get Name,ProcessId /format:csv 2>nul | find "," >> "%LOG%"
-) else if !N0! GTR 0 (
-    >>"%LOG%" echo   ^(!N0! watcher^(s^) of other windowed programs still running were there before^)
-    wmic process get Name,ProcessId,ParentProcessId /format:csv 2>nul | find "," >> "%LOG%"
 )
 call :expect "%A% no crash window for a crashed helper process of a program" 1 !HW!
-taskkill /f /im vxwatch.exe >nul 2>&1
+call :new_watchers kill
 taskkill /f /im crashtest.exe >nul 2>&1
 rem "Restart" with another version chosen: answered by the test hook, Windows 10
 set VX_WATCH_TEST_CHOICE=WIN10
@@ -781,6 +785,25 @@ call :run 60 "%W%\memhost.exe"
 call :expect "%A% memory: after /undo it is refused again" -1073741511 !RC!
 reg query "%IFEO%\memhost.exe" >nul 2>&1
 call :expect "%A% memory: /undo removes the Image File Execution Options entry" 1 !errorlevel!
+goto :eof
+
+rem watch_mark: notes the crash windows (vxwatch.exe) running now
+:watch_mark
+type nul > "%T%\watchers.txt"
+for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq vxwatch.exe" /fo csv /nh 2^>nul') do >>"%T%\watchers.txt" echo %%~p
+goto :eof
+
+rem new_watchers [kill]: NEWW = how many run now that watch_mark did not note;
+rem with "kill" those are closed (and no other: they belong to the user's
+rem programs on a real PC)
+:new_watchers
+set "NEWW=0"
+for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq vxwatch.exe" /fo csv /nh 2^>nul') do (
+    findstr /x /c:"%%~p" "%T%\watchers.txt" >nul 2>&1 || (
+        set /a NEWW+=1
+        if /i "%~1"=="kill" taskkill /f /pid %%~p >nul 2>&1
+    )
+)
 goto :eof
 
 rem ---------------------------------------------------------------------------

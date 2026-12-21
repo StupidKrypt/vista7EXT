@@ -149,6 +149,13 @@ if errorlevel 1 (call :fail "VistaExt's service (VistaExtAuto) is not running") 
 reg export "HKLM\SOFTWARE\VistaExt" "%R%\vistaext\registry-machine.reg" /y >nul 2>&1
 reg export "HKCU\SOFTWARE\VistaExt" "%R%\vistaext\registry-user.reg" /y >nul 2>&1
 reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /s > "%R%\vistaext\ifeo.txt" 2>&1
+rem The kit's own test programs: VistaExt's service registers those that need
+rem a newer Windows as soon as the kit is unzipped (in Downloads, say). Taken
+rem back here (after the lists above have them), so that the suite sees only
+rem what it sets up itself (its /undo checks: no other program of that name)
+rem and they do not stay in VistaExt's list. The kit's folder is marked "not
+rem with VistaExt" by this; its apps folder, registered later, still is.
+"%VX%\vxpatch.exe" /undo /q "%KIT%" > "%R%\vistaext\kit-undo.txt" 2>&1
 rem (where Setup puts them: installer/install.cmd)
 set "OSB=win8"
 if "!CV!"=="6.0" set "OSB=vista"
@@ -156,7 +163,22 @@ if "!CV!"=="6.1" set "OSB=win7"
 set "RN=!OSB!\%OSA%\|%windir%\System32|%VX%"
 set "RW="
 if "%OSA%"=="x64" set "RW=!OSB!\x86\|%windir%\SysWOW64|%VX%\x86"
-"%H%" files "%KIT%\manifest.txt" "!RN!" "!RW!" ".|%VX%" "webview2\|%VX%\webview2|%VX%" > "%R%\vistaext\files.txt" 2>&1
+rem only what Setup puts on this PC: not the zip's own install.cmd and
+rem documents, and on 64-bit Windows not the 32-bit tools (only the 32-bit
+rem DLLs and crash window go to SysWOW64)
+set "MF=%R%\vistaext\manifest-this-pc.txt"
+type nul > "!MF!"
+for /f "usebackq tokens=1,2*" %%a in ("%KIT%\manifest.txt") do (
+    set "KEEP=1"
+    set "LN=%%c"
+    set "NM=%%~nc"
+    if /i "%%c"=="install.cmd" set "KEEP="
+    if /i "%%c"=="KNOWN_RISKS.md" set "KEEP="
+    if /i "!NM:~0,7!"=="LICENSE" if "!LN:\=!"=="!LN!" set "KEEP="
+    if "%OSA%"=="x64" if /i "%%~xc"==".exe" if /i not "%%~nxc"=="vxwatch.exe" if not "!LN:\x86\=!"=="!LN!" set "KEEP="
+    if defined KEEP >>"!MF!" echo %%a %%b %%c
+)
+"%H%" files "!MF!" "!RN!" "!RW!" ".|%VX%" "webview2\|%VX%\webview2|%VX%" > "%R%\vistaext\files.txt" 2>&1
 set "DIFF=!errorlevel!"
 for /f "tokens=1*" %%a in ('findstr /c:"SUMMARY " "%R%\vistaext\files.txt"') do call :sum "VistaExt's files compared with the kit's build (!OSB! %OSA%): %%b"
 if not "!DIFF!"=="0" (

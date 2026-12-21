@@ -44,6 +44,13 @@ feature test. Each feature has its own folder and works alone, for example:
 - `tests/userfolder/run.sh`: user-registered folders override exclusions
 - `tests/listsort/run.sh`, `tests/lookup/run.sh`, `tests/path/run.sh`
 - `tests/hw/run.sh`: the hardware kit's helper
+- `tests/package/run.sh`: every file for System32/SysWOW64 carries the
+  `VistaExt-owned-file` marker (without it an update leaves the old file)
+- `tests/install/run.sh`: the real `install.cmd` and `uninstall.cmd` in a
+  throwaway Wine prefix that reports Vista SP2. Wine's `fc` and `findstr`
+  cannot do what they need (under Wine every update would remove all files),
+  so the test puts small stand-ins (`fc.c`, `findstr.c`) next to a copy of
+  the release folder
 
 Rules for new tests: write the test first and watch it fail; after it
 passes, break the code on purpose once (a "mutation") and make sure the test
@@ -93,8 +100,12 @@ VistaExt and changes none of the user's settings. The kit's own guide is
    `dxdiag`, services, and ~100 DLLs modern programs look for with their
    versions (`vxhwcheck dlls`).
 2. **VistaExt:** `vxctl status/list/runtimes/logs`, registry, service, its
-   files against the kit's build by SHA-256 (`vxhwcheck files`), and
-   `vx-diagnostics.cmd`.
+   files against the kit's build by SHA-256 (`vxhwcheck files`, only what
+   Setup installs on that PC: `manifest-this-pc.txt`), and
+   `vx-diagnostics.cmd`. Then the kit's own folder is taken back from
+   VistaExt (`vxpatch /undo`, see `kit-undo.txt`): the service registers its
+   test programs as soon as the kit is unzipped, which the suite's `/undo`
+   checks would otherwise see.
 3. **The suite** in "installed" mode (`run.cmd <kit> installed <folder>`):
    API sets, per-architecture programs, in-memory mode, Windows 10 headers,
    performance. Nothing installed or removed.

@@ -176,6 +176,12 @@ tests/hw/run.sh; expect "The hardware test kit's helper (vxhwcheck.exe) works" 0
 note "Microsoft's newest runtimes for Vista (vxctl runtimes, and how programs get them)"
 tests/runtimes/run.sh; expect "Microsoft's runtimes for Vista" 0 $?
 
+note "Every file for the system folders carries VistaExt's marker"
+tests/package/run.sh; expect "Files for System32/SysWOW64 carry the ownership marker" 0 $?
+
+note "install.cmd over an install whose vxprop.dll had no marker; uninstall"
+tests/install/run.sh; expect "Updating replaces (and uninstalling removes) an unmarked vxprop.dll" 0 $?
+
 note "PathCch against Windows 8's answers"
 tests/path/run.sh; expect "PathCch answers like Windows 8" 0 $?
 wineserver -k 2>/dev/null
