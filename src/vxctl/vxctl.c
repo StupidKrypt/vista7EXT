@@ -20,6 +20,10 @@
 #include "../common/diag.h"
 #include <shellapi.h>
 
+int vx_runtimes_get(const WCHAR *from_dir, int parts);   /* runtimes.c */
+int vx_runtimes_remove(void);
+int vx_runtimes_status(void);
+
 static void usage(void)
 {
     con_print(
@@ -37,7 +41,10 @@ static void usage(void)
         L"  vxctl config <path> [options]               Change profile or shims for an entry\r\n"
         L"  vxctl remove <path>                         Remove an app or folder from VistaExt\r\n"
         L"  vxctl logs [main|decisions|programs|events|setup|crashes] [--lines N]\r\n"
-        L"  vxctl reset --yes                           Reset all settings to defaults\r\n\r\n"
+        L"  vxctl reset --yes                           Reset all settings to defaults\r\n"
+        L"  vxctl runtimes get [--from <folder>] [--only vcredist|d3dcompiler] | remove | status\r\n"
+        L"                                              Vista: Microsoft's newest Visual C++ runtime and\r\n"
+        L"                                              d3dcompiler_47 for the programs VistaExt runs\r\n\r\n"
         L"Options for add / config:\r\n"
         L"  --ver <WIN7|WIN8|WIN81|WIN10|WIN11|REAL|DEFAULT|VER:a.b.c[.sp]>\r\n"
         L"  --shims <GPU,NO_DWRITE,NO_FONTALIAS,NO_TLS,NO_DPI,NO_MITIG,NO_AFUNIX,NO_DXGI|NONE>\r\n"
@@ -460,6 +467,21 @@ int wmain(int argc, WCHAR **argv)
     if (!vx_wcsicmp(argv[1], L"config")) return cmd_add_or_config(argc, argv, TRUE);
     if (!vx_wcsicmp(argv[1], L"remove")) return cmd_remove(argc, argv);
     if (!vx_wcsicmp(argv[1], L"logs")) return cmd_logs(argc, argv);
+    if (!vx_wcsicmp(argv[1], L"runtimes") && argc >= 3) {
+        if (!vx_wcsicmp(argv[2], L"get")) {
+            const WCHAR *from = NULL;
+            int j, parts = 0;
+            for (j = 3; j + 1 < argc; j += 2) {
+                if (!vx_wcsicmp(argv[j], L"--from")) from = argv[j + 1];
+                else if (!vx_wcsicmp(argv[j], L"--only") && !vx_wcsicmp(argv[j + 1], L"vcredist")) parts = 1;
+                else if (!vx_wcsicmp(argv[j], L"--only") && !vx_wcsicmp(argv[j + 1], L"d3dcompiler")) parts = 2;
+                else { usage(); return 2; }
+            }
+            return vx_runtimes_get(from, parts);
+        }
+        if (!vx_wcsicmp(argv[2], L"remove")) return vx_runtimes_remove();
+        if (!vx_wcsicmp(argv[2], L"status")) return vx_runtimes_status();
+    }
     if (!vx_wcsicmp(argv[1], L"reset")) {
         if (argc < 3 || vx_wcsicmp(argv[2], L"--yes")) {
             con_print(L"Pass --yes to confirm resetting all VistaExt settings and per-app rules to defaults.\r\n");

@@ -16,7 +16,50 @@
 typedef NTSTATUS (NTAPI *qit_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 static void *g_real_qit;
 
+/* ---- the token pseudo-handles from Windows 8 ------------------------------------
+ * GetCurrentProcessToken() is (HANDLE)-4, GetCurrentThreadToken() -5 and
+ * GetCurrentThreadEffectiveToken() -6. They are inline functions in the SDK's
+ * headers, so a program uses them without importing anything, and Vista and 7
+ * answer "invalid handle". Microsoft Edge's updater asks
+ * GetTokenInformation(GetCurrentProcessToken(), TokenUser, ...) first thing,
+ * and its .msi stopped with 0x80070006. The pseudo-handles may only be queried
+ * (TOKEN_QUERY and TOKEN_QUERY_SOURCE; Microsoft Learn, GetCurrentProcessToken),
+ * so the questions are what needs them: the real token is opened for the
+ * question and closed again. -5: the thread's impersonation token (none: the
+ * error NtOpenThreadToken gives, STATUS_NO_TOKEN); -6: that one, or the
+ * process's when the thread does not impersonate. */
+#define VX_STATUS_NO_TOKEN ((NTSTATUS)0xC000007C)
+static NTSTATUS open_pseudo(HANDLE pseudo, HANDLE *out)
+{
+    const DWORD want = TOKEN_QUERY | TOKEN_QUERY_SOURCE;
+    NTSTATUS st;
+    *out = NULL;
+    if (pseudo == (HANDLE)(LONG_PTR)-5 || pseudo == (HANDLE)(LONG_PTR)-6) {
+        /* as the process: an identification-level token is opened all the same */
+        st = NtOpenThreadToken((HANDLE)(LONG_PTR)-2, want, TRUE, out);
+        if (st < 0) st = NtOpenThreadToken((HANDLE)(LONG_PTR)-2, TOKEN_QUERY, TRUE, out);
+        if (st != VX_STATUS_NO_TOKEN || pseudo == (HANDLE)(LONG_PTR)-5) return st;
+    }
+    st = NtOpenProcessToken(NtCurrentProcess(), want, out);
+    if (st < 0) st = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, out);
+    return st;
+}
+
+static NTSTATUS NTAPI hook_qit_body(HANDLE token, ULONG cls, PVOID buf, ULONG len, PULONG ret);
+
 static NTSTATUS NTAPI hook_qit(HANDLE token, ULONG cls, PVOID buf, ULONG len, PULONG ret)
+{
+    HANDLE real_token;
+    NTSTATUS st;
+    if (token != (HANDLE)(LONG_PTR)-4 && token != (HANDLE)(LONG_PTR)-5 && token != (HANDLE)(LONG_PTR)-6)
+        return hook_qit_body(token, cls, buf, len, ret);
+    if ((st = open_pseudo(token, &real_token)) < 0) return st;
+    st = hook_qit_body(real_token, cls, buf, len, ret);
+    NtClose(real_token);
+    return st;
+}
+
+static NTSTATUS NTAPI hook_qit_body(HANDLE token, ULONG cls, PVOID buf, ULONG len, PULONG ret)
 {
     qit_fn real = (qit_fn)g_real_qit;
     NTSTATUS st = real(token, cls, buf, len, ret);

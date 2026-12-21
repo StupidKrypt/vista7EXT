@@ -12,6 +12,7 @@
 #include "patch_int.h"
 
 #include "../common/companions.h"
+#include "../common/runtimes.h"
 
 static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 
@@ -32,6 +33,61 @@ static BOOL is_absent_newdll(const char *dll)
     unsigned i;
     for (i = 0; i < sizeof(newdlls) / sizeof(newdlls[0]); i++)
         if (!vx_stricmp(dll, newdlls[i])) return TRUE;
+    return FALSE;
+}
+
+/* Microsoft's runtime DLL <orig>, and VistaExt's copy of it is in <sysdir>
+ * (vxctl runtimes, Vista only)? */
+static BOOL rt_copy_there(const WCHAR *sysdir, const char *orig)
+{
+#ifdef VX_RTDLLS
+    static const struct { const char *orig, *priv; } rt[] = {
+#define VX_RTDLL(dll, priv, x64only) { #dll ".dll", #priv ".dll" },
+        VX_RTDLLS
+#undef VX_RTDLL
+    };
+    WCHAR cp[MAX_PATH];
+    unsigned i;
+    for (i = 0; i < sizeof(rt) / sizeof(rt[0]); i++) {
+        if (vx_stricmp(orig, rt[i].orig)) continue;
+        join(cp, sysdir, rt[i].priv);
+        return file_exists(cp);
+    }
+#else
+    (void)sysdir; (void)orig;
+#endif
+    return FALSE;
+}
+
+/* the file version's major.minor of a DLL as one number (14.40: 0x000E0028);
+ * 0: none found */
+static DWORD file_version_ms(const WCHAR *path)
+{
+    DWORD size, i, ms = 0;
+    BYTE *d = read_file(path, &size);
+    if (!d) return 0;
+    for (i = 0; i + 52 <= size; i += 4)
+        if (*(const DWORD *)(d + i) == 0xFEEF04BD) { ms = *(const DWORD *)(d + i + 8); break; }
+    release_file(d);
+    return ms;
+}
+
+/* Linked by Visual C++ 14.40 (Visual Studio 17.10) or newer and using its
+ * C++ library: from 14.40 on, std::mutex and friends need msvcp140.dll 14.40
+ * or newer, and with an older one a program can crash in them (Microsoft's
+ * STL changelog). The linker's version is in the optional header. */
+static BOOL wants_newer_msvcp(const BYTE *image, const pe *p)
+{
+    DWORD o, size = p->size;
+    if (image[p->opt + 2] != 14 || image[p->opt + 3] < 40) return FALSE;
+    o = p->ndir > 1 && p->dir[1].VirtualAddress ? rva2off((pe *)p, p->dir[1].VirtualAddress) : 0;
+    while (o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= size) {
+        const IMAGE_IMPORT_DESCRIPTOR *id = (const void *)(image + o);
+        const char *dll;
+        o += sizeof(*id);
+        if (!id->Name) break;
+        if ((dll = pe_str((pe *)p, id->Name)) && !vx_stricmp(dll, "msvcp140.dll")) return TRUE;
+    }
     return FALSE;
 }
 
@@ -89,6 +145,18 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
     sys_dir(p.is64, sysdir);
     vx_memset(&j, 0, sizeof(j));
     j.p = &p; j.log = &lg; j.sysdir = sysdir; j.appdir = nc->appdir; j.path = path; j.windows_only = TRUE;
+    if (wants_newer_msvcp(d, &p) && rt_copy_there(sysdir, "msvcp140.dll")) {
+        WCHAR ap[MAX_PATH], sp[MAX_PATH];
+        DWORD v;
+        join(ap, nc->appdir, "msvcp140.dll");
+        join(sp, sysdir, "msvcp140.dll");
+        if (!file_exists(ap) && (v = file_version_ms(sp)) && v < 0x000E0028) {
+            say_why(why, cch, L"%s was built for Visual C++ 14.40 or newer; this Windows has an older one (%u.%u)",
+                    file_part(path), HIWORD(v), LOWORD(v));
+            release_file(d);
+            return FALSE;
+        }
+    }
     o = p.ndir > 1 && p.dir[1].VirtualAddress ? rva2off(&p, p.dir[1].VirtualAddress) : 0;
     while (ok && o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= size) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(d + o);
@@ -119,7 +187,11 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         n = thunk_names(&p, thunk, g_names, MAXNAMES, &ord);
         if (!e) {
             if (!is_apiset(dll)) {
-                if (is_absent_newdll(dll) && n) { why_missing(why, cch, path, dll, g_names[0], n - 1); ok = FALSE; break; }
+                if ((is_absent_newdll(dll) || rt_copy_there(sysdir, dll)) && n) {
+                    why_missing(why, cch, path, dll, g_names[0], n - 1);
+                    ok = FALSE;
+                    break;
+                }
                 continue;          /* side-by-side, PATH...: cannot tell */
             }
             for (i = 0; i < n; i++)

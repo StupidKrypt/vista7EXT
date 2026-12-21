@@ -130,41 +130,7 @@ static BOOL names_dll(const WCHAR *t)
     return FALSE;
 }
 
-/* Windows' loader told the user that a DLL or a function is missing: is it
- * something VistaExt adds? The text is in the user's language, the names in it
- * are not. A DLL that is there (in Windows, or named with its path: Windows 8
- * names the one that asked) lacks a function; one that is not there counts if
- * VistaExt has it (dcomp.dll). A program's own missing DLL is its setup's
- * business. */
-static BOOL loader_needs_us(const WCHAR *t)
-{
-    static const WCHAR *const ours[] = {
-#define VX_NEWDLL(dll, priv) L"" #dll L".dll",
-        VX_NEWDLLS
-#undef VX_NEWDLL
-    };
-    const WCHAR *s;
-    for (s = t; *s; s++) {
-        WCHAR name[MAX_PATH], full[MAX_PATH];
-        const WCHAR *b = s;
-        SIZE_T n, i;
-        if (s[0] != '.' || (s[1] | 32) != 'd' || (s[2] | 32) != 'l' || (s[3] | 32) != 'l') continue;
-        while (b > t && s - b < 200 && b[-1] > ' ' && b[-1] != '\\' && b[-1] != '"' && b[-1] != '\'' && b[-1] != 0x201C &&
-               b[-1] != 0x201E && b[-1] != 0xAB) b--;
-        n = s + 4 - b;
-        if (n < 5 || n > 100) continue;
-        if (b > t && b[-1] == '\\') return TRUE;             /* with its path */
-        vx_memcpy(name, b, n * sizeof(WCHAR));
-        name[n] = 0;
-        for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++) if (!vx_wcsicmp(name, ours[i])) return TRUE;
-        if (GetSystemDirectoryW(full, MAX_PATH) < MAX_PATH - 110) {
-            vx_wcscatn(full, L"\\", MAX_PATH);
-            vx_wcscatn(full, name, MAX_PATH);
-            if (GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) return TRUE;
-        }
-    }
-    return FALSE;
-}
+#include "loadermsg.h"
 
 /* Windows 8 names the DLL that asked with its path. A program that turned such
  * boxes off (SetErrorMode: Zoom) has ended by now, so that it is not found

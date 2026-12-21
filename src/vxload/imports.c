@@ -2,6 +2,7 @@
  * See vxload.c for what goes where. */
 #include "vxload_int.h"
 #include "../common/companions.h"
+#include "../common/runtimes.h"
 
 /* the INT of an import: names imported (NULL entry = by number) */
 typedef struct {
@@ -126,6 +127,60 @@ static const char *newdll_target(const char *dll)
     return NULL;
 }
 
+#ifdef VX_RTDLLS
+/* Microsoft's newest runtime, as VistaExt's copies in System32 (vxctl
+ * runtimes, Vista only); state as g_new: 0 not yet looked at, 1 the copy is
+ * there, 2 it is not */
+static struct { const char *from, *to; int state; } g_rt[] = {
+#define VX_RTDLL(dll, priv, x64only) { #dll ".dll", #priv ".dll", 0 },
+    VX_RTDLLS
+#undef VX_RTDLL
+};
+
+/* the copy's name for one of Microsoft's runtime DLLs, unless the copy is
+ * missing or the program ships its own */
+static const char *rtdll_target(const char *dll)
+{
+    unsigned m;
+    for (m = 0; m < sizeof(g_rt) / sizeof(g_rt[0]); m++) {
+        if (!ieq(dll, g_rt[m].from)) continue;
+        if (!g_rt[m].state) g_rt[m].state = in_system32(g_rt[m].to) ? 1 : 2;
+        return g_rt[m].state == 2 || in_program_dir(g_rt[m].from) ? NULL : g_rt[m].to;
+    }
+    return NULL;
+}
+
+/* one of the copies? They import each other by Microsoft's names, and are
+ * rewritten like a program's own DLLs, so a process never mixes the copies
+ * with the older runtime in System32. */
+static WCHAR wlc(WCHAR c) { return c >= 'A' && c <= 'Z' ? (WCHAR)(c + 32) : c; }
+
+BOOL is_rt_copy(const UNICODE_STRING *full)
+{
+    static const WCHAR *const dirs[] = { L"\\system32\\", L"\\syswow64\\" };
+    SIZE_T n, b, i, d;
+    unsigned m;
+    if (!full || !full->Length) return FALSE;
+    n = full->Length / sizeof(WCHAR);
+    for (b = n; b && full->Buffer[b - 1] != '\\'; b--) ;
+    for (m = 0; m < sizeof(g_rt) / sizeof(g_rt[0]); m++) {
+        const char *t = g_rt[m].to;
+        for (i = 0; t[i] && b + i < n && wlc(full->Buffer[b + i]) == (WCHAR)(unsigned char)t[i]; i++) ;
+        if (t[i] || b + i != n) continue;
+        for (d = 0; d < 2; d++) {
+            SIZE_T dl = wlen(dirs[d]);
+            if (b < dl) continue;
+            for (i = 0; i < dl && wlc(full->Buffer[b - dl + i]) == dirs[d][i]; i++) ;
+            if (i == dl) return TRUE;
+        }
+    }
+    return FALSE;
+}
+#else
+static const char *rtdll_target(const char *dll) { (void)dll; return NULL; }
+BOOL is_rt_copy(const UNICODE_STRING *full) { (void)full; return FALSE; }
+#endif
+
 /* does it import one of the functions that a companion with few of them adds? */
 static BOOL wants_added(const thunks *t)
 {
@@ -152,6 +207,7 @@ static const char *target(const char *dll, const thunks *t)
             for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
         return g_map[m].to;
     }
+    if ((nm = rtdll_target(dll))) return nm;
     if ((nm = newdll_target(dll))) return nm;
     return is_apiset(dll) && apiset_there(dll, t) ? g_api : NULL;
 }

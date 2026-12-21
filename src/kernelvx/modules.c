@@ -1,6 +1,7 @@
 /* kernelvx - GetProcAddress and loading DLLs: what Windows lacks comes from VistaExt. */
 #include "kernelvx_int.h"
 #include "../common/companions.h"
+#include "../common/runtimes.h"
 
 /* ---- GetProcAddress fallback --------------------------------------------
  * Programs often probe for newer functions with
@@ -580,6 +581,58 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out, BOOL allow_load)
     return FALSE;
 }
 
+#ifdef VX_RTDLLS
+/* Microsoft's newest runtime, as VistaExt's copies (vxctl runtimes): a
+ * program VistaExt runs that asks for msvcp140.dll by name gets the copy its
+ * imports already use, not the older one in System32 - unless its own folder
+ * has the DLL. state: 0 not yet looked at, 1 the copy is used, 2 it is not. */
+static struct { const WCHAR *orig, *priv; volatile LONG state; } g_rtdll[] = {
+#define VX_RTDLL(dll, priv, x64only) { VX_W(#dll) L".dll", VX_W(#priv) L".dll", 0 },
+    VX_RTDLLS
+#undef VX_RTDLL
+};
+
+static BOOL rt_copy(LPCWSTR name, WCHAR *out)
+{
+    WCHAR sys[MAX_PATH];
+    const WCHAR *base = name, *q;
+    SIZE_T bl, n;
+    unsigned i;
+    UINT sl = sys_dir_cached(sys, MAX_PATH);
+    if (!name || !sl || sl > MAX_PATH - 80) return FALSE;
+    for (q = name; *q; q++) if (*q == '\\' || *q == '/' || *q == ':') base = q + 1;
+    if (base != name) {                                   /* a path: only System32's */
+        n = (SIZE_T)(base - name) - 1;
+        if (n != sl || !ieq_w(name, sys, n)) return FALSE;
+    }
+    bl = vx_wcslen(base);
+    if (bl > 4 && ieq_w(base + bl - 4, L".dll", 4)) bl -= 4;
+    for (i = 0; i < sizeof(g_rtdll) / sizeof(g_rtdll[0]); i++) {
+        SIZE_T ol = vx_wcslen(g_rtdll[i].orig) - 4;
+        if (ol != bl || !ieq_w(base, g_rtdll[i].orig, bl)) continue;
+        vx_wcscpyn(out, sys, MAX_PATH);
+        vx_wcscatn(out, L"\\", MAX_PATH);
+        vx_wcscatn(out, g_rtdll[i].priv, MAX_PATH);
+        if (!g_rtdll[i].state) {
+            WCHAR own[MAX_PATH];
+            DWORD k = GetModuleFileNameW(NULL, own, MAX_PATH);
+            LONG st = GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES ? 1 : 2;
+            while (k && own[k - 1] != '\\') k--;
+            if (st == 1 && k && k < MAX_PATH - 20) {
+                own[k] = 0;
+                vx_wcscatn(own, g_rtdll[i].orig, MAX_PATH);
+                if (GetFileAttributesW(own) != INVALID_FILE_ATTRIBUTES) st = 2;     /* ships with the program */
+            }
+            g_rtdll[i].state = st;
+        }
+        return g_rtdll[i].state == 1;
+    }
+    return FALSE;
+}
+#else
+static BOOL rt_copy(LPCWSTR name, WCHAR *out) { (void)name; (void)out; return FALSE; }
+#endif
+
 static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags);
 typedef struct dll_dir { struct dll_dir *next; WCHAR path[1]; } dll_dir;
 static dll_dir *g_dll_dirs;
@@ -588,8 +641,13 @@ static SRWLOCK g_dll_dirs_lock = SRWLOCK_INIT;
 VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 {
     WCHAR alt[MAX_PATH];
-    HMODULE h = load_ex(name, file, flags);
+    HMODULE h;
     DWORD e;
+    if (name && !(flags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | 0x40 /* exclusive datafile */)) &&
+        rt_copy(name, alt) &&
+        (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
+        return h;
+    h = load_ex(name, file, flags);
     if (h || !name) return h;
     e = GetLastError();
     if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && private_dll(name, alt, TRUE) &&
@@ -613,8 +671,10 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryA(LPCSTR name)
 VX_EXPORT HMODULE WINAPI vx_GetModuleHandleW(LPCWSTR name)
 {
     WCHAR alt[MAX_PATH];
-    HMODULE h = GetModuleHandleW(name);
+    HMODULE h;
     DWORD e;
+    if (name && rt_copy(name, alt) && (h = GetModuleHandleW(alt))) return h;
+    h = GetModuleHandleW(name);
     if (h || !name) return h;
     e = GetLastError();
     /* Never call LoadLibrary from GetModuleHandle (unsafe under loader lock). */
@@ -635,6 +695,8 @@ VX_EXPORT BOOL WINAPI vx_GetModuleHandleExW(DWORD flags, LPCWSTR name, HMODULE *
 {
     WCHAR alt[MAX_PATH];
     DWORD e;
+    if (name && !(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && rt_copy(name, alt) && GetModuleHandleExW(flags, alt, h))
+        return TRUE;
     if (GetModuleHandleExW(flags, name, h)) return TRUE;
     e = GetLastError();
     if (name && !(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && private_dll(name, alt, FALSE) &&

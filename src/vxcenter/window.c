@@ -33,11 +33,13 @@ enum {
     IDC_SHIM_GPU, IDC_SHIM_NO_DWRITE, IDC_SHIM_NO_FONTALIAS, IDC_SHIM_NO_TLS,
     IDC_SHIM_NO_DPI, IDC_SHIM_NO_MITIG, IDC_SHIM_NO_AFUNIX, IDC_SHIM_NO_DXGI,
     /* Log viewer */
-    IDC_LOGPICK, IDC_LOGREFRESH
+    IDC_LOGPICK, IDC_LOGREFRESH,
+    IDC_UPDATES
 };
 
 #define WM_VX_DONE     (WM_APP + 1)     /* a job finished: lp = job */
 #define WM_VX_SWITCHED (WM_APP + 2)     /* a global change finished: wp = CHANGE_..., lp = cmd tag */
+#define WM_VX_UPDATES  (WM_APP + 3)     /* the update check finished: lp = upd_result */
 
 enum { CHG_SWITCH = 1, CHG_AUTO, CHG_GPU, CHG_VER, CHG_RESET };
 
@@ -339,6 +341,68 @@ static BOOL list_has_path(const WCHAR *path)
     return FALSE;
 }
 
+/* Sorting: by the column whose header was clicked last (Name when the window
+ * opens), A to Z; a second click on the same header reverses it. Empty cells
+ * and "-" (no date) come last either way; equal cells go by name, then path.
+ * The arrow on the header shows the column and the direction. */
+static int g_sort_col;
+static BOOL g_sort_desc;
+
+static void cell(int row, int col, WCHAR *out, int cch)
+{
+    LVITEMW it;
+    vx_memset(&it, 0, sizeof(it));
+    it.mask = LVIF_TEXT;
+    it.iItem = row;
+    it.iSubItem = col;
+    it.pszText = out;
+    it.cchTextMax = cch;
+    out[0] = 0;
+    SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&it);   /* (only LVM_GETITEM while sorting) */
+}
+
+static int CALLBACK sort_compare(LPARAM a, LPARAM b, LPARAM unused)
+{
+    static const int then[] = { 0, 1 };
+    WCHAR x[MAX_PATH], y[MAX_PATH];
+    BOOL ex, ey;
+    int r;
+    unsigned i;
+    (void)unused;
+    cell((int)a, g_sort_col, x, MAX_PATH);
+    cell((int)b, g_sort_col, y, MAX_PATH);
+    ex = !x[0] || !vx_wcscmp(x, L"-");
+    ey = !y[0] || !vx_wcscmp(y, L"-");
+    if (ex != ey) return ex ? 1 : -1;
+    r = ex ? 0 : lstrcmpiW(x, y);
+    if (r) return g_sort_desc ? -r : r;
+    for (i = 0; i < sizeof(then) / sizeof(then[0]); i++) {
+        if (then[i] == g_sort_col) continue;
+        cell((int)a, then[i], x, MAX_PATH);
+        cell((int)b, then[i], y, MAX_PATH);
+        if ((r = lstrcmpiW(x, y))) return r;
+    }
+    return 0;
+}
+
+static void sort_list(void)
+{
+    HWND hd = (HWND)SendMessageW(g_list, LVM_GETHEADER, 0, 0);
+    int i, n = hd ? (int)SendMessageW(hd, HDM_GETITEMCOUNT, 0, 0) : 0, sel;
+    SendMessageW(g_list, LVM_SORTITEMSEX, 0, (LPARAM)sort_compare);
+    for (i = 0; i < n; i++) {
+        HDITEMW h;
+        vx_memset(&h, 0, sizeof(h));
+        h.mask = HDI_FORMAT;
+        SendMessageW(hd, HDM_GETITEMW, i, (LPARAM)&h);
+        h.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+        if (i == g_sort_col) h.fmt |= g_sort_desc ? HDF_SORTDOWN : HDF_SORTUP;
+        SendMessageW(hd, HDM_SETITEMW, i, (LPARAM)&h);
+    }
+    sel = (int)SendMessageW(g_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+    if (sel >= 0) SendMessageW(g_list, LVM_ENSUREVISIBLE, sel, FALSE);
+}
+
 static void refresh_list(void)
 {
     HKEY k;
@@ -386,6 +450,7 @@ static void refresh_list(void)
         RegCloseKey(k);
     }
 
+    sort_list();
     SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_list, NULL, TRUE);
 }
@@ -826,6 +891,124 @@ static void save_diagnostics(void)
         status(ST_INFO, L"Saving diagnostics: see the command window. Its folder opens when done.");
 }
 
+/* ---- Check for updates ---------------------------------------------------------
+ * vxupd.exe asks GitHub for VistaExt's releases (src/vxupd/vxupd.c says how).
+ * On Vista it can only reach GitHub with VistaExt's TLS 1.2 (secvx.dll), so
+ * VistaExt runs it there: it is registered like a program opened with
+ * VistaExt, once. The answer comes on a thread of its own; the window stays
+ * usable. */
+#define RELEASES_PAGE L"https://github.com/StupidKrypt/vista7EXT/releases"
+typedef struct { DWORD code; WCHAR this_[128], name[128], url[300], date[40]; } upd_result;
+static volatile LONG g_checking;
+
+static void upd_field(const char *out, const char *key, WCHAR *dst, int cap)
+{
+    const char *p = out;
+    size_t kl = 0;
+    while (key[kl]) kl++;
+    dst[0] = 0;
+    for (; *p; p++) {
+        const char *e;
+        int i;
+        size_t k;
+        if (p != out && p[-1] != '\n') continue;
+        for (k = 0; k < kl && p[k] == key[k]; k++) ;
+        if (k < kl || p[kl] != ' ') continue;
+        for (e = p + kl + 1; *e && *e != '\r' && *e != '\n'; e++) ;
+        i = MultiByteToWideChar(CP_UTF8, 0, p + kl + 1, (int)(e - p - kl - 1), dst, cap - 1);
+        dst[i > 0 ? i : 0] = 0;
+        return;
+    }
+}
+
+static DWORD WINAPI update_thread(void *arg)
+{
+    upd_result *r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r));
+    WCHAR exe[MAX_PATH], cmd[MAX_PATH + 4];
+    char out[4096];
+    DWORD got = 0, n;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    HANDLE rd = NULL, wr = NULL;
+    (void)arg;
+    if (!r) { InterlockedExchange(&g_checking, 0); return 0; }
+    r->code = 3;                                                 /* (vxupd.exe could not be started) */
+    vx_tool_path(L"vxupd.exe", exe);
+#if VX_OS < 601
+    if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES && !vxp_memory_registered(exe)) vxp_open_with(exe, FALSE);
+#endif
+    wsprintfW(cmd, L"\"%s\"", exe);
+    if (CreatePipe(&rd, &wr, &sa, 0)) {
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        vx_memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = wr;
+        si.hStdInput = NULL;
+        if (CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            CloseHandle(wr);
+            wr = NULL;
+            while (got < sizeof(out) - 1 && ReadFile(rd, out + got, (DWORD)(sizeof(out) - 1 - got), &n, NULL) && n) got += n;
+            if (WaitForSingleObject(pi.hProcess, 90000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 2);
+            if (!GetExitCodeProcess(pi.hProcess, &r->code)) r->code = 2;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (wr) CloseHandle(wr);
+    if (rd) CloseHandle(rd);
+    out[got] = 0;
+    upd_field(out, "THIS", r->this_, 128);
+    upd_field(out, "NAME", r->name, 128);
+    upd_field(out, "URL", r->url, 300);
+    upd_field(out, "DATE", r->date, 40);
+    if (!r->date[10] || r->date[10] == 'T') r->date[10] = 0;     /* the day: "2026-12-20" */
+    if (!PostMessageW(g_wnd, WM_VX_UPDATES, 0, (LPARAM)r)) { HeapFree(GetProcessHeap(), 0, r); InterlockedExchange(&g_checking, 0); }
+    return 0;
+}
+
+static void check_updates(void)
+{
+    HANDLE t;
+    if (InterlockedExchange(&g_checking, 1)) return;
+    EnableWindow(item(IDC_UPDATES), FALSE);
+    status(ST_BUSY, L"Checking for a newer VistaExt...");
+    if (!(t = CreateThread(NULL, 0, update_thread, NULL, 0, NULL))) {
+        InterlockedExchange(&g_checking, 0);
+        EnableWindow(item(IDC_UPDATES), TRUE);
+        status(ST_WARN, L"The update check could not be started.");
+        return;
+    }
+    CloseHandle(t);
+}
+
+static void updates_done(upd_result *r)
+{
+    static WCHAR m[1200];
+    const WCHAR *page = r->url[0] ? r->url : RELEASES_PAGE;
+    InterlockedExchange(&g_checking, 0);
+    EnableWindow(item(IDC_UPDATES), TRUE);
+    status(ST_PLAIN, L"");
+    if (r->code == 0) {
+        wsprintfW(m, L"This is %s, the newest release.", r->this_[0] ? r->this_ : L"VistaExt");
+        ui_tell(g_wnd, TD_INFORMATION_ICON, L"VistaExt is up to date", m);
+    } else if (r->code == 10) {
+        wsprintfW(m, L"%s is out%s%s. You have %s.\n\n<a href=\"%s\">Open its download page</a>. Its setup offers Update "
+                     L"and keeps your settings.", r->name, r->date[0] ? L" since " : L"", r->date, r->this_, page);
+        ui_tell_links(g_wnd, TD_INFORMATION_ICON, L"A newer VistaExt is available", m);
+    } else if (r->code == 11) {
+        wsprintfW(m, L"This build (%s) is not one of the published releases. The newest published one is %s%s%s.\n\n"
+                     L"<a href=\"%s\">Open its download page</a>", r->this_, r->name, r->date[0] ? L", from " : L"", r->date, page);
+        ui_tell_links(g_wnd, TD_INFORMATION_ICON, L"VistaExt's releases", m);
+    } else {
+        wsprintfW(m, L"VistaExt could not read the list of releases from GitHub. Check that this PC is online, then try "
+                     L"again, or <a href=\"%s\">open the releases page</a>.", RELEASES_PAGE);
+        ui_tell_links(g_wnd, TD_WARNING_ICON, L"The update check did not get an answer", m);
+    }
+    HeapFree(GetProcessHeap(), 0, r);
+}
+
 static void link_clicked(const WCHAR *id)
 {
     if (!vx_wcsicmp(id, L"updates")) show_updates();
@@ -994,6 +1177,7 @@ static int build_more(int y)
 
 static const struct { int id, x, w; } g_bottom[] = {
     { IDC_MORE, MARGIN, 146 },
+    { IDC_UPDATES, MARGIN + 152, 130 },
     { IDC_APPLY, RIGHT - 340, 80 },
     { IDC_RUN,   RIGHT - 253, 80 },
     { IDC_UNDO,  RIGHT - 166, 80 },
@@ -1038,6 +1222,7 @@ static void build_ui(void)
     g_tall = build_more(g_short);
     g_building_extra = FALSE;
     button(L"Logs && &diagnostics", 0, 0, 0, 0, IDC_MORE, FALSE);
+    button(L"Check for &updates", 0, 0, 0, 0, IDC_UPDATES, FALSE);
     button(L"&Apply", BS_DEFPUSHBUTTON, 0, 0, 0, IDC_APPLY, TRUE);
     button(L"&Run", 0, 0, 0, 0, IDC_RUN, FALSE);
     button(L"U&ndo", 0, 0, 0, 0, IDC_UNDO, TRUE);
@@ -1088,6 +1273,12 @@ static LRESULT on_notify(const NMHDR *n)
         const NMLISTVIEW *lv = (const NMLISTVIEW *)n;
         if ((lv->uNewState & LVIS_SELECTED) && !(lv->uOldState & LVIS_SELECTED) && !g_busy)
             select_from_list();
+    }
+    if (n->idFrom == IDC_LIST && n->code == LVN_COLUMNCLICK) {
+        int col = ((const NMLISTVIEW *)n)->iSubItem;
+        g_sort_desc = col == g_sort_col ? !g_sort_desc : FALSE;
+        g_sort_col = col;
+        sort_list();
     }
     if ((n->code == NM_CLICK || n->code == NM_RETURN) && n->idFrom == IDC_LINKS && !g_busy)
         link_clicked(((const NMLINK *)n)->item.szID);
@@ -1157,6 +1348,7 @@ static LRESULT on_command(int id, int code)
         load_selected_log();
         break;
     case IDC_MORE: show_more(!g_more); break;
+    case IDC_UPDATES: check_updates(); break;
     case IDC_CLOSE: case IDCANCEL: SendMessageW(g_wnd, WM_CLOSE, 0, 0); break;
     }
     return 0;
@@ -1176,7 +1368,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     case WM_CTLCOLORBTN: {
         int id = GetDlgCtrlID((HWND)lp);
-        BOOL bar = (id == IDC_MORE || id == IDC_APPLY || id == IDC_RUN || id == IDC_UNDO || id == IDC_CLOSE);
+        BOOL bar = (id == IDC_MORE || id == IDC_UPDATES || id == IDC_APPLY || id == IDC_RUN || id == IDC_UNDO || id == IDC_CLOSE);
         return (LRESULT)GetSysColorBrush(bar ? COLOR_BTNFACE : COLOR_WINDOW);
     }
     case WM_THEMECHANGED: case WM_SYSCOLORCHANGE:
@@ -1200,6 +1392,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COPYDATA: return job_message((const COPYDATASTRUCT *)lp, log_line, NULL);
     case WM_VX_DONE: job_done((job *)lp); return 0;
     case WM_VX_SWITCHED: switched((int)wp, (int)lp); return 0;
+    case WM_VX_UPDATES: updates_done((upd_result *)lp); return 0;
     case WM_CLOSE:
         if (g_busy) { MessageBeep(MB_ICONWARNING); return 0; }
         DestroyWindow(h);

@@ -9,6 +9,7 @@
  * layout stays the same. */
 #include "patch_int.h"
 #include "../common/companions.h"
+#include "../common/runtimes.h"
 
 static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx, vxp_stats *st);
 
@@ -28,6 +29,20 @@ static const struct { const char *orig, *priv; } g_new[] = {
 #undef VX_NEWDLL
 };
 #define NNEW (sizeof(g_new) / sizeof(g_new[0]))
+
+#ifdef VX_RTDLLS
+/* Microsoft's newest runtime, as VistaExt's copies in System32 (vxctl
+ * runtimes, Vista only) */
+static const struct { const char *orig, *priv; } g_rt[] = {
+#define VX_RTDLL(dll, priv, x64only) { #dll ".dll", #priv ".dll" },
+    VX_RTDLLS
+#undef VX_RTDLL
+};
+#define NRT (sizeof(g_rt) / sizeof(g_rt[0]))
+#else
+static const struct { const char *orig, *priv; } g_rt[1] = { { "", "" } };
+#define NRT 0
+#endif
 
 /* Where the loader would take <dll> from for this program: Known DLLs from
  * System32; API sets Windows itself has (Windows 7's built-in ones, whose
@@ -454,6 +469,38 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
     for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
     wdll[i] = 0;
 
+    for (k = 0; m < 0 && k < NRT; k++) {
+        /* Microsoft's runtime: VistaExt's copy, if it is there and the program
+         * does not ship its own. Needed when this Windows' runtime lacks the
+         * DLL or a function the program imports; then every runtime import
+         * of the program goes to the copies (never a mix of two versions),
+         * as for a program that gets VistaExt for any other reason. */
+        WCHAR cp[MAX_PATH], ap[MAX_PATH];
+        if (vx_stricmp(dll, g_rt[k].orig)) continue;
+        join(cp, j->sysdir, g_rt[k].priv);
+        join(ap, j->appdir, dll);
+        if (!file_exists(cp) || file_exists(ap)) break;
+        if (j->survey) {
+            if (!j->rt_need) {
+                expset *w;
+                join(path, j->sysdir, dll);
+                w = get_exports(path);
+                if (!w || !w->found || (j->windows_only && w->vistaext)) j->rt_need = TRUE;
+                else {
+                    n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
+                    for (i = 0; i < n && !j->rt_need; i++) if (lookup(w, g_names[i]) < 0) j->rt_need = TRUE;
+                }
+            }
+            return;
+        }
+        if (!j->rt_need && !j->all) break;
+        header(j);
+        vxlog(j->log, L"  %s -> %hs (Microsoft's newer runtime: VistaExt's copy%s)", wdll, g_rt[k].priv,
+              delay ? L", loaded on demand" : L"");
+        vx_memcpy(p->d + rva2off(p, name_rva), g_rt[k].priv, vx_strlen(g_rt[k].priv) + 1);
+        j->changed = TRUE;
+        return;
+    }
     if (m < 0 && !j->survey) {
         /* a DLL Windows lacks that VistaExt provides under its own name: the
          * import goes there, unless Windows has the DLL (Windows 8.1's

@@ -77,7 +77,7 @@ static void CALLBACK dll_notification(ULONG reason, LDR_DLL_NOTIFICATION_DATA *d
 #endif
         secur32_loaded(base, full);
     }
-    if (!in_windows(full)) rewrite(base);
+    if (!in_windows(full) || is_rt_copy(full)) rewrite(base);
 }
 
 /* The verifier's own load callback, after the imports are resolved. The names are

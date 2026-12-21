@@ -93,6 +93,7 @@ BOOL probe_rel(WCHAR *rel, const WCHAR *pre, const WCHAR *name);
 HANDLE user_token(const root *r);
 BOOL is_off(const WCHAR *path, BOOL dir);
 BOOL is_game_dir(const WCHAR *dir, const WCHAR *name);
+BOOL user_chose(const WCHAR *path);         /* registered by the user (Meta "manual"), or in a folder they registered */
 BOOL is_link(const WCHAR *path);
 BOOL system_place(const WCHAR *path);
 BOOL is_exe_path(const WCHAR *path);

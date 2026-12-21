@@ -91,6 +91,7 @@ typedef struct {
     BOOL all;           /* last pass of a rewritten program: every DLL that has one */
     ULONGLONG need;     /* bit per g_map entry: some import table of it needs one */
     BOOL windows_only;  /* "does it run without VistaExt?": VistaExt's own files count as absent */
+    BOOL rt_need;       /* Vista's Visual C++ runtime lacks something it imports: it gets VistaExt's copies (runtimes.h) */
 } job;
 #define MAXNAMES 4096
 extern const char *g_names[MAXNAMES];

@@ -247,8 +247,19 @@ build_arch() {
 
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxpatch.exe" "$OBJ/vxpatch.o" "$OBJ/vxpatch.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwtsapi32 -luserenv -lversion
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxctl.exe" "$OBJ/vxctl.o" "$OBJ/vxctl.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
-        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lole32 -lwtsapi32 -luserenv -lversion
+    local rto=()                           # vxctl runtimes (src/common/runtimes.h)
+    for f in runtimes rtfetch rtunpack; do
+        clang "${CFLAGS[@]}" -c src/vxctl/$f.c -o "$OBJ/vxctl_$f.o"
+        rto+=("$OBJ/vxctl_$f.o")
+    done
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxctl.exe" "$OBJ/vxctl.o" "${rto[@]}" "$OBJ/vxctl.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lole32 -lwtsapi32 -luserenv -lversion \
+        -lwinhttp -lcabinet
+    # vxupd: "Check for updates" (src/vxupd/vxupd.c)
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxupd/vxupd.rc -o "$OBJ/vxupd.res.o"
+    clang "${CFLAGS[@]}" -c src/vxupd/vxupd.c -o "$OBJ/vxupd.o"
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxupd.exe" "$OBJ/vxupd.o" "$OBJ/vxupd.res.o" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwinhttp
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
     local svc=()

@@ -129,6 +129,33 @@ BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
     return FALSE;
 }
 
+/* The user registered this program, or a folder it is in, themselves
+ * (VistaExt's window, vxctl add: Meta source "manual"). Their choice counts
+ * over what VistaExt would decide alone: a game or anti-cheat folder they
+ * registered gets VistaExt like any other. */
+BOOL user_chose(const WCHAR *path)
+{
+    WCHAR p[MAX_PATH + 2];
+    vx_meta m;
+    SIZE_T n;
+    vx_wcscpyn(p, path, MAX_PATH);
+    if (vx_meta_read(p, &m) && !vx_wcsicmp(m.source, L"manual")) return TRUE;
+    n = vx_wcslen(p);
+    if (n > 3 && p[n - 1] != '\\') {                           /* a folder given without its "\" */
+        p[n] = '\\'; p[n + 1] = 0;
+        if (vx_meta_read(p, &m) && m.is_folder && !vx_wcsicmp(m.source, L"manual")) return TRUE;
+        p[n] = 0;
+    }
+    for (; n > 3; ) {
+        while (n > 3 && p[n - 1] != '\\') n--;               /* "C:\a\b\" then "C:\a\" ... */
+        if (n <= 3) break;
+        p[n] = 0;
+        if (vx_meta_read(p, &m) && m.is_folder && !vx_wcsicmp(m.source, L"manual")) return TRUE;
+        n--;
+    }
+    return FALSE;
+}
+
 /* ---- users' own folders ----------------------------------------------------
  * A user can write in their AppData\Local, so the service (SYSTEM) must not
  * work there with its own rights: a planted link could make it write a file

@@ -530,6 +530,19 @@ static BOOL runtime_dll(const WCHAR *s)
     return FALSE;
 }
 
+#if VX_OS < 601
+/* VistaExt's copy of Microsoft's newest runtime (vxctl runtimes): <copy> in System32 */
+static BOOL rt_copy_in_system(const WCHAR *copy)
+{
+    WCHAR p[MAX_PATH];
+    UINT n = GetSystemDirectoryW(p, MAX_PATH);
+    if (!n || n > MAX_PATH - 20) return FALSE;
+    vx_wcscatn(p, L"\\", MAX_PATH);
+    vx_wcscatn(p, copy, MAX_PATH);
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+#endif
+
 /* the Universal C Runtime, an update of Windows before 10 (prereq.h) */
 static BOOL needs_ucrt(const WCHAR *miss) { return has_i(miss, L"api-ms-win-crt-") || has_i(miss, L"ucrtbase.dll"); }
 
@@ -542,9 +555,21 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
     else if (p->again)
         lines(t, L"Start it again: VistaExt only watched it, because it starts on this Windows by itself. It has set it up now, so it "
                  L"finds what it looked for.");
+#if VX_OS < 601
+    /* Vista: Microsoft's own setup of the newest runtime does not install
+     * here; VistaExt has it for the programs it runs (runtimes.h) */
+    if (miss[0] && (runtime_dll(miss) || has_i(miss, L"d3dcompiler_47"))) {
+        if (rt_copy_in_system(has_i(miss, L"d3dcompiler_47") ? L"d3dcvx.dll" : L"mscpvx.dll"))
+            lines(t, L"VistaExt has Microsoft's newest Visual C++ runtime for the programs it runs: open the program with "
+                     L"VistaExt (right-click, Open with VistaExt).");
+        else
+            lines(t, L"VistaExt can get Microsoft's newest Visual C++ runtime: open VistaExt, More options, Missing updates.");
+    }
+#else
     if (miss[0] && runtime_dll(miss))
         lines(t, L"Install the Microsoft Visual C++ runtime this program needs (its maker's page says which one; for a 32-bit "
                  L"program the x86 one, also on 64-bit Windows), then start it again.");
+#endif
     if (needs_ucrt(miss))
         lines(t, L"Install Microsoft's Universal C Runtime (update KB2999226), then start it again. VistaExt cannot add "
                  L"that. It is on Windows Update, support.microsoft.com and catalog.update.microsoft.com.");

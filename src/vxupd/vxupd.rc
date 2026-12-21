@@ -1,0 +1,5 @@
+#include <winver.h>
+#define VX_DESC "VistaExt Update Check"
+#define VX_NAME "vxupd"
+1 24 "../common/asInvoker.manifest"
+#include "../common/version.rci"
