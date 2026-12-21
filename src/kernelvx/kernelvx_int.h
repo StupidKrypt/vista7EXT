@@ -19,6 +19,7 @@ void init_errmode(void);                 /* thread.c */
 /* watch.c */
 void start_watch(const WCHAR *exe);
 void note_missing(HMODULE h, const char *name);      /* asked for, and not there */
+void note_version_read(void);       /* watch.c: it read the real Windows version */
 void note_missing_dll(const WCHAR *name);
 void child_begin(void);                  /* around starting a process: it must not get the error mode VistaExt set */
 void child_end(void);

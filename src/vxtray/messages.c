@@ -5,8 +5,11 @@
  * (it runs in a session of its own), so the tray icon, which runs on the
  * user's desktop, reads them: the caption, the text and the buttons - never
  * anything typed into a field. It asks first whether the program is one that
- * is followed; of every other program's box only the caption is looked at
- * (refused_program).
+ * is followed. Every other program's box is read here and goes no further,
+ * unless its caption is a refused program's path (refused_program) or its
+ * words say this Windows is too old ("Windows Vista is not supported",
+ * ../common/refusal.h): then the service hears of it (SAYSOLD), and once the
+ * program has closed it is told a newer Windows from then on.
  *
  * Windows tells about a new dialog (EVENT_SYSTEM_DIALOGSTART). That event is
  * "not sent consistently by the system" (Microsoft Learn, Event Constants),
@@ -19,6 +22,7 @@
 #define COBJMACROS
 #include "vxtray_int.h"
 #include <oleacc.h>
+#include "../common/refusal.h"
 
 #define LOOK_MS 300                  /* a box is there before its text is */
 #define TEXTS   1400                 /* characters (a request holds 1023: cut there) */
@@ -183,15 +187,34 @@ static void look_at(HWND w)
     vx_wcscpyn(req, L"TRACKED ", 1023);
     vx_wcscatn(req, num, 1023);
     tracked = vx_pipe_call(req, rep, 64, 2000, FALSE) && rep[0] == '1';
-    if (!tracked && !refused_program(w)) return;
+    if (!tracked && refused_program(w)) {
+        g_seen[g_nseen].w = w;
+        g_seen[g_nseen].pid = pid;
+        g_nseen = (g_nseen + 1) % 16;
+        return;
+    }
     g_seen[g_nseen].w = w;
     g_seen[g_nseen].pid = pid;
     g_nseen = (g_nseen + 1) % 16;
-    if (!tracked) return;
     vx_memset(&b, 0, sizeof(b));
     EnumChildWindows(w, each_child, (LPARAM)&b);
     if (b.controls > 12) return;     /* a wizard's page, not a message */
     text_of(w, cap, 200);
+    if (!tracked) {
+        /* a program VistaExt does not follow: only words that refuse this Windows leave this program */
+        vx_wcscpyn(req, cap, 1023);
+        vx_wcscatn(req, L"\n", 1023);
+        vx_wcscatn(req, b.t, 1023);
+        if (!vx_refusal_asks(req)) return;
+        vx_wcscpyn(req, L"SAYSOLD ", 1023);
+        vx_wcscatn(req, num, 1023);
+        vx_wcscatn(req, L" ", 1023);
+        vx_wcscatn(req, cap, 1023);
+        vx_wcscatn(req, L"\n", 1023);
+        vx_wcscatn(req, b.t, 1023);
+        vx_pipe_call(req, rep, 64, 2000, FALSE);
+        return;
+    }
     if (!cap[0] && !b.t[0]) return;
     vx_wcscpyn(req, L"DIALOG ", 1023);
     vx_wcscatn(req, num, 1023);

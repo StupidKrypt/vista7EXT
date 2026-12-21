@@ -347,6 +347,13 @@ static void note(const WCHAR *t)
     ReleaseSRWLockExclusive(&g_missing_lock);
 }
 
+/* the program asked which Windows this is, and was told the real one: if it
+ * closes at once, the service tells it a newer one from then on (reports.c) */
+void note_version_read(void)
+{
+    if (g_watch && !g_watch->version_read) g_watch->version_read = 1;
+}
+
 void note_missing(HMODULE h, const char *name)
 {
     WCHAR t[VX_MISSING_TEXT], path[MAX_PATH];

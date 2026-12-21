@@ -622,20 +622,51 @@ static BOOL anti_cheat_place(const WCHAR *path)
  * Microsoft's own programs (they choose by the real version what to put on
  * the PC) nor for games and anti-cheats (they are never told another
  * version). need: 10 or 11. TRUE: it is told that one now. */
+/* The version VistaExt reports (the global setting), if it is newer than this
+ * Windows; else Windows 10. *g holds a version given by number. */
+static const vx_osver *reported_version(vx_layer *g)
+{
+    WCHAR t[600];
+    OSVERSIONINFOW real;
+    LONG (WINAPI *rgv)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    real.dwOSVersionInfoSize = sizeof(real);
+    if (!rgv || rgv(&real) < 0) real.dwMajorVersion = 6, real.dwMinorVersion = 0;     /* (GetVersionEx says 6.2 on 8.1) */
+    vx_memset(g, 0, sizeof(*g));
+    if (vx_global_version(t, 600)) {
+        vx_parse_layer(t, g);
+        if (!g->real && g->ver && (g->ver->major > real.dwMajorVersion ||
+                                   (g->ver->major == real.dwMajorVersion && g->ver->minor > real.dwMinorVersion)))
+            return g->ver;
+    }
+    return vx_find_osver(L"WIN10");
+}
+
+static BOOL newer_or_same(const vx_osver *a, const vx_osver *b)
+{
+    if (a->major != b->major) return a->major > b->major;
+    if (a->minor != b->minor) return a->minor > b->minor;
+    return a->build >= b->build;
+}
+
 BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
 {
     WCHAR own[600], layer[600];
-    vx_layer l, o;
-    const vx_osver *v = vx_find_osver(need >= 11 ? L"WIN11" : L"WIN10");
-    BOOL has;
+    vx_layer l, o, g;
+    const vx_osver *named = need >= 10 ? vx_find_osver(need >= 11 ? L"WIN11" : L"WIN10") : NULL;
+    const vx_osver *v = reported_version(&g);
+    BOOL has, runs;
     int code = VXP_OPEN_FAILED;
+    if (named && (!v || !newer_or_same(v, named))) v = named;      /* the Windows it named, or the reported one if newer */
     if (!v || !user || !vxp_enabled() || is_off(path, FALSE) || (anti_cheat_place(path) && !user_chose(path)) || by_microsoft(path)) return FALSE;
     if (!ImpersonateLoggedOnUser(user)) return FALSE;
     vx_effective_layer(path, &l);
     has = vx_lookup_layer(path, own, 600);
+    runs = vxp_memory_registered(path);
     RevertToSelf();
     if (l.off || l.real) return FALSE;
-    if (l.ver && l.ver->major >= 10 && l.ver->build >= v->build) return FALSE;     /* told enough: it is about something else */
+    /* told enough already: it is about something else (a program VistaExt
+     * does not run yet is told nothing, whatever the global setting says) */
+    if (runs && l.ver && newer_or_same(l.ver, v)) return FALSE;
     vx_parse_layer(has ? own : L"", &o);
     vx_make_layer(layer, 600, v, o.webview2, o.args[0] ? o.args : NULL);
     if (vx_choose_layer(path, layer)) return FALSE;
@@ -646,8 +677,12 @@ BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
         RevertToSelf();
         vxp_cache_flush();
     }
-    decided(L"%s: said it needs Windows %d; told %s from now on%s", path, need, v->label,
-            code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
+    if (need >= 10)
+        decided(L"%s: said it needs Windows %d; told %s from now on%s", path, need, v->label,
+                code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
+    else
+        decided(L"%s: said this Windows is too old; told %s (the version VistaExt reports) from now on%s", path, v->label,
+                code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
     return TRUE;
 }
 

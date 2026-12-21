@@ -376,7 +376,7 @@ int wmain(int argc, WCHAR **argv)
         goto out;
     }
     if (argc > 1 && (!vx_wcsicmp(argv[1], L"/enable") || !vx_wcsicmp(argv[1], L"/disable") ||
-                     !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") ||
+                     !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") || !vx_wcsicmp(argv[1], L"/refused") ||
                      !vx_wcsicmp(argv[1], L"/setups") || !vx_wcsicmp(argv[1], L"/reports") ||
                      !vx_wcsicmp(argv[1], L"/auto") || !vx_wcsicmp(argv[1], L"/gpu") || !vx_wcsicmp(argv[1], L"/reset"))) {
         if (!is_elevated()) {
@@ -410,6 +410,15 @@ int wmain(int argc, WCHAR **argv)
         } else if (!vx_wcsicmp(argv[1], L"/reset")) {
             reset_defaults();
             r = print_status();
+        } else if (!vx_wcsicmp(argv[1], L"/refused")) {
+            /* /refused <exe> <its words>: what the service does once a program
+             * that said them has closed (tests) */
+            HANDLE tok = NULL;
+            BOOL ok = argc > 3 && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &tok) &&
+                      said_too_old(argv[2], argv[3], tok);
+            if (tok) CloseHandle(tok);
+            con_print(L"%d\r\n", ok ? 1 : 0);
+            r = 0;
         } else if (!vx_wcsicmp(argv[1], L"/prepare")) {
             r = argc > 2 ? handle_single(argv[2], L"asked from the command line", FROM_NONE, FALSE) : -1;
             con_print(L"%d\r\n", r);

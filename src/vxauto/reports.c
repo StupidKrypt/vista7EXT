@@ -20,6 +20,8 @@
  *                                  where its report is
  *   TRACKED <pid>                  the tray icon: is this one followed?
  *   DIALOG <pid> <text>            the tray icon: a message box it shows
+ *   SAYSOLD <pid> <text>           the tray icon: a program not followed says
+ *                                  this Windows is too old (said_too_old)
  *   MSIFAIL <code> <log>|<package> msifix: a package was not installed
  *
  * A report is made (reportfile.c) when a program
@@ -30,6 +32,7 @@
  * nothing is followed and nothing is written. Nothing is ever sent. */
 #include "reports.h"
 #include "../common/setupkind.h"
+#include "../common/refusal.h"
 #include <winternl.h>
 #include <stdarg.h>
 #include <wtsapi32.h>
@@ -454,55 +457,10 @@ static BOOL chromium_setup_fine(const proc *p)
     return FALSE;
 }
 
-/* A setup's message that refuses this Windows. "Windows 7 and above is
- * required" (Obsidian), "... no longer works on this computer. To use ...
- * again, update your computer's version of Windows" (Signal). Many setups are
- * packed (NSIS), so vxp_asks_for_ten finds no such sentence in the file. In
- * another language the version's name is all there is to go by: enough if the
- * setup also ended with an error (sure: the words say it themselves). */
-static BOOL refuses_windows(const WCHAR *t, BOOL *sure)
-{
-    /* also "You must be running Windows 11 to continue", "This app only runs
-     * on Windows 10", "Please upgrade to Windows 10", "is not compatible
-     * with your version of Windows", "Minimum OS: Windows 10" */
-    static const WCHAR *const words[] = { L"requir", L"or later", L"or newer", L"or higher", L"or above", L"and above", L"or greater",
-                                          L"at least", L"not support", L"unsupported", L"no longer", L"newer version of Windows",
-                                          L"version of Windows", L"must be running", L"must run on", L"must have", L"must be using",
-                                          L"need Windows", L"needs Windows", L"only runs on", L"only run on", L"only supported on",
-                                          L"only works on", L"runs only on", L"upgrade to Windows", L"update to Windows",
-                                          L"update Windows", L"not compatible", L"incompatible", L"minimum", L"designed for Windows",
-                                          L"made for Windows" };
-    static const WCHAR *const names[] = { L"Windows 7", L"Windows 8", L"Windows 10", L"Windows 11", L"Windows10", L"Windows11",
-                                          L"Win10", L"Win11", L"Win 10", L"Win 11" };
-    const WCHAR *c;
-    UINT i;
-    BOOL named = FALSE;
-    *sure = FALSE;
-    if (!contains_ci(t, L"Windows")) return FALSE;
-    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (contains_ci(t, names[i])) named = TRUE;
-    /* Inno Setup 5's own: "This program requires Windows NT version 6.1 or
-     * later." (its WinVersionTooLowError, %1 "Windows NT" or "Windows") */
-    for (c = t; !named && *c; c++)
-        if (!vx_wcsnicmp(c, L"Windows version ", 16) && c[16] >= '1' && c[16] <= '9') named = TRUE;
-        else if (!vx_wcsnicmp(c, L"Windows NT version ", 19) && c[19] >= '1' && c[19] <= '9') named = TRUE;
-    for (i = 0; i < sizeof(words) / sizeof(words[0]) && !*sure; i++)
-        if (contains_ci(t, words[i])) *sure = named || contains_ci(t, L"version of Windows");
-    return named || *sure;
-}
-
-/* Which Windows its words ask for: 10, 11 or none (0). Only with words that
- * say it is a requirement (refuses_windows' "sure"): "Windows 10" alone is
- * in many an innocent box. "Windows 10 or 11" asks for 10. */
-static int asks_for(const WCHAR *t)
-{
-    BOOL sure;
-    if (!refuses_windows(t, &sure) || !sure) return 0;
-    if (contains_ci(t, L"Windows 10") || contains_ci(t, L"Windows10") || contains_ci(t, L"Win10") || contains_ci(t, L"Win 10"))
-        return 10;
-    if (contains_ci(t, L"Windows 11") || contains_ci(t, L"Windows11") || contains_ci(t, L"Win11") || contains_ci(t, L"Win 11"))
-        return 11;
-    return 0;
-}
+/* A message that refuses this Windows, and which Windows it asks for:
+ * ../common/refusal.h (the tray icon reads other programs' boxes with it). */
+static BOOL refuses_windows(const WCHAR *t, BOOL *sure) { return vx_refusal_windows(t, sure); }
+static int asks_for(const WCHAR *t) { return vx_refusal_asks(t); }
 
 /* It opened a web page: the browser is its child, with the address. A browser
  * that takes the address by DDE has none on its command line (Internet
@@ -650,7 +608,7 @@ static void judge(proc *p)
     text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
     WCHAR sentence[400] = L"", line[400], first[MAX_PATH];
     const proc *child = NULL, *q;
-    BOOL helper, probe, setup_done = IS_SETUP(p), main_one;
+    BOOL helper, probe, setup_done = IS_SETUP(p), main_one, quiet_quit = FALSE;
     int why, need;
     EnterCriticalSection(&g_rcs);
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
@@ -663,6 +621,14 @@ static void judge(proc *p)
     need = (p->kind == 'm' || p->kind == 's' || p->kind == 'w') && p->said[0] && p->ended_at - p->started < 6000000000ULL ?
            asks_for(p->said) : 0;
     for (q = g_procs; q && need; q = q->next) if (q->parent == p && !opens_page(q)) need = 0;
+    /* Without a word: told the real Windows, it read the version and closed
+     * at once (refusal.h, vx_closed_over_version). Told a newer one, too. */
+    if (!need && p->kind == 'm' && p->ended && p->block) {
+        BOOL other = FALSE;
+        for (q = g_procs; q; q = q->next) if (q->parent == p && !opens_page(q)) other = TRUE;
+        if (vx_closed_over_version(p->gui, p->block->version_read != 0, p->said[0] != 0, other, p->ended_at - p->started, p->code))
+            need = VX_ASKS_NEWER, quiet_quit = TRUE;
+    }
     why = reports_on() ? why_report(p) : WHY_NONE;
     helper = p->parent && same_program(p, p->parent);
     main_one = p->kind != 'c' && !helper;
@@ -690,7 +656,13 @@ static void judge(proc *p)
     }
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
     if (need && p->kind != 'w' && main_one && reports_on() && tell_newer(first, p->token, need, IS_SETUP(p))) {
-        wsprintfW(sentence, L"%.60s asked for Windows %d. VistaExt tells it Windows %d now.", base_name(first), need, need);
+        if (quiet_quit)
+            wsprintfW(sentence, L"%.60s closed right after asking which Windows this is. VistaExt tells it a newer one now: start it again.",
+                      base_name(first));
+        else if (need == VX_ASKS_NEWER)
+            wsprintfW(sentence, L"%.60s said this Windows is too old. VistaExt tells it a newer one now: start it again.", base_name(first));
+        else
+            wsprintfW(sentence, L"%.60s asked for Windows %d. VistaExt tells it Windows %d now.", base_name(first), need, need);
         tell_user(L"", p->session, first, sentence);
         EnterCriticalSection(&g_rcs);
         report_drop(p);
@@ -926,10 +898,66 @@ static void refused_by_windows(const WCHAR *path, DWORD session)
     CloseHandle(user);
 }
 
+/* A program said this Windows is too old (its words: refusal.h). From now on
+ * it is told the Windows it asked for, or the version VistaExt reports
+ * (tell_newer). Not Windows' own programs. TRUE: set up. */
+BOOL said_too_old(const WCHAR *exe, const WCHAR *text, HANDLE user)
+{
+    int need = vx_refusal_asks(text);
+    if (!need || !vxp_is_program(exe) || vx_in_windows(exe, vx_wcslen(exe))) return FALSE;
+    return tell_newer(exe, user, need, FALSE);
+}
+
+/* The tray icon saw a box of a program VistaExt does not follow, whose words
+ * refuse this Windows (SAYSOLD). It counts once the program has closed: a
+ * program that only warns and goes on is left as it is. Waited for on a
+ * thread of its own, at most two minutes from the box. */
+typedef struct { HANDLE h; DWORD session; WCHAR exe[MAX_PATH], text[1024]; } too_old;
+
+static DWORD WINAPI too_old_wait(void *arg)
+{
+    too_old *t = arg;
+    WCHAR sentence[200];
+    HANDLE user = NULL;
+    if (WaitForSingleObject(t->h, 2 * 60 * 1000) == WAIT_OBJECT_0 && WTSQueryUserToken(t->session, &user)) {
+        if (said_too_old(t->exe, t->text, user)) {
+            wsprintfW(sentence, L"%.60s said this Windows is too old. VistaExt tells it a newer one now: start it again.", base_name(t->exe));
+            tell_user(L"", t->session, t->exe, sentence);
+        }
+        CloseHandle(user);
+    }
+    CloseHandle(t->h);
+    HeapFree(GetProcessHeap(), 0, t);
+    return 0;
+}
+
+static BOOL saysold(const WCHAR *arg, DWORD tray_session)
+{
+    DWORD pid = (DWORD)number(&arg), session = 0, n = MAX_PATH;
+    too_old *t;
+    HANDLE th;
+    if (*arg == ' ') arg++;
+    if (!pid || !vx_refusal_asks(arg) || !ProcessIdToSessionId(pid, &session) || session != tray_session) return FALSE;
+    if (!(t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t)))) return FALSE;
+    t->session = session;
+    vx_wcscpyn(t->text, arg, 1024);
+    if (!(t->h = OpenProcess(SYNCHRONIZE | 0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, FALSE, pid)) ||
+        !QueryFullProcessImageNameW(t->h, 0, t->exe, &n) || vx_in_windows(t->exe, vx_wcslen(t->exe)) ||
+        !(th = CreateThread(NULL, 0, too_old_wait, t, 0, NULL))) {
+        if (t->h) CloseHandle(t->h);
+        HeapFree(GetProcessHeap(), 0, t);
+        return FALSE;
+    }
+    CloseHandle(th);
+    logf(L"%s: its box says this Windows is too old; VistaExt looks again when it has closed", t->exe);
+    return TRUE;
+}
+
 BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep, SIZE_T cch)
 {
-    static const WCHAR *const names[] = { L"RUNS", L"CHILD", L"BLOCK", L"CRASH", L"WINDOW", L"TRACKED", L"DIALOG", L"REFUSED", L"MSIFAIL" };
-    enum { RUNS, CHILD, BLOCK, CRASH, WINDOW, TRACKED, DIALOG, REFUSED, MSIFAIL };
+    static const WCHAR *const names[] = { L"RUNS", L"CHILD", L"BLOCK", L"CRASH", L"WINDOW", L"TRACKED", L"DIALOG", L"REFUSED", L"MSIFAIL",
+                                          L"SAYSOLD" };
+    enum { RUNS, CHILD, BLOCK, CRASH, WINDOW, TRACKED, DIALOG, REFUSED, MSIFAIL, SAYSOLD };
     WCHAR exe[MAX_PATH];
     DWORD client, pid;
     proc *p;
@@ -984,6 +1012,10 @@ BOOL reports_request(HANDLE pipe, const WCHAR *req, const WCHAR *arg, WCHAR *rep
         break;
     case MSIFAIL:
         if (ProcessIdToSessionId(client, &pid) && own_tool(exe, L"msifix.exe", client, pid)) package_failed(client, arg);
+        break;
+    case SAYSOLD:
+        if (ProcessIdToSessionId(client, &pid) && own_tool(exe, L"vxtray.exe", client, pid) && saysold(arg, pid))
+            vx_wcscpyn(rep, L"1\n", cch);
         break;
     }
     return TRUE;

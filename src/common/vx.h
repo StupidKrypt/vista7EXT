@@ -159,6 +159,7 @@ typedef struct {
     DWORD nbytes;
     DWORD nmissing;        /* functions and DLLs the program asked for in vain: how many, */
     WCHAR missing[VX_MISSING][VX_MISSING_TEXT];    /* and the last ones (a ring) */
+    volatile LONG version_read;    /* it asked for the Windows version while told the real one (kernelvx/version.c) */
 } vx_watch;
 /* HKCU: programs whose crash window the user turned off (value = exe path) */
 #define VX_REG_NOCRASHWND L"SOFTWARE\\VistaExt\\NoCrashWindow"

@@ -43,6 +43,7 @@ VX_EXPORT BOOL WINAPI vx_GetVersionExW(LPOSVERSIONINFOW vi)
 {
     if (!GetVersionExW(vi)) return FALSE;
     if (g_layer.ver) fix_vi(vi, TRUE);
+    else note_version_read();
     return TRUE;
 }
 
@@ -50,13 +51,14 @@ VX_EXPORT BOOL WINAPI vx_GetVersionExA(LPOSVERSIONINFOA vi)
 {
     if (!GetVersionExA(vi)) return FALSE;
     if (g_layer.ver) fix_vi((OSVERSIONINFOW *)vi, FALSE);
+    else note_version_read();
     return TRUE;
 }
 
 VX_EXPORT DWORD WINAPI vx_GetVersion(void)
 {
     const vx_osver *v = g_layer.ver;
-    if (!v) return GetVersion();
+    if (!v) { note_version_read(); return GetVersion(); }
     return ((v->build & 0x7FFFu) << 16) | ((v->minor & 0xFFu) << 8) | (v->major & 0xFFu);
 }
 
@@ -104,7 +106,11 @@ static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void 
     DWORD vtypes = VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR | VER_BUILDNUMBER;
     DWORD rest = type & ~vtypes;
     if (!vi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!v || !(type & vtypes)) return VerifyVersionInfoW(vi, type, mask);
+    if (!v || !(type & vtypes)) {
+        BOOL r = VerifyVersionInfoW(vi, type, mask);
+        if (!v && (type & vtypes) && !r) note_version_read();      /* "not that Windows": too old */
+        return r;
+    }
     if (delphi_wants_avx(vi, type, caller)) { SetLastError(ERROR_OLD_WIN_VERSION); return FALSE; }
     if (type & vtypes) {
         static const DWORD tbit[5] = { VER_MAJORVERSION, VER_MINORVERSION, VER_BUILDNUMBER, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
@@ -155,7 +161,11 @@ VX_EXPORT BOOL WINAPI vx_VerifyVersionInfoA(LPOSVERSIONINFOEXA vi, DWORD type, D
 {
     OSVERSIONINFOEXW w;
     if (!vi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!g_layer.ver) return VerifyVersionInfoA(vi, type, mask);
+    if (!g_layer.ver) {
+        BOOL r = VerifyVersionInfoA(vi, type, mask);
+        if (!r && (type & (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_BUILDNUMBER))) note_version_read();
+        return r;
+    }
     vx_memset(&w, 0, sizeof(w));
     w.dwOSVersionInfoSize = sizeof(w);
     w.dwMajorVersion = vi->dwMajorVersion; w.dwMinorVersion = vi->dwMinorVersion;
