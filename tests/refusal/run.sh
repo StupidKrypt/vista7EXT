@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Programs that say this Windows is too old (src/common/refusal.h, used by
+# the tray icon and the service): the words, and what the service does with
+# a program that said them and closed (vxauto /refused: from then on it is
+# told the Windows version VistaExt reports).
+# Called by tests/run_wine.sh; also runs alone (after ./build.sh).
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+T=${TESTDIR:-$ROOT/out/test}/refusal
+export WINEPREFIX=$T/prefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
+WINEBIN=$(command -v wine)
+wine() { timeout 300 "$WINEBIN" "$@"; }
+fail=0
+check() { local n=$1; shift; if "$@"; then echo "PASS: $n"; else echo "FAIL: $n"; fail=$((fail+1)); fi; }
+mkdir -p "$T"; rm -rf "$WINEPREFIX"; wineboot -i >/dev/null 2>&1
+wine winecfg -v vista >/dev/null 2>&1; wineserver -w
+
+for a in x86_64:x86_64:x64 i686:i386:x86; do
+    IFS=: read arch winarch an <<<"$a"
+    entry=mainCRTStartup; [ $arch = i686 ] && entry=_mainCRTStartup
+    rm -f "$T/refusal-$an.exe"
+    clang --target=$arch-w64-windows-gnu -O2 -w -fno-builtin -ffreestanding -fno-stack-protector -mno-stack-arg-probe -DVX_OS=600 \
+        -D_ACRTIMP= -D_ACRTIMP_ALT= -I/usr/include/wine/windows -I/usr/include/wine/msvcrt -fuse-ld=lld -nostdlib \
+        -L/usr/lib/wine/$winarch-windows tests/refusal/refusaltest.c src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c \
+        -o "$T/refusal-$an.exe" -ffunction-sections -Wl,--gc-sections -Wl,--entry=$entry -Wl,--subsystem,console \
+        -lkernel32 -lntdll -luser32 -ladvapi32 -lshell32
+    [ -f "$T/refusal-$an.exe" ] || { check "$an tests/refusal/refusaltest.c builds" false; continue; }
+    wine "$T/refusal-$an.exe" >"$T/refusal-$an.txt" 2>&1; rc=$?
+    tr -d '\r' <"$T/refusal-$an.txt" | grep "^BAD"
+    check "$an the words of a refusal" [ $rc = 0 ]
+done
+
+# the service: a program (it starts by itself, VistaExt does not run it) said
+# "Windows Vista is not supported" and closed
+AUTO=$ROOT/out/vista-x64/vxauto.exe
+A=$WINEPREFIX/drive_c/apps/old
+mkdir -p "$A"
+printf '#include <windows.h>\nvoid start(void) { ExitProcess(0); }\n' > "$T/plain.c"
+clang --target=x86_64-w64-windows-gnu -O2 -w -fno-builtin -ffreestanding -fno-stack-protector -mno-stack-arg-probe -I/usr/include/wine/windows \
+    -I/usr/include/wine/msvcrt -fuse-ld=lld -nostdlib -L/usr/lib/wine/x86_64-windows "$T/plain.c" -o "$A/app.exe" \
+    -Wl,--entry=start -Wl,--subsystem,windows:6.0 -lkernel32
+cp "$A/app.exe" "$A/app10.exe"; cp "$A/app.exe" "$A/fine.exe"
+wine reg add 'HKLM\SOFTWARE\VistaExt' /v Enabled /t REG_DWORD /d 1 /f /reg:64 >/dev/null 2>&1
+wine reg add 'HKLM\SOFTWARE\VistaExt' /v Version /t REG_SZ /d WIN11 /f /reg:64 >/dev/null 2>&1
+layer() { "$WINEBIN" reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$1" /reg:64 2>/dev/null | tr -d '\r' | awk '$2 == "REG_SZ" {print $NF}'; }
+wine "$AUTO" /refused 'C:\apps\old\app.exe' 'Windows Vista is not supported.' >"$T/r1.txt" 2>&1
+tr -d '\r' <"$T/r1.txt" | tail -1
+check "refused, no Windows named: told the reported version (WIN11)" [ "$(layer 'C:\apps\old\app.exe')" = WIN11 ]
+check "refused: it is in VistaExt's list" bash -c "'$WINEBIN' reg query 'HKLM\\SOFTWARE\\VistaExt\\Memory' /reg:64 2>/dev/null | grep -qi 'old\\\\app.exe'"
+wine "$AUTO" /refused 'C:\apps\old\app10.exe' 'This app only runs on Windows 10' >/dev/null 2>&1
+check "refused, Windows 10 named: told at least that (the reported WIN11 is newer)" [ "$(layer 'C:\apps\old\app10.exe')" = WIN11 ]
+wine "$AUTO" /refused 'C:\apps\old\fine.exe' 'Do you want to save changes?' >/dev/null 2>&1
+check "not a refusal: left alone" [ -z "$(layer 'C:\apps\old\fine.exe')" ]
+wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\app.exe' /t REG_SZ /d REAL /f /reg:64 >/dev/null 2>&1
+wine "$AUTO" /refused 'C:\apps\old\app.exe' 'Windows Vista is not supported.' >/dev/null 2>&1
+check "the user chose the real version for it: kept" [ "$(layer 'C:\apps\old\app.exe')" = REAL ]
+wine reg delete 'HKLM\SOFTWARE\VistaExt' /v Version /f /reg:64 >/dev/null 2>&1
+wine "$AUTO" /refused 'C:\apps\old\app10.exe' 'x' >/dev/null 2>&1
+mkdir -p "$WINEPREFIX/drive_c/apps/b"; cp "$A/app.exe" "$WINEPREFIX/drive_c/apps/b/b.exe"
+wine "$AUTO" /refused 'C:\apps\b\b.exe' 'This program requires Windows 7 or later.' >/dev/null 2>&1
+check "no reported version set: Windows 10" [ "$(layer 'C:\apps\b\b.exe')" = WIN10 ]
+wineserver -k 2>/dev/null
+echo
+[ $fail = 0 ] && echo "all refusal checks passed" || echo "$fail refusal check(s) failed"
+exit $fail

@@ -1,0 +1,159 @@
+# Testing VistaExt
+
+This folder lives on the **`testing`** branch only. The main branch holds
+VistaExt itself; this branch is the main branch plus every test, the test
+VMs' scripts, the hardware test kit and the analysis tools. It is brought up
+to date with each change (`tests/sync-testing-branch.sh`).
+
+There are four levels. Each finds what the one before cannot:
+
+| Level | Where | How long | What it proves |
+|---|---|---|---|
+| 1. Wine suite | Linux, no Windows | 20–30 min | the mechanics: imports rewritten, functions answer, files placed, the service's decisions |
+| 2. VM suite | QEMU/KVM, your own Windows discs | 3–10 min per VM | real Vista/7/8/8.1 loaders, services, Safe Mode, setups, about 450 checks per VM |
+| 3. Hardware kit | a real PC with VistaExt installed | 1 hour to days | real drivers, GPUs, updates, your installed programs, leaks over hours |
+| 4. Real programs | VMs or PCs, with network | as long as it takes | OBS, Discord, browsers... start and work |
+
+Wine passes some things real Windows fails (Wine has functions Vista lacks,
+and reports Windows 10 unless told `winecfg -v vista`). A change is done when
+level 1 passes; it is *verified* only by level 2 or 3.
+
+## What you need (Linux host)
+
+`clang`, `lld`, `llvm-dlltool`, `llvm-windres`, Wine with its development
+headers (`/usr/include/wine`, `/usr/lib/wine/*-windows`), `python3`,
+`gamescope` (a display nobody sees), `zip`, `genisoimage`; for VMs
+`qemu-system-x86_64` with KVM, ImageMagick (`magick`) for screenshots.
+Build first: `./build.sh && ./package.sh`.
+
+## 1. The Wine suite
+
+```
+gamescope --backend headless -- tests/run_wine.sh     # everything, ~160 checks
+gamescope --backend headless -- tests/run_msi.sh      # .msi installs through msifix
+tests/run_vxload.sh                                    # vxload's start, every build
+```
+
+`run_wine.sh` builds a fake "Vista" system folder (Wine's DLLs with every
+VistaExt function removed) and runs `tests/vxtest.c` against it, then every
+feature test. Each feature has its own folder and works alone, for example:
+
+- `tests/refusal/run.sh`: programs that say "this Windows is too old"
+- `tests/runtimes/run.sh`: Microsoft's newest runtimes for Vista (`vxctl runtimes`)
+- `tests/update/run.sh`: the Check for updates button
+- `tests/userfolder/run.sh`: user-registered folders override exclusions
+- `tests/listsort/run.sh`, `tests/lookup/run.sh`, `tests/path/run.sh`
+- `tests/hw/run.sh`: the hardware kit's helper
+
+Rules for new tests: write the test first and watch it fail; after it
+passes, break the code on purpose once (a "mutation") and make sure the test
+catches it; a test whose program fails to compile must FAIL, never run an old
+binary.
+
+## 2. The VM suite
+
+`tests/vm/vm.sh` installs Windows from your own discs into QEMU/KVM once per
+version, keeps an updated image, and boots a throw-away copy for every run.
+VM commands only run with `SKIP_VM_TESTS=false`.
+
+```
+SKIP_VM_TESTS=false tests/vm/vm.sh install vista64 <Vista SP2 x64>.iso "Windows Vista ULTIMATE"
+SKIP_VM_TESTS=false tests/vm/vm.sh prepare vista64     # Microsoft's updates, once
+SKIP_VM_TESTS=false tests/vm/vm.sh test vista64        # the whole suite
+SKIP_VM_TESTS=false VX_VM_ONLY=reports tests/vm/vm.sh test win7x64   # one part
+SKIP_VM_TESTS=false tests/vm/vm.sh apps win7x64        # real programs from out/apps
+SKIP_VM_TESTS=false tests/vm/vm.sh video win7x64       # 4K video in browsers
+SKIP_VM_TESTS=false tests/vm/vm.sh perf win7x64        # a slow PC
+tests/vm/vm.sh shot win7x64                            # screenshot of a running VM
+```
+
+VM names: `vista32 vista64 win7x86 win7x64 win8x86 win8x64 win81x86 win81x64`;
+all eight can run at once on a big host. Results: `out/vm/<vm>/results/`
+(`results.txt` has every PASS/FAIL), screenshots in `shots/`.
+`VX_VM_ONLY` picks one part: `reports menus bench ten setups diag mitig
+shellx watch uninst upgrade`. The suite itself is `tests/vm/run.cmd`; the
+programs it runs are `tests/vm/*.c` (built by `vm.sh`).
+
+Before a VM run: `./build.sh`, `./package.sh`, then the Wine suite (vm.sh
+takes `vxtest.exe` from it and refuses a stale one).
+
+## 3. The hardware kit: hours of testing on a real PC
+
+```
+tests/vm/vm.sh kit          # -> out/dist/VistaExtTestKit.zip (needs no VM)
+```
+
+On the PC (VistaExt installed): unpack the zip, right-click `RUN-TESTS.cmd`,
+"Run as administrator", choose the hours. It never installs or removes
+VistaExt and changes none of the user's settings. The kit's own guide is
+`tests/hw/README.txt` (in the zip as `README.txt`). What it does, in order:
+
+1. **The PC:** Windows, updates installed and missing (`vxhwcheck updates`,
+   the same list as the VistaExt window), hardware (`wmic`), drivers,
+   `dxdiag`, services, and ~100 DLLs modern programs look for with their
+   versions (`vxhwcheck dlls`).
+2. **VistaExt:** `vxctl status/list/runtimes/logs`, registry, service, its
+   files against the kit's build by SHA-256 (`vxhwcheck files`), and
+   `vx-diagnostics.cmd`.
+3. **The suite** in "installed" mode (`run.cmd <kit> installed <folder>`):
+   API sets, per-architecture programs, in-memory mode, Windows 10 headers,
+   performance. Nothing installed or removed.
+4. **Programs on the PC:** OBS, Discord, browsers, VS Code... checked with
+   `vxpatch /check` (what they and their DLLs import that this Windows
+   lacks). Not started.
+5. **Programs to start:** `apps.txt` and the kit's `apps` folder, each run
+   for a minute by `vxhwcheck app` (windows, memory, handles, children,
+   crash or exit code), then closed.
+6. **Soak:** until the hours are up, round after round: `vxtest` and
+   `apitest` (64- and 32-bit) with VistaExt, the service, memory/handles of
+   VistaExt's programs (`vxhwcheck stats`, for leaks), every program of step
+   5, new crash events.
+
+Everything lands in `VistaExt test <PC> <date>\` (`SUMMARY.txt` first).
+That folder, zipped, is what to send for bug fixes.
+
+### Automating it on hardware
+
+- **Unattended:** `RUN-TESTS.cmd /hours 8 /yes /out \\server\share\vx`.
+- **Nightly:** a scheduled task (see `tests/hw/README.txt`):
+  `schtasks /create /tn "VistaExt test" /sc daily /st 23:00 /rl highest ...`
+- **Many PCs:** the same `/out` share for all; each folder has the PC's name.
+- **Remote control:** `tests/pc/` makes a spare Vista/7/8 PC reachable over
+  SSH from the Linux host (Bitvise SSH Server, a test account): copy the kit
+  over, start `RUN-TESTS.cmd /hours N /yes /out C:\vxresults` with
+  `schtasks /run`, and fetch the folder back when `progress.txt` says it is
+  done. `tests/pc/README.txt` has the steps.
+- **A fresh PC every time:** the VM suite (level 2) is that; on hardware,
+  `vxvm\run.cmd` from the kit installs, tests and removes VistaExt (only
+  where VistaExt is not installed).
+
+### Adding a check to the kit
+
+- A new test program: add it to `build_tools` in `tests/vm/vm.sh` and to a
+  section of `tests/vm/run.cmd`; sections called from `:installed_run` run
+  in the kit, so they must not change the user's settings or remove anything.
+- A new kind of measurement: a command in `tests/hw/vxhwcheck.c`, a test of
+  it in `tests/hw/run.sh`, a step in `tests/hw/RUN-TESTS.cmd`.
+- Then `tests/vm/vm.sh kit` and try the zip on a real PC.
+
+## 4. Analysis tools
+
+In `tools/` on this branch (the main branch keeps only what builds VistaExt):
+
+- `gapscan.py`, `gaprank.py`, `rescan.sh`: import tables of real programs
+  against each Windows, ranked by how many programs a missing function blocks
+- `apicheck.py`: every forwarder checked against real Windows files
+- `overlaps.py`: VistaExt functions that replace one the Windows has itself
+- `apisetseen.py`, `startcheck.py`, `traceparse.py`, `perfcompare.py`
+- `getdeps.py`, `mscatalog.py`: Microsoft downloads for the test VMs
+- `unpack-omaha-msi.sh`, `bcj2dec.c`: unpack Edge's offline .msi for `vm.sh apps`
+
+## Keeping this branch up to date
+
+Development happens on the main working branch with the tests next to it
+(ignored there through `.git/info/exclude`). After a change:
+
+```
+tests/sync-testing-branch.sh        # merge the main branch in, copy the tests, push
+PUSH=0 tests/sync-testing-branch.sh # the same without pushing
+```

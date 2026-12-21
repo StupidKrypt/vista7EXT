@@ -1,0 +1,9 @@
+# Programs the VistaExt hardware test starts, one full path per line.
+# Each is started for a minute in every round of the test and closed again.
+# Lines starting with # are left out. Examples (remove the # to use them):
+#C:\Program Files\obs-studio\bin\64bit\obs64.exe
+#C:\Users\YourName\AppData\Local\Discord\app-1.0.9200\Discord.exe
+#C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe
+# Programs you put into the "apps" folder next to this file are started too
+# (setups and updaters are left out), and VistaExt is set up for that folder
+# during the test.
