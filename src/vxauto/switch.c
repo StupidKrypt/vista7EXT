@@ -14,6 +14,9 @@ BOOL has_marker(const WCHAR *path)
     BOOL r = FALSE;
     LARGE_INTEGER fs;
     if (f == INVALID_HANDLE_VALUE) return FALSE;
+    /* vxprop.dll: no Windows file has this name, and versions before Beta 1.8
+     * test 6 shipped it without the marker */
+    if (!vx_wcsicmp(base_name(path), L"vxprop.dll")) { CloseHandle(f); return TRUE; }
     if (GetFileSizeEx(f, &fs) && !fs.HighPart && fs.LowPart > ml && (m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) {
         size = fs.LowPart;
         if ((d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0))) {

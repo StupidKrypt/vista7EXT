@@ -287,6 +287,9 @@ if defined ISOFF if not exist "%~2" (
 )
 if not exist "!DEST!" set "OURS=1"
 if exist "!DEST!" findstr /m /l /c:"VistaExt-owned-file" "!DEST!" >nul 2>&1 && set "OURS=1"
+rem vxprop.dll: no Windows file has this name, and versions before Beta 1.8
+rem test 6 shipped it without the marker
+if /i "%~nx2"=="vxprop.dll" set "OURS=1"
 rem an empty file of that name is no Windows file: what a broken install left
 if exist "!DEST!" for %%s in ("!DEST!") do if "%%~zs"=="0" set "OURS=1"
 if "!OURS!"=="0" (

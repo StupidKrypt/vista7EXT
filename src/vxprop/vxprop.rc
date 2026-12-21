@@ -9,6 +9,13 @@
 2 24 "vxprop.manifest"
 #include "../common/version.rci"
 
+/* installed into System32: the marker install.cmd and uninstall.cmd look for
+ * (see src/common/dll.rc); without it an update leaves the old file alone */
+100 RCDATA
+BEGIN
+  "\nVistaExt-owned-file\n\0"
+END
+
 IDD_PAGE DIALOGEX 0, 0, 227, 215
 STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
 CAPTION "VistaExt"
