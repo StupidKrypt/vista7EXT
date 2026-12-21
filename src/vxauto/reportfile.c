@@ -11,6 +11,7 @@
  * read with the user's own rights (the program's token), never the service's.
  * At most MAX_REPORTS of them and MAX_BYTES are kept; the oldest go first. */
 #include "reports.h"
+#include "cpufeat.h"
 #include "../common/prereq.h"
 #include <sddl.h>
 #include <userenv.h>
@@ -196,30 +197,17 @@ static void cpuid(DWORD leaf, DWORD sub, DWORD *r)
     __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
 }
 
-enum { CPU_SSE3, CPU_SSSE3, CPU_SSE41, CPU_SSE42, CPU_POPCNT, CPU_AES, CPU_AVX, CPU_AVX2, CPU_BMI, CPU_AVX512, CPU_MOVBE, CPU_RDRAND,
-       CPU_SHA, CPU_N };
-static const WCHAR *const cpu_names[CPU_N] = { L"SSE3", L"SSSE3", L"SSE4.1", L"SSE4.2", L"POPCNT", L"AES", L"AVX", L"AVX2", L"BMI",
-                                               L"AVX-512", L"MOVBE", L"RDRAND", L"SHA" };
+static const WCHAR *const cpu_names[VX_CPU_N] = { L"SSE3", L"SSSE3", L"SSE4.1", L"SSE4.2", L"POPCNT", L"AES", L"AVX", L"AVX2", L"BMI",
+                                                  L"AVX-512", L"MOVBE", L"RDRAND", L"SHA" };
 
-static void cpu_has(BOOL *has)
+/* has: programs can use it; off: the processor has it, Windows has it off (cpufeat.h) */
+static void cpu_has(BOOL *has, BOOL *off)
 {
     DWORD a[4], b[4] = { 0, 0, 0, 0 }, top[4];
     cpuid(0, 0, top);
     cpuid(1, 0, a);
     if (top[0] >= 7) cpuid(7, 0, b);
-    has[CPU_SSE3] = a[2] & 1;
-    has[CPU_SSSE3] = (a[2] >> 9) & 1;
-    has[CPU_SSE41] = (a[2] >> 19) & 1;
-    has[CPU_SSE42] = (a[2] >> 20) & 1;
-    has[CPU_MOVBE] = (a[2] >> 22) & 1;
-    has[CPU_POPCNT] = (a[2] >> 23) & 1;
-    has[CPU_AES] = (a[2] >> 25) & 1;
-    has[CPU_AVX] = (a[2] >> 28) & 1 && (a[2] >> 27) & 1;   /* and Windows has turned it on (7 SP1 and later) */
-    has[CPU_RDRAND] = (a[2] >> 30) & 1;
-    has[CPU_BMI] = (b[1] >> 3) & 1;
-    has[CPU_AVX2] = has[CPU_AVX] && (b[1] >> 5) & 1;
-    has[CPU_AVX512] = has[CPU_AVX] && (b[1] >> 16) & 1;
-    has[CPU_SHA] = (b[1] >> 29) & 1;
+    vx_cpu_from_regs(a[2], b[1], has, off);
 }
 
 static void cpu_name(WCHAR *out /* 60 */)
@@ -252,32 +240,32 @@ static int instruction_set(const BYTE *b, DWORD n, BOOL is64)
     if (is64 && i < n && (b[i] & 0xF0) == 0x40) i++;           /* REX */
     if (i + 3 > n) return -1;
     if ((b[i] == 0xC5 || b[i] == 0xC4) && (is64 || b[i + 1] >= 0xC0)) {
-        if (b[i] == 0xC4 && (b[i + 1] & 0x1F) == 2 && i + 3 < n && (b[i + 3] >= 0xF2 && b[i + 3] <= 0xF7)) return CPU_BMI;
-        if (b[i] == 0xC4 && (b[i + 1] & 0x1F) >= 2 && b[i + 2] & 4 && i + 3 < n && (b[i + 1] & 0x1F) == 2 && b[i + 3] >= 0x78) return CPU_AVX2;
-        return CPU_AVX;
+        if (b[i] == 0xC4 && (b[i + 1] & 0x1F) == 2 && i + 3 < n && (b[i + 3] >= 0xF2 && b[i + 3] <= 0xF7)) return VX_CPU_BMI;
+        if (b[i] == 0xC4 && (b[i + 1] & 0x1F) >= 2 && b[i + 2] & 4 && i + 3 < n && (b[i + 1] & 0x1F) == 2 && b[i + 3] >= 0x78) return VX_CPU_AVX2;
+        return VX_CPU_AVX;
     }
-    if (b[i] == 0x62 && (is64 || b[i + 1] >= 0xC0)) return CPU_AVX512;
+    if (b[i] == 0x62 && (is64 || b[i + 1] >= 0xC0)) return VX_CPU_AVX512;
     if (b[i] != 0x0F) return -1;
     switch (b[i + 1]) {
     case 0x0B: case 0xB9: case 0xFF: return -2;
-    case 0xB8: return f3 ? CPU_POPCNT : -1;
-    case 0xC7: return b[i + 2] >= 0xF0 && b[i + 2] < 0xF8 ? CPU_RDRAND : -1;
-    case 0x7C: case 0x7D: case 0xD0: return p66 || f2 ? CPU_SSE3 : -1;
-    case 0xF0: return f2 ? CPU_SSE3 : -1;
-    case 0x12: case 0x16: return f2 || f3 ? CPU_SSE3 : -1;
+    case 0xB8: return f3 ? VX_CPU_POPCNT : -1;
+    case 0xC7: return b[i + 2] >= 0xF0 && b[i + 2] < 0xF8 ? VX_CPU_RDRAND : -1;
+    case 0x7C: case 0x7D: case 0xD0: return p66 || f2 ? VX_CPU_SSE3 : -1;
+    case 0xF0: return f2 ? VX_CPU_SSE3 : -1;
+    case 0x12: case 0x16: return f2 || f3 ? VX_CPU_SSE3 : -1;
     case 0x38:
-        if (b[i + 2] <= 0x0B || (b[i + 2] >= 0x1C && b[i + 2] <= 0x1E)) return CPU_SSSE3;
-        if (b[i + 2] == 0x37) return CPU_SSE42;
-        if (b[i + 2] >= 0x10 && b[i + 2] <= 0x41) return CPU_SSE41;
-        if (b[i + 2] >= 0xC8 && b[i + 2] <= 0xCD) return CPU_SHA;
-        if (b[i + 2] >= 0xDB && b[i + 2] <= 0xDF) return CPU_AES;
-        if (b[i + 2] == 0xF0 || b[i + 2] == 0xF1) return f2 ? CPU_SSE42 : CPU_MOVBE;
+        if (b[i + 2] <= 0x0B || (b[i + 2] >= 0x1C && b[i + 2] <= 0x1E)) return VX_CPU_SSSE3;
+        if (b[i + 2] == 0x37) return VX_CPU_SSE42;
+        if (b[i + 2] >= 0x10 && b[i + 2] <= 0x41) return VX_CPU_SSE41;
+        if (b[i + 2] >= 0xC8 && b[i + 2] <= 0xCD) return VX_CPU_SHA;
+        if (b[i + 2] >= 0xDB && b[i + 2] <= 0xDF) return VX_CPU_AES;
+        if (b[i + 2] == 0xF0 || b[i + 2] == 0xF1) return f2 ? VX_CPU_SSE42 : VX_CPU_MOVBE;
         return -1;
     case 0x3A:
-        if (b[i + 2] == 0x0F) return CPU_SSSE3;
-        if (b[i + 2] >= 0x60 && b[i + 2] <= 0x63) return CPU_SSE42;
-        if (b[i + 2] == 0xDF || b[i + 2] == 0x44) return CPU_AES;
-        if (b[i + 2] >= 0x08 && b[i + 2] <= 0x42) return CPU_SSE41;
+        if (b[i + 2] == 0x0F) return VX_CPU_SSSE3;
+        if (b[i + 2] >= 0x60 && b[i + 2] <= 0x63) return VX_CPU_SSE42;
+        if (b[i + 2] == 0xDF || b[i + 2] == 0x44) return VX_CPU_AES;
+        if (b[i + 2] >= 0x08 && b[i + 2] <= 0x42) return VX_CPU_SSE41;
     }
     return -1;
 }
@@ -547,7 +535,7 @@ static BOOL rt_copy_in_system(const WCHAR *copy)
 static BOOL needs_ucrt(const WCHAR *miss) { return has_i(miss, L"api-ms-win-crt-") || has_i(miss, L"ucrtbase.dll"); }
 
 /* what to do next, for somebody who is not a programmer */
-static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, text *t)
+static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, BOOL off_set, const WCHAR *where, text *t)
 {
     if (p->again && p->refused)
         lines(t, L"Start it again: it refused this Windows. VistaExt only watched it, because it starts here by itself; from now on "
@@ -573,6 +561,24 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
     if (needs_ucrt(miss))
         lines(t, L"Install Microsoft's Universal C Runtime (update KB2999226), then start it again. VistaExt cannot add "
                  L"that. It is on Windows Update, support.microsoft.com and catalog.update.microsoft.com.");
+    if (set >= 0 && !has_set && off_set) {
+        WCHAR mod[MAX_PATH];
+        SIZE_T k;
+        /* where it stopped: "module+0x..." */
+        vx_wcscpyn(mod, where ? where : L"", MAX_PATH);
+        for (k = 0; mod[k] && mod[k] != '+'; k++) ;
+        mod[k] = 0;
+        t_f(t, L"  This processor has %s, but this Windows cannot use it (Windows 7 with Service Pack 1 and later can). "
+               L"%s%s uses it without asking. VistaExt cannot add that.\r\n", cpu_names[set], mod[0] ? mod : L"The program",
+            mod[0] ? L" (where it stopped)" : L"");
+        if (mod[0] && vx_wcsicmp(mod, base_name(p->exe)))
+            lines(t, L"If that is a graphics driver's file (nvwgf2umx.dll, nvd3dum.dll, atiumdag.dll, igdumd64.dll...), every "
+                     L"program that uses the graphics card that way stops there: another version of the driver, or the "
+                     L"program's setting to turn off hardware acceleration, can help.");
+        else
+            lines(t, L"Look for a version of the program for older processors or older Windows.");
+        return;
+    }
     if (set >= 0 && !has_set) {
         t_f(t, L"  This processor has no %s, and the program uses it without asking. VistaExt cannot add that.\r\n", cpu_names[set]);
         lines(t, L"Look for an older version of the program, or one for older processors.");
@@ -612,7 +618,7 @@ static void this_pc(text *t)
     DWORD maj = 0, min = 0, build = 0, i;
     OSVERSIONINFOEXW v;
     MEMORYSTATUSEX m;
-    BOOL has[CPU_N], any = FALSE;
+    BOOL has[VX_CPU_N], off[VX_CPU_N], any = FALSE;
     WCHAR name[60], ver[64] = L"", me[MAX_PATH], miss[6000];
     if (nums) nums(&maj, &min, &build);
     vx_memset(&v, 0, sizeof(v));
@@ -624,10 +630,16 @@ static void this_pc(text *t)
         sizeof(void *) == 8 ? L"64-bit" : L"32-bit");
     cpu_name(name);
     t_f(t, L"  Processor     %s\r\n", name[0] ? name : L"?");
-    cpu_has(has);
+    cpu_has(has, off);
     t_add(t, L"  It has no     ");
-    for (i = 0; i < CPU_N; i++) if (!has[i]) { if (any) t_add(t, L", "); t_add(t, cpu_names[i]); any = TRUE; }
+    for (i = 0; i < VX_CPU_N; i++) if (!has[i] && !off[i]) { if (any) t_add(t, L", "); t_add(t, cpu_names[i]); any = TRUE; }
     t_add(t, any ? L"\r\n" : L"(nothing programs commonly use)\r\n");
+    for (i = 0, any = FALSE; i < VX_CPU_N; i++) if (off[i]) {
+        t_add(t, any ? L", " : L"  Windows has off ");
+        t_add(t, cpu_names[i]);
+        any = TRUE;
+    }
+    if (any) t_add(t, L" (the processor has them; this Windows cannot use them)\r\n");
     m.dwLength = sizeof(m);
     if (GlobalMemoryStatusEx(&m)) t_f(t, L"  Memory        %u MB, %u MB free\r\n", (DWORD)(m.ullTotalPhys >> 20), (DWORD)(m.ullAvailPhys >> 20));
     GetModuleFileNameW(NULL, me, MAX_PATH);
@@ -731,11 +743,12 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
     WCHAR when[24], end[24], s[600], ver[64] = L"", layer[600] = L"", miss[400] = L"", alone[400] = L"";
     vx_watch *n = notes_of(p);
     DWORD ran = (DWORD)((p->ended_at - p->started) / 10000), code = p->code, i;
-    BOOL has[CPU_N], package = p->kind == 'i';
+    BOOL has[VX_CPU_N], off[VX_CPU_N], package = p->kind == 'i';
+    WCHAR cpu_why[100] = L"";
     pe_head h = { 0, 0, 0, 0, FALSE };
     int set = -1;
 
-    cpu_has(has);
+    cpu_has(has, off);
     if (n && crash_really(code, (DWORD)n->code) != code) words = crash_words(code = (DWORD)n->code);
     if (n && n->nbytes && (DWORD)n->code == 0xC000001D) set = instruction_set(n->bytes, n->nbytes, p->is64);
     if (p->crashed && n && n->code && !crash_code(code)) { code = (DWORD)n->code; words = crash_words(code); }
@@ -749,10 +762,11 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
     if (miss[0] && (p->kind == 'm' || p->kind == 's') && has_i(miss, L"!") && !needs_ucrt(miss)) windows_named(events, miss, 400);
 
     /* what happened, in a sentence */
+    if (set >= 0) wsprintfW(cpu_why, L"it uses %s, which the processor has and this Windows cannot run", cpu_names[set]);
     switch (why) {
     case WHY_NO_START: wsprintfW(sentence, L"%.60s could not start: %.150s.", b, needs_ucrt(miss) ? L"it needs Microsoft's Universal C Runtime (update KB2999226)" :
                                    miss[0] ? miss : words ? words : L"Windows could not load it"); break;
-    case WHY_CRASH:    wsprintfW(sentence, L"%.60s stopped unexpectedly: %.150s.", b, set >= 0 && !has[set] ? L"it needs a newer processor" :
+    case WHY_CRASH:    wsprintfW(sentence, L"%.60s stopped unexpectedly: %.150s.", b, set >= 0 && !has[set] ? (off[set] ? cpu_why : L"it needs a newer processor") :
                                  words ? words : L"it ended with an error"); break;
     case WHY_SETUP:    wsprintfW(sentence, package ? L"The package %.60s was not installed (Windows Installer code %d)." :
                                  L"The setup %.60s ended with an error (code %d).", b, p->code); break;
@@ -768,7 +782,7 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
     }
     if (n && n->message[0]) item(&t, L"  Its last message: ", n->message);
     title(&t, L"What you can do");
-    advice(p, why, miss, set, set >= 0 && has[set], &t);
+    advice(p, why, miss, set, set >= 0 && has[set], set >= 0 && off[set], n ? n->where : NULL, &t);
 
     title(&t, L"The program");
     item(&t, L"  File          ", p->exe);
@@ -796,7 +810,8 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
             t_add(&t, L"  Instruction  ");
             for (i = 0; i < n->nbytes; i++) t_f(&t, L" %02x", n->bytes[i]);
             if (set == -2) t_add(&t, L"  (put there to stop the program: a check inside it failed)");
-            else if (set >= 0) t_f(&t, L"  (%s: this processor %s it)", cpu_names[set], has[set] ? L"has" : L"does not have");
+            else if (set >= 0) t_f(&t, L"  (%s: %s)", cpu_names[set], has[set] ? L"this processor has it" :
+                                                  off[set] ? L"this processor has it, this Windows cannot use it" : L"this processor does not have it");
             t_add(&t, L"\r\n");
         }
         if (p->crashed) t_add(&t, L"  More in stack.txt, and for a debugger in crash.dmp (if they are there).\r\n");

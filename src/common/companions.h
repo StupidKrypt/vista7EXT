@@ -61,7 +61,7 @@
 /* netapi32 -> netvx (all three: Windows 10's Azure AD join query),
  * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
  * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
- * Vista and 7 powrprof -> powrvx (Windows 8's).
+ * Vista and 7 powrprof -> powrvx and mmdevapi -> mmdvx (Windows 8's).
  * Every name such a companion has that this Windows' DLL lacks must be in
  * VX_FEW_ADDED, or no program is sent to it (tools/fewcheck.py checks).
  * Chromium and Electron programs load these on demand (delay-load), and
@@ -76,20 +76,22 @@
                           "SHRegGetValueFromHKCUHKLM", "SHUnicodeToAnsiCP"
 #if VX_OS < 601
 #define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
-                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
+                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW)
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
-                       VX_FEW_ALL_ADDED }
+                       "ActivateAudioInterfaceAsync", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
-                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
+                          VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW)
 #define VX_FEW_ADDED { VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
-                       "PowerDeterminePlatformRoleEx", VX_FEW_ALL_ADDED }
+                       "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", VX_FEW_ALL_ADDED }
 #else
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_ALL_ADDED }

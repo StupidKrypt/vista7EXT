@@ -149,6 +149,30 @@ VX_EXPORT LONG WINAPI vx_D3DKMTEnumAdapters2(kmt_enum2 *e)
     return 0;
 }
 
+/* D3DKMTGetMultiPlaneOverlayCaps (Windows 8.1): how many overlay planes a
+ * card's output has. Chromium asks before it shows video on one; Discord's
+ * video-codec-probe.exe imports it. These Windows have no overlay planes
+ * (their drivers are WDDM 1.0 to 1.2): STATUS_NOT_SUPPORTED, which Chromium
+ * takes as "none". Windows 8.1 (the Windows 8 build runs there too) answers
+ * itself. */
+VX_EXPORT LONG WINAPI vx_D3DKMTGetMultiPlaneOverlayCaps(void *caps)
+{
+    VX_TRACE("D3DKMTGetMultiPlaneOverlayCaps");
+#if VX_OS >= 602
+    {
+        static LONG (WINAPI *own)(void *);
+        static LONG looked;
+        if (!looked) {
+            own = (LONG (WINAPI *)(void *))(void *)GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTGetMultiPlaneOverlayCaps");
+            looked = 1;
+        }
+        if (own) return own(caps);
+    }
+#endif
+    if (!caps) return VX_STATUS_INVALID_PARAMETER;
+    return (LONG)0xC00000BBL;                       /* STATUS_NOT_SUPPORTED */
+}
+
 /* ---- GDI font family aliasing for Win10/11 fonts missing on Vista/7/8 ---- */
 static SRWLOCK g_font_cache_lock = SRWLOCK_INIT;
 static const WCHAR *g_font_resolved[sizeof(g_vx_font_aliases) / sizeof(g_vx_font_aliases[0])];

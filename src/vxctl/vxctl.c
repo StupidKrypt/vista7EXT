@@ -117,7 +117,8 @@ static void print_entry(const WCHAR *path, const WCHAR *reg_kind, BOOL is_dir)
     vx_layer l;
     if (vx_meta_read(path, &m)) {
         vx_wcscpyn(name, m.name, 128);
-        vx_wcscpyn(added, m.added[0] ? m.added : L"-", 32);
+        if (m.added[0]) vx_meta_added_local(m.added, added, 32);
+        else vx_wcscpyn(added, L"-", 32);
         vx_wcscpyn(src, m.source[0] ? m.source : (reg_kind && reg_kind[0] ? reg_kind : L"auto"), 24);
     } else {
         vx_meta_default_name(path, name, 128);

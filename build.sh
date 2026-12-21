@@ -149,11 +149,12 @@ build_arch() {
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, and dpapi
+    # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
+        "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as

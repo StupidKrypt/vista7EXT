@@ -1,0 +1,22 @@
+# mmdevapi.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+AETraceOutputDebugString vista-32,vista-64
+AE_FREE vista-32,vista-64
+AE_NEW vista-32,vista-64
+ActivateAudioInterfaceAsync win8-32,win8-64
+CheckAudioRedirection vista-32,vista-64
+CleanupDeviceAPI vista-32,vista-64
+DllCanUnloadNow vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllGetClassObject vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllRegisterServer vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllUnregisterServer vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+GenerateMediaEvent vista-32,vista-64
+GetClassFromEndpointId vista-32,vista-64
+GetLocalIdFromEndpointId vista-32,vista-64
+GetSessionIdFromEndpointId vista-32,vista-64
+InitializeDeviceAPI vista-32,vista-64
+MMDeviceGetDeviceEnumerator vista-32,vista-64
+MMDeviceGetEndpointManager vista-32,vista-64
+MMDeviceGetPolicyConfig vista-32,vista-64
+RegisterForMediaCallback vista-32,vista-64
+UnregisterMediaCallback vista-32,vista-64

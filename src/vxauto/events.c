@@ -169,10 +169,12 @@ static BOOL path_of(DWORD pid, const WCHAR *app, WCHAR *path)
 /* Where is it, and who started it? Windows 7 and 8 name the file in their
  * report; on Vista, and for a message box, the process is still there: Windows
  * ends it when the box is closed. */
-static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR *path)
+/* why (when NULL): what was missing, for the log */
+static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR *path, WCHAR *why /* 120 */)
 {
     HANDLE user = NULL, snap;
     DWORD session = WTSGetActiveConsoleSessionId();
+    why[0] = 0;
     if (named && named[0] && named[1] == ':' && !vx_wcsicmp(base_name(named), app)) {
         vx_wcscpyn(path, named, MAX_PATH);
     } else if (!path_of(pid, app, path)) {
@@ -185,15 +187,17 @@ static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR
             found = !vx_wcsicmp(e.szExeFile, app) && path_of(pid, app, path);
         } while (!found && Process32NextW(snap, &e));
         CloseHandle(snap);
-        if (!found) return NULL;
+        if (!found) { vx_wcscpyn(why, L"it had ended before VistaExt could see where it is", 120); return NULL; }
     }
     if (pid) ProcessIdToSessionId(pid, &session);
-    return WTSQueryUserToken(session, &user) ? user : NULL;
+    if (WTSQueryUserToken(session, &user)) return user;
+    wsprintfW(why, L"%.60s, in session %u, which no one is logged on to (a service, or started by one)", path, session);
+    return NULL;
 }
 
 static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const WCHAR *what, const WCHAR *box)
 {
-    WCHAR t[600], path[MAX_PATH];
+    WCHAR t[600], path[MAX_PATH], whynot[120] = L"";
     HKEY k;
     HANDLE user = NULL;
     DWORD id = GetTickCount();
@@ -202,14 +206,14 @@ static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const 
         /* just installed, and started before VistaExt had looked at it */
         decided(L"%s: started before VistaExt had looked at it (%s); looked at now", app, what);
         wsprintfW(t, L"%.120s was started before VistaExt had looked at it. It is being set up now: start it again in a moment.", app);
-    } else if ((user = who_started(app, pid, named, path)) &&
+    } else if ((user = who_started(app, pid, named, path, whynot)) &&
                (set_up_failed(path, user) || (box && loader_needs_us(box) && set_up_by_loader(path, user)))) {
         vx_wcscpyn(g_setup_name, app, MAX_PATH);
         g_setup_tick = id;
         wsprintfW(t, L"%.120s needs a newer Windows. VistaExt has set it up now: start it again.", app);
     } else {
-        decided(L"%s: failed (%s); VistaExt does not run it, and did not find what it lacks before it starts. "
-                L"Right-click it, \"Open with VistaExt\".", app, what);
+        decided(L"%s: failed (%s); VistaExt does not run it, and did not find what it lacks before it starts%s%s%s. "
+                L"Right-click it, \"Open with VistaExt\".", app, what, whynot[0] ? L" (" : L"", whynot, whynot[0] ? L")" : L"");
         wsprintfW(t, L"%.120s failed: %.80s. To try it with VistaExt, right-click it and choose \"Open with VistaExt\".",
                   app, what);
     }

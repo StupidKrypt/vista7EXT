@@ -18,6 +18,7 @@ Many modern applications and hardware utilities fail on Vista/7/8 not because a 
 | `xinpvx.dll` (`xinput1_4.dll` private DLL) | Vista, 7 | Bridges modern `xinput1_4.dll` imports (Steam, games, Chromium Gamepad API) to native `xinput1_3.dll` / `xinput9_1_0.dll` + battery/audio stubs. |
 | `advapivx.dll` + `vxauto` installer safeguard | Vista, 7, 8 | **Protects boot stability**: `vxauto` explicitly refuses to spoof OS version or hook driver installer packages (`.inf`, `dpinst`, `pnputil`, `drvinst`, `devcon`, GPU/chipset installers) so a Windows 10/11 `.sys` driver built against Win10 `ntoskrnl.exe` / `wdm.h` imports is **never** accidentally installed onto Vista/7/8 where it would BSOD (`STOP 0x7B` / `0x7E` / `0x3B`) at boot. |
 | `powrvx.dll` (`powrprof.dll` companion) | Vista, 7, 8 | Modern power notification (`PowerRegisterSuspendResumeNotification`) and Win10+ overlay scheme queries (`PowerGetActualOverlayScheme`, `PowerGetEffectiveOverlayScheme`) used by Chromium power monitor and laptop utilities. |
+| `mmdvx.dll` (`mmdevapi.dll` companion) | Vista, 7 | Windows 8's `ActivateAudioInterfaceAsync`: an audio device opened by its path (the default speakers or microphone, or one device), answered on another thread. Discord's `discord_media_core.dll` imports it. |
 
 ### Future Safe User-Mode Extensions (Possible Without Kernel Risk)
 - **UMDF (User-Mode Driver Framework) / WinUSB wrappers**: Apps talking to custom USB/HID devices via `winusb.dll` or `hid.dll` can be extended purely in user mode if newer `WinUsb_*` or `HidD_*` functions are needed.
