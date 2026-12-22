@@ -109,6 +109,7 @@ int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *
 
 /* ---- putback.c ---- */
 void backup_name(const WCHAR *path, WCHAR *out);    /* out: MAX_PATH + 8 */
+BOOL delete_backup(const WCHAR *path);              /* <path>.vxorig, if VistaExt made it and it is really there */
 
 /* ---- folders.c ---- */
 typedef int (*walk_fn)(const WCHAR *path, void *arg);

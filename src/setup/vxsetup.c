@@ -361,6 +361,50 @@ static int cmp_version(const WCHAR *a, const WCHAR *b)
  * VistaExt.off at the restart (switched off just before, while in use). The
  * paths in the log are the 64-bit ones, and this setup is 32-bit: file
  * system redirection is off meanwhile. Returns how many. */
+/* does the file say that it is VistaExt's? (the mark every one of its DLLs has) */
+static BOOL marked_ours(const WCHAR *path)
+{
+    static const char mark[] = "VistaExt-owned-" "file";
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD size, got = 0, i;
+    BYTE *b;
+    BOOL ok = FALSE;
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    size = GetFileSize(h, NULL);
+    if (size > sizeof(mark) && size < (64u << 20) && (b = HeapAlloc(GetProcessHeap(), 0, size))) {
+        if (ReadFile(h, b, size, &got, NULL))
+            for (i = 0; !ok && i + sizeof(mark) - 1 <= got; i++) ok = b[i] == 'V' && !memcmp(b + i, mark, sizeof(mark) - 1);
+        HeapFree(GetProcessHeap(), 0, b);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+/* May Setup have this file, named in its log, deleted at the restart? The log is
+ * in a folder every user can write to. So: only in Windows' system folders and
+ * VistaExt's own, and only a file moved out of the way by install.cmd
+ * (<name>.vxoldN) or one that carries VistaExt's mark. */
+static BOOL ours_to_delete(const WCHAR *w)
+{
+    static const WCHAR *const places[] = { L"\\System32\\", L"\\SysWOW64\\", L"\\Sysnative\\" };
+    WCHAR win[MAX_PATH], pf[MAX_PATH];
+    const WCHAR *file = w, *p;
+    SIZE_T n = GetSystemWindowsDirectoryW(win, MAX_PATH);
+    BOOL here = FALSE, old = FALSE;
+    unsigned i;
+    for (p = w; *p; p++) {
+        if (*p == '/' || (p[0] == '.' && p[1] == '.')) return FALSE;
+        if (*p == '\\') file = p + 1;
+    }
+    for (p = file; *p; p++) if (!vx_wcsnicmp(p, L".vxold", 6)) old = TRUE;
+    if (n && n < MAX_PATH && !vx_wcsnicmp(w, win, n))
+        for (i = 0; i < 3; i++) if (!vx_wcsnicmp(w + n, places[i], vx_wcslen(places[i]))) here = TRUE;
+    vx_folder(pf);
+    n = vx_wcslen(pf);
+    if (n > 3 && !vx_wcsnicmp(w, pf, n) && w[n] == '\\') return TRUE;      /* (only administrators write there) */
+    return here && (old || marked_ours(w));
+}
+
 static int delete_logged_at_restart(const char *key, BOOL and_off)
 {
     HANDLE h = CreateFileW(g_log, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -384,7 +428,7 @@ static int delete_logged_at_restart(const char *key, BOOL and_off)
             i += kl;
             for (e = i; e < got && b[e] != '\r' && b[e] != '\n'; e++) ;
             b[e] = 0;
-            if (MultiByteToWideChar(CP_OEMCP, 0, b + i, -1, w, MAX_PATH) && MoveFileExW(w, NULL, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+            if (MultiByteToWideChar(CP_OEMCP, 0, b + i, -1, w, MAX_PATH) && ours_to_delete(w) && MoveFileExW(w, NULL, MOVEFILE_DELAY_UNTIL_REBOOT)) {
                 later++;
                 if (and_off) {
                     SIZE_T n = vx_wcslen(w);

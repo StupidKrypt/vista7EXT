@@ -83,13 +83,11 @@ int vxp_process_dir(const WCHAR *dir, DWORD flags, vxp_log_fn fn, void *ctx, vxp
 int vxp_forget(const WCHAR *path, vxp_log_fn fn, void *ctx)
 {
     logger lg = { fn, ctx };
-    WCHAR b[MAX_PATH + 8];
     int n = 0;
     HANDLE imp;
     if (file_exists(path) || vxp_expected(path)) return 0;
     n += mem_unregister_under(path, FALSE, fn, ctx, NULL);
-    backup_name(path, b);
-    if (file_exists(b)) { unprotect(b); if (DeleteFileW(b)) n++; }
+    if (delete_backup(path)) n++;
     imp = vxp_unimpersonate();
     vxp_unlist_patched(path);
     {
