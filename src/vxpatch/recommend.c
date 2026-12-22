@@ -1,7 +1,22 @@
 /* recommend.c - the settings a program needs: the Windows version it is told, and
- * extra arguments for Chromium. */
+ * extra arguments for Chromium. known.h: programs of which it is known. */
 #include "patch_int.h"
 #include "../common/setupkind.h"
+#include "known.h"
+
+const WCHAR *vxp_known(const WCHAR *path)
+{
+    static const struct { const WCHAR *file, *layer; } known[] = {
+#define VX_KNOWN(f, l) { f, l },
+        VX_KNOWN_PROGRAMS
+#undef VX_KNOWN
+    };
+    const WCHAR *b = path + vx_wcslen(path);
+    unsigned i;
+    while (b > path && b[-1] != '\\' && b[-1] != '/') b--;
+    for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) if (!vx_wcsicmp(b, known[i].file)) return known[i].layer;
+    return NULL;
+}
 
 static BOOL exists_in(const WCHAR *dir, const WCHAR *name)
 {
@@ -98,6 +113,7 @@ BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch)
     const vx_osver *old;
     layer[0] = 0;
     if (a == INVALID_FILE_ATTRIBUTES) return FALSE;
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY) && vxp_known(path)) { vx_wcscpyn(layer, vxp_known(path), cch); return FALSE; }
     vx_wcscpyn(dir, path, MAX_PATH);
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
         n = vx_wcslen(dir);

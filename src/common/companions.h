@@ -164,6 +164,7 @@
     VX_NEWDLL_SHCORE \
     VX_NEWDLL(d3d12,  d3dvx) \
     VX_NEWDLL(dxcore, dxcrvx) \
+    VX_NEWDLL(coremessaging, olevx) /* Windows 10's CreateDispatcherQueueController (src/olevx/olevx.c) */ \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

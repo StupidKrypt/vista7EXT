@@ -663,7 +663,9 @@ BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
     has = vx_lookup_layer(path, own, 600);
     runs = vxp_memory_registered(path);
     RevertToSelf();
-    if (l.off || l.real) return FALSE;
+    /* (told the real one because of known.h's list, a program that refuses it
+     * is a newer version of itself than the list knows) */
+    if (l.off || (l.real && !vxp_known(path))) return FALSE;
     /* told enough already: it is about something else (a program VistaExt
      * does not run yet is told nothing, whatever the global setting says) */
     if (runs && l.ver && newer_or_same(l.ver, v)) return FALSE;

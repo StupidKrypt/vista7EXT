@@ -642,6 +642,10 @@ static BOOL rt_copy(LPCWSTR name, WCHAR *out)
 static BOOL rt_copy(LPCWSTR name, WCHAR *out) { (void)name; (void)out; return FALSE; }
 #endif
 
+/* versvx asks: whose version is meant by <name> ("msvcp140.dll", or its path in System32)?
+ * TRUE: that of VistaExt's copy, *out (MAX_PATH), which LoadLibrary gives this program. */
+VX_EXPORT BOOL WINAPI vx_VxRuntimeCopy(LPCWSTR name, WCHAR *out) { return name && out && rt_copy(name, out); }
+
 static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags);
 typedef struct dll_dir { struct dll_dir *next; WCHAR path[1]; } dll_dir;
 static dll_dir *g_dll_dirs;
