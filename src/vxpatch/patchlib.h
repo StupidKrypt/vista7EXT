@@ -117,6 +117,9 @@ int  vxp_restore_dir(const WCHAR *dir, vxp_log_fn log, void *ctx, int *failed);
 int  vxp_restore_all(vxp_log_fn log, void *ctx, int *failed);
 /* a program that was removed: its registration, original, list entry, setting */
 int  vxp_forget(const WCHAR *path, vxp_log_fn log, void *ctx);
+/* what a program is to run with when it is set up now: its saved setting (key: as
+ * vx_lookup_layer wants it), or, without one or after "undo", the recommended one */
+void vxp_layer_for_setup(const WCHAR *key, const WCHAR *path, WCHAR *layer, SIZE_T cch);
 /* ... every one whose file or folder no longer exists */
 int  vxp_cleanup_missing(vxp_log_fn log, void *ctx);
 

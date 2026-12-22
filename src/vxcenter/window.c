@@ -138,7 +138,7 @@ static void load_settings(void)
     settings_key_path(key);
     vx_wcscpyn(probe, key, MAX_PATH);
     if (g_isdir) vx_wcscatn(probe, L"x", MAX_PATH + 4);
-    if (!vx_lookup_layer(probe, layer, 600)) vxp_recommend(g_path, layer, 600);
+    vxp_layer_for_setup(probe, g_path, layer, 600);
     vx_parse_layer(layer, &l);
     vx_wcscpyn(g_loaded, g_path, MAX_PATH);
     {

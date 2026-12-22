@@ -37,6 +37,51 @@ static BOOL has_type_switch(const WCHAR *c)
     return FALSE;
 }
 
+/* Chromium's switches are saved for a program's whole folder, but the small
+ * helpers in it refuse options they do not know and end (Discord's
+ * gpu_encoder_helper.exe and DiscordSystemHelper.exe, exit code 2: seen on a real
+ * PC, Discord then finds no hardware encoder). A program that is Chromium itself
+ * exports GetHandleVerifier (its sandbox: Chrome, Electron, Edge) or uses
+ * chrome_elf.dll, msedge_elf.dll or libcef.dll (Chrome, Brave, Edge, Discord, Spotify, Slack,
+ * Signal, VS Code, Notion, Obsidian, Joplin, Heroic, Ubisoft looked at: each does,
+ * their crash and installer helpers do not). Switches a user wrote are given to any program. */
+static BOOL ends_like(const char *s, const char *end)
+{
+    int n = 0, m = 0;
+    while (s[n]) n++;
+    while (end[m]) m++;
+    return n >= m && !vx_stricmp(s + n - m, end);
+}
+
+static BOOL chromium_itself(const WCHAR *exe)
+{
+    BYTE *base = (BYTE *)GetModuleHandleW(NULL);
+    IMAGE_NT_HEADERS *nh = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    DWORD rva = nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    WCHAR cef[MAX_PATH];
+    SIZE_T n;
+    if (GetProcAddress((HMODULE)base, "GetHandleVerifier")) return TRUE;
+    if (rva) {
+        const IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + rva);
+        for (; id->Name; id++) {
+            const char *d = (const char *)(base + id->Name);
+            if (ends_like(d, "_elf.dll") || ends_like(d, "libcef.dll")) return TRUE;
+        }
+    }
+    /* a program that loads libcef.dll later has it beside it */
+    vx_wcscpyn(cef, exe, MAX_PATH);
+    for (n = vx_wcslen(cef); n && cef[n - 1] != '\\'; n--) ;
+    cef[n] = 0;
+    vx_wcscatn(cef, L"libcef.dll", MAX_PATH);
+    return GetFileAttributesW(cef) != INVALID_FILE_ATTRIBUTES;
+}
+
+static BOOL args_for(const WCHAR *exe)
+{
+    if (!g_layer.args[0] || has_type_switch(GetCommandLineW())) return FALSE;
+    return vx_wcsnicmp(g_layer.args, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS)) || chromium_itself(exe);
+}
+
 /* the program's settings, as looked up at start (versvx asks here instead
  * of reading the registry again); NULL: kernelvx is not set up for this
  * program (not one VistaExt runs) */
@@ -234,7 +279,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             /* Chromium/Electron helper processes (same program, "--type=...")
              * get their switches from the main process, and some of them
              * (the crash reporter) refuse options they do not know */
-            if (g_layer.args[0] && !has_type_switch(GetCommandLineW())) build_cmdline();
+            if (args_for(exe)) build_cmdline();
         }
         {   /* what this program's children inherit when they have no setting
              * of their own (vx_effective_layer): never one from further up */

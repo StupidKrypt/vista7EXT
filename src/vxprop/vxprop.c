@@ -22,6 +22,7 @@
  * Brought into a Process": the manifest is resource 2, and the page gets it as
  * its activation context, PSP_USEFUSIONCONTEXT). */
 #include "../common/vx.h"
+#include "../common/change.h"
 #include "../vxpatch/patchlib.h"                  /* (VXP_CHROMIUM_ARGS only: nothing of it is linked) */
 #include <objbase.h>
 #include <shlobj.h>
@@ -97,8 +98,8 @@ static void load(HWND d, page *p)
     if (!vx_lookup_layer(p->path, layer, 600)) layer[0] = 0;
     vx_parse_layer(layer, &l);
     vx_wcscpyn(p->was, layer, 600);
-    p->shims = l.shims;
     p->was_on = runs_it(p->path) && !l.off;
+    p->shims = l.shims;
     CheckDlgButton(d, IDC_ON, p->was_on ? BST_CHECKED : BST_UNCHECKED);
     /* 0: what all programs are told, 1: the real version, then each one */
     if (vx_global_version(global, 64)) { vx_parse_layer(global, &gl); g = gl.ver; }
@@ -231,11 +232,14 @@ static BOOL same_layer(const WCHAR *a, const WCHAR *b)
 static BOOL apply(HWND d, page *p)
 {
     WCHAR layer[600], args[MAX_PATH + 700];
-    BOOL on = IsDlgButtonChecked(d, IDC_ON) == BST_CHECKED;
+    BOOL on = IsDlgButtonChecked(d, IDC_ON) == BST_CHECKED, usual;
     read_controls(d, p, layer, 600);
     if (on == p->was_on && (!on || same_layer(layer, p->was))) return TRUE;      /* nothing changed */
     wsprintfW(args, L"/job 0 %d \"%s\" ", on ? OP_APPLY : OP_UNDO, p->path);
-    if (on) vx_wcscatn(args, layer, MAX_PATH + 700);
+    /* only "on" was ticked: the settings VistaExt recommends (a Chromium program does
+     * not start without its switches; what is recommended, vxcenter knows) */
+    usual = on && !p->was_on && same_layer(layer, p->was);
+    if (on) vx_wcscatn(args, usual ? LAYER_RECOMMENDED : layer, MAX_PATH + 700);
     if (!run_as_admin(GetParent(d), args)) {
         /* (the user said no to Windows' question, or VistaExt's window is missing) */
         SetDlgItemTextW(d, IDC_STATUS, L"Nothing was changed: that needs administrator rights. Click Apply to try again.");
@@ -243,7 +247,7 @@ static BOOL apply(HWND d, page *p)
     }
     load(d, p);
     /* what is saved now is what was asked for */
-    if (on != p->was_on || (on && !same_layer(layer, p->was))) {
+    if (on != p->was_on || (on && !usual && !same_layer(layer, p->was))) {
         SetDlgItemTextW(d, IDC_STATUS, on ? L"VistaExt could not set this program up. Its window says why: click VistaExt window."
                                           : L"VistaExt could not undo this. Its window says why: click VistaExt window.");
         return FALSE;

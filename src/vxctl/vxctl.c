@@ -248,7 +248,8 @@ static int cmd_add_or_config(int argc, WCHAR **argv, BOOL is_config)
 
     /* Load existing settings (or recommended defaults for `add`). */
     layer[0] = 0;
-    if (!vx_lookup_layer(probe, layer, 600) && !is_config) vxp_recommend(full, layer, 600);
+    if (!is_config) vxp_layer_for_setup(probe, full, layer, 600);
+    else if (!vx_lookup_layer(probe, layer, 600)) layer[0] = 0;
     vx_parse_layer(layer, &cur);
     ver = cur.real ? &vx_osver_real : cur.ver;
     if (cur.ver == &cur.custom) { cv = cur.custom; ver = &cv; }

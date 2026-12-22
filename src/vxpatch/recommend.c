@@ -137,6 +137,18 @@ BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch)
     return FALSE;
 }
 
+void vxp_layer_for_setup(const WCHAR *key, const WCHAR *path, WCHAR *layer, SIZE_T cch)
+{
+    vx_layer l;
+    layer[0] = 0;
+    if (vx_lookup_layer(key, layer, cch)) {
+        vx_parse_layer(layer, &l);
+        if (!l.off) return;
+        layer[0] = 0;
+    }
+    vxp_recommend(path, layer, cch);
+}
+
 /* the patch flags a setting needs: VistaExt must be loaded to tell a version
  * (its own, or the global one) or add arguments, and version.dll imports go
  * to versvx when a version is told */

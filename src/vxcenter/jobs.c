@@ -19,9 +19,11 @@ typedef struct { vxp_stats st; int restored, failed; } result;
 
 static void apply(job *j, vxp_log_fn log, void *ctx)
 {
-    DWORD flags = vxp_flags_for_layer(j->layer);           /* settings need VistaExt loaded */
+    DWORD flags;
     WCHAR m[700];
     LONG r;
+    if (!vx_wcsicmp(j->layer, LAYER_RECOMMENDED)) vxp_layer_for_setup(j->key, j->path, j->layer, 600);
+    flags = vxp_flags_for_layer(j->layer);                 /* settings need VistaExt loaded */
     flags |= VXP_USER;                                     /* the user's choice: kept as it is */
     if (!j->isdir && vxp_folder_needs(j->path)) flags |= VXP_REGALL;
     if (j->isdir) vxp_process_dir(j->path, flags, log, ctx, &j->st);
