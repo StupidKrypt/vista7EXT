@@ -2,26 +2,35 @@
 
 Updated 2026-12-22. Keep this current: a new session starts here.
 
-## Milestone 1: audit (in progress)
+## Milestone 1: audit (done, except where noted)
 
 | Step | State |
 |---|---|
-| Read the whole repo, `docs/AUDIT.md` | 6 of 12 areas read and checked (loader, service, kernel32, setup, graphics, build); the other 6 are being read. Reports so far: `out/audit/*.md` (local) |
+| Read the whole repo | All 12 areas read; 9 checked by a second reader (153 findings, 1 refuted). Graphics, build and history not cross-checked yet. `docs/AUDIT.md` is kept local |
 | VMs reachable, recorded, snapshots | Done (table below) |
-| Rockstar Games Launcher on Vista: real cause | **Found** (below) |
+| Rockstar Games Launcher on Vista: real cause | Found and fixed (below) |
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
-| `docs/ARCHITECTURE.md` | Not started: needs the finished audit |
+| `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-**Next step:** finish `docs/AUDIT.md` from the reports, then
-`docs/ARCHITECTURE.md`, then milestone 2. No product code has been changed yet.
+## Released: Beta 1.8 test 7 (1.8.6)
 
-## First code to change (milestone 2)
+Security fixes, the rich edit fix, numbers of imported functions, Chromium's
+switches, asynchronous WinHTTP, uninstalling (see the release's notes). Tested: Wine
+255 checks, MSI suite, and the full suite on all eight VMs (3,080 checks, none
+failed), 2026-12-22. That was the first VM run since test 2: tests 3 to 6 had been
+under Wine only, and uninstalling had been broken since test 3 without anyone seeing it.
+**Every release from now on gets the VM suite.**
 
-1. The audit's two security findings of the highest grade. Details stay in
-   the local audit reports until a build with the fixes is out.
-2. The rich edit fix for the Rockstar installer (below).
-3. Chromium's and Firefox's sandbox are switched off without asking. Not
-   allowed as the solution any more.
+## Next (milestone 2: core and loader)
+
+1. The Rockstar launcher itself: "failed to initialize" in the Vista VM, after its service
+   answered and while its engine starts. The VM has no 3D driver, so look at a log
+   from a real PC first (`Documents\Rockstar Games\Launcher\launcher.log`).
+2. Sandboxes: Chromium's and Firefox's are switched off. Make the children work, then
+   stop that.
+3. A log per program (R8), registration by path on 7 and later (R3, R4).
+4. 32-bit builds without SSE2 (R9): needs `memcpy` in a file of its own.
+5. Cross-check the graphics, build and history findings.
 
 ## Rockstar Games Launcher 1.0.111.3202: installer
 
@@ -41,12 +50,13 @@ Run in the VMs on 2026-12-21, VistaExt Beta 1.8 test 6 (`tests/vm/cases/rockstar
   files, 8 and 8.1 with none.
 - **Proof:** in Japanese (37,268 characters) the installer finishes on Vista and 7:
   files, service, shortcut, registry.
-- **Fix to make:** on Vista and 7, `EM_STREAMIN` into a rich edit control raises the
-  limit as Windows 8's does (`uservx`), for every program.
-- Not looked at yet: whether the launcher itself starts, signs in and updates.
+- **Fixed** in `uservx` for every program: on Vista and 7, `EM_STREAMIN` into a rich edit
+  control raises the limit as Windows 8's does. All 14 files load, and the limit
+  afterwards is the one Windows 8 leaves. The installer finishes in English on Vista.
+- The launcher starts, finds its service, and then says "failed to initialize!" (Next, 1).
   vc_redist 14.44 refuses Vista (exit code 1); the installer goes on without it.
 
-## Test machines (QEMU/KVM, `out/vm`, on the drive "1tb nvme")
+## Test machines (QEMU/KVM, `out/vm`)
 
 | VM | Windows | Build | Updates | Graphics |
 |---|---|---|---|---|
