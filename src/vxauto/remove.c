@@ -1,6 +1,7 @@
 /* remove.c - "vxauto /remove": removing VistaExt from Windows. */
 #include "vxauto_int.h"
 #include "../common/console.h"
+#include "../common/runtimes.h"
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <tlhelp32.h>
@@ -179,7 +180,7 @@ static void remove_logs(void)
 
 int remove_all(void)
 {
-    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxctl.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vx-webview2-setup.cmd",
+    static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxctl.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vxupd.exe", L"vx-webview2-setup.cmd",
                                           L"vx-diagnostics.cmd", L"README.txt", L"installed.new" };
     static const WCHAR *const sys[] = { L"System32", L"SysWOW64", L"System32\\VistaExt.off", L"SysWOW64\\VistaExt.off" };
     WCHAR vx[MAX_PATH], win[MAX_PATH], f[MAX_PATH + 40], cmd[MAX_PATH + 60], *list, *p;
@@ -234,6 +235,23 @@ int remove_all(void)
     join(f, vx, L"WebView2");                          /* the patched copy vx-webview2-setup made */
     if (GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES && !is_link(f)) remove_in(f, L"*", TRUE);
     for (i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) { join(f, vx, tools[i]); left += remove_file(f); }
+#if VX_OS < 601
+    {   /* Microsoft's runtimes that "vxctl runtimes get" put there under names of VistaExt's own */
+        static const WCHAR *const rt[] = {
+#define VX_RTDLL(orig, priv, x64only) VX_W(#priv) L".dll",
+            VX_RTDLLS
+#undef VX_RTDLL
+        };
+        for (i = 0; i < 2 * sizeof(rt) / sizeof(rt[0]); i++) {
+            WCHAR d[MAX_PATH + 40];
+            join(d, win, sys[i & 1]);
+            join(f, d, rt[i / 2]);
+            left += remove_file(f);
+        }
+        join(f, vx, VX_RT_LIST);
+        gone(f);
+    }
+#endif
     join(f, vx, L"VistaExtSetup.exe");                 /* (it may be what runs this: it deletes itself then) */
     gone(f);
     if (left) {

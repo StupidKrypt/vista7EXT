@@ -133,6 +133,46 @@ void backup_name(const WCHAR *path, WCHAR *out)
     vx_wcscatn(out, L".vxorig", MAX_PATH + 8);
 }
 
+/* Deletes the backup of <path>. The service does this with its own rights in
+ * folders the user can change, so: only a file VistaExt itself made (the list
+ * of changed programs, which only administrators can write), and only the file
+ * at this very path. Whoever owns the folder could otherwise put a link in its
+ * way that leads to any file of the PC. Everything goes through one handle, so
+ * nothing can be exchanged between the look and the deletion. */
+BOOL delete_backup(const WCHAR *path)
+{
+    static const WCHAR prefix[] = L"\\\\?\\";
+    WCHAR b[MAX_PATH + 8], real[MAX_PATH + 16];
+    BY_HANDLE_FILE_INFORMATION bi;
+    FILE_DISPOSITION_INFO del = { TRUE };
+    HKEY k;
+    HANDLE h, imp = vxp_unimpersonate();
+    DWORD n;
+    BOOL listed = FALSE, ok;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_PATCHED, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
+        listed = !RegQueryValueExW(k, path, NULL, NULL, NULL, NULL);
+        RegCloseKey(k);
+    }
+    vxp_reimpersonate(imp);
+    if (!listed) return FALSE;
+    backup_name(path, b);
+    h = CreateFileW(b, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    n = GetFinalPathNameByHandleW(h, real, MAX_PATH + 16, 0);
+    ok = n && n < MAX_PATH + 16 && !vx_wcsnicmp(real, prefix, 4) && !vx_wcsicmp(real + 4, b) && GetFileInformationByHandle(h, &bi) &&
+         !(bi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    if (ok && (bi.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
+        /* (a second name of the same file could be anyone's: its attributes stay) */
+        FILE_BASIC_INFO fi = { 0 };
+        fi.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        ok = bi.nNumberOfLinks == 1 && SetFileInformationByHandle(h, FileBasicInfo, &fi, sizeof(fi));
+    }
+    ok = ok && SetFileInformationByHandle(h, FileDispositionInfo, &del, sizeof(del));
+    CloseHandle(h);
+    return ok;
+}
+
 /* can the file be written now: no program runs from it or has it open? */
 static BOOL writable_now(const WCHAR *path)
 {
@@ -173,7 +213,7 @@ int vxp_original_back(const WCHAR *path, vxp_log_fn fn, void *ctx)
     if (!file_exists(b)) { vxp_unlist_patched(path); return 0; }
     if (!file_exists(path)) {
         /* the program was removed: do not bring a file of it back */
-        DeleteFileW(b);
+        delete_backup(path);
         vxp_unlist_patched(path);
         return 0;
     }
@@ -189,8 +229,7 @@ int vxp_original_back(const WCHAR *path, vxp_log_fn fn, void *ctx)
              * older version, so putting it back would downgrade the program */
             vxlog(&lg, L"%s: changed since VistaExt patched it (updated?), left as it is; old backup removed", path);
             if (attr) SetFileAttributesW(path, attr);
-            unprotect(b);
-            DeleteFileW(b);
+            delete_backup(path);
             vxp_unlist_patched(path);
             return 0;
         }

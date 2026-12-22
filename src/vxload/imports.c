@@ -181,15 +181,40 @@ static const char *rtdll_target(const char *dll) { (void)dll; return NULL; }
 BOOL is_rt_copy(const UNICODE_STRING *full) { (void)full; return FALSE; }
 #endif
 
+/* the number of an import by number, or 0 */
+static DWORD thunk_number(const thunks *t, DWORD i)
+{
+    if (t->is64) {
+        ULONGLONG v = ((const ULONGLONG *)(t->base + t->rva))[i];
+        return v >> 63 ? (DWORD)(v & 0xFFFF) : 0;
+    } else {
+        DWORD v = ((const DWORD *)(t->base + t->rva))[i];
+        return v >> 31 ? v & 0xFFFF : 0;
+    }
+}
+
+/* an added function's number on newer Windows (VX_FEW_NUMBERS)? */
+static BOOL few_number(const char *dll, DWORD n)
+{
+#ifdef VX_FEW_NUMBERS
+    static const struct { const char *dll; DWORD n; const char *name; const WCHAR *comp; } few[] = VX_FEW_NUMBERS;
+    unsigned i;
+    for (i = 0; n && i < sizeof(few) / sizeof(few[0]); i++) if (few[i].n == n && ieq(dll, few[i].dll)) return TRUE;
+#endif
+    return FALSE;
+}
+
 /* does it import one of the functions that a companion with few of them adds? */
-static BOOL wants_added(const thunks *t)
+static BOOL wants_added(const char *dll, const thunks *t)
 {
     static const char *const added[] = VX_FEW_ADDED;
     const char *nm;
     DWORD k;
     unsigned i;
-    for (k = 0; thunk_at(t, k, &nm); k++)
+    for (k = 0; thunk_at(t, k, &nm); k++) {
+        if (!nm && few_number(dll, thunk_number(t, k))) return TRUE;
         for (i = 0; nm && i < sizeof(added) / sizeof(added[0]); i++) if (ieq(nm, added[i])) return TRUE;
+    }
     return FALSE;
 }
 
@@ -202,9 +227,10 @@ static const char *target(const char *dll, const thunks *t)
     for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (!ieq(dll, g_map[m].from)) continue;
         if (!vx_companion_here(g_map[m].ordinals)) return NULL;
-        if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(t))) return NULL;
+        if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(dll, t))) return NULL;
         if (!(g_map[m].ordinals & VX_NUMBERS))
-            for (k = 0; thunk_at(t, k, &nm); k++) if (!nm) return NULL;   /* by number: the companion may differ */
+            for (k = 0; thunk_at(t, k, &nm); k++)
+                if (!nm && !few_number(dll, thunk_number(t, k))) return NULL;         /* by number: the companion may differ */
         return g_map[m].to;
     }
     if ((nm = rtdll_target(dll))) return nm;

@@ -23,6 +23,7 @@
  * The copies' full paths go to runtimes.txt in VistaExt's folder (OEM code
  * page, one a line), which uninstall.cmd reads. */
 #include "runtimes_int.h"
+#include <sddl.h>
 #include "../common/console.h"
 #include "../common/change.h"
 #include "../common/diag.h"
@@ -163,12 +164,35 @@ static void remove_tree(const WCHAR *dir)
         do {
             if (fd.cFileName[0] == '.') continue;
             join(p, dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {        /* a link: itself, not what it leads to */
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(p); else DeleteFileW(p);
+            } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
             else DeleteFileW(p);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
     RemoveDirectoryW(dir);
+}
+
+/* A new folder that only administrators can write to, in Windows' own Temp (a
+ * folder in ProgramData could belong to any user, who could then exchange a
+ * checked file before it is copied into System32). */
+static BOOL private_folder(WCHAR *out)
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    WCHAR win[MAX_PATH];
+    UINT n = GetSystemWindowsDirectoryW(win, MAX_PATH - 60);
+    BOOL ok = FALSE;
+    int i;
+    if (!n || n >= MAX_PATH - 60 ||
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
+                                                              &sa.lpSecurityDescriptor, NULL)) return FALSE;
+    for (i = 0; i < 16 && !ok; i++) {
+        wsprintfW(out, L"%s\\Temp\\VistaExt.%u.%u", win, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
+        ok = CreateDirectoryW(out, &sa);
+    }
+    LocalFree(sa.lpSecurityDescriptor);
+    return ok;
 }
 
 static BOOL write_list(void)
@@ -220,11 +244,7 @@ int vx_runtimes_get(const WCHAR *from_dir, int parts)
                   (is64() ? (g_dl[i].kind == VX_RT_VCREDIST || g_dl[i].arch == VX_RT_X64) : g_dl[i].arch == VX_RT_X86);
     if (!can_write_system()) { con_print(L"Run this as administrator.\r\n"); return 5; }
 
-    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, work)) return 2;
-    vx_wcscatn(work, L"\\VistaExt", MAX_PATH);
-    CreateDirectoryW(work, NULL);
-    vx_wcscatn(work, L"\\Downloads", MAX_PATH);
-    CreateDirectoryW(work, NULL);
+    if (!private_folder(work)) { con_print(L"No folder for the downloads could be made (error %d).\r\n", (int)GetLastError()); return 2; }
     ok_parts = parts;
     for (i = 0; i < NDL; i++) {
         if (!want[i]) continue;
@@ -249,7 +269,7 @@ int vx_runtimes_get(const WCHAR *from_dir, int parts)
     for (i = 0; i < NDL; i++) {
         if (!want[i] || !(ok_parts & g_dl[i].kind) || rt_sha256_ok(files[i], g_dl[i].sha256)) continue;
         con_print(L"%s is not the expected file (its SHA-256 differs): nothing was installed.\r\n", files[i]);
-        if (!from_dir) DeleteFileW(files[i]);
+        remove_tree(work);
         return 3;
     }
 
@@ -289,8 +309,7 @@ int vx_runtimes_get(const WCHAR *from_dir, int parts)
         }
     }
     if (ok_parts && !write_list()) con_print(L"Warning: could not write %s.\r\n", VX_RT_LIST);
-    for (k = 0; k < 2; k++) remove_tree(stage[k]);
-    if (!from_dir) for (i = 0; i < NDL; i++) if (want[i]) DeleteFileW(files[i]);
+    remove_tree(work);
     if (ok_parts & parts & VX_RT_VCREDIST)
         con_print(L"Microsoft's Visual C++ runtime 14.44 is in place for the programs VistaExt runs.\r\n");
     if (ok_parts & parts & VX_RT_KB)

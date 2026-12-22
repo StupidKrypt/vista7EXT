@@ -1,0 +1,79 @@
+# Status
+
+Updated 2026-12-22. Keep this current: a new session starts here.
+
+## Milestone 1: audit (done, except where noted)
+
+| Step | State |
+|---|---|
+| Read the whole repo | All 12 areas read; 9 checked by a second reader (153 findings, 1 refuted). Graphics, build and history not cross-checked yet. `docs/AUDIT.md` is kept local |
+| VMs reachable, recorded, snapshots | Done (table below) |
+| Rockstar Games Launcher on Vista: real cause | Found and fixed (below) |
+| `docs/PRIOR_ART.md` | First version; open questions listed there |
+| `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
+
+## Released: Beta 1.8 test 7 (1.8.6)
+
+Security fixes, the rich edit fix, numbers of imported functions, Chromium's
+switches, asynchronous WinHTTP, uninstalling (see the release's notes). Tested: Wine
+255 checks, MSI suite, and the full suite on all eight VMs (3,080 checks, none
+failed), 2026-12-22. That was the first VM run since test 2: tests 3 to 6 had been
+under Wine only, and uninstalling had been broken since test 3 without anyone seeing it.
+**Every release from now on gets the VM suite.**
+
+## Next (milestone 2: core and loader)
+
+1. The Rockstar launcher itself: "failed to initialize" in the Vista VM, after its service
+   answered and while its engine starts. The VM has no 3D driver, so look at a log
+   from a real PC first (`Documents\Rockstar Games\Launcher\launcher.log`).
+2. Sandboxes: Chromium's and Firefox's are switched off. Make the children work, then
+   stop that.
+3. A log per program (R8), registration by path on 7 and later (R3, R4).
+4. 32-bit builds without SSE2 (R9): needs `memcpy` in a file of its own.
+5. Cross-check the graphics, build and history findings.
+
+## Rockstar Games Launcher 1.0.111.3202: installer
+
+Run in the VMs on 2026-12-21, VistaExt Beta 1.8 test 6 (`tests/vm/cases/rockstar.cmd`).
+
+- Without VistaExt, Vista and 7 x64: ends at once with 0xC0000139 (entry point
+  not found: `TryAcquireSRWLockExclusive`, `K32GetModuleFileNameExW`, `BCryptHash`
+  on Vista, `BCryptHash` on 7).
+- With VistaExt, in English on Vista: "The Rockstar Games Launcher installer has
+  encountered an error" when it opens its Terms of Service. Its log: "Load
+  Legal Page", "Failed to create next page. Current page ID: 4".
+- **Cause:** Windows' rich edit control. The installer sends `EM_LIMITTEXT` 0
+  (65,536 characters) and streams its terms in (77,013 characters in English).
+  Msftedit.dll 5.41 (Vista, 7) stops at the limit with 0x80030070; 6.2 and 6.3 (8,
+  8.1) raise the limit to the text's length. The installer takes the error as
+  fatal. Measured with `tests/vm/richtest.c` on all four: Vista and 7 fail with 9 of the 14
+  files, 8 and 8.1 with none.
+- **Proof:** in Japanese (37,268 characters) the installer finishes on Vista and 7:
+  files, service, shortcut, registry.
+- **Fixed** in `uservx` for every program: on Vista and 7, `EM_STREAMIN` into a rich edit
+  control raises the limit as Windows 8's does. All 14 files load, and the limit
+  afterwards is the one Windows 8 leaves. The installer finishes in English on Vista.
+- The launcher starts, finds its service, and then says "failed to initialize!" (Next, 1).
+  vc_redist 14.44 refuses Vista (exit code 1); the installer goes on without it.
+
+## Test machines (QEMU/KVM, `out/vm`)
+
+| VM | Windows | Build | Updates | Graphics |
+|---|---|---|---|---|
+| vista32, vista64 | Vista Ultimate SP2 | 6003.20708 (Jan 2020) | 17, none missing | Standard VGA, no 3D |
+| win7x86, win7x64 | 7 Ultimate SP1 | 7601.24545 (Jan 2020) | 22; KB2729094 missing | Standard VGA, no 3D |
+| win8x86, win8x64 | 8 | 9200.24374 (Jul 2023) | 6, none missing | Basic Display Adapter |
+| win81x86, win81x64 | 8.1 | 9600.17415 (Nov 2014) | 35; KB4012213 missing | Basic Display Adapter |
+
+- Clean copies of all disks: `out/vm/snapshots/clean-2026-12-21/` (read-only). Every
+  run boots a throw-away layer.
+- The VMs have no 3D driver: they prove nothing about games, GPU drivers or
+  Direct3D speed. The host has one graphics card (RTX 4070 SUPER) and no IOMMU
+  groups enabled, so no passthrough without changing the host.
+- After a restart of the host the drive must be mounted by hand (password).
+- `tests/vm/case.sh <case> <vm>,<vm>` runs a case and keeps the evidence in
+  `out/evidence/`.
+
+## Needs the owner
+
+- Signing in to Discord (Phoenix), Steam, Rockstar, when those are tested.

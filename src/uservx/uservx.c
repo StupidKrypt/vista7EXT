@@ -377,6 +377,68 @@ VX_EXPORT HWND WINAPI vx_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWOR
     return CreateWindowExA(old_ex_style(ex, style), cls, name, style, x, y, w, h, parent, menu, inst, param);
 }
 
+/* ---- text streamed into a rich edit control ------------------------------------
+ * Vista's and 7's Msftedit.dll (5.41) stops EM_STREAMIN at the control's text
+ * limit: dwError 0x80030070 ("medium full"), the rest of the text missing. That
+ * limit is 32,767 characters at first and 65,536 after EM_LIMITTEXT 0. Windows 8's
+ * and 8.1's (6.2, 6.3) take all of it and raise the limit to its length (measured
+ * on all four, tests/vm/richtest.c). The Rockstar Games Launcher's installer shows its
+ * 77,000 characters of terms this way and gives up on the error. */
+#define EM_GETLIMITTEXT_   0x00D5                   /* (winuser.h; this control does not know the older WM_USER + 37) */
+#define EM_EXLIMITTEXT_    (WM_USER + 53)
+#define EM_STREAMIN_       (WM_USER + 73)
+#define EM_GETTEXTLENGTHEX_ (WM_USER + 95)
+
+static BOOL own_richedit50(HWND h)
+{
+    WCHAR cls[16];
+    DWORD pid = 0;
+    /* (the numbers above mean something else to every other window; and the
+     * callback's address is only good in this process) */
+    return GetWindowThreadProcessId(h, &pid) && pid == GetCurrentProcessId() && GetClassNameW(h, cls, 16) && !vx_wcsicmp(cls, L"RICHEDIT50W");
+}
+
+typedef LRESULT (WINAPI *send_fn)(HWND, UINT, WPARAM, LPARAM);
+
+static LRESULT stream_in(send_fn send, HWND h, WPARAM format, LPARAM stream)
+{
+    struct { DWORD flags; UINT codepage; } gl = { 0x0A /* GTL_PRECISE | GTL_NUMCHARS */, 1200 };
+    LRESULT limit = send(h, EM_GETLIMITTEXT_, 0, 0), r, len;
+    if (limit >= 0x10000000) return send(h, EM_STREAMIN_, format, stream);
+    send(h, EM_EXLIMITTEXT_, 0, 0x10000000);
+    r = send(h, EM_STREAMIN_, format, stream);
+    len = send(h, EM_GETTEXTLENGTHEX_, (WPARAM)&gl, 0);
+    if (len > limit) VX_TRACE("EM_STREAMIN: more text than the control's limit, taken as Windows 8 does");
+    send(h, EM_EXLIMITTEXT_, 0, len > limit ? len : limit);
+    return r;
+}
+
+VX_EXPORT LRESULT WINAPI vx_SendMessageW(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == EM_STREAMIN_ && own_richedit50(h)) return stream_in(SendMessageW, h, w, l);
+    return SendMessageW(h, m, w, l);
+}
+
+VX_EXPORT LRESULT WINAPI vx_SendMessageA(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == EM_STREAMIN_ && own_richedit50(h)) return stream_in(SendMessageA, h, w, l);
+    return SendMessageA(h, m, w, l);
+}
+
+VX_EXPORT LRESULT WINAPI vx_SendDlgItemMessageW(HWND dlg, int id, UINT m, WPARAM w, LPARAM l)
+{
+    HWND h;
+    if (m == EM_STREAMIN_ && (h = GetDlgItem(dlg, id)) && own_richedit50(h)) return stream_in(SendMessageW, h, w, l);
+    return SendDlgItemMessageW(dlg, id, m, w, l);
+}
+
+VX_EXPORT LRESULT WINAPI vx_SendDlgItemMessageA(HWND dlg, int id, UINT m, WPARAM w, LPARAM l)
+{
+    HWND h;
+    if (m == EM_STREAMIN_ && (h = GetDlgItem(dlg, id)) && own_richedit50(h)) return stream_in(SendMessageA, h, w, l);
+    return SendDlgItemMessageA(dlg, id, m, w, l);
+}
+
 VX_EXPORT LONG WINAPI vx_SetWindowLongW(HWND h, int idx, LONG val)
 {
     if (idx == GWL_EXSTYLE && IsWindow(h))

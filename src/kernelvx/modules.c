@@ -417,6 +417,15 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     if (!h) return p;
     if (!((ULONG_PTR)name >> 16)) {                        /* by number */
         if (p && dark_mode_number((ULONG_PTR)name) && told_ten() && is_uxtheme(h)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
+#ifdef VX_FEW_NUMBERS
+        {   /* a newer Windows' number of a function VistaExt adds (delay-loaded: Chromium, xaudio2_9redist) */
+            static const struct { const char *dll; DWORD n; const char *name; const WCHAR *comp; } few[] = VX_FEW_NUMBERS;
+            const char *en;
+            for (m = 0; m < sizeof(few) / sizeof(few[0]); m++)
+                if (few[m].n == (ULONG_PTR)name && (en = export_name(h, TRUE)) && !vx_stricmp(en, few[m].dll) &&
+                    (comp = LoadLibraryW(few[m].comp)) && (c = GetProcAddress(comp, few[m].name))) return c;
+        }
+#endif
         /* a number means the same in the companion, where it keeps numbers */
         if (p) {
             err = GetLastError();

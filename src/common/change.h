@@ -10,4 +10,6 @@ int  vx_run_elevated(HWND owner, const WCHAR *exe, const WCHAR *args, DWORD time
 /* <req> to the service ("DISABLE"); if it is not there or refuses,
  * "vxauto <args>" ("/disable") as administrator. Can take minutes. */
 int  vx_change(HWND owner, const WCHAR *req, const WCHAR *args);
+/* instead of settings, with OP_APPLY: what VistaExt recommends for the program */
+#define LAYER_RECOMMENDED L"RECOMMENDED"
 #endif

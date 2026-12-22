@@ -80,6 +80,101 @@ static const WCHAR *file_part(const WCHAR *p)
     return b;
 }
 
+/* ---- a name without a folder -------------------------------------------------
+ * CreateProcess(L"C:\\App\\tool.exe", L"tool.exe /x") reaches this program only as
+ * "tool.exe /x". What is guessed then runs with the caller's rights, so a guess
+ * may only be a file that nobody with fewer rights could have put there. */
+
+/* the program that asked for this one (it could have ended, and its number be
+ * used again: then it is younger) */
+static BOOL caller_image(WCHAR *out)
+{
+    typedef NTSTATUS (NTAPI *query_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    query_fn query = (query_fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    PROCESS_BASIC_INFORMATION bi;
+    FILETIME c1, c2, x;
+    DWORD n = MAX_PATH;
+    HANDLE p;
+    BOOL ok;
+    if (!query || query(GetCurrentProcess(), 0, &bi, sizeof(bi), NULL) < 0) return FALSE;
+    /* (winternl.h: Reserved3 is InheritedFromUniqueProcessId) */
+    if (!(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)(ULONG_PTR)bi.Reserved3))) return FALSE;
+    ok = GetProcessTimes(p, &c1, &x, &x, &x) && GetProcessTimes(GetCurrentProcess(), &c2, &x, &x, &x) &&
+         CompareFileTime(&c1, &c2) <= 0 && QueryFullProcessImageNameW(p, 0, out, &n);
+    CloseHandle(p);
+    return ok;
+}
+
+/* does this process have more rights than the user's other programs? (not known: yes) */
+static BOOL elevated(void)
+{
+    HANDLE t;
+    TOKEN_ELEVATION e = { 1 };
+    DWORD n;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return TRUE;
+    if (!GetTokenInformation(t, TokenElevation, &e, sizeof(e), &n)) e.TokenIsElevated = 1;
+    CloseHandle(t);
+    return e.TokenIsElevated != 0;
+}
+
+static BOOL below(const WCHAR *path, const WCHAR *dir)
+{
+    SIZE_T n = vx_wcslen(dir);
+    while (n && dir[n - 1] == '\\') n--;
+    return n > 2 && !vx_wcsnicmp(path, dir, n) && path[n] == '\\';
+}
+
+/* a folder only administrators write to (from the registry: the environment is
+ * the user's), or, without more rights than the user, the user's own */
+static BOOL safe_place(const WCHAR *path)
+{
+    static const WCHAR *const names[] = { L"ProgramFilesDir", L"ProgramFilesDir (x86)" };
+    WCHAR real[MAX_PATH], dir[MAX_PATH];
+    HKEY k;
+    DWORD i, n, type;
+    BOOL ok = FALSE;
+    vx_real_path(path, real);
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
+        for (i = 0; i < 2 && !ok; i++) {
+            n = sizeof(dir) - sizeof(WCHAR);
+            if (RegQueryValueExW(k, names[i], NULL, &type, (BYTE *)dir, &n) || type != REG_SZ) continue;
+            dir[n / sizeof(WCHAR)] = 0;
+            ok = below(real, dir);
+        }
+        RegCloseKey(k);
+    }
+    if (!ok && (n = GetSystemWindowsDirectoryW(dir, MAX_PATH - 16)) && n < MAX_PATH - 16 && below(real, dir)) {
+        vx_wcscatn(dir, L"\\Temp", MAX_PATH);         /* (every user may put files there) */
+        ok = !below(real, dir);
+    }
+    if (!ok && !elevated() && (n = GetEnvironmentVariableW(L"USERPROFILE", dir, MAX_PATH)) && n < MAX_PATH) ok = below(real, dir);
+    return ok;
+}
+
+static BOOL is_cmd(const WCHAR *image)
+{
+    WCHAR dir[MAX_PATH];
+    UINT n = GetSystemWindowsDirectoryW(dir, MAX_PATH);
+    return n && n < MAX_PATH && below(image, dir) && !vx_wcsicmp(file_part(image), L"cmd.exe");
+}
+
+/* As CreateProcess looks for it: beside the program that starts it, then where
+ * SearchPath finds it. The command prompt takes what is in the current folder,
+ * and whoever types a name there means that file. */
+static BOOL by_name(const WCHAR *name, WCHAR *out)
+{
+    WCHAR caller[MAX_PATH], *f;
+    BOOL known = caller_image(caller), cmd = known && is_cmd(caller);
+    if (known && !cmd) {
+        WCHAR *b = (WCHAR *)file_part(caller);
+        *b = 0;
+        vx_wcscpyn(out, caller, MAX_PATH);
+        vx_wcscatn(out, name, MAX_PATH);
+        if (is_file(out)) return TRUE;
+    }
+    return SearchPathW(NULL, name, NULL, MAX_PATH, out, &f) && !vx_wcsicmp(file_part(out), name) && (cmd || safe_place(out));
+}
+
 /* <text> (n characters) as a path to the file <name>: with a folder, or just
  * the name, also without ".exe" */
 static BOOL as_path(const WCHAR *text, SIZE_T n, const WCHAR *name, WCHAR *out)
@@ -91,31 +186,34 @@ static BOOL as_path(const WCHAR *text, SIZE_T n, const WCHAR *name, WCHAR *out)
         vx_wcscatn(t, L".exe", MAX_PATH);
         if (vx_wcsicmp(file_part(t), name)) return FALSE;
     }
-    if (file_part(t) == t) return SearchPathW(NULL, t, NULL, MAX_PATH, out, &f) && !vx_wcsicmp(file_part(out), name);
+    if (file_part(t) == t) return by_name(t, out);
     n = GetFullPathNameW(t, MAX_PATH, out, &f);
     return n && n < MAX_PATH && is_file(out);
 }
 
-/* the program VistaExt runs under this name, if <out> (a path) is NULL or that
- * very one; first: take the first of them that is still there */
+/* path: does VistaExt run this one? Without it, out: the program VistaExt runs
+ * under this name, if there is exactly one in a place it can be trusted in */
 static BOOL registered(const WCHAR *path, const WCHAR *name, WCHAR *out)
 {
     HKEY k;
     WCHAR v[MAX_PATH], lp[MAX_PATH];
     DWORD i, n;
-    BOOL found = FALSE;
+    BOOL found = FALSE, two = FALSE;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT L"\\Memory", 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
     if (path) {
         vx_real_path(path, lp);
         found = !RegQueryValueExW(k, path, NULL, NULL, NULL, NULL) || !RegQueryValueExW(k, lp, NULL, NULL, NULL, NULL);
     } else {
-        for (i = 0; !found; i++) {
+        for (i = 0; !two; i++) {
             LONG e;
             n = MAX_PATH;
             if ((e = RegEnumValueW(k, i, v, &n, NULL, NULL, NULL, NULL)) == ERROR_MORE_DATA) continue;
             if (e) break;
-            if (!vx_wcsicmp(file_part(v), name) && is_file(v)) { vx_wcscpyn(out, v, MAX_PATH); found = TRUE; }
+            if (vx_wcsicmp(file_part(v), name) || !is_file(v) || !safe_place(v)) continue;
+            if (found) two = TRUE;                 /* which one is meant cannot be known */
+            else { vx_wcscpyn(out, v, MAX_PATH); found = TRUE; }
         }
+        if (two) found = FALSE;
     }
     RegCloseKey(k);
     return found;
