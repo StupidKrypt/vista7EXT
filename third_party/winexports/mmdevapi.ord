@@ -1,0 +1,3 @@
+# mmdevapi.dll (Windows 8.1, 10 and 11, x64: the same): Microsoft's mmdevapi.lib imports
+# this one by number. On Vista and 7 another function has the number.
+17 ActivateAudioInterfaceAsync

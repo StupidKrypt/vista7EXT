@@ -88,9 +88,11 @@ VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR p
     HINTERNET h;
     VX_TRACE("WinHttpOpen");                              /* (first: it changes the last error) */
     h = WinHttpOpen(agent, access, proxy, bypass, flags);
-    /* Strip Win10 2004+ WINHTTP_FLAG_SECURE_DEFAULTS (0x30000000) on retry. */
-    if (!h && (flags & 0x30000000u) && GetLastError() == ERROR_INVALID_PARAMETER) {
-        flags &= ~0x30000000u;
+    /* WINHTTP_FLAG_SECURE_DEFAULTS (Windows 10 2004) is 0x30000000: its own bit and
+     * WINHTTP_FLAG_ASYNC. Only its own bit goes: a session made without ASYNC never
+     * calls back, and a program that asked for it (Google's updater) waits for ever. */
+    if (!h && (flags & 0x20000000u) && GetLastError() == ERROR_INVALID_PARAMETER) {
+        flags &= ~0x20000000u;
         h = WinHttpOpen(agent, access, proxy, bypass, flags);
     }
     if (!h && access == AUTOMATIC_PROXY && GetLastError() == ERROR_INVALID_PARAMETER) h = open_automatic(agent, flags);

@@ -96,6 +96,13 @@
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
 #endif
+/* Functions of a companion with few that programs also import by number: the
+ * number newer Windows gives them, which means something else on this one
+ * (mmdevapi's #17 is MMDeviceGetPolicyConfig on Vista, DllGetClassObject on 7).
+ * No program made for them imports those by number. */
+#if VX_OS < 602
+#define VX_FEW_NUMBERS { { "mmdevapi.dll", 17, "ActivateAudioInterfaceAsync", L"mmdvx.dll" } }
+#endif
 #define VX_COMPANIONS \
     VX_COMPANIONS_FEW \
     VX_COMPANION_SHCORE \

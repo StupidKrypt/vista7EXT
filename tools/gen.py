@@ -372,6 +372,15 @@ CROSS = {
     'olevx': {'CoRegisterActivationFilter': 'combase'},
     'powrvx': {'PowerSettingRegisterNotification': 'kernelvx', 'PowerSettingUnregisterNotification': 'kernelvx',
                'PowerDeterminePlatformRoleEx': 'kernelvx'},
+    # ncrypt.dll passes bcrypt's functions on; the Rockstar Games Launcher imports 21 of
+    # them there, BCryptHash (Windows 10) among them
+    'ncryvx': {n: 'bcryvx' for n in (
+        'BCryptCloseAlgorithmProvider', 'BCryptCreateHash', 'BCryptDecrypt', 'BCryptDeriveKeyCapi',
+        'BCryptDeriveKeyPBKDF2', 'BCryptDestroyHash', 'BCryptDestroyKey', 'BCryptDuplicateHash',
+        'BCryptDuplicateKey', 'BCryptEncrypt', 'BCryptFinishHash', 'BCryptGenRandom',
+        'BCryptGenerateKeyPair', 'BCryptGenerateSymmetricKey', 'BCryptGetProperty', 'BCryptHash',
+        'BCryptHashData', 'BCryptImportKey', 'BCryptImportKeyPair', 'BCryptKeyDerivation',
+        'BCryptOpenAlgorithmProvider', 'BCryptSetProperty')},
     'mfpvx': {'MFGetSupportedMimeTypes': 'mx', 'MFGetSupportedSchemes': 'mx', 'MFCreateSourceResolver': 'mx'},
 }
 
@@ -390,7 +399,7 @@ def cross_forwards(comp, arch, impl, fwd, os_):
     if not here:
         return added
     for n, target in CROSS[comp].items():
-        if n not in impl and n not in here:
+        if n not in impl and (n not in here or comp == 'ncryvx'):
             fwd[n] = '%s.%s' % (private(target), n)
             added.add(n)
     return added
@@ -631,7 +640,8 @@ def cmd_component(a):
         fwd[n] = newer[n]
     ords = (fixed_ordinals('ws2_32') if a.comp == 'ws2vx' else
             fixed_ordinals('d3d12') if a.comp == 'd3d12' else
-            fixed_ordinals('xinput1_4') if a.comp == 'xinput1_4' else {})
+            fixed_ordinals('xinput1_4') if a.comp == 'xinput1_4' else
+            fixed_ordinals('mmdevapi') if a.comp == 'mmdvx' else {})
     if a.comp == 'ws2vx':
         for n in ords:
             fwd.setdefault(n, 'ws2_32.' + n)
