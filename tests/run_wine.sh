@@ -134,6 +134,15 @@ PY
     wine "$W/app/vxtest.exe" /expect:10.0.19045 | grep -E 'info|chosen|passed|FAIL'; expect "$out reports Windows 10" 0 ${PIPESTATUS[0]}
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN7' /f /reg:64 >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /expect:6.1.7601 | grep -E 'info|chosen|FAIL'; expect "$out reports Windows 7" 0 ${PIPESTATUS[0]}
+    note "$out: Chromium's switches only for a program that is Chromium"
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
+    rm -f "$W/app/libcef.dll"
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox'; expect "$out a helper in a Chromium folder gets no switches" 1 $?
+    : > "$W/app/libcef.dll"
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox=1 --disable-gpu'; expect "$out a program with libcef.dll beside it gets them" 0 $?
+    rm -f "$W/app/libcef.dll"
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--my-own' /f /reg:64 >/dev/null 2>&1
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--my-own'; expect "$out arguments a user wrote reach any program" 0 $?
     note "$out: folder setting applies to programs inside it"
     FOLDER=$(winepath -w "$W/app" 2>/dev/null)
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /f /reg:64 >/dev/null 2>&1
@@ -175,6 +184,10 @@ tests/update/run.sh; expect "Check for updates" 0 $?
 note "A folder the user registered gets VistaExt, also a game's"
 tests/userfolder/run.sh; expect "User-registered folders override VistaExt's own exclusions" 0 $?
 tests/refusal/run.sh; expect "Programs that say this Windows is too old are told a newer one" 0 $?
+note "vxrun: which program a name alone starts"
+tests/vxrun/run.sh; expect "vxrun never starts another folder's program of the same name" 0 $?
+note "the clean-up after removed programs"
+tests/forget/run.sh; expect "Only VistaExt's own backups are deleted" 0 $?
 tests/hw/run.sh; expect "The hardware test kit's helper (vxhwcheck.exe) works" 0 $?
 
 note "Microsoft's newest runtimes for Vista (vxctl runtimes, and how programs get them)"

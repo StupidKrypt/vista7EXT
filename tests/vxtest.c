@@ -478,6 +478,26 @@ static HRESULT STDMETHODCALLTYPE aa_done(IActivateAudioInterfaceCompletionHandle
 }
 static IActivateAudioInterfaceCompletionHandlerVtbl aa_vtbl = { aa_qi, aa_ref, aa_ref, aa_done };
 
+static HANDLE g_http_done;
+static void CALLBACK http_status(void *h, DWORD_PTR ctx, DWORD status, void *info, DWORD len) { SetEvent(g_http_done); }
+
+/* functions Microsoft's import libraries ask for by number */
+static void test_numbers(void)
+{
+    static const struct { int n; const char *name; } xi[] = { { 2, "XInputGetState" }, { 3, "XInputSetState" }, { 4, "XInputGetCapabilities" },
+        { 5, "XInputEnable" }, { 7, "XInputGetBatteryInformation" }, { 8, "XInputGetKeystroke" }, { 10, "XInputGetAudioDeviceIds" }, { 100, "XInputGetStateEx" } };
+    HMODULE x, m, dev;
+    unsigned i, same = 0;
+    FARPROC f;
+    if (VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR >= 2) return;                    /* Windows 8 has both itself */
+    x = LoadLibraryW(L"xinpvx.dll"); m = LoadLibraryW(L"mmdvx.dll"); dev = LoadLibraryW(L"mmdevapi.dll");
+    for (i = 0; i < 8; i++) same += x && (f = GetProcAddress(x, xi[i].name)) && f == GetProcAddress(x, (LPCSTR)(ULONG_PTR)xi[i].n);
+    CHECK(same == 8, L"xinput1_4: its functions have Windows' numbers");
+    f = m ? GetProcAddress(m, "ActivateAudioInterfaceAsync") : NULL;
+    CHECK(f && GetProcAddress(m, (LPCSTR)17) == f, L"mmdvx: ActivateAudioInterfaceAsync is number 17");
+    CHECK(f && dev && GetProcAddress(dev, (LPCSTR)17) == f, L"mmdevapi #17 (delay-loaded: Chromium, xaudio2_9redist) is ActivateAudioInterfaceAsync");
+}
+
 static void test_activate_audio(void)
 {
     typedef HRESULT (WINAPI *act_t)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
@@ -487,7 +507,8 @@ static void test_activate_audio(void)
     IActivateAudioInterfaceAsyncOperation *op = NULL;
     HRESULT hr, res = E_FAIL;
     IUnknown *got = (IUnknown *)1;
-    /* Discord Phoenix's discord_media_core.dll imports it from mmdevapi (Vista, 7) */
+    /* Discord Phoenix's discord_media_core.dll imports it from mmdevapi (Vista, 7; Windows 8 has it itself) */
+    if (VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR >= 2) return;
     CHECK(act != NULL, L"mmdvx: ActivateAudioInterfaceAsync (Windows 8's, for mmdevapi's imports)");
     CHECK(any(L"mmdvx.dll", "DllGetClassObject") != NULL, L"mmdvx: mmdevapi's own functions forwarded");
     if (!act) return;
@@ -578,6 +599,12 @@ static void test_program_imports(void)
     }
 
     test_activate_audio();
+    test_numbers();
+    {
+        FARPROC own = impl(L"bcryvx.dll", "BCryptHash");
+        CHECK(own && any(L"ncryvx.dll", "BCryptHash") == own && any(L"ncryvx.dll", "BCryptCreateHash") == impl(L"bcryvx.dll", "BCryptCreateHash"),
+              L"ncrypt's BCrypt functions are VistaExt's (the Rockstar Games Launcher asks there)");
+    }
 
     CHECK(inc && dec, L"CoIncrementMTAUsage and CoDecrementMTAUsage are found through ole32");
     if (inc && dec) {
@@ -1988,6 +2015,26 @@ static void behaviour_checks(void)
         DWORD n;
         void *h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 4, NULL, NULL, 0x10000000);
         CHECK(h != NULL, L"WinHttpOpen: the automatic proxy");
+        {   /* an asynchronous session stays one: what became of a request to a closed port comes by callback */
+            typedef void *HINTERNET;
+            HINTERNET (WINAPI *wh_open)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD) = (void *)f;
+            HINTERNET (WINAPI *wh_conn)(HINTERNET, LPCWSTR, WORD, DWORD) = (void *)any(L"winhttp.dll", "WinHttpConnect");
+            HINTERNET (WINAPI *wh_req)(HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD) = (void *)any(L"winhttp.dll", "WinHttpOpenRequest");
+            BOOL (WINAPI *wh_send)(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR) = (void *)any(L"winhttp.dll", "WinHttpSendRequest");
+            BOOL (WINAPI *wh_close)(HINTERNET) = (void *)any(L"winhttp.dll", "WinHttpCloseHandle");
+            HINTERNET s = wh_open(L"vxtest", 4, NULL, NULL, 0x10000000), c = s ? wh_conn(s, L"127.0.0.1", 9, 0) : NULL;
+            HINTERNET r = c ? wh_req(c, L"GET", L"/", NULL, NULL, NULL, 0) : NULL;
+            void *(WINAPI *wh_cb)(HINTERNET, void *, DWORD, DWORD_PTR) = (void *)any(L"winhttp.dll", "WinHttpSetStatusCallback");
+            g_http_done = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (r) wh_cb(r, (void *)http_status, 0x00200000 | 0x00400000, 0);        /* REQUEST_ERROR, SENDREQUEST_COMPLETE */
+            if (r) wh_send(r, NULL, 0, NULL, 0, 0, 0);
+            CHECK(r && WaitForSingleObject(g_http_done, 30000) == WAIT_OBJECT_0,
+                  L"WinHttpOpen: a session asked for as asynchronous calls back (Google's updater waits for it)");
+            if (r) wh_cb(r, NULL, 0xFFFFFFFF, 0);
+            if (r) wh_close(r);
+            if (c) wh_close(c);
+            if (s) wh_close(s);
+        }
         if (h && cl) CHECK(cl(h), L"... and the session can be closed");
         SetLastError(0);
         h = ((void *(WINAPI *)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD))f)(L"vxtest", 77, NULL, NULL, 0);
@@ -2334,6 +2381,7 @@ int wmain(int argc, WCHAR **argv)
             GetEnvironmentVariableW(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", wv, MAX_PATH);
             con_print(L"  info  WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=%s\r\n", wv);
         }
+        if (argc > 1 && !vx_wcsicmp(argv[1], L"/cmdline")) { con_print(L"%s\r\n", GetCommandLineW()); return 0; }
         if (argc > 1 && (!vx_wcsnicmp(argv[1], L"/expect:", 8) || !vx_wcsnicmp(argv[1], L"/expectall:", 11))) {
             DWORD maj = 0, min = 0, build = 0;
             BOOL all = argv[1][7] != ':';

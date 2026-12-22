@@ -207,10 +207,10 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
-        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do
+        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do
             clang "${CF[@]}" -c "$c" -o "$O/obj/$(basename "${c%.c}").o" || return 1
         done
-        for t in nofault guishot msitest vxdbg probe mitigtest; do
+        for t in nofault vmui guishot msitest vxdbg probe mitigtest; do
             clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" \
                 -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
         done
