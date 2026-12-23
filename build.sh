@@ -118,7 +118,7 @@ build_arch() {
         "ntvx:src/ntvx/ntvx.c::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/taskbar.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
