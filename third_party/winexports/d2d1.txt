@@ -1,0 +1,13 @@
+# d2d1.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+D2D1ConvertColorSpace win8-32,win8-64
+D2D1CreateDevice win8-32,win8-64
+D2D1CreateDeviceContext win8-32,win8-64
+D2D1CreateFactory vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+D2D1InvertMatrix vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+D2D1IsMatrixInvertible vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+D2D1MakeRotateMatrix vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+D2D1MakeSkewMatrix vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+D2D1SinCos win8-32,win8-64
+D2D1Tan win8-32,win8-64
+D2D1Vec3Length win8-32,win8-64

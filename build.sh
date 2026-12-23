@@ -111,17 +111,17 @@ build_arch() {
     # name : sources : extra cflags : libs
     local comps=(
         "kernelvx:$(echo src/kernelvx/*.c)::-lkernel32 -ladvapi32 -lntdll"
-        "uservx:src/uservx/uservx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
+        "uservx:$(echo src/uservx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
         "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
         "shcore:src/shcore/shcore.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
-        "ntvx:src/ntvx/ntvx.c::-lntdll -lkernel32 -ladvapi32"
+        "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
-        "dxvx:src/dxvx/dxvx.c::-lkernel32 -ladvapi32"
+        "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
         "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -lkernel32 -ladvapi32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
@@ -137,8 +137,8 @@ build_arch() {
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
-        "gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
-        "dcomp:src/dcomp/dcomp.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "gdivx:$(echo src/gdivx/*.c)::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "dcomp:src/dcomp/dcomp.c$([ "$os" != win8 ] && echo " src/dcomp/tree.c")::-lgdi32 -luser32 -lkernel32 -ladvapi32"
         "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32"
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
@@ -149,12 +149,15 @@ build_arch() {
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
     )
-    # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync
+    # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
+    # and always a Direct3D adapter (d2vx)
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
+        "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as

@@ -63,6 +63,8 @@ BOOL vxp_omaha_setup(const WCHAR *exe);      /* Omaha's online setup (Brave's): 
 /* The setting (layer string) for a program or a folder; "": none needed.
  * TRUE: it is a Chromium or Electron program. */
 BOOL vxp_recommend(const WCHAR *path, WCHAR *layer, SIZE_T cch);
+/* the setting of a program of the list in known.h (by its file name), or NULL */
+const WCHAR *vxp_known(const WCHAR *path);
 /* the flags above that a setting needs */
 DWORD vxp_flags_for_layer(const WCHAR *layer);
 

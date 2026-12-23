@@ -172,6 +172,7 @@ VX_EXPORT BOOL WINAPI vx_SetProcessDpiAwarenessInternal(int v)
 #endif
     VX_TRACE("SetProcessDpiAwarenessInternal");
     if (v < 0 || v > 2) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (vx_shim_off(VX_SHIM_NO_DPI)) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
     if (g_proc_ctx < 0 || (IsProcessDPIAware() && v == 0)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
     if (InterlockedCompareExchange(&g_proc_ctx, v == 0 ? -1 : v == 1 ? -2 : -3, 0) != 0) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
     if (v) SetProcessDPIAware();
@@ -302,6 +303,9 @@ VX_EXPORT BOOL WINAPI vx_ChangeWindowMessageFilterEx(HWND h, UINT msg, DWORD act
 /* ---- touch / gesture / pointer input: Vista has none, so report "no
  * touch hardware" in the ways programs already handle. ---------------------- */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
+/* Vista knows no touch windows and never sends WM_TOUCH or WM_GESTURE (and says
+ * so: GetSystemMetrics(SM_DIGITIZER) is 0): registering for what never comes
+ * changes nothing, and many programs take a refusal for an error. */
 VX_EXPORT BOOL WINAPI vx_RegisterTouchWindow(HWND h, ULONG f) { VX_TRACE("RegisterTouchWindow"); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_UnregisterTouchWindow(HWND h) { VX_TRACE("UnregisterTouchWindow"); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_IsTouchWindow(HWND h, PULONG f) { VX_TRACE("IsTouchWindow"); if (f) *f = 0; return FALSE; }
@@ -336,6 +340,8 @@ VX_EXPORT BOOL WINAPI vx_UnregisterPointerInputTarget(HWND h, int t) { VX_TRACE(
 VX_EXPORT BOOL WINAPI vx_SkipPointerFrameMessages(UINT32 id) { VX_TRACE("SkipPointerFrameMessages"); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_InitializeTouchInjection(UINT32 n, DWORD m) { VX_TRACE("InitializeTouchInjection"); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_InjectTouchInput(UINT32 n, PVOID c) { VX_TRACE("InjectTouchInput"); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* the rings and ripples Windows 8 draws for touch and pen: none are drawn here,
+ * so switching them off (what programs do) is already so */
 VX_EXPORT BOOL WINAPI vx_SetWindowFeedbackSetting(HWND h, int f, DWORD fl, UINT32 sz, const void *c) { VX_TRACE("SetWindowFeedbackSetting"); return TRUE; }
 VX_EXPORT BOOL WINAPI vx_GetWindowFeedbackSetting(HWND h, int f, DWORD fl, UINT32 *sz, void *c) { VX_TRACE("GetWindowFeedbackSetting"); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 
@@ -472,48 +478,28 @@ VX_EXPORT LONG_PTR WINAPI vx_SetWindowLongPtrA(HWND h, int idx, LONG_PTR val)
 
 typedef struct { DWORD Attrib; PVOID pvData; SIZE_T cbData; } VX_WINCOMPATTRDATA;
 
+/* Undocumented (Windows 7 on): Windows' own answer where it has the function. An
+ * attribute it does not know (the accent policy of Windows 10: acrylic, blur;
+ * dark mode) is refused, as Windows refuses it: a program that is told its
+ * window is see-through paints it so, and gets a black one. */
 VX_EXPORT BOOL WINAPI vx_SetWindowCompositionAttribute(HWND h, VX_WINCOMPATTRDATA *d)
 {
-    typedef BOOL (WINAPI *fn_t)(HWND, VX_WINCOMPATTRDATA *);
-    static fn_t volatile p_fn;
-    static LONG volatile checked;
-    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
-    if (!d) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!checked) {
-        HMODULE u = GetModuleHandleW(L"user32.dll");
-        if (u) p_fn = (fn_t)GetProcAddress(u, "SetWindowCompositionAttribute");
-        InterlockedExchange(&checked, 1);
-    }
-    if (p_fn && p_fn(h, d)) return TRUE;
-    if (d->Attrib == 19 /* WCA_ACCENT_POLICY */ || d->Attrib == 26 /* WCA_USEDARKMODECOLORS */ ||
-        d->Attrib == 18 /* WCA_CLOAK */) {
-        VX_TRACE("SetWindowCompositionAttribute: emulated modern attrib");
-        return TRUE;
-    }
-    SetLastError(ERROR_NOT_SUPPORTED);
+#if VX_OS >= 601
+    VX_NATIVE_UPDATE(L"user32.dll", SetWindowCompositionAttribute, BOOL, (HWND, VX_WINCOMPATTRDATA *), (h, d));
+#endif
+    VX_TRACE("SetWindowCompositionAttribute: refused");
+    SetLastError(IsWindow(h) ? ERROR_INVALID_PARAMETER : ERROR_INVALID_WINDOW_HANDLE);
     return FALSE;
 }
 
 VX_EXPORT BOOL WINAPI vx_GetWindowCompositionAttribute(HWND h, VX_WINCOMPATTRDATA *d)
 {
-    typedef BOOL (WINAPI *fn_t)(HWND, VX_WINCOMPATTRDATA *);
-    static fn_t volatile p_fn;
-    static LONG volatile checked;
-    if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
-    if (!d) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!checked) {
-        HMODULE u = GetModuleHandleW(L"user32.dll");
-        if (u) p_fn = (fn_t)GetProcAddress(u, "GetWindowCompositionAttribute");
-        InterlockedExchange(&checked, 1);
-    }
-    if (p_fn) return p_fn(h, d);
-    {
-        /* Callers often declare cbData as ULONG leaving upper 32 bits uninitialized on x64. */
-        DWORD cb = (DWORD)d->cbData;
-        if (d->pvData && cb && cb <= 4096) ZeroMemory(d->pvData, cb);
-    }
-    VX_TRACE("GetWindowCompositionAttribute: emulated");
-    return TRUE;
+#if VX_OS >= 601
+    VX_NATIVE_UPDATE(L"user32.dll", GetWindowCompositionAttribute, BOOL, (HWND, VX_WINCOMPATTRDATA *), (h, d));
+#endif
+    VX_TRACE("GetWindowCompositionAttribute: refused");
+    SetLastError(IsWindow(h) ? ERROR_INVALID_PARAMETER : ERROR_INVALID_WINDOW_HANDLE);
+    return FALSE;
 }
 
 /* ---- display / window ------------------------------------------------------ */
@@ -600,11 +586,6 @@ VX_EXPORT BOOL WINAPI vx_GetWindowDisplayAffinity(HWND h, DWORD *a)
     *a = 0;
     return TRUE;
 }
-VX_EXPORT LONG WINAPI vx_GetDisplayConfigBufferSizes(UINT32 f, UINT32 *np, UINT32 *nm) { VX_TRACE("GetDisplayConfigBufferSizes"); return ERROR_NOT_SUPPORTED; }
-VX_EXPORT LONG WINAPI vx_QueryDisplayConfig(UINT32 f, UINT32 *np, PVOID p, UINT32 *nm, PVOID m, PVOID t) { VX_TRACE("QueryDisplayConfig"); return ERROR_NOT_SUPPORTED; }
-VX_EXPORT LONG WINAPI vx_DisplayConfigGetDeviceInfo(PVOID p) { VX_TRACE("DisplayConfigGetDeviceInfo"); return ERROR_NOT_SUPPORTED; }
-VX_EXPORT LONG WINAPI vx_DisplayConfigSetDeviceInfo(PVOID p) { VX_TRACE("DisplayConfigSetDeviceInfo"); return ERROR_NOT_SUPPORTED; }
-VX_EXPORT LONG WINAPI vx_SetDisplayConfig(UINT32 np, PVOID p, UINT32 nm, PVOID m, UINT32 f) { VX_TRACE("SetDisplayConfig"); return ERROR_NOT_SUPPORTED; }
 #endif
 VX_EXPORT BOOL WINAPI vx_IsImmersiveProcess(HANDLE p) { VX_TRACE("IsImmersiveProcess"); return FALSE; }
 VX_EXPORT BOOL WINAPI vx_IsWindowArranged(HWND h) { VX_TRACE("IsWindowArranged"); return FALSE; }
@@ -812,6 +793,8 @@ VX_EXPORT void WINAPI vx_DestroySyntheticPointerDevice(HANDLE dev)
     (void)dev;
 }
 
+/* These Windows tell no child window of a new DPI (only 8.1's top-level windows get
+ * WM_DPICHANGED), so there is nothing to switch, nor a monitor to inherit. */
 VX_EXPORT BOOL WINAPI vx_EnableChildWindowDpiMessage(HWND h, BOOL enable)
 {
     VX_TRACE("EnableChildWindowDpiMessage");
@@ -834,3 +817,23 @@ VX_EXPORT BOOL WINAPI vx_InheritWindowMonitor(HWND h, HWND inherit)
     if (!IsWindow(h)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
     return TRUE;
 }
+
+#if VX_OS < 601
+/* IsTopLevelWindow (Windows 7, not documented) */
+VX_EXPORT BOOL WINAPI vx_IsTopLevelWindow(HWND h)
+{
+    VX_TRACE("IsTopLevelWindow");
+    return IsWindow(h) && GetAncestor(h, GA_PARENT) == GetDesktopWindow();
+}
+#endif
+
+/* ---- Windows 11's touchpad messages, Windows 10's injection for apps --------------
+ * No touchpad reports its fingers here, so there is no pointer to ask about.
+ * SendInput does what InjectMouseInput and InjectKeyboardInput (behind
+ * Windows.UI.Input.Preview.Injection) do. */
+VX_EXPORT BOOL WINAPI vx_GetPointerTouchpadInfo(UINT32 id, PVOID i) { VX_TRACE("GetPointerTouchpadInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_GetPointerTouchpadInfoHistory(UINT32 id, UINT32 *n, PVOID i) { VX_TRACE("GetPointerTouchpadInfoHistory"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_GetPointerFrameTouchpadInfo(UINT32 id, UINT32 *n, PVOID i) { VX_TRACE("GetPointerFrameTouchpadInfo"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_GetPointerFrameTouchpadInfoHistory(UINT32 id, UINT32 *e, UINT32 *n, PVOID i) { VX_TRACE("GetPointerFrameTouchpadInfoHistory"); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_InjectMouseInput(const void *in, int n) { VX_TRACE("InjectMouseInput: refused"); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+VX_EXPORT BOOL WINAPI vx_InjectKeyboardInput(const void *in, int n) { VX_TRACE("InjectKeyboardInput: refused"); SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }

@@ -22,18 +22,37 @@ VX_EXPORT HANDLE WINAPI vx_CreateFile2(LPCWSTR name, DWORD access, DWORD share, 
 }
 #endif
 
+#if VX_OS >= 602
+HANDLE WINAPI CreateFile2(LPCWSTR, DWORD, DWORD, DWORD, VX_CREATEFILE2_EXTENDED_PARAMETERS *);   /* (not in Wine's headers) */
+#endif
+
+/* CreateFile3 (Windows 11 24H2): the same parameters and structure as CreateFile2's.
+ * A flag this Windows does not know is refused by CreateFile. */
+VX_EXPORT HANDLE WINAPI vx_CreateFile3(LPCWSTR name, DWORD access, DWORD share, DWORD disp,
+        VX_CREATEFILE2_EXTENDED_PARAMETERS *p)
+{
+    VX_TRACE("CreateFile3");
+#if VX_OS >= 602
+    return CreateFile2(name, access, share, disp, p);
+#else
+    return vx_CreateFile2(name, access, share, disp, p);
+#endif
+}
+
 typedef struct {
     DWORD dwSize, dwCopyFlags;
     BOOL *pfCancel;
     PVOID pProgressRoutine, pvCallbackContext;
 } VX_COPYFILE2_EXTENDED_PARAMETERS;
 
-/* CopyFile2's progress routine through CopyFileEx's (Vista): "stream
- * started" and "chunk finished" are passed on (the routine can cancel or
- * stop the copy, as with CopyFile2); the other messages (stream and copy
- * finished, errors) Vista's callback does not report. The answers have the
- * same values (CONTINUE 0, CANCEL 1, STOP 2, QUIET 3); PAUSE (4) stops. */
-typedef struct { PCOPYFILE2_PROGRESS_ROUTINE fn; PVOID ctx; } copy2_ctx;
+/* CopyFile2's progress routine through CopyFileEx's (Vista), which reports each
+ * stream's beginning and each chunk done. CopyFile2 (compared on Windows 8)
+ * also says when a chunk begins and when a stream is finished: said here at
+ * the same places, with what is known then. Its error message
+ * (COPYFILE2_CALLBACK_ERROR) is not sent: the failure is the result. The
+ * answers have the same values (CONTINUE 0, CANCEL 1, STOP 2, QUIET 3);
+ * PAUSE (4) stops, and the result says "paused". */
+typedef struct { PCOPYFILE2_PROGRESS_ROUTINE fn; PVOID ctx; BOOL paused; } copy2_ctx;
 
 static DWORD CALLBACK copy2_progress(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER ssize, LARGE_INTEGER sdone,
                                      DWORD stream, DWORD reason, HANDLE from, HANDLE to, LPVOID data)
@@ -49,18 +68,42 @@ static DWORD CALLBACK copy2_progress(LARGE_INTEGER total, LARGE_INTEGER done, LA
         m.Info.StreamStarted.hDestinationFile = to;
         m.Info.StreamStarted.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
         m.Info.StreamStarted.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+        a = c->fn(&m, c->ctx);
     } else {
-        m.Type = COPYFILE2_CALLBACK_CHUNK_FINISHED;
-        m.Info.ChunkFinished.dwStreamNumber = stream;
-        m.Info.ChunkFinished.hSourceFile = from;
-        m.Info.ChunkFinished.hDestinationFile = to;
-        m.Info.ChunkFinished.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
-        m.Info.ChunkFinished.uliStreamBytesTransferred.QuadPart = (ULONGLONG)sdone.QuadPart;
-        m.Info.ChunkFinished.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
-        m.Info.ChunkFinished.uliTotalBytesTransferred.QuadPart = (ULONGLONG)done.QuadPart;
+        m.Type = COPYFILE2_CALLBACK_CHUNK_STARTED;
+        m.Info.ChunkStarted.dwStreamNumber = stream;
+        m.Info.ChunkStarted.hSourceFile = from;
+        m.Info.ChunkStarted.hDestinationFile = to;
+        m.Info.ChunkStarted.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
+        m.Info.ChunkStarted.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+        a = c->fn(&m, c->ctx);
+        if (a == COPYFILE2_PROGRESS_CONTINUE) {
+            vx_memset(&m, 0, sizeof(m));
+            m.Type = COPYFILE2_CALLBACK_CHUNK_FINISHED;
+            m.Info.ChunkFinished.dwStreamNumber = stream;
+            m.Info.ChunkFinished.hSourceFile = from;
+            m.Info.ChunkFinished.hDestinationFile = to;
+            m.Info.ChunkFinished.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
+            m.Info.ChunkFinished.uliStreamBytesTransferred.QuadPart = (ULONGLONG)sdone.QuadPart;
+            m.Info.ChunkFinished.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+            m.Info.ChunkFinished.uliTotalBytesTransferred.QuadPart = (ULONGLONG)done.QuadPart;
+            a = c->fn(&m, c->ctx);
+        }
     }
-    a = c->fn(&m, c->ctx);
-    return a == COPYFILE2_PROGRESS_PAUSE ? PROGRESS_STOP : (DWORD)a;
+    if (a == COPYFILE2_PROGRESS_CONTINUE && sdone.QuadPart >= ssize.QuadPart) {
+        vx_memset(&m, 0, sizeof(m));
+        m.Type = COPYFILE2_CALLBACK_STREAM_FINISHED;
+        m.Info.StreamFinished.dwStreamNumber = stream;
+        m.Info.StreamFinished.hSourceFile = from;
+        m.Info.StreamFinished.hDestinationFile = to;
+        m.Info.StreamFinished.uliStreamSize.QuadPart = (ULONGLONG)ssize.QuadPart;
+        m.Info.StreamFinished.uliStreamBytesTransferred.QuadPart = (ULONGLONG)sdone.QuadPart;
+        m.Info.StreamFinished.uliTotalFileSize.QuadPart = (ULONGLONG)total.QuadPart;
+        m.Info.StreamFinished.uliTotalBytesTransferred.QuadPart = (ULONGLONG)done.QuadPart;
+        a = c->fn(&m, c->ctx);
+    }
+    if (a == COPYFILE2_PROGRESS_PAUSE) { c->paused = TRUE; return PROGRESS_STOP; }
+    return (DWORD)a;
 }
 
 #if VX_OS < 602
@@ -72,6 +115,8 @@ VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTEN
                   COPY_FILE_OPEN_SOURCE_FOR_WRITE | COPY_FILE_ALLOW_DECRYPTED_DESTINATION |
                   COPY_FILE_COPY_SYMLINK | COPY_FILE_NO_BUFFERING) : 0;
     copy2_ctx c;
+    DWORD err;
+    c.paused = FALSE;
     if (p && p->pProgressRoutine) {
         c.fn = (PCOPYFILE2_PROGRESS_ROUTINE)p->pProgressRoutine;
         c.ctx = p->pvCallbackContext;
@@ -79,7 +124,11 @@ VX_EXPORT HRESULT WINAPI vx_CopyFile2(PCWSTR src, PCWSTR dst, VX_COPYFILE2_EXTEN
     if (CopyFileExW(src, dst, p && p->pProgressRoutine ? copy2_progress : NULL, p && p->pProgressRoutine ? &c : NULL,
                     p ? p->pfCancel : NULL, flags))
         return S_OK;
-    return HRESULT_FROM_WIN32(GetLastError());
+    /* CopyFile2 sets the caller's flag when its routine cancels (seen on Windows 8 and 8.1) */
+    err = GetLastError();
+    if (err == ERROR_REQUEST_ABORTED && c.paused) return HRESULT_FROM_WIN32(ERROR_REQUEST_PAUSED);
+    if (err == ERROR_REQUEST_ABORTED && p && p->pfCancel) *p->pfCancel = TRUE;
+    return HRESULT_FROM_WIN32(err);
 }
 #else
 /* Windows 8/8.1 CopyFile2 rejects Win10/11 COPYFILE2_EXTENDED_PARAMETERS_V2
@@ -168,6 +217,8 @@ VX_EXPORT DWORD WINAPI vx_GetTempPath2A(DWORD n, LPSTR buf) { VX_TRACE("GetTempP
 typedef struct { LONG_PTR Status; ULONG_PTR Information; } IO_STATUS_BLOCK_;
 LONG WINAPI NtQueryInformationFile(HANDLE, IO_STATUS_BLOCK_ *, PVOID, ULONG, int);
 LONG WINAPI NtQueryVolumeInformationFile(HANDLE, IO_STATUS_BLOCK_ *, PVOID, ULONG, int);
+LONG WINAPI NtQueryDirectoryFile(HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK_ *, PVOID, ULONG, int, BOOLEAN, PVOID, BOOLEAN);
+LONG WINAPI NtQueryObject(HANDLE, int, PVOID, ULONG, PULONG);
 ULONG WINAPI RtlNtStatusToDosError(LONG);
 
 static BOOL storage_info(HANDLE h, ULONG *u)
@@ -223,6 +274,64 @@ static BOOL storage_info(HANDLE h, ULONG *u)
     return TRUE;
 }
 
+static LONG query_dir(HANDLE h, PVOID buf, DWORD size, int cls, BOOL single, BOOL restart)
+{
+    IO_STATUS_BLOCK_ io;
+    LONG st = NtQueryDirectoryFile(h, NULL, NULL, NULL, &io, buf, size, cls, (BOOLEAN)single, NULL, (BOOLEAN)restart);
+    if (st == STATUS_PENDING) {             /* a folder opened for overlapped use */
+        if (WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) return (LONG)0xC0000008 /* STATUS_INVALID_HANDLE */;
+        st = (LONG)io.Status;
+    }
+    return st;
+}
+
+/* The folder classes of Windows 8. FileFullDirectoryInfo (14, 15) is what the
+ * kernel always had (FileFullDirectoryInformation); Go lists every folder with
+ * it on a file system without file ids, and on Vista, where the volume does not
+ * say it has them. FileIdExtdDirectoryInfo (19, 20) has 16-byte file ids: made
+ * from FileIdFullDirectoryInformation, whose entries are 8 bytes shorter:
+ *   both: 0 next, 4 index, 8 four times, 40 size, 48 allocated, 56 attributes, 60 name length, 64 EA size
+ *   old:  72 id (8), 80 name;   new:  68 reparse tag, 72 id (16), 88 name
+ * (the EA size of a reparse point is its tag in the old one). */
+#define ID_FULL_NAME 80
+#define ID_EXTD_NAME 88
+static LONG query_id_extd(HANDLE h, BYTE *buf, DWORD size, BOOL restart)
+{
+    BOOL single = size < 4096;      /* any name fits in what is left of a larger one */
+    DWORD cap, off = 0, out = 0, last = 0;
+    BYTE *tmp;
+    LONG st;
+    if (size < ID_EXTD_NAME + 8) return (LONG)0xC0000004 /* STATUS_INFO_LENGTH_MISMATCH */;
+    /* the shortest entries are 88 bytes and become 96: 11/12 always fits */
+    cap = single ? size - 8 : size - size / 12 - 8;
+    if (!(tmp = HeapAlloc(GetProcessHeap(), 0, cap))) return (LONG)0xC0000017 /* STATUS_NO_MEMORY */;
+    st = query_dir(h, tmp, cap, 38 /* FileIdFullDirectoryInformation */, single, restart);
+    if (st >= 0) {
+        for (;;) {
+            const BYTE *s = tmp + off;
+            BYTE *d = buf + out;
+            DWORD next = *(const DWORD *)s, namelen = *(const DWORD *)(s + 60);
+            vx_memcpy(d, s, 68);
+            *(DWORD *)(d + 68) = 0;
+            if (*(const DWORD *)(s + 56) & FILE_ATTRIBUTE_REPARSE_POINT) {
+                *(DWORD *)(d + 68) = *(const DWORD *)(s + 64);
+                *(DWORD *)(d + 64) = 0;
+            }
+            vx_memcpy(d + 72, s + 72, 8);
+            vx_memset(d + 80, 0, 8);
+            vx_memcpy(d + ID_EXTD_NAME, s + ID_FULL_NAME, namelen);
+            last = out;
+            out += (ID_EXTD_NAME + namelen + 7) & ~7u;
+            *(DWORD *)d = out - last;
+            if (!next) break;
+            off += next;
+        }
+        *(DWORD *)(buf + last) = 0;
+    }
+    HeapFree(GetProcessHeap(), 0, tmp);
+    return st;
+}
+
 /* GetFileInformationByHandleEx: Vista knows classes up to 11. Windows 8 added
  * FileIdInfo (18), FileStorageInfo (16) and FileAlignmentInfo (17), which
  * Rust, Python and Chromium use. */
@@ -237,6 +346,15 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
         err != ERROR_CALL_NOT_IMPLEMENTED) return FALSE;
     if (!buf) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     switch ((int)cls) {
+    case 14: case 15:       /* FileFullDirectoryInfo, ...RestartInfo */
+    case 19: case 20: {     /* FileIdExtdDirectoryInfo, ...RestartInfo */
+        LONG st;
+        VX_TRACE("GetFileInformationByHandleEx: a folder class of Windows 8");
+        st = (int)cls <= 15 ? query_dir(h, buf, size, 2 /* FileFullDirectoryInformation */, FALSE, (int)cls == 15)
+                            : query_id_extd(h, buf, size, (int)cls == 20);
+        if (st < 0) { SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+        return TRUE;
+    }
     case 18: { /* FileIdInfo: ULONGLONG VolumeSerialNumber; BYTE FileId[16] */
         BYTE *b = buf;
         if (size < 24) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
@@ -311,6 +429,10 @@ VX_EXPORT BOOL WINAPI vx_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDL
         BOOL cleared_ro = FALSE, ok;
         if (!buf || size < sizeof(DWORD)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         fl = *(const DWORD *)buf;
+        /* FILE_DISPOSITION_FLAG_POSIX_SEMANTICS (2): the name should go when this
+         * handle is closed, even while others have the file open. Here it goes
+         * with the last of them. The file is deleted either way, and a program
+         * that is refused does exactly this instead (Rust, the C++ library). */
         if ((fl & 0x10 /* FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE */) && (fl & 0x1)) {
             if (GetFileInformationByHandle(h, &bhi) && (bhi.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
                 FILE_BASIC_INFO bi;
@@ -416,6 +538,19 @@ typedef struct {
     BYTE FileId128[16];
 } VX_FILE_STAT_BASIC_INFO;
 
+/* What the caller may do with a file: Windows tells with the handle that
+ * MAXIMUM_ALLOWED opens. A file that another program has open without sharing
+ * gives none: then what the access list grants for the attributes (h). */
+static ACCESS_MASK effective_access(const WCHAR *name, HANDLE h)
+{
+    struct { ULONG attrs; ACCESS_MASK access; ULONG more[12]; } oi;      /* PUBLIC_OBJECT_BASIC_INFORMATION */
+    HANDLE m = CreateFileW(name, MAXIMUM_ALLOWED, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    LONG st = NtQueryObject(m != INVALID_HANDLE_VALUE ? m : h, 0 /* ObjectBasicInformation */, &oi, sizeof(oi), NULL);
+    if (m != INVALID_HANDLE_VALUE) CloseHandle(m);
+    return st >= 0 ? oi.access : FILE_READ_ATTRIBUTES;
+}
+
 VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID buf, DWORD size)
 {
     HANDLE h;
@@ -426,7 +561,7 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID bu
     VX_TRACE("GetFileInformationByName");
     if (!name || !name[0] || !buf) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (cls == 2 /* FileCaseSensitiveByNameInfo */) {
-        if (size < sizeof(ULONG)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        if (size < sizeof(ULONG)) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
         if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES) return FALSE;
         *(ULONG *)buf = 0;
         return TRUE;
@@ -435,7 +570,7 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID bu
     if ((cls == 0 && size < sizeof(VX_FILE_STAT_INFO)) ||
         (cls == 1 && size < sizeof(VX_FILE_STAT_LX_INFO)) ||
         (cls == 3 && size < sizeof(VX_FILE_STAT_BASIC_INFO))) {
-        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        SetLastError(ERROR_BAD_LENGTH);         /* the kernel's STATUS_INFO_LENGTH_MISMATCH */
         return FALSE;
     }
     h = CreateFileW(name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -458,11 +593,9 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID bu
     GetFileInformationByHandleEx(h, FileStandardInfo, &si, sizeof(si));
     {
         ULONG reparse_tag = 0;
-        if (bhi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-            WIN32_FIND_DATAW fd;
-            HANDLE fh = FindFirstFileW(name, &fd);
-            if (fh != INVALID_HANDLE_VALUE) { reparse_tag = fd.dwReserved0; FindClose(fh); }
-        }
+        FILE_ATTRIBUTE_TAG_INFO ti;
+        if ((bhi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof(ti))) reparse_tag = ti.ReparseTag;
         if (cls == 0 || cls == 1) {
             VX_FILE_STAT_INFO *out = (VX_FILE_STAT_INFO *)buf;
             vx_memset(buf, 0, cls == 1 ? sizeof(VX_FILE_STAT_LX_INFO) : sizeof(VX_FILE_STAT_INFO));
@@ -478,7 +611,7 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID bu
             out->FileAttributes = bhi.dwFileAttributes;
             out->ReparseTag = reparse_tag;
             out->NumberOfLinks = bhi.nNumberOfLinks ? bhi.nNumberOfLinks : 1;
-            out->EffectiveAccess = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+            out->EffectiveAccess = effective_access(name, h);
         } else {
             VX_FILE_STAT_BASIC_INFO *out = (VX_FILE_STAT_BASIC_INFO *)buf;
             vx_memset(out, 0, sizeof(*out));
@@ -494,6 +627,14 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByName(PCWSTR name, int cls, PVOID bu
             out->FileAttributes = bhi.dwFileAttributes;
             out->ReparseTag = reparse_tag;
             out->NumberOfLinks = bhi.nNumberOfLinks ? bhi.nNumberOfLinks : 1;
+            {   /* what kind of device: Python looks closer at anything but a disk */
+                struct { ULONG type, characteristics; } dev;
+                IO_STATUS_BLOCK_ io;
+                if (NtQueryVolumeInformationFile(h, &io, &dev, sizeof(dev), 4 /* FileFsDeviceInformation */) >= 0) {
+                    out->DeviceType = dev.type;
+                    out->DeviceCharacteristics = dev.characteristics;
+                }
+            }
             out->VolumeSerialNumber.QuadPart = (LONGLONG)bhi.dwVolumeSerialNumber;
             vx_memcpy(out->FileId128, &out->FileId, sizeof(out->FileId));
         }

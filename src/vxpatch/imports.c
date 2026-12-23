@@ -113,6 +113,29 @@ static BOOL side_by_side(job *j, const char *dll, WCHAR *where /* MAX_PATH */)
     return found;
 }
 
+/* comctl32's version 6, in Windows' store of side-by-side assemblies. Its newer functions
+ * (task dialogs, GetWindowSubclass) are not in System32's version 5.82, on Windows 11
+ * neither: a program that imports them asks for version 6 in its manifest. */
+static expset *controls6(job *j)
+{
+    WCHAR pat[MAX_PATH], f[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    expset *e = NULL;
+    UINT n = GetWindowsDirectoryW(pat, MAX_PATH);
+    if (!n || n > MAX_PATH - 80) return NULL;
+    wsprintfW(pat + n, L"\\WinSxS\\%s_microsoft.windows.common-controls_6595b64144ccf1df_6.*", j->p->is64 ? L"amd64" : L"x86");
+    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return NULL;
+    pat[n] = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n + vx_wcslen(fd.cFileName) + 24 >= MAX_PATH) continue;
+        wsprintfW(f, L"%s\\WinSxS\\%s\\comctl32.dll", pat, fd.cFileName);
+        if (file_exists(f)) e = get_exports(f);
+    } while (!(e && e->found) && FindNextFileW(h, &fd));
+    FindClose(h);
+    return e && e->found ? e : NULL;
+}
+
 static BOOL apiset_lookup_v2(const BYTE *sec, DWORD ssz, const char *short_name, char *host, DWORD hcap)
 {
     typedef struct { DWORD NameOffset, NameLength, DataOffset; } e2_t;
@@ -608,6 +631,10 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
 
     n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
     for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) missing++;
+    if (m < 0 && missing && !vx_stricmp(dll, "comctl32.dll")) {
+        expset *six = controls6(j);
+        if (six) for (real = six, missing = 0, i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) missing++;
+    }
 
     if (m < 0) {
         if (missing) {

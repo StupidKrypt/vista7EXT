@@ -58,6 +58,25 @@ VX_EXPORT HRESULT WINAPI vx_RoGetAgileReference(int options, REFIID riid, IUnkno
     return p(options, riid, unk, ref);
 }
 
+/* CoreMessaging.dll's CreateDispatcherQueueController (Windows 10 1709): an
+ * import from that DLL comes here (companions.h, VX_NEWDLLS). Its
+ * queue is the Windows Runtime class Windows.System.DispatcherQueueController,
+ * which no Windows before 10 has: the answer is the one its activation factory
+ * gives there. It fails, but the DLL that imports it loads and can say so
+ * itself: OBS Studio calls functions of its libobs-winrt.dll without looking
+ * whether it loaded once it is told Windows 10 (window-capture.c, wc_width: a
+ * call to address 0 as soon as a browser's window is captured).
+ * Microsoft Learn, dispatcherqueue.h. */
+typedef struct { DWORD size; int thread, apartment; } VX_DISPATCHER_QUEUE_OPTIONS;
+VX_EXPORT HRESULT WINAPI vx_CreateDispatcherQueueController(VX_DISPATCHER_QUEUE_OPTIONS options, void **controller)
+{
+    VX_TRACE("CreateDispatcherQueueController: this Windows has no Windows.System.DispatcherQueue");
+    (void)options;
+    if (!controller) return E_POINTER;
+    *controller = NULL;
+    return REGDB_E_CLASSNOTREG;
+}
+
 #if VX_OS == 602
 /* RoOriginateLanguageException (Windows 8.1): as RoOriginateError, which 8.0
  * has, with an exception object for debuggers on top. Both only report; the

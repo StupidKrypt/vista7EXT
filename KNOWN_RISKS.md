@@ -80,6 +80,7 @@ These were found by running real programs. They show the *kind* of failure to ex
   - modern touch input
 - **Vista needs Microsoft updates first.** Without KB971512/KB971644 (Direct3D 11, DirectWrite, Direct2D) Chromium and Electron cannot start. Without KB2999226/KB3118401 (Universal C Runtime), many programs, including Firefox, can't start. VistaExt does not ship these; setup only warns.
 - **No GPU in testing.** Chromium runs with `--disable-gpu` under the Chromium setting. Whether a real Direct3D 11 driver on Vista/7 works with current Chromium is unknown. Epic Games needs a D3D11 adapter and stopped there in the VM.
+- **DirectComposition on Vista and 7 (`src/dcomp/tree.c`, `src/dxvx/compchain.c`).** VistaExt's own: a device of version 1 whose visual tree shows one swap chain made with `CreateSwapChainForComposition` in a window, which is what gpui (Discord's Phoenix client, Zed) and Qt 6's see-through windows use. Each picture is copied into an ordinary swap chain of the window. *Checked under Wine with the pixels read back, also with Microsoft's own Direct3D 11 and DXGI files of Windows 7's Platform Update.* **Not run on a real Vista or 7 yet**, and with DXGI 1.1 (Vista, 7 without the update) not at all: Wine cannot run a swap chain of those. Limits: transforms, effects, animations, surfaces, and more than one picture in a window are refused (`DXGI_ERROR_UNSUPPORTED`); what the program paints into the window itself covers the picture until the next one; transparency needs the composed desktop with transparent window frames; an `_SRGB` view of the buffer is not possible. Chromium wants version 3, which no Windows before 10 has: it gets `E_ACCESSDENIED` and, with the GPU on, `--disable-direct-composition`.
 - **Network security is the operating system's, except on Vista.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
 - **TLS 1.2 on Vista is VistaExt's own (`secvx.dll`), for the programs it runs only.** No update gives Vista's WinHTTP and WinINet TLS 1.2 with AES-GCM, the only thing many servers accept. `secvx` answers the SChannel calls of such a program with BearSSL (Thomas Pornin's library, MIT licence, `third_party/bearssl`). The server's certificate is still checked by Windows, with its certificate store and the program's own rules; expired, wrong-name, self-signed and untrusted ones are refused as before (tested).
   - It is security code in VistaExt's hands now: when BearSSL publishes a fix, VistaExt has to be updated too. `VX_NO_TLS=1` (environment variable) leaves Windows' own TLS in place.
@@ -315,6 +316,17 @@ The test PC: one processor, 1 GB of memory, a disk limited to 20 MB/s and 100 op
 - **Windows Search's filter host keeps VistaExt's files in use** (see "New system DLLs" in §4): uninstalling then needs a restart, and says so.
 - **A delayed service start broke the first minutes after signing in** (see above): reverted before release.
 
+## 8d. AVX in software
+
+Windows before 7 SP1 never lets a program use AVX, whatever the processor; a program that uses it without asking ended with 0xC000001D. In the programs VistaExt runs, these instructions (AVX, AVX2, FMA, F16C) are now done in software, one exception at a time (`src/kernelvx/avxemu.c`).
+
+- **Slow:** 3 to 5 microseconds for one alone, about 0.1 for each in an unbroken row (VMs). A program that uses AVX all the time starts, but crawls.
+- CPUID and `IsProcessorFeaturePresent` still say that there is no AVX. A program that finds out by trying an instruction will believe there is.
+- **Never in protected programs:** an anti-cheat in the process or beside the program, or code that is encrypted or packed in its file. The Rockstar Games Launcher is one: on Vista it runs up to its first download and ends there.
+- Passed on as before: AVX-512, and calculations of a program that asks for floating-point exceptions.
+- Compared with one processor only (AMD Zen 3). Intel's `VRCPPS` and `VRSQRTPS` come from the processor in use, as with SSE.
+- `VX_NO_AVXEMU=1` in the environment switches it off.
+
 ## 10. Tray icon, on/off switch, setup programs
 
 **How safe it is for Windows itself.** Nothing of VistaExt's takes part in starting Windows:
@@ -445,7 +457,7 @@ The same live VM (Vista SP2 x64) with the rebuilt VistaExt. These rows take the 
 | Chrome 158 | installs and runs, opens a web page (VistaExt starts it without its sandbox, and Chrome says so) |
 | Telegram | its setup installs it; start page |
 | LocalSend | its window; Windows Firewall asks as usual |
-| GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt cannot help there. No log of this run was kept, and the silent installs of the next day did not install GIMP on Vista, 7 or 8 ("Windows 11 chosen: automatic installs" below). |
+| GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt could not help there then; `src/kernelvx/avxemu.c` now does such instructions in software (GIMP not tried again yet). No log of this run was kept, and the silent installs of the next day did not install GIMP on Vista, 7 or 8 ("Windows 11 chosen: automatic installs" below). |
 | EA app | installs and starts; its window was **not seen**: it draws with OpenGL 2.0 only, which the VM's graphics do not have (its own message says so). To be tried on a real PC. |
 | Signal 8.36 | the cause of "Failed to connect to server" was fixed (a flag of `WSASocket`) |
 

@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-22. Keep this current: a new session starts here.
+Updated 2026-12-23. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -21,11 +21,31 @@ failed), 2026-12-22. That was the first VM run since test 2: tests 3 to 6 had be
 under Wine only, and uninstalling had been broken since test 3 without anyone seeing it.
 **Every release from now on gets the VM suite.**
 
+## Since test 7, not released (2026-12-23)
+
+All results are from VMs without a real graphics card. No app has yet done the brief's 30 minutes of
+use, restart and self-update.
+
+| App | Vista x64 | 7 x64 | 8 x64 | 8.1 x64 |
+|---|---|---|---|---|
+| OBS Studio 33.0.3: starts, records 20 s, right colours | yes | yes | yes | yes |
+| Discord Phoenix 2.0.101989: starts, connects, shows its sign-in with QR code | no (1) | yes | not run | not run |
+| Rockstar launcher 1.0.111: reaches its sign-in window | no (2) | yes | not run | yes, added by hand |
+
+1. The VM's software graphics (WARP, level 10.1) have no structured buffers, which Phoenix requires. A
+   Direct3D 11 card should have them; to be tried on a real PC. VistaExt does not claim them.
+2. Stops at the first HTTPS download, at an AVX instruction inside encrypted code, which
+   the AVX emulation leaves alone (anti-tamper): a limit.
+
+New: Direct3D 11, DXGI, Direct2D, DirectWrite and DirectComposition parts; AVX and AVX2 in software for
+Vista and 7 without them (slow; no real program tried yet); Windows 7's taskbar interfaces on Vista; HTTPS
+of libcurl and Rust programs; Direct Manipulation without gestures; more kernel32, ntdll, user32 and
+gdi32 functions. Known limit: www.microsoft.com does not answer libcurl's handshake on Vista and 8.
+
 ## Next (milestone 2: core and loader)
 
-1. The Rockstar launcher itself: "failed to initialize" in the Vista VM, after its service
-   answered and while its engine starts. The VM has no 3D driver, so look at a log
-   from a real PC first (`Documents\Rockstar Games\Launcher\launcher.log`).
+1. Programs that need a newer Windows only through delay-loaded functions are not recognised by
+   themselves (the Rockstar launcher on 8.1).
 2. Sandboxes: Chromium's and Firefox's are switched off. Make the children work, then
    stop that.
 3. A log per program (R8), registration by path on 7 and later (R3, R4).

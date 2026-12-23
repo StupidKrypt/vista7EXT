@@ -46,8 +46,11 @@
 
 #if VX_OS < 602
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0) VX_COMPANION(tbs, tbx, 0)
+/* Windows 8 always has a Direct3D adapter, if only a software one (d2vx.c) */
+#define VX_COMPANION_D2D VX_COMPANION(d2d1, d2vx, VX_NUMBERS)
 #else
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0)
+#define VX_COMPANION_D2D
 #endif
 
 /* Windows 8 moved most of ole32 into combase.dll, which programs also reach
@@ -61,7 +64,8 @@
 /* netapi32 -> netvx (all three: Windows 10's Azure AD join query),
  * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
  * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
- * Vista and 7 powrprof -> powrvx and mmdevapi -> mmdvx (Windows 8's).
+ * Vista and 7 powrprof -> powrvx and mmdevapi -> mmdvx (Windows 8's), and
+ * crypt32 -> cryvx (a function they have, which takes a newer size there).
  * Every name such a companion has that this Windows' DLL lacks must be in
  * VX_FEW_ADDED, or no program is sent to it (tools/fewcheck.py checks).
  * Chromium and Electron programs load these on demand (delay-load), and
@@ -77,21 +81,21 @@
 #if VX_OS < 601
 #define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
-                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW)
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
 #define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
-                       "ActivateAudioInterfaceAsync", VX_FEW_ALL_ADDED }
+                       "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
-                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW)
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
 #define VX_FEW_ADDED { VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
-                       "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", VX_FEW_ALL_ADDED }
+                       "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #else
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
 #define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
@@ -124,6 +128,7 @@
     VX_COMPANION(d3d11,      d11vx,    0) \
     VX_COMPANION(bcrypt,     bcryvx,   0) \
     VX_COMPANION(dwrite,     dwrvx,    0) \
+    VX_COMPANION_D2D \
     VX_COMPANION_GDI \
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \
@@ -164,6 +169,7 @@
     VX_NEWDLL_SHCORE \
     VX_NEWDLL(d3d12,  d3dvx) \
     VX_NEWDLL(dxcore, dxcrvx) \
+    VX_NEWDLL(coremessaging, olevx) /* Windows 10's CreateDispatcherQueueController (src/olevx/olevx.c) */ \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

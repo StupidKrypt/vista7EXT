@@ -13,7 +13,39 @@
  * A job that only ties the child's life to this program's, or limits what it
  * uses, is left out: the child runs, outside that job. One that restricts what
  * the child may do (a sandbox: user interface limits, no processes of its own)
- * is never said to work when it does not. */
+ * is never said to work when it does not. Nor is one that reports to a completion
+ * port: the program waits there for the message that all processes have ended,
+ * which would never come. (A program that only counts the job's processes is
+ * still told of none.) */
+static HANDLE g_port_jobs[64];
+static volatile LONG g_port_count;
+
+/* (Windows gives a closed job's handle value to a later one, which has no port) */
+static HANDLE new_job(HANDLE job, BOOL named)
+{
+    int i;
+    if (named && GetLastError() == ERROR_ALREADY_EXISTS) return job;
+    for (i = 0; job && i < 64; i++) InterlockedCompareExchangePointer(&g_port_jobs[i], NULL, job);
+    return job;
+}
+VX_EXPORT HANDLE WINAPI vx_CreateJobObjectW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name) { return new_job(CreateJobObjectW(sa, name), name != NULL); }
+VX_EXPORT HANDLE WINAPI vx_CreateJobObjectA(LPSECURITY_ATTRIBUTES sa, LPCSTR name) { return new_job(CreateJobObjectA(sa, name), name != NULL); }
+
+VX_EXPORT BOOL WINAPI vx_SetInformationJobObject(HANDLE job, JOBOBJECTINFOCLASS cls, LPVOID info, DWORD len)
+{
+    BOOL ok = SetInformationJobObject(job, cls, info, len);
+    if (ok && cls == JobObjectAssociateCompletionPortInformation)
+        g_port_jobs[(DWORD)(InterlockedIncrement(&g_port_count) - 1) % 64] = job;
+    return ok;
+}
+
+static BOOL has_port(HANDLE job)
+{
+    int i;
+    for (i = 0; i < 64; i++) if (g_port_jobs[i] == job) return TRUE;
+    return FALSE;
+}
+
 VX_EXPORT BOOL WINAPI vx_AssignProcessToJobObject(HANDLE job, HANDLE process)
 {
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui;
@@ -21,7 +53,7 @@ VX_EXPORT BOOL WINAPI vx_AssignProcessToJobObject(HANDLE job, HANDLE process)
     BOOL in = FALSE;
     if (AssignProcessToJobObject(job, process)) return TRUE;
     if (GetLastError() != ERROR_ACCESS_DENIED) return FALSE;
-    if (IsProcessInJob(process, NULL, &in) && in &&
+    if (!has_port(job) && IsProcessInJob(process, NULL, &in) && in &&
         QueryInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui), NULL) && !ui.UIRestrictionsClass &&
         QueryInformationJobObject(job, JobObjectBasicLimitInformation, &lim, sizeof(lim), NULL) &&
         !(lim.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)) {
@@ -609,8 +641,19 @@ VX_EXPORT BOOL WINAPI vx_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_
 #if VX_OS >= 602
     {
         BOOL WINAPI SetProcessMitigationPolicy(int, PVOID, SIZE_T);
+        BOOL WINAPI GetProcessMitigationPolicy(HANDLE, int, PVOID, SIZE_T);
         if (SetProcessMitigationPolicy(policy, buf, len)) return TRUE;
         if (policy == 0 || vx_shim_off(VX_SHIM_NO_MITIG)) return FALSE; /* DEP or user disabled shim */
+        {   /* A policy this Windows has, and nothing newer asked of it (another length, a later
+             * bit): the refusal is a real one, and the program must know (a sandbox). */
+            static const DWORD bits[7] = { 0, 0xF, 1, 3, 1, 0, 1 };     /* ASLR, code, handles, win32k, -, extensions */
+            DWORD err = GetLastError(), now[4];
+            if (policy < 7 && !(flags & ~bits[policy]) && GetProcessMitigationPolicy(GetCurrentProcess(), policy, now, sizeof(DWORD))) {
+                SetLastError(err);
+                return FALSE;
+            }
+            SetLastError(err);
+        }
         trace_hex("SetProcessMitigationPolicy: Windows 8 cannot give this protection; left out, policy", (DWORD)policy);
         SetLastError(ERROR_SUCCESS);
         return TRUE;

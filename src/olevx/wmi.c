@@ -441,7 +441,19 @@ static void trace_failed(REFCLSID clsid, DWORD ctx, HRESULT hr)
 /* the program's own calls (its ole32 imports come here) */
 VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out)
 {
-    HRESULT hr = CoCreateInstance(clsid, outer, ctx, iid, out);
+    HRESULT hr;
+#if VX_OS < 601
+    if (taskbar_made(clsid, outer, ctx, iid, out, &hr)) return hr;
+#endif
+    hr = CoCreateInstance(clsid, outer, ctx, iid, out);
+#if VX_OS < 602
+    {
+        const CLSID *old = older_class(clsid, hr);
+        HRESULT h;
+        if (old && SUCCEEDED(h = CoCreateInstance(old, outer, ctx, iid, out))) hr = h;
+        dmanip_made(clsid, outer, iid, out, &hr);
+    }
+#endif
     if (FAILED(hr)) trace_failed(clsid, ctx, hr);
     if (SUCCEEDED(hr) && out && *out && clsid && IsEqualCLSID(clsid, &g_clsid_locator)) *out = vx_VxWmiWrap(*out, iid);
 #if VX_OS < 601
@@ -456,8 +468,23 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
 VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, DWORD ctx, COSERVERINFO *srv, DWORD n,
                                                MULTI_QI *mqi)
 {
-    HRESULT hr = CoCreateInstanceEx(clsid, outer, ctx, srv, n, mqi);
+    HRESULT hr;
     DWORD i;
+#if VX_OS < 601
+    if (n == 1 && mqi && !srv && taskbar_made(clsid, outer, ctx, mqi->pIID, (void **)&mqi->pItf, &mqi->hr)) return mqi->hr;
+#endif
+    hr = CoCreateInstanceEx(clsid, outer, ctx, srv, n, mqi);
+#if VX_OS < 602
+    {
+        const CLSID *old = older_class(clsid, hr);
+        if (n == 1 && mqi && dmanip_made(clsid, outer, mqi->pIID, (void **)&mqi->pItf, &hr)) return mqi->hr = hr;
+        if (old && mqi) {
+            HRESULT h = CoCreateInstanceEx(old, outer, ctx, srv, n, mqi);
+            if (SUCCEEDED(h)) hr = h;
+            else for (i = 0; i < n; i++) mqi[i].hr = hr;
+        }
+    }
+#endif
     if (SUCCEEDED(hr) && mqi && clsid) {
         if (IsEqualCLSID(clsid, &g_clsid_locator)) {
             for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) mqi[i].pItf = vx_VxWmiWrap(mqi[i].pItf, mqi[i].pIID);

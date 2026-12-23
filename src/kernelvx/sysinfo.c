@@ -15,11 +15,12 @@
  * (HPET or ACPI on many Vista-era PCs, and in virtual machines: measured
  * 6 us per call) interpolating would make every call that slow, so there it
  * returns the normal clock, which is what these programs get on Windows 7. */
-static struct {
+typedef struct {
     volatile LONG seq;              /* odd while being updated */
-    ULONGLONG tick;                 /* system time of the current tick */
+    ULONGLONG tick;                 /* the clock at the current tick */
     LONGLONG qpc;                   /* counter when that tick was first seen */
-} g_clk;
+    volatile ULONGLONG last;        /* the latest time told */
+} vx_clock;
 static LONGLONG g_qpf;
 static volatile LONG g_clk_mode;    /* 0 not decided, 1 interpolate, 2 normal clock only */
 
@@ -65,57 +66,66 @@ static ULONGLONG clamp_monotonic(volatile ULONGLONG *last, ULONGLONG est)
     }
 }
 
-#if VX_OS < 602
-VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
+/* always: also with a slow counter. For the interrupt times, which programs ask
+ * for when they want the finest clock there is (frame pacing), not on every log line. */
+static ULONGLONG precise_time(vx_clock *k, ULONGLONG (*read)(void), BOOL always)
 {
-    VX_TRACE("GetSystemTimePreciseAsFileTime");
-    FILETIME c;
     LARGE_INTEGER q;
-    ULONGLONG coarse, tick, est;
+    ULONGLONG now, coarse, tick, est;
     LONGLONG qpc;
     LONG s, mode = g_clk_mode;
     int tries = 0;
-    static volatile ULONGLONG g_last_est;
-    if (!ft) return;
     if (!mode) mode = decide_clock();
-    if (mode != 1) { GetSystemTimeAsFileTime(ft); return; }
-    GetSystemTimeAsFileTime(&c);
+    if (mode != 1 && (!always || !g_qpf)) return read();
+    now = read();
     do {
-        coarse = ft64(&c);
+        coarse = now;
         QueryPerformanceCounter(&q);
-        GetSystemTimeAsFileTime(&c);
-    } while (ft64(&c) != coarse && ++tries < 4);
-    s = g_clk.seq;
+        now = read();
+    } while (now != coarse && ++tries < 4);
+    s = k->seq;
     MemoryBarrier();
-    tick = g_clk.tick;
-    qpc = g_clk.qpc;
+    tick = k->tick;
+    qpc = k->qpc;
     MemoryBarrier();
-    if (tries >= 4 || (s & 1) || g_clk.seq != s || tick != coarse || q.QuadPart < qpc) {
-        if (tries < 4 && !(s & 1) && tick != coarse && InterlockedCompareExchange(&g_clk.seq, s + 1, s) == s) {
-            g_clk.tick = coarse;
-            g_clk.qpc = q.QuadPart;
-            InterlockedExchange(&g_clk.seq, s + 2);
+    if (tries >= 4 || (s & 1) || k->seq != s || tick != coarse || q.QuadPart < qpc) {
+        if (tries < 4 && !(s & 1) && tick != coarse && InterlockedCompareExchange(&k->seq, s + 1, s) == s) {
+            k->tick = coarse;
+            k->qpc = q.QuadPart;
+            InterlockedExchange(&k->seq, s + 2);
         }
-        est = clamp_monotonic(&g_last_est, ft64(&c));
-        ft->dwLowDateTime = (DWORD)est;
-        ft->dwHighDateTime = (DWORD)(est >> 32);
-        return;
+        return clamp_monotonic(&k->last, now);
     }
     est = coarse + to_100ns((ULONGLONG)(q.QuadPart - qpc));
     /* never past the next tick (the largest tick Windows uses is 15.6 ms) */
     if (est > coarse + 156249) est = coarse + 156249;
-    est = clamp_monotonic(&g_last_est, est);
-    ft->dwLowDateTime = (DWORD)est;
-    ft->dwHighDateTime = (DWORD)(est >> 32);
+    return clamp_monotonic(&k->last, est);
+}
+
+#if VX_OS < 602
+static ULONGLONG system_time(void)
+{
+    FILETIME c;
+    GetSystemTimeAsFileTime(&c);
+    return ft64(&c);
+}
+
+VX_EXPORT void WINAPI vx_GetSystemTimePreciseAsFileTime(LPFILETIME ft)
+{
+    static vx_clock clock;
+    ULONGLONG t;
+    VX_TRACE("GetSystemTimePreciseAsFileTime");
+    if (!ft) return;
+    t = precise_time(&clock, system_time, FALSE);
+    ft->dwLowDateTime = (DWORD)t;
+    ft->dwHighDateTime = (DWORD)(t >> 32);
 }
 #endif
 
 /* KUSER_SHARED_DATA.InterruptTime, readable from user mode on every NT.
- * Documented differences from Windows 7/8's own functions: Vista keeps no
- * "unbiased" time (without the time the PC slept), so
- * QueryUnbiasedInterruptTime here includes sleep; and the "Precise" forms
- * give the interrupt clock as it is (updated each timer tick), not
- * interpolated between ticks. */
+ * Vista keeps no "unbiased" time (without the time the PC slept), so
+ * QueryUnbiasedInterruptTime there includes sleep. The "Precise" forms
+ * (Windows 10) interpolate between ticks as above. */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 VX_EXPORT BOOL WINAPI vx_QueryUnbiasedInterruptTime(PULONGLONG t)
 {
@@ -126,14 +136,27 @@ VX_EXPORT BOOL WINAPI vx_QueryUnbiasedInterruptTime(PULONGLONG t)
 }
 #endif
 VX_EXPORT void WINAPI vx_QueryInterruptTime(PULONGLONG t) { VX_TRACE("QueryInterruptTime"); *t = vx_interrupt_time(); }
-VX_EXPORT void WINAPI vx_QueryInterruptTimePrecise(PULONGLONG t) { VX_TRACE("QueryInterruptTimePrecise"); *t = vx_interrupt_time(); }
+VX_EXPORT void WINAPI vx_QueryInterruptTimePrecise(PULONGLONG t)
+{
+    static vx_clock clock;
+    VX_TRACE("QueryInterruptTimePrecise");
+    *t = precise_time(&clock, vx_interrupt_time, TRUE);
+}
+
+static ULONGLONG unbiased_time(void)
+{
+#if VX_OS >= 601
+    ULONGLONG t;
+    if (QueryUnbiasedInterruptTime(&t)) return t;
+#endif
+    return vx_interrupt_time();
+}
+
 VX_EXPORT void WINAPI vx_QueryUnbiasedInterruptTimePrecise(PULONGLONG t)
 {
+    static vx_clock clock;
     VX_TRACE("QueryUnbiasedInterruptTimePrecise");
-#if VX_OS >= 601
-    if (QueryUnbiasedInterruptTime(t)) return;           /* Windows 7's own: without the time the PC slept */
-#endif
-    *t = vx_interrupt_time();
+    *t = precise_time(&clock, unbiased_time, TRUE);
 }
 
 /* ---- processor groups (Windows 7). Vista always has exactly one group. -- */
@@ -269,6 +292,8 @@ VX_EXPORT BOOL WINAPI vx_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELA
     DWORD_PTR pmask, smask;
 
     if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    /* dies, modules (Windows 10): what Windows 8 and 8.1 answer to a relation they do not know */
+    if ((DWORD)rel > RelationGroup && !all) { SetLastError(ERROR_GEN_FAILURE); return FALSE; }
     GetLogicalProcessorInformation(NULL, &srclen);
     if (!srclen || !(src = HeapAlloc(GetProcessHeap(), 0, srclen))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     if (!GetLogicalProcessorInformation(src, &srclen)) { HeapFree(GetProcessHeap(), 0, src); return FALSE; }
@@ -328,43 +353,6 @@ VX_EXPORT BOOL WINAPI vx_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELA
     return TRUE;
 }
 #endif
-
-/* Synthetic SYSTEM_CPU_SET_INFORMATION (32 bytes each) per active logical CPU. */
-typedef struct {
-    DWORD Size, Type;
-    DWORD Id;
-    WORD Group;
-    BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass;
-    BYTE AllFlags;
-    DWORD Reserved;
-    DWORD64 AllocationTag;
-} VX_CPU_SET_INFO;
-typedef char vx_cpu_set_size_check[sizeof(VX_CPU_SET_INFO) == 32 ? 1 : -1];
-
-VX_EXPORT BOOL WINAPI vx_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE proc, ULONG flags)
-{
-    SYSTEM_INFO si;
-    DWORD ncpu, need, i;
-    VX_TRACE("GetSystemCpuSetInformation");
-    (void)proc; (void)flags;
-    if (!ret) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    GetNativeSystemInfo(&si);
-    ncpu = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
-    if (ncpu > 64) ncpu = 64;
-    need = ncpu * sizeof(VX_CPU_SET_INFO);
-    *ret = need;
-    if (!info || len < need) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-    vx_memset(info, 0, need);
-    for (i = 0; i < ncpu; i++) {
-        VX_CPU_SET_INFO *c = (VX_CPU_SET_INFO *)info + i;
-        c->Size = sizeof(*c);
-        c->Type = 0; /* CpuSetInformation */
-        c->Id = 0x100 + i;
-        c->LogicalProcessorIndex = (BYTE)i;
-        c->CoreIndex = (BYTE)i;
-    }
-    return TRUE;
-}
 
 VX_EXPORT HRESULT WINAPI vx_GetMachineTypeAttributes(USHORT machine, int *attr)
 {
