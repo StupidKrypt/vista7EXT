@@ -21,7 +21,9 @@ failed), 2026-12-22. That was the first VM run since test 2: tests 3 to 6 had be
 under Wine only, and uninstalling had been broken since test 3 without anyone seeing it.
 **Every release from now on gets the VM suite.**
 
-## Since test 7, not released (2026-12-23)
+## Released: Beta 1.8 test 8 (1.8.7), 2026-12-23
+
+Wine 370 checks, MSI suite, the full suite on all eight VMs (3,080 checks, none failed).
 
 All results are from VMs without a real graphics card. No app has yet done the brief's 30 minutes of
 use, restart and self-update.
@@ -36,6 +38,9 @@ use, restart and self-update.
    Direct3D 11 card should have them; to be tried on a real PC. VistaExt does not claim them.
 2. Stops at the first HTTPS download, at an AVX instruction inside encrypted code, which
    the AVX emulation leaves alone (anti-tamper): a limit.
+
+Also seen in VMs: Steam up to its sign-in (7), Brave (Vista, 7, 8.1), Firefox (Vista, 7). **Firefox on 8.1 opens and
+loads no page, in test 7 as well:** its page processes are missing; next. Regular Discord: not tried through its installer.
 
 New: Direct3D 11, DXGI, Direct2D, DirectWrite and DirectComposition parts; AVX and AVX2 in software for
 Vista and 7 without them (slow; no real program tried yet); Windows 7's taskbar interfaces on Vista; HTTPS
