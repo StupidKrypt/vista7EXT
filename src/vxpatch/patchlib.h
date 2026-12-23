@@ -54,11 +54,7 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
 BOOL vxp_omaha_setup(const WCHAR *exe);      /* Omaha's online setup (Brave's): its server goes by the version */
 
 /* ---- the settings a program needs (recommend.c) ---------------------------------- */
-/* Chromium and Electron programs are given these arguments.
- * "=1": Chromium only looks whether the switch is there. Electron's
- * app.enableSandbox(), which Slack and others call, takes the plain form away
- * again (RemoveNoSandboxSwitch, electron_api_app.cc) when Chromium has already
- * started without the sandbox's desktop, and the program crashes; this one stays. */
+/* Chromium and Electron programs are given these arguments (no graphics card). */
 #define VXP_CHROMIUM_ARGS VX_CHROMIUM_ARGS                  /* (vx.h) */
 /* The setting (layer string) for a program or a folder; "": none needed.
  * TRUE: it is a Chromium or Electron program. */

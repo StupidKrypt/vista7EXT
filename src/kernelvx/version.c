@@ -100,6 +100,32 @@ static BOOL delphi_wants_avx(const OSVERSIONINFOEXW *vi, DWORD type, void *calle
            FindResourceW(m, L"DVCLAL", (LPCWSTR)RT_RCDATA);
 }
 
+/* Gecko (Firefox, Thunderbird) asks for a build of Windows 10 before it uses
+ * what came with that build, always through this function (mfbt/WindowsVersion.h,
+ * IsWindows10BuildOrLater; every use in Firefox 160 looked at). None of it is on
+ * these Windows, and what its sandbox takes for granted then breaks its children:
+ *   16299  "win32k lockdown". The sandbox puts functions that do nothing in place of
+ *          GDI's start and RegisterClass. Vista and 7 have no lockdown and are left
+ *          with a GDI that never started and COM without its window ("breaks COM
+ *          instantiation", Firefox 115's sandboxBroker.cpp, which left it out before
+ *          Windows 8). On 8 the same step is what patches the child's
+ *          NtMapViewOfSection, where vxload has to be (os_win8_maphook.c).
+ *   15063  no code made at run time in media processes: 8.1 has that, but its own
+ *          video and sound decoders make code (the same file,
+ *          DynamicCodeFlagForSystemMediaLibraries).
+ *   17763  app containers, WinRT classes that "crash on Windows 7" (nsSystemInfo.cpp).
+ * So these questions are answered as the first Windows 10 would, which Gecko still
+ * supports: it then leaves all of that out by its own rules, and its sandbox stays
+ * on. The version it reports and shows (GetVersionEx) is the one that was chosen. */
+#define FIRST_WINDOWS_10 10240
+
+static DWORD build_for(const OSVERSIONINFOEXW *vi, DWORD type)
+{
+    const vx_osver *v = g_layer.ver;
+    return g_gecko && v->major == 10 && (type & VER_MAJORVERSION) && vi->dwMajorVersion == 10 && v->build > FIRST_WINDOWS_10
+               ? FIRST_WINDOWS_10 : v->build;
+}
+
 static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void *caller)
 {
     const vx_osver *v = g_layer.ver;
@@ -122,7 +148,7 @@ static BOOL verify_vi_w(LPOSVERSIONINFOEXW vi, DWORD type, DWORDLONG mask, void 
         DWORD fields[5][2] = {
             { (type & VER_MAJORVERSION)     ? v->major   : 0, (type & VER_MAJORVERSION)     ? vi->dwMajorVersion    : 0 },
             { (type & VER_MINORVERSION)     ? v->minor   : 0, (type & VER_MINORVERSION)     ? vi->dwMinorVersion    : 0 },
-            { (type & VER_BUILDNUMBER)      ? v->build   : 0, (type & VER_BUILDNUMBER)      ? vi->dwBuildNumber     : 0 },
+            { (type & VER_BUILDNUMBER)      ? build_for(vi, type) : 0, (type & VER_BUILDNUMBER)      ? vi->dwBuildNumber     : 0 },
             { (type & VER_SERVICEPACKMAJOR) ? v->spmajor : 0, (type & VER_SERVICEPACKMAJOR) ? vi->wServicePackMajor : 0 },
             { 0,                                              (type & VER_SERVICEPACKMINOR) ? vi->wServicePackMinor : 0 }
         };

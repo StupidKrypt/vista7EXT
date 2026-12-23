@@ -29,8 +29,6 @@ L"for a folder apply to all of them. Everything but /check needs an\r\n"
 L"administrator command prompt.\r\n");
 }
 
-#define WV2_ARGS L"--no-sandbox --disable-gpu --disable-features=RendererCodeIntegrity"
-
 static int wv2_register(const WCHAR *arch, const WCHAR *folder)
 {
     HKEY k;
@@ -52,7 +50,7 @@ static int wv2_register(const WCHAR *arch, const WCHAR *folder)
     }
     RegSetValueExW(k, value, 0, REG_SZ, (const BYTE *)full, (DWORD)((vx_wcslen(full) + 1) * sizeof(WCHAR)));
     if (RegQueryValueExW(k, L"BrowserArguments", NULL, &type, NULL, &cb))
-        RegSetValueExW(k, L"BrowserArguments", 0, REG_SZ, (const BYTE *)WV2_ARGS, sizeof(WV2_ARGS));
+        RegSetValueExW(k, L"BrowserArguments", 0, REG_SZ, (const BYTE *)VX_WV2_ARGS, sizeof(VX_WV2_ARGS));
     RegCloseKey(k);
     con_print(L"WebView2 runtime (%s) registered: %s\r\n", arch, full);
     return 0;

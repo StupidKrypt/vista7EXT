@@ -539,5 +539,11 @@ void start_watch(const WCHAR *exe)
     g_watch = w;
     AddVectoredExceptionHandler(0, watch_veh);
     if (g_reports) catch_unhandled();
-    if ((th = CreateThread(NULL, 0, watch_start, NULL, 0, NULL))) CloseHandle(th);
+    /* No thread of ours in a sandboxed child: only its first thread has the rights to
+     * start up (Chromium lends them to it), and a new one runs the program's own thread
+     * callbacks without them. Chromium's ask for random numbers there, once for the whole
+     * process: when that failed first on our thread, the first thread waited for it for
+     * ever (32-bit Electron 37 on Vista, 12 of 36 starts: the page stayed empty). If such a
+     * child crashes, the service sees its end and its exit code, not the place. */
+    if (!in_sandbox() && (th = CreateThread(NULL, 0, watch_start, NULL, 0, NULL))) CloseHandle(th);
 }

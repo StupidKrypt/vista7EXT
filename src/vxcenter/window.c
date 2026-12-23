@@ -162,16 +162,9 @@ static void load_settings(void)
         CheckDlgButton(g_wnd, g_shim_boxes[k].id, (l.shims & g_shim_boxes[k].bit) ? BST_CHECKED : BST_UNCHECKED);
     {   /* Split off either Chromium preset (software or HW-GPU) so it shows as the checkbox. */
         WCHAR *a = l.args;
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS);
-        SIZE_T gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        BOOL chromium = FALSE;
-        if (!vx_wcsnicmp(a, VXP_CHROMIUM_ARGS, cl) && (a[cl] == 0 || a[cl] == ' ')) {
-            chromium = TRUE;
-            a += cl;
-        } else if (!vx_wcsnicmp(a, VX_CHROMIUM_GPU_ARGS, gl) && (a[gl] == 0 || a[gl] == ' ')) {
-            chromium = TRUE;
-            a += gl;
-        }
+        SIZE_T n = vx_chromium_part(a);
+        BOOL chromium = n != 0;
+        a += n;
         CheckDlgButton(g_wnd, IDC_CHROMIUM, chromium ? BST_CHECKED : BST_UNCHECKED);
         if (chromium) while (*a == ' ') a++;
         SetWindowTextW(item(IDC_ARGS), a);
@@ -262,9 +255,7 @@ static void format_opts(const vx_layer *l, WCHAR *out, SIZE_T cch)
     if (sh[0]) vx_wcscatn(out, sh, cch);
     if (l->webview2) { if (out[0]) vx_wcscatn(out, L" ", cch); vx_wcscatn(out, L"WV2", cch); }
     if (l->args[0]) {
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS), gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        if ((!vx_wcsnicmp(l->args, VXP_CHROMIUM_ARGS, cl) && (l->args[cl] == 0 || l->args[cl] == ' ')) ||
-            (!vx_wcsnicmp(l->args, VX_CHROMIUM_GPU_ARGS, gl) && (l->args[gl] == 0 || l->args[gl] == ' '))) {
+        if (vx_chromium_part(l->args)) {
             if (out[0]) vx_wcscatn(out, L" ", cch);
             vx_wcscatn(out, L"Chromium", cch);
         } else {

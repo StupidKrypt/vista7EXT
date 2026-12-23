@@ -8,7 +8,12 @@
  * outside the Windows folder, its import names are rewritten, before the
  * loader resolves them. The Windows folder is recognised by the same kind
  * of name the mapping reports (\Device\HarddiskVolumeN\Windows\...): the
- * folder ntdll itself was mapped from, one level up. */
+ * folder ntdll itself was mapped from, one level up.
+ * Later is too late: the loader maps a DLL with this call (LdrpMapViewOfSection),
+ * links it (LdrpMapAndSnapModules) and only then tells about it
+ * (LdrpNotifyLoadOfGraph; ntdll of 8.0 and 8.1 x64, 64- and 32-bit, read with
+ * Microsoft's symbols). In a browser's sandboxed child somebody has changed this
+ * function first: redirect.c, patched_length. */
 typedef NTSTATUS (NTAPI *mvs_fn)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, const LARGE_INTEGER *, SIZE_T *,
                                  SECTION_INHERIT, ULONG, ULONG);
 static void *g_real_mvs;

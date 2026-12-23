@@ -13,6 +13,7 @@
  * and only in some builds (build.sh):
  *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest
  *   os_vista_loadlib.c         Vista: LoadLibraryEx after SetDefaultDllDirectories
+ *   os_vista_openkeyex.c       Vista: NtOpenKeyEx in ntdll's export table
  *   os_vista_win7_token.c      Vista, 7: token questions from Windows 8
  *   os_win7_win8_apisetmap.c   7, 8: VistaExt's API sets in the process's API-set map
  *   os_win8_maphook.c          8: imports rewritten as soon as a DLL is mapped */
@@ -102,6 +103,7 @@ void reports_begin(void);                 /* "this program runs", to the service
 /* the per-Windows parts */
 void correct_load_from(void);             /* os_vista_actctx.c */
 void kernel32_loaded(BYTE *base, const UNICODE_STRING *full);  /* os_vista_loadlib.c */
+void list_open_key_ex(void);              /* os_vista_openkeyex.c */
 void token_hook(void);                    /* os_vista_win7_token.c */
 void extend_apiset_map(void);             /* os_win7_win8_apisetmap.c */
 void map_hook(void);                      /* os_win8_maphook.c */

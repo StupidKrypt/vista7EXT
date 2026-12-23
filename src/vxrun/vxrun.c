@@ -86,22 +86,28 @@ static const WCHAR *file_part(const WCHAR *p)
  * may only be a file that nobody with fewer rights could have put there. */
 
 /* the program that asked for this one (it could have ended, and its number be
- * used again: then it is younger) */
-static BOOL caller_image(WCHAR *out)
+ * used again: then it is younger); NULL: not known */
+static HANDLE caller(DWORD access)
 {
     typedef NTSTATUS (NTAPI *query_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
     query_fn query = (query_fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
     PROCESS_BASIC_INFORMATION bi;
     FILETIME c1, c2, x;
-    DWORD n = MAX_PATH;
     HANDLE p;
-    BOOL ok;
-    if (!query || query(GetCurrentProcess(), 0, &bi, sizeof(bi), NULL) < 0) return FALSE;
+    if (!query || query(GetCurrentProcess(), 0, &bi, sizeof(bi), NULL) < 0) return NULL;
     /* (winternl.h: Reserved3 is InheritedFromUniqueProcessId) */
-    if (!(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)(ULONG_PTR)bi.Reserved3))) return FALSE;
-    ok = GetProcessTimes(p, &c1, &x, &x, &x) && GetProcessTimes(GetCurrentProcess(), &c2, &x, &x, &x) &&
-         CompareFileTime(&c1, &c2) <= 0 && QueryFullProcessImageNameW(p, 0, out, &n);
+    if (!(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, FALSE, (DWORD)(ULONG_PTR)bi.Reserved3))) return NULL;
+    if (GetProcessTimes(p, &c1, &x, &x, &x) && GetProcessTimes(GetCurrentProcess(), &c2, &x, &x, &x) && CompareFileTime(&c1, &c2) <= 0) return p;
     CloseHandle(p);
+    return NULL;
+}
+
+static BOOL caller_image(WCHAR *out)
+{
+    HANDLE p = caller(0);
+    DWORD n = MAX_PATH;
+    BOOL ok = p && QueryFullProcessImageNameW(p, 0, out, &n);
+    if (p) CloseHandle(p);
     return ok;
 }
 
@@ -325,6 +331,76 @@ static void wait_for_child(void)
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
 }
 
+/* ---- Vista's box ---------------------------------------------------------------
+ * Vista's Explorer starts what is in the Run key inside a
+ * job, to hold it back for the first minute after a sign-in, and what is in that
+ * job may not leave it and stays in it (measured: tests/vxtest.c). Before Windows 8
+ * a process can be in one job only, so such a program can put no child into a job
+ * of its own: none of a browser's sandboxed children starts, and Discord, Spotify
+ * or Brave, which like to start at sign-in, end.
+ * So the program gets Explorer itself as its parent, and starts as it would from
+ * the Start menu: Microsoft Learn, UpdateProcThreadAttribute, PROC_THREAD_ATTRIBUTE_
+ * PARENT_PROCESS: "Attributes inherited from the specified process include handles, the
+ * device map, processor affinity, priority, quotas, the process token, and job
+ * object". Only when it is Explorer that started this program, with the same rights: any
+ * other program's job is meant to hold what is in it. */
+#if VX_OS < 601
+static BOOL same_logon(HANDLE p)
+{
+    TOKEN_STATISTICS a, b;
+    HANDLE t;
+    DWORD n;
+    BOOL ok = FALSE;
+    if (OpenProcessToken(p, TOKEN_QUERY, &t)) {
+        ok = GetTokenInformation(t, TokenStatistics, &a, sizeof(a), &n);
+        CloseHandle(t);
+    }
+    if (!ok || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return FALSE;
+    /* (with administrator rights it is another logon; a restricted token is not) */
+    ok = GetTokenInformation(t, TokenStatistics, &b, sizeof(b), &n) && !IsTokenRestricted(t) &&
+         a.AuthenticationId.LowPart == b.AuthenticationId.LowPart && a.AuthenticationId.HighPart == b.AuthenticationId.HighPart;
+    CloseHandle(t);
+    return ok;
+}
+
+static HANDLE explorer_outside(void)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+    WCHAR image[MAX_PATH], explorer[MAX_PATH];
+    BOOL in = FALSE;
+    UINT n = GetSystemWindowsDirectoryW(explorer, MAX_PATH);
+    HANDLE p;
+    if (!IsProcessInJob(GetCurrentProcess(), NULL, &in) || !in ||
+        !QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &x, sizeof(x), NULL) ||
+        (x.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)))
+        return NULL;
+    if (!n || n > MAX_PATH - 16 || !caller_image(image)) return NULL;
+    vx_wcscatn(explorer, L"\\explorer.exe", MAX_PATH);
+    if (vx_wcsicmp(image, explorer) || !(p = caller(PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION))) return NULL;
+    if (IsProcessInJob(p, NULL, &in) && !in && same_logon(p)) return p;
+    CloseHandle(p);
+    return NULL;
+}
+
+/* (Explorer gives a program of these no handles, and its low priority is the box's) */
+static BOOL start_outside(HANDLE explorer, const WCHAR *path, WCHAR *line, const STARTUPINFOW *si, PROCESS_INFORMATION *pi)
+{
+    ULONG_PTR room[32];
+    STARTUPINFOEXW ex;
+    SIZE_T size = sizeof(room);
+    ex.StartupInfo = *si;
+    ex.StartupInfo.cb = sizeof(ex);
+    ex.StartupInfo.dwFlags &= ~STARTF_USESTDHANDLES;
+    ex.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)room;
+    return InitializeProcThreadAttributeList(ex.lpAttributeList, 1, 0, &size) &&
+           UpdateProcThreadAttribute(ex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &explorer, sizeof(explorer), NULL, NULL) &&
+           CreateProcessW(path, line, NULL, NULL, FALSE, NORMAL_PRIORITY_CLASS | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &ex.StartupInfo, pi);
+}
+#else                                                        /* (7's Explorer has no such job) */
+static HANDLE explorer_outside(void) { return NULL; }
+static BOOL start_outside(HANDLE explorer, const WCHAR *path, WCHAR *line, const STARTUPINFOW *si, PROCESS_INFORMATION *pi) { return FALSE; }
+#endif
+
 static DWORD run(void)
 {
     WCHAR name[MAX_PATH], path[MAX_PATH], req[MAX_PATH + 16], rep[128];
@@ -333,7 +409,8 @@ static DWORD run(void)
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     DWORD flags, err, code = 0;
-    BOOL quote;
+    HANDLE explorer;
+    BOOL quote, outside;
     /* past this program's own name, then the program's: "<name>.exe" */
     if (*c == '"') {
         for (c++; *c && *c != '"'; c++) ;
@@ -373,7 +450,10 @@ static DWORD run(void)
         if (!GetConsoleCP()) flags |= DETACHED_PROCESS;             /* without a console, as whoever started it wanted */
         SetConsoleCtrlHandler(on_ctrl, TRUE);
     }
-    if (!CreateProcessW(path, line, NULL, NULL, TRUE, flags, NULL, NULL, &si, &pi)) {
+    explorer = g_ours && !g_console ? explorer_outside() : NULL;
+    outside = explorer && start_outside(explorer, path, line, &si, &pi);
+    if (explorer) CloseHandle(explorer);
+    if (!outside && !CreateProcessW(path, line, NULL, NULL, TRUE, flags, NULL, NULL, &si, &pi)) {
         HeapFree(GetProcessHeap(), 0, line);
         err = GetLastError();
         if (err == ERROR_ELEVATION_REQUIRED)

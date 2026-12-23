@@ -186,6 +186,34 @@ static SIZE_T stub_length(const BYTE *p)
     return 0;
 }
 
+/* ... or somebody was there first. The sandbox of Chromium, which Firefox and
+ * Electron programs use too, writes over NtMapViewOfSection in its suspended child
+ * before any code runs there (sandbox/win/src/interception.cc, PatchNtdll: in every
+ * child in which it changes a DLL's exports): a jump to the sandbox's function,
+ * which calls the original. Left alone, such a child got no imports on Windows 8
+ * (os_win8_maphook.c). VistaExt's jump goes in front, its function calls the
+ * sandbox's, and that still sees every DLL and can refuse it. These jumps name
+ * their target by its address, so they run anywhere, and are copied like a stub:
+ *   Chromium (resolver_64.cc, service_resolver_32.cc):
+ *     x64:  mov rax,<its function> / jmp rax (once: push rax / ret)
+ *     x86:  mov eax,N / mov edx,<its code> / jmp edx
+ *   Firefox's own, against unwanted DLLs (mozglue/interceptor/PatcherDetour.h; over
+ *   Chromium's on x64 it only changes the address there):
+ *     x64:  mov r11,<its function> / jmp r11, or, with its code below 2 GB,
+ *           mov eax,<its code> / movsxd rax,eax / jmp rax
+ *     x86:  a jump by distance (stub_hook) */
+static SIZE_T patched_length(const BYTE *p)
+{
+#ifdef _WIN64
+    if (p[0] == 0x48 && p[1] == 0xB8 && ((p[10] == 0xFF && p[11] == 0xE0) || (p[10] == 0x50 && p[11] == 0xC3))) return 12;
+    if (p[0] == 0x49 && p[1] == 0xBB && p[10] == 0x41 && p[11] == 0xFF && p[12] == 0xE3) return 13;
+    if (p[0] == 0xB8 && p[5] == 0x48 && p[6] == 0x63 && p[7] == 0xC0 && p[8] == 0xFF && p[9] == 0xE0) return 10;
+#else
+    if (p[0] == 0xB8 && p[5] == 0xBA && p[10] == 0xFF && p[11] == 0xE2) return 12;
+#endif
+    return 0;
+}
+
 BOOL stub_hook(const char *name, void *hook, void **real)
 {
     ANSI_STRING fn;
@@ -195,18 +223,25 @@ BOOL stub_hook(const char *name, void *hook, void **real)
     LDR_DATA_TABLE_ENTRY *m = find_module(L"ntdll.dll");
     fn.Buffer = (PCHAR)name; fn.Length = (USHORT)slen(name); fn.MaximumLength = fn.Length + 1;
     if (!m || LdrGetProcedureAddress((HMODULE)m->DllBase, &fn, 0, (void **)&p) < 0 || !p) return FALSE;
-    if (!(len = stub_length(p))) { trace("unknown code, left alone:", name, NULL); return FALSE; }
-    /* the original stub, copied (it runs anywhere) */
-    if (NtAllocateVirtualMemory(NtCurrentProcess(), (void **)&copy, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0)
-        return FALSE;
-    for (i = 0; i < len; i++) copy[i] = p[i];
-    NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
-    *real = copy;
+    if (p[0] == 0xE9) {                                            /* a jump by distance: where it goes */
+        BYTE *to = p + 5 + *(const LONG *)(p + 1);
+        /* VistaExt's own, from before: followed, the hook would call itself without end */
+        if (to == (BYTE *)jump_near_ex(m->DllBase, m->SizeOfImage, hook, TRUE)) return TRUE;
+        *real = to;
+    } else {
+        if (!(len = stub_length(p)) && !(len = patched_length(p))) { trace("unknown code, left alone:", name, NULL); return FALSE; }
+        /* the original stub, copied (it runs anywhere) */
+        if (NtAllocateVirtualMemory(NtCurrentProcess(), (void **)&copy, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0)
+            return FALSE;
+        for (i = 0; i < len; i++) copy[i] = p[i];
+        NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
+        *real = copy;
+    }
     /* a 5-byte jump at its start: to the hook (x86), or to a jump to it
      * placed within 2 GB of ntdll (x64, searching both above and below base) */
     if (!(target = jump_near_ex(m->DllBase, m->SizeOfImage, hook, TRUE))) {
         SIZE_T fsz = 0;
-        NtFreeVirtualMemory(NtCurrentProcess(), (void **)&copy, &fsz, MEM_RELEASE);
+        if (copy) NtFreeVirtualMemory(NtCurrentProcess(), (void **)&copy, &fsz, MEM_RELEASE);
         *real = NULL;
         return FALSE;
     }

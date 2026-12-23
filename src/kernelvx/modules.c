@@ -663,8 +663,12 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flag
     h = load_ex(name, file, flags);
     if (h || !name) return h;
     e = GetLastError();
-    if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && private_dll(name, alt, TRUE) &&
-        (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
+    /* a process whose sandbox is closed can look at no file: Windows 7 then says "access denied" for a DLL
+     * that is not there, too (32-bit on 64-bit; seen with tests/sbox). The API sets are in it since its start */
+    if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || (e == ERROR_ACCESS_DENIED && in_sandbox())) &&
+        private_dll(name, alt, TRUE) &&
+        (GetModuleHandleExW(0, alt, &h) ||
+         (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH))))
         return h;
     note_missing_dll(name);
     SetLastError(e);
@@ -855,7 +859,10 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags
 /* Vista with KB3063858 (or KB2533623): user32 loads the visual style when the
  * program's first window is made, and that fails once the default folders are
  * set: every window then has the classic look (seen with VistaExt's own setup;
- * 7 and 8 do not have the fault). So the first window is made before. */
+ * 7 and 8 do not have the fault). So the first window is made before. Not in a
+ * sandboxed child: it has none to show, it asks when its rights are gone
+ * already, and Chromium keeps GDI from starting in it (GdiDllInitialize does
+ * nothing there: Chromium's process_mitigations_win32k_interception.cc). */
 static void visual_style_first(void)
 {
     static LONG done;
@@ -873,7 +880,7 @@ static void visual_style_first(void)
 VX_EXPORT BOOL WINAPI vx_SetDefaultDllDirectories(DWORD flags)
 {
 #if VX_OS == 600
-    if (vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
+    if (!in_sandbox() && vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
 #endif
     VX_NATIVE_UPDATE(K32, SetDefaultDllDirectories, BOOL, (DWORD), (flags));
     /* Valid flags for SetDefaultDllDirectories are strictly 0x0200|0x0400|0x0800|0x1000. */

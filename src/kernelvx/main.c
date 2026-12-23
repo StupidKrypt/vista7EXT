@@ -5,6 +5,7 @@
  * This file: the start. Is this a program VistaExt runs, and with which settings?
  * Its version, its extra command line arguments, the WebView2 runtime. */
 #include "kernelvx_int.h"
+#include <winternl.h>
 
 vx_layer g_layer;
 static WCHAR *g_cmdW;
@@ -13,17 +14,69 @@ static char  *g_cmdA;
 /* ---- extra command line arguments ---------------------------------------
  * kernel32 caches the command line before we run, so the program
  * gets the extended line through these two wrappers. */
+/* Edge puts its renderers into an AppContainer as well (Chromium's feature
+ * RendererAppContainer, off in Chromium itself). Chromium makes that container's
+ * token only for Windows 10 (sandbox/features.cc: 1809), Vista and 7 have none, and
+ * every page stays empty: no renderer is started (Edge 157, measured on Vista, 7, 8 and
+ * 8.1). Without it a renderer is closed in as Chrome's is: restricted token, lowest
+ * integrity level, job and desktop of its own. */
+#define NO_CONTAINER L"RendererAppContainer"
+#define FEATURES     L"--disable-features="
+
+/* where <what> starts an argument of <c>, for the last time; NULL: nowhere */
+static const WCHAR *last_switch(const WCHAR *c, const WCHAR *what)
+{
+    const WCHAR *found = NULL;
+    SIZE_T n = vx_wcslen(what);
+    for (; *c; c++)
+        if ((c[0] == ' ' || c[0] == '\t') && !vx_wcsnicmp(c + 1 + (c[1] == '"'), what, n)) found = c + 1 + (c[1] == '"');
+    return found;
+}
+
+/* Chromium takes the last --disable-features, so the features named before go with it */
+static void without_container(WCHAR *line, SIZE_T cch)
+{
+    const WCHAR *had = last_switch(line, FEATURES);
+    SIZE_T n;
+    if (had) had += sizeof(FEATURES) / sizeof(WCHAR) - 1;
+    vx_wcscatn(line, L" " FEATURES, cch);
+    if (had && *had != ' ' && *had != '"') {
+        n = vx_wcslen(line);
+        for (; *had && *had != ' ' && *had != '\t' && *had != '"' && n + 1 < cch; had++) line[n++] = *had;
+        line[n] = 0;
+        vx_wcscatn(line, L",", cch);
+    }
+    vx_wcscatn(line, NO_CONTAINER, cch);
+}
+
+/* <more>: what this Windows needs besides the setting (L"" or " --switch ...") */
 static void build_cmdline(const WCHAR *more)
 {
-    const WCHAR *orig = GetCommandLineW();
-    SIZE_T n = vx_wcslen(orig) + vx_wcslen(g_layer.args) + vx_wcslen(more) + 2;
+    const WCHAR *orig = GetCommandLineW(), *args = g_layer.args, *rest = NULL;
+    static const WCHAR mark[] = VX_CHROMIUM_GPU_ARGS;
+    SIZE_T n = sizeof(mark) / sizeof(WCHAR) - 1, cch;
+    BOOL chromium = vx_chromium_part(args) != 0;
     int na;
-    g_cmdW = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
+    if (!vx_wcsnicmp(args, mark, n) && (!args[n] || args[n] == ' '))        /* (a mark, no option: vx.h) */
+        for (args += n; *args == ' '; args++) ;
+    if (!*args && !*more && !chromium) return;
+    cch = 2 * vx_wcslen(orig) + 2 * vx_wcslen(args) + 2 * vx_wcslen(more) + 64;                   /* (their features can be there twice) */
+    g_cmdW = HeapAlloc(GetProcessHeap(), 0, cch * sizeof(WCHAR));
     if (!g_cmdW) return;
-    vx_wcscpyn(g_cmdW, orig, n);
-    vx_wcscatn(g_cmdW, L" ", n);
-    vx_wcscatn(g_cmdW, g_layer.args, n);
-    vx_wcscatn(g_cmdW, more, n);
+    vx_wcscpyn(g_cmdW, orig, cch);
+    /* a link that Windows opens with Chromium: all that follows --single-argument is
+     * the address (base/command_line.cc), so ours go before it */
+    if (chromium && (rest = last_switch(orig, L"--single-argument "))) g_cmdW[rest - orig - 1] = 0;
+    if (*args) {
+        vx_wcscatn(g_cmdW, L" ", cch);
+        vx_wcscatn(g_cmdW, args, cch);
+    }
+    vx_wcscatn(g_cmdW, more, cch);
+    if (chromium) without_container(g_cmdW, cch);
+    if (rest) {
+        vx_wcscatn(g_cmdW, L" ", cch);
+        vx_wcscatn(g_cmdW, rest, cch);
+    }
     na = WideCharToMultiByte(CP_ACP, 0, g_cmdW, -1, NULL, 0, NULL, NULL);
     if (na > 0) {
         g_cmdA = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)na);
@@ -80,7 +133,7 @@ static BOOL chromium_itself(const WCHAR *exe)
 static BOOL args_for(const WCHAR *exe)
 {
     if (!g_layer.args[0] || has_type_switch(GetCommandLineW())) return FALSE;
-    return vx_wcsnicmp(g_layer.args, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS)) || chromium_itself(exe);
+    return !vx_chromium_part(g_layer.args) || chromium_itself(exe);
 }
 
 /* Chromium's setting with the GPU on. No Windows before 10 has the
@@ -200,41 +253,57 @@ static void qt6_gdi_fonts(const WCHAR *exe)
 }
 
 /* ---- Firefox and other Gecko programs -------------------------------------
- * Gecko runs pages, GPU, media and utility work in sandboxed child processes.
- * Its sandbox asks Windows for protections only Windows 10 has, and Windows
- * refuses those children (measured: ERROR_INVALID_PARAMETER on Vista,
- * ERROR_NOT_SUPPORTED on 7): the window opens, no page loads. Gecko reads
- * MOZ_DISABLE_<kind>_SANDBOX ("MOZ_DISABLE_CONTENT_SANDBOX ... return 0",
- * security/sandbox/common/SandboxSettings.cpp, in release builds too; the six
- * names below are the ones Firefox 161's xul.dll contains) and then starts
- * them as plain processes: pages load on Vista and 7 (2026-12-05). It is
- * what VistaExt does for Chromium (--no-sandbox), and Firefox says so in a
- * bar. A Gecko program has xul.dll next to it; its children inherit these. */
-static void gecko_without_sandbox(const WCHAR *exe)
+ * Gecko runs pages, GPU, media, network and utility work in sandboxed child
+ * processes. They get what this Windows has of what the sandbox asks for (jobs,
+ * tokens, process.c), and the protections that only newer builds of Windows 10
+ * have are left out by Gecko itself: it asks for the build first, and is
+ * answered as the first Windows 10 (version.c). Until 1.8.6 VistaExt set Gecko's
+ * switches MOZ_DISABLE_*_SANDBOX on Vista and 7, and pages ran with the user's
+ * rights. A Gecko program, and each of its children, has xul.dll next to it. */
+BOOL g_gecko;
+
+static BOOL xul_beside(const WCHAR *exe)
 {
-#if VX_OS >= 602
-    (void)exe;
-    return;
-#else
-    static const WCHAR *const kinds[] = { L"MOZ_DISABLE_CONTENT_SANDBOX", L"MOZ_DISABLE_GPU_SANDBOX", L"MOZ_DISABLE_RDD_SANDBOX",
-                                          L"MOZ_DISABLE_UTILITY_SANDBOX", L"MOZ_DISABLE_GMP_SANDBOX", L"MOZ_DISABLE_VR_SANDBOX" };
     WCHAR xul[MAX_PATH];
     SIZE_T n = vx_wcslen(exe);
-    UINT i;
     while (n && exe[n - 1] != '\\') n--;
-    if (!n || n + 8 > MAX_PATH) return;
+    if (!n || n + 8 > MAX_PATH) return FALSE;
     vx_memcpy(xul, exe, n * sizeof(WCHAR));
     vx_wcscpyn(xul + n, L"xul.dll", MAX_PATH - n);
-    if (GetFileAttributesW(xul) == INVALID_FILE_ATTRIBUTES) return;
-    {   /* VX_SANDBOX=1: its sandbox stays on (process.c gives it what this
-         * Windows has; being tried, 2026-12-05) */
-        WCHAR v[4];
-        if (GetEnvironmentVariableW(L"VX_SANDBOX", v, 4) == 1 && v[0] == '1') { VX_TRACE("a Gecko program: its sandbox stays on"); return; }
+    return GetFileAttributesW(xul) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* ---- a sandboxed child ----------------------------------------------------
+ * A sandbox (Chromium's, which Electron programs and Firefox use too) gives its
+ * child a token with next to no rights (restricting SIDs), and lends its first
+ * thread a better one for the start. When the child has what it needs, that is
+ * taken away: from then on it can open no file, so no DLL can be loaded any more. */
+BOOL in_sandbox(void)
+{
+    static volatile LONG r;                 /* 0: not asked yet, 1: no, 2: yes */
+    HANDLE t;
+    if (!r) {
+        /* (a process that may not even look at its own token is in one) */
+        if (NtOpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t) < 0) r = 2;
+        else {
+            r = IsTokenRestricted(t) ? 2 : 1;
+            CloseHandle(t);
+        }
     }
-    VX_TRACE("a Gecko program: its sandbox is off");
-    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
-        if (!GetEnvironmentVariableW(kinds[i], NULL, 0)) SetEnvironmentVariableW(kinds[i], L"1");
-#endif
+    return r == 2;
+}
+
+/* On Windows 10 an API set is another name for a DLL that every process has
+ * (WaitOnAddress: kernelbase.dll). VistaExt's are in a DLL of their own, and
+ * Chromium asks for them when it needs them first (delay-loaded): in a sandboxed
+ * child that must not be the first time. */
+static void api_sets_first(void)
+{
+    WCHAR p[MAX_PATH];
+    UINT n = GetSystemDirectoryW(p, MAX_PATH);
+    if (!n || n > MAX_PATH - 16) return;
+    vx_wcscatn(p, L"\\vxapi.dll", MAX_PATH);
+    LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 }
 
 /* ---- start-up ----------------------------------------------------------- */
@@ -291,6 +360,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
          * real Windows version, its own command line and no crash window -
          * it must behave exactly as without VistaExt. */
         if (!runs_here()) return TRUE;
+        if (in_sandbox()) api_sets_first();
         if (n && n < MAX_PATH) start_watch(exe);
         avx_start();
         std_handles();
@@ -309,7 +379,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 vx_make_layer(parent, 600, g_layer.ver, g_layer.webview2, NULL);
             SetEnvironmentVariableW(L"VX_PARENT_LAYER", parent[0] ? parent : NULL);
         }
-        if (n && n < MAX_PATH) { gecko_without_sandbox(exe); qt6_gdi_fonts(exe); }
+        if (n && n < MAX_PATH) { g_gecko = xul_beside(exe); qt6_gdi_fonts(exe); }
         setup_webview2();
     }
     return TRUE;

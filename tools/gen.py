@@ -349,11 +349,12 @@ OLDEST = 'vista'
 # newer than the oldest Windows, and wrapped all the same (bcryvx: they take a
 # pseudo-handle, which none of these Windows knows; kernelvx: Windows 10's
 # longer list of protections and their thread form, which 8 refuses and
-# Chromium's sandbox must not see refused, process.c)
+# Chromium's sandbox must not see refused, process.c; CreateProcessAsUserW,
+# kernel32's since 7: the child's jobs)
 WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi', 'BCryptKeyDerivation'},
            'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
                         'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
-                        'CreateFileMappingFromApp'},
+                        'CreateFileMappingFromApp', 'CreateProcessAsUserW'},
            'versvx': {'GetFileVersionInfoExA'},
            'uservx': {'SetWindowCompositionAttribute', 'GetWindowCompositionAttribute'}}
 

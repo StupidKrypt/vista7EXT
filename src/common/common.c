@@ -214,14 +214,21 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
         while (*s == ' ') s++;
         if (!*s) break;
         if (!vx_wcsnicmp(s, L"ARGS:", 5)) {      /* rest of the string */
-            /* (settings saved by VistaExt up to 1.4 have the plain form, see
-             * VXP_CHROMIUM_ARGS) */
-            static const WCHAR was[] = L"--no-sandbox --disable-gpu --disable-gpu-compositing";
-            SIZE_T w = sizeof(was) / sizeof(WCHAR) - 1;
+            /* VistaExt's own Chromium setting switched the sandbox off until its
+             * children ran on these Windows: up to 1.4 in the first form, up to 1.8.6 in
+             * the others ("=1" is nobody else's). Read as today's, whoever asks. */
+            static const struct { const WCHAR *was, *now; } old[] = {
+                { L"--no-sandbox --disable-gpu --disable-gpu-compositing", VX_CHROMIUM_ARGS },
+                { L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing", VX_CHROMIUM_ARGS },
+                { L"--no-sandbox=1", VX_CHROMIUM_GPU_ARGS },
+            };
             s += 5;
-            if (!vx_wcsnicmp(s, was, w) && (!s[w] || s[w] == ' ')) {
-                vx_wcscpyn(out->args, L"--no-sandbox=1", sizeof(out->args) / sizeof(WCHAR));
-                s += 12;
+            for (i = 0; i < 3; i++) {
+                SIZE_T w = vx_wcslen(old[i].was);
+                if (vx_wcsnicmp(s, old[i].was, w) || (s[w] && s[w] != ' ')) continue;
+                vx_wcscpyn(out->args, old[i].now, sizeof(out->args) / sizeof(WCHAR));
+                s += w;
+                break;
             }
             vx_wcscatn(out->args, s, sizeof(out->args) / sizeof(WCHAR));
             break;
@@ -253,6 +260,17 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
         for (i = 0; i < vx_osver_count; i++)
             if (!vx_wcsicmp(tok, vx_osvers[i].token)) { out->ver = &vx_osvers[i]; out->real = FALSE; }
     }
+}
+
+SIZE_T vx_chromium_part(const WCHAR *args)
+{
+    static const WCHAR *const both[] = { VX_CHROMIUM_ARGS, VX_CHROMIUM_GPU_ARGS };
+    int i;
+    for (i = 0; i < 2; i++) {
+        SIZE_T n = vx_wcslen(both[i]);
+        if (!vx_wcsnicmp(args, both[i], n) && (!args[n] || args[n] == ' ')) return n;
+    }
+    return 0;
 }
 
 void vx_copy_layer(vx_layer *to, const vx_layer *from)
@@ -349,8 +367,7 @@ BOOL vx_effective_layer(const WCHAR *exepath, vx_layer *out)
              * told Windows 10 it runs, and it gains nothing from 11. A version
              * set for the program itself is kept. */
             if (out->ver->major == 10 && out->ver->build >= 22000 &&
-                (!vx_wcsnicmp(out->args, VX_CHROMIUM_ARGS, vx_wcslen(VX_CHROMIUM_ARGS)) ||
-                 !vx_wcsnicmp(out->args, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS))))
+                vx_chromium_part(out->args))
                 out->ver = vx_find_osver(L"WIN10");
 #endif
             return TRUE;

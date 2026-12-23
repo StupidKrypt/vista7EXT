@@ -268,7 +268,7 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR 
     static fn volatile p;
     if (!p) {
         HMODULE k = GetModuleHandleW(L"kernelvx.dll");
-        fn f = k ? (fn)(void *)GetProcAddress(k, "VxCreateProcessAsUser") : NULL;
+        fn f = k ? (fn)(void *)GetProcAddress(k, "CreateProcessAsUserW") : NULL;
         p = f ? f : CreateProcessAsUserW;
     }
     return p(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);

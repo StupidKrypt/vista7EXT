@@ -257,14 +257,10 @@ static int cmd_add_or_config(int argc, WCHAR **argv, BOOL is_config)
     shims = cur.shims;
     vx_wcscpyn(extra_args, cur.args, 512);
     {
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS), gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        if (!vx_wcsnicmp(extra_args, VXP_CHROMIUM_ARGS, cl) && (extra_args[cl] == 0 || extra_args[cl] == ' ')) {
-            SIZE_T skip = cl + (extra_args[cl] == ' ' ? 1 : 0);
+        SIZE_T skip = vx_chromium_part(extra_args);
+        if (skip) {
             chromium = TRUE;
-            memmove(extra_args, extra_args + skip, (vx_wcslen(extra_args + skip) + 1) * sizeof(WCHAR));
-        } else if (!vx_wcsnicmp(extra_args, VX_CHROMIUM_GPU_ARGS, gl) && (extra_args[gl] == 0 || extra_args[gl] == ' ')) {
-            SIZE_T skip = gl + (extra_args[gl] == ' ' ? 1 : 0);
-            chromium = TRUE;
+            if (extra_args[skip] == ' ') skip++;
             memmove(extra_args, extra_args + skip, (vx_wcslen(extra_args + skip) + 1) * sizeof(WCHAR));
         }
     }

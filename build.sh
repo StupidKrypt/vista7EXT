@@ -123,7 +123,7 @@ build_arch() {
         "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
-        "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -lkernel32 -ladvapi32"
+        "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
         "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
@@ -218,7 +218,7 @@ build_arch() {
     # what Windows loads into a program first (ntdll only): src/vxload/vxload_int.h lists the files
     vxl=()
     for f in vxload util registered imports apisets verifier redirect version ieversion com tls start \
-             $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib) $([ $os != win8 ] && echo os_vista_win7_token) \
+             $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib os_vista_openkeyex) $([ $os != win8 ] && echo os_vista_win7_token) \
              $([ $os != vista ] && echo os_win7_win8_apisetmap) $([ $os = win8 ] && echo os_win8_maphook); do
         clang "${CFLAGS[@]}" -c src/vxload/$f.c -o "$OBJ/vxload_$f.o"
         vxl+=("$OBJ/vxload_$f.o")

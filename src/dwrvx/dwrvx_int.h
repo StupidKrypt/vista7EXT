@@ -90,6 +90,7 @@ static inline WCHAR *dw_wcsdup(const WCHAR *s)
 
 #define DW_RELEASE(o) do { if (o) { ((IUnknown *)(o))->lpVtbl->Release((IUnknown *)(o)); (o) = NULL; } } while (0)
 
+void dwr_without_service(void);              /* service.c: Vista and 7 */
 /* Method n of a wrapper whose second member is Windows' object: the same call,
  * with Windows' object as "this" */
 #ifdef _WIN64

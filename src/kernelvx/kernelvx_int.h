@@ -12,9 +12,11 @@
 #include "../common/vx.h"
 
 extern vx_layer g_layer;                    /* the program's settings (main.c) */
+extern BOOL g_gecko;                       /* a Gecko program: Firefox, Thunderbird (main.c) */
 void apply_version(void);                /* version.c: g_layer's, for every DLL of the process */
 BOOL own_dll(const char *name);          /* modules.c: the name of one that imports are pointed at */
 void init_errmode(void);                 /* thread.c */
+BOOL in_sandbox(void);                   /* main.c: a sandboxed child, which will lose its rights after its start */
 
 /* watch.c */
 void start_watch(const WCHAR *exe);

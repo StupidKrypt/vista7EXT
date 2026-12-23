@@ -166,6 +166,7 @@ static void set_up(void)
     }
 #if VX_OS < 601
     correct_load_from();
+    list_open_key_ex();
 #endif
 #if VX_OS >= 602
     map_hook();
