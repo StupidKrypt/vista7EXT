@@ -120,9 +120,12 @@ int vx_restart_state(void);
  * (vx_parse_layer). A --no-sandbox that the user wrote is the user's. */
 #define VX_CHROMIUM_ARGS     L"--disable-gpu --disable-gpu-compositing"
 #define VX_CHROMIUM_GPU_ARGS L"--vistaext-gpu"
-/* the same for a WebView2 runtime (vxpatch /wv2runtime). Its sandbox is still off: Edge's
- * is on everywhere since the same change, but no WebView2 program has been tried in a VM yet. */
-#define VX_WV2_ARGS L"--no-sandbox --disable-gpu --disable-features=RendererCodeIntegrity"
+/* A WebView2 runtime (vxpatch /wv2runtime) has the same setting for its folder. Up to 1.9.0
+ * its switches were "BrowserArguments" (handed on in an environment variable that the
+ * runtime does not always read) and began with --no-sandbox: kernelvx reads that one
+ * without it. A value that the user wrote is the user's. */
+#define VX_WV2_NOSANDBOX L"--no-sandbox "
+#define VX_WV2_ARGS      L"--disable-gpu --disable-features=RendererCodeIntegrity"
 /* how many characters at the start of <args> are the Chromium setting (0: it is not there) */
 SIZE_T vx_chromium_part(const WCHAR *args);
 /* The program's own setting, with the global version filled in when it has

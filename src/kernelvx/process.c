@@ -889,10 +889,11 @@ VX_EXPORT BOOL WINAPI vx_SetProcessDynamicEnforcedCetCompatibleRanges(HANDLE pro
     return TRUE;
 }
 
-#if VX_OS == 601 && !defined(_WIN64)
+#if VX_OS <= 601 && !defined(_WIN64)
 /* A 32-bit program on 64-bit Windows 7 is told a wrong priority for a thread in
  * background mode: 4 where a 64-bit one is told -4 (6.1.7601, measured: both programs,
- * one machine; above-normal class 5 or -15 for -6; not on Vista). Chromium ends itself at a priority
+ * one machine; above-normal class 5 or -15 for -6). On 64-bit Vista too
+ * (6.0.6003, 2026-12-23: a 32-bit Electron 37 ended at a 4 in five starts of five). Chromium ends itself at a priority
  * it does not know (base/threading/platform_thread_win.cc, NOTREACHED), so that no
  * process of a 32-bit Electron 37 stayed. Outside the realtime class a thread has -15,
  * -2 to 2 or 15, so 3 to 14 can only be this. */

@@ -2,6 +2,9 @@
 #include "../common/vx.h"
 #include <evntprov.h>
 #include <wincrypt.h>
+#include <winsafer.h>
+WINADVAPI BOOL WINAPI SaferComputeTokenFromLevel(SAFER_LEVEL_HANDLE, HANDLE, HANDLE *, DWORD, LPVOID);  /* (not in Wine's header) */
+WINADVAPI BOOL WINAPI SaferCloseLevel(SAFER_LEVEL_HANDLE);
 
 #if VX_OS < 602
 VX_EXPORT ULONG WINAPI vx_EventSetInformation(REGHANDLE h, int cls, PVOID info, ULONG len)
@@ -273,6 +276,109 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR 
     }
     return p(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }
+
+#if VX_OS < 602
+/* CreateProcessWithTokenW: Windows' Secondary Logon service starts the program, and
+ * on Vista and 7 puts it in a job that its children cannot leave (measured with
+ * tests/vm/seclogon). These have no nested jobs, so no child gets a job of its own:
+ * no sandboxed process of a browser started so ever ran. WebView2 starts its browser
+ * this way when an administrator runs the program ("GPU process isn't usable").
+ * For a token of this user it is started from here instead, outside any such job and
+ * never with more rights than the token has: with this program's own rights if the
+ * token is of the same sign-in and has them all, else with an ordinary user's, at the
+ * token's integrity level. Anything else is left to Windows. */
+static BOOL token_info(HANDLE t, TOKEN_INFORMATION_CLASS c, void *buf, DWORD cb)
+{
+    DWORD n;
+    return GetTokenInformation(t, c, buf, cb, &n);
+}
+
+static DWORD integrity(HANDLE t)
+{
+    union { TOKEN_MANDATORY_LABEL l; BYTE b[128]; } u;
+    if (!token_info(t, TokenIntegrityLevel, &u, sizeof(u))) return 0;
+    return *GetSidSubAuthority(u.l.Label.Sid, *GetSidSubAuthorityCount(u.l.Label.Sid) - 1);
+}
+
+/* 1: the token's groups say administrator, 0: not, -1: cannot tell */
+static int administrator(HANDLE t)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    PSID sid = NULL;
+    HANDLE i = NULL;
+    BOOL in = FALSE;
+    int r = -1;
+    if (AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &sid) &&
+        DuplicateToken(t, SecurityIdentification, &i) && CheckTokenMembership(i, sid, &in)) r = in != 0;
+    if (i) CloseHandle(i);
+    if (sid) FreeSid(sid);
+    return r;
+}
+
+/* This program's token with an ordinary user's rights, at integrity level <il> */
+static HANDLE ordinary_token(DWORD il)
+{
+    SID_IDENTIFIER_AUTHORITY auth = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    TOKEN_MANDATORY_LABEL l;
+    SAFER_LEVEL_HANDLE lv;
+    HANDLE t = NULL;
+    BOOL ok;
+    if (!SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, &lv, NULL)) return NULL;
+    ok = SaferComputeTokenFromLevel(lv, NULL, &t, 0, NULL);
+    SaferCloseLevel(lv);
+    if (!ok) return NULL;
+    l.Label.Attributes = SE_GROUP_INTEGRITY;
+    l.Label.Sid = NULL;
+    ok = AllocateAndInitializeSid(&auth, 1, il, 0, 0, 0, 0, 0, 0, 0, &l.Label.Sid) &&
+         SetTokenInformation(t, TokenIntegrityLevel, &l, sizeof(l) + GetLengthSid(l.Label.Sid)) && administrator(t) == 0;
+    if (l.Label.Sid) FreeSid(l.Label.Sid);
+    if (ok) return t;
+    CloseHandle(t);
+    return NULL;
+}
+
+/* What to start the program with: 0 Windows' way, 1 this program's own rights, 2 *as */
+static int start_with(HANDLE token, HANDLE *as)
+{
+    union { TOKEN_USER u; BYTE b[128]; } a, b;
+    TOKEN_STATISTICS sa, sb;
+    DWORD ia, ib, na, nb;
+    HANDLE me;
+    int r = 0, admin, mine;
+    *as = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &me)) return 0;
+    if (token_info(me, TokenUser, &a, sizeof(a)) && token_info(token, TokenUser, &b, sizeof(b)) && EqualSid(a.u.User.Sid, b.u.User.Sid) &&
+        token_info(me, TokenSessionId, &na, sizeof(na)) && token_info(token, TokenSessionId, &nb, sizeof(nb)) && na == nb &&
+        token_info(me, TokenStatistics, &sa, sizeof(sa)) && token_info(token, TokenStatistics, &sb, sizeof(sb)) &&
+        !IsTokenRestricted(token) && (ia = integrity(me)) != 0 && (ib = integrity(token)) != 0 && ib <= ia &&
+        (admin = administrator(token)) >= 0 && (mine = administrator(me)) >= 0 && admin <= mine) {
+        if (admin == mine && ib == ia && sa.PrivilegeCount <= sb.PrivilegeCount && sa.GroupCount <= sb.GroupCount &&
+            sa.AuthenticationId.LowPart == sb.AuthenticationId.LowPart && sa.AuthenticationId.HighPart == sb.AuthenticationId.HighPart) r = 1;
+        else if (!admin && (*as = ordinary_token(ib))) r = 2;
+    }
+    CloseHandle(me);
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_CreateProcessWithTokenW(HANDLE token, DWORD logon, LPCWSTR app, LPWSTR cmd, DWORD flags, LPVOID env,
+                                                 LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
+{
+    HANDLE as;
+    int how = !si || !pi || (logon & LOGON_NETCREDENTIALS_ONLY) || (si->dwFlags & STARTF_USESTDHANDLES) ? 0 : start_with(token, &as);
+    if (how) {
+        /* (what Windows adds by itself for a program started so) */
+        DWORD f = flags | CREATE_NEW_CONSOLE | CREATE_DEFAULT_ERROR_MODE | CREATE_NEW_PROCESS_GROUP;
+        BOOL ok;
+        if (flags & (CREATE_NO_WINDOW | DETACHED_PROCESS)) f &= ~CREATE_NEW_CONSOLE;
+        VX_TRACE("CreateProcessWithTokenW: started from here, not in the Secondary Logon service's job");
+        ok = how == 1 ? CreateProcessW(app, cmd, NULL, NULL, FALSE, f, env, dir, si, pi)
+                      : vx_CreateProcessAsUserW(as, app, cmd, NULL, NULL, FALSE, f, env, dir, si, pi);
+        if (as) CloseHandle(as);
+        if (ok) return TRUE;
+    }
+    return CreateProcessWithTokenW(token, logon, app, cmd, flags, env, dir, si, pi);
+}
+#endif
 
 static WCHAR *ansi_to_wide_dup(LPCSTR s)
 {

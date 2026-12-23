@@ -454,7 +454,7 @@ The same live VM (Vista SP2 x64) with the rebuilt VistaExt. These rows take the 
 
 | Program | Seen on Vista SP2 x64 |
 |---|---|
-| Chrome 158 | installs and runs, opens a web page (up to Beta 1.8 test 7 without its sandbox; see "The sandbox of Chromium programs") |
+| Chrome 158 | installs and runs, opens a web page (up to Beta 1.9 without its sandbox; see "The sandbox of Chromium programs") |
 | Telegram | its setup installs it; start page |
 | LocalSend | its window; Windows Firewall asks as usual |
 | GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt could not help there then; `src/kernelvx/avxemu.c` now does such instructions in software (GIMP not tried again yet). No log of this run was kept, and the silent installs of the next day did not install GIMP on Vista, 7 or 8 ("Windows 11 chosen: automatic installs" below). |
@@ -487,7 +487,7 @@ Asked for: Windows 11 chosen for the whole PC, then programs installed and start
 
 | What | Seen | Now |
 |---|---|---|
-| **Firefox's pages** | its tab, GPU and media processes are sandboxed with protections Vista, 7 and 8 lack, and never started (above) | **Up to Beta 1.8 test 7** (since then its sandbox stays on: "Firefox's sandbox" below): `kernelvx` set Firefox's own switches `MOZ_DISABLE_CONTENT_SANDBOX`, `MOZ_DISABLE_GPU_SANDBOX` and those of its RDD, utility, GMP and VR processes (read by release builds too, `SandboxSettings.cpp`) for a program with `xul.dll` beside it, unless they are set already. Pages load on Vista, 7 and 8; Firefox shows a bar about it. **A security trade-off**: Firefox's pages then run with the user's rights, as in a browser without a sandbox. The crash of Windows 7 at `ole32.dll+0xa936` was not seen again, but that is not proof it is gone. |
+| **Firefox's pages** | its tab, GPU and media processes are sandboxed with protections Vista, 7 and 8 lack, and never started (above) | **Up to Beta 1.9** (since then its sandbox stays on: "Firefox's sandbox" below): `kernelvx` set Firefox's own switches `MOZ_DISABLE_CONTENT_SANDBOX`, `MOZ_DISABLE_GPU_SANDBOX` and those of its RDD, utility, GMP and VR processes (read by release builds too, `SandboxSettings.cpp`) for a program with `xul.dll` beside it, unless they are set already. Pages load on Vista, 7 and 8; Firefox shows a bar about it. **A security trade-off**: Firefox's pages then run with the user's rights, as in a browser without a sandbox. The crash of Windows 7 at `ole32.dll+0xa936` was not seen again, but that is not proof it is gone. |
 | **Firefox's setup on Vista** | refuses with an empty message box and opens Mozilla's page through Internet Explorer (DDE), so no address was seen | a watched setup whose message box has no words and that then opens only a browser counts as a refusal; "Start it again" installs it |
 | **Brave's first start** | crashed in its GPU process: the early look at a new program skipped the Chromium setting of its folder | the early look saves it as the full look does; Brave's own setup installs it and it runs on all three |
 | **Chromium's registry watch** | `RegNotifyChangeKeyValue` with `REG_NOTIFY_THREAD_AGNOSTIC` (Windows 8 and later, Microsoft Learn) fails on Vista and 7; EA's app logged its DNS watch failing | `advapivx` makes the call on a thread of its own that lasts, which is what the flag asks for. Wine test added. |
@@ -499,7 +499,7 @@ Also found by reading VistaExt's windows again (the UI audit): in VistaExt's win
 
 ### Firefox's sandbox (2026-12-22)
 
-VistaExt no longer switches off the sandbox of Firefox and other Gecko programs (Thunderbird); up to Beta 1.8 test 7 it did on Vista and 7. On 8 and 8.1 the switches had been missing since Beta 1.8 test 1, so its pages did not load there. What stopped the sandboxed processes:
+VistaExt no longer switches off the sandbox of Firefox and other Gecko programs (Thunderbird); up to Beta 1.9 it did on Vista and 7. On 8 and 8.1 the switches had been missing since Beta 1.8 test 1, so its pages did not load there. What stopped the sandboxed processes:
 
 - **Firefox believed it had Windows 10's "win32k lockdown"** (all four Windows). It asks "Windows 10, build 16299 or later?", was told 22H2, and gave its tabs a user interface that never starts. On Windows 8 the same step puts Firefox's code where VistaExt's loader has to be. Such questions about a build of Windows 10 are now answered to Gecko programs as the first Windows 10 (build 10240), which Firefox still supports; it then leaves these things out by itself. Firefox still sees and shows the chosen version. Its look and a few functions are those of the first Windows 10, also with Windows 11 chosen.
 - **Vista's `ntdll` has no `NtOpenKeyEx`**, and Firefox ends itself when it cannot find it there. In a program VistaExt runs, `ntdll`'s list of functions now has the name.
@@ -511,7 +511,19 @@ What these Windows have of the sandbox is on: the restricted token, the low inte
 
 ### The sandbox of Chromium programs (2026-12-23)
 
-VistaExt no longer gives Chrome, Edge, Brave, Electron and CEF programs `--no-sandbox=1`. Settings saved by Beta 1.8 test 7 and older are read without it; a `--no-sandbox` that the user wrote stays. **In the VMs** a test page (scripts, workers, pictures, fonts, video, WebGL, a frame of another site) did everything with the page process in the sandbox: Edge 157 and Electron 37 on all four 32-bit Windows; Chrome 158 and Brave on Vista, 7, 8 and 8.1 x64, Edge and Electron there too. The newest build repeated all of these except the ones on Vista x64, which are from the build before. Firefox 160 x64 also runs its page in the sandbox on all four, Vista included; its sound clock stood still, with and without the sandbox (compared on 8), and on Vista one more check of the page got no answer in time, a different one in each run. Not tested: Discord, 32-bit Firefox, a real graphics card, any real PC. **WebView2 still gets `--no-sandbox`**: running it without was not tested.
+Up to Beta 1.9 VistaExt started Chrome, Edge, Brave, Electron and CEF programs with `--no-sandbox=1`. It no longer does. Settings saved by older versions are read without it; a `--no-sandbox` that the user wrote stays.
+
+**Tested in the VMs only**, with a page that uses scripts, workers, pictures, fonts, video, WebGL and a frame of another site, and with the page process seen in the sandbox:
+
+| Program | Where | Result |
+|---|---|---|
+| Edge 157, Electron 37 (32-bit) | all four 32-bit Windows | everything |
+| Chrome 158, Edge 157, Brave, Electron 37 (64- and 32-bit) | Vista, 7, 8, 8.1 x64 | everything |
+| WebView2 157 (x64), a small test program | Vista, 7, 8.1 x64; started by an administrator and by a normal user | everything |
+| Firefox 160 (x64) | Vista, 7, 8, 8.1 x64 | everything but sound (the VMs have no sound card); on Vista one or two more checks got no answer in time, different ones in each run. The same with its sandbox off (compared on Vista and 8) |
+| Discord, installed by its own setup | Vista, 7, 8.1 x64 | up to its sign-in window, and again after a restart |
+
+**Discord switches the sandbox off for its own window** (`sandbox: false` in its code, on every Windows); its graphics and sound processes are in theirs. VistaExt does not change that. Not tested: 32-bit Firefox, 32-bit WebView2 programs, a real graphics card, any real PC.
 
 What stopped the sandboxed processes, each cured for every program and not for one:
 
@@ -521,7 +533,9 @@ What stopped the sandboxed processes, each cured for every program and not for o
 - **Edge: no page process at all** (all eight Windows). Edge also wants an AppContainer for them (`RendererAppContainer`, off in Chromium), which Chromium can make on Windows 10 1809 and later only. VistaExt adds `--disable-features=RendererAppContainer`; Edge's pages are then closed in as Chrome's.
 
 - **Vista: sometimes a page that never came** (12 of 36 starts, 32-bit). VistaExt's own watching thread was the first to run in the closed sandbox, and the program's start then waited for ever. There is no such thread in a sandboxed process any more. So **a crash of a sandboxed process is reported without its place**.
-- **32-bit Chromium on 64-bit 7 ended itself:** Windows gives a background thread's priority with the wrong sign there.
+- **32-bit Chromium on 64-bit Vista and 7 ended itself:** Windows gives a background thread's priority with the wrong sign there.
+- **Edge on Vista x64 ended after some seconds:** it asks `user32` for a private function of Windows 10 by its number, 2665, which on Vista is `SetRectEmpty`. A program told Windows 10 no longer gets a named function for such a number.
+- **WebView2 on Vista and 7:** its switches (no graphics card) did not reach it, so the runtime ended itself; they are now a setting of its folder, as for every Chromium. Started by an administrator, it starts its browser through Windows' Secondary Logon service, whose job no child can leave on Vista and 7, so no sandboxed process started. `CreateProcessWithTokenW` now starts a program for the same user itself, never with more rights than the token has (measured with `tests/vm/seclogon`). A program started so gets the starting program's environment, not one made from the user's profile.
 
 **What is on:** the restricted token, the lowest ("untrusted") integrity level, the job, the separate desktop: read from the running page processes (`tests/vm/sbxlist.c`). **What is not there** compared with Windows 10: win32k lockdown on Vista and 7 (8 and 8.1 have it), the AppContainer, the signature rule, child-process policy and the other protections that came with Windows 10. Chromium also leaves out closing a few leftover handles, because `verifier.dll` is loaded (`HandleCloserAgent::CloseHandles`); VistaExt comes in through it. Chrome 109, the last for Windows 7, had no win32k lockdown on 7 either.
 

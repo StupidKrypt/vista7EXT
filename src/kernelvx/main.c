@@ -189,7 +189,9 @@ static void setup_webview2(void)
     if (!GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", NULL, 0) &&
         !RegQueryValueExW(k, L"BrowserArguments", NULL, &type, (BYTE *)buf, &cb) && type == REG_SZ) {
         buf[cb / sizeof(WCHAR)] = 0;
-        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", buf);
+        /* (saved by 1.9.0 or older: today without the switch against the sandbox) */
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                                vx_wcsicmp(buf, VX_WV2_NOSANDBOX VX_WV2_ARGS) ? buf : VX_WV2_ARGS);
     }
     RegCloseKey(k);
 }
