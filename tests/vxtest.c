@@ -503,7 +503,7 @@ static void test_activate_audio(void)
     typedef HRESULT (WINAPI *act_t)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *,
                                     IActivateAudioInterfaceAsyncOperation **);
     act_t act = (act_t)impl(L"mmdvx.dll", "ActivateAudioInterfaceAsync");
-    aa_handler a;
+    static aa_handler a;                                /* (not on the stack: it is released after it was told) */
     IActivateAudioInterfaceAsyncOperation *op = NULL;
     HRESULT hr, res = E_FAIL;
     IUnknown *got = (IUnknown *)1;

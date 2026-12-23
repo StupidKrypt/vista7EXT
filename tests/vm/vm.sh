@@ -68,7 +68,7 @@ die() { echo "error: $*" >&2; exit 2; }
 crlf() { sed 's/\r*$/\r/' "$1" > "$2"; }
 qmp() { python3 -I "$H/qmp.py" "$@"; }
 # QMP socket: a short path (unix sockets are limited to 107 characters)
-sock() { echo "${XDG_RUNTIME_DIR:-/tmp}/vistaext-$(basename "$1").qmp"; }
+sock() { echo "${XDG_RUNTIME_DIR:-/tmp}/vistaext-$(basename "$1")-$(realpath "$1" | cksum | cut -d" " -f1).qmp"; }      # (each lane its own)
 
 shot() {   # shot <vm dir> <out.png>
     qmp "$(sock "$1")" shot "$1/shot.ppm" 2>/dev/null && magick "$1/shot.ppm" "$2" 2>/dev/null

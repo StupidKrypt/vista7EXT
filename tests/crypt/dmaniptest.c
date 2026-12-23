@@ -37,9 +37,9 @@ void mainCRTStartup(void)
     check(IDirectManipulationManager_Activate(mg, w), S_OK, "Activate");
     check(IDirectManipulationViewport_Enable(vp), S_OK, "Enable");
     check(IDirectManipulationViewport_AddEventHandler(vp, w, (void *)&h, &cookie), S_OK, "AddEventHandler"); check(h.refs > 1 && cookie, 1, "it is held");
-    check(IDirectManipulationUpdateManager_Update(up, 0), S_OK, "Update");
+    check(IDirectManipulationUpdateManager_Update(up, 0), S_FALSE, "Update: nothing moves");
     check(IDirectManipulationViewport_GetStatus(vp, &st), S_OK, "GetStatus"); check(st != DIRECTMANIPULATION_RUNNING && st != DIRECTMANIPULATION_INERTIA, 1, "no gesture runs");
-    check(IDirectManipulationViewport_Stop(vp), S_OK, "Stop"); check(IDirectManipulationViewport_Abandon(vp), S_OK, "Abandon");
+    check(IDirectManipulationViewport_Stop(vp), S_FALSE, "Stop: nothing to stop"); check(IDirectManipulationViewport_Abandon(vp), S_OK, "Abandon");
     check(IDirectManipulationManager_Deactivate(mg, w), S_OK, "Deactivate");
     left = IDirectManipulationViewport_Release(vp); if (!own) check(left, 0, "the viewport is gone");
     left = IDirectManipulationUpdateManager_Release(up); if (!own) check(left, 0, "the update manager is gone");

@@ -12,6 +12,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD; T=$ROOT/out/backport
 export WINEPREFIX=${WINEPREFIX:-$ROOT/out/test/prefix} WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
 rc=0; { 
+mkdir -p "$T"
 half() {     # one of x64 and x86: they share nothing and run side by side
     local rc=0 a=$1; shift
     IFS=: read arch winarch name <<<"$a"

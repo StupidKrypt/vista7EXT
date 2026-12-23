@@ -175,6 +175,8 @@ done
 note "GetAddrInfoExW without waiting"
 tests/lookup/run.sh; expect "GetAddrInfoExW without waiting" 0 $?
 
+note "Programs that bring their own fonts (DirectWrite)"
+tests/dwfont/run.sh; expect "A program's own font collection loader" 0 $?
 note "Functions of Windows 8 to 11 (backport)"
 tests/backport/run.sh; expect "Functions of Windows 8 to 11 (backport)" 0 $?
 note "DirectComposition: a picture in a window"
