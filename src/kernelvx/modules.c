@@ -231,6 +231,24 @@ static BOOL is_uxtheme(HMODULE h)
     return n && (!ascii_wicmp(n, L"uxtheme.dll") || !ascii_wicmp(n, L"uxtvx.dll"));
 }
 
+/* Programs for Windows 10 ask user32 for private functions by number (Edge: 2665,
+ * with a window). Those have no name there. Here the same number can be a named
+ * function: on Vista every one from 2001 to 2787 is (2665: SetRectEmpty, which
+ * wrote to the window handle as if it were a rectangle). */
+static BOOL named_number(HMODULE h, ULONG_PTR n)
+{
+    const char *dll = export_name(h, TRUE);
+    BYTE *b = (BYTE *)h;
+    IMAGE_EXPORT_DIRECTORY *ed;
+    WORD *ords;
+    DWORD i;
+    if (!dll || ascii_wicmp(dll, L"user32.dll")) return FALSE;
+    ed = (IMAGE_EXPORT_DIRECTORY *)(b + ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->OptionalHeader.DataDirectory[0].VirtualAddress);
+    ords = (WORD *)(b + ed->AddressOfNameOrdinals);
+    for (i = 0; i < ed->NumberOfNames; i++) if (ed->Base + ords[i] == n) return TRUE;
+    return FALSE;
+}
+
 /* APIs whose presence via GetProcAddress causes runtimes (V8/Chromium/Electron,
  * .NET, Rust) to commit to Win10+ kernel features that Vista/7/8.1 cannot
  * emulate (e.g. virtual-memory placeholder splitting via VirtualFree 0x8002). */
@@ -417,6 +435,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     if (!h) return p;
     if (!((ULONG_PTR)name >> 16)) {                        /* by number */
         if (p && dark_mode_number((ULONG_PTR)name) && told_ten() && is_uxtheme(h)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
+        if (p && told_ten() && named_number(h, (ULONG_PTR)name)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
 #ifdef VX_FEW_NUMBERS
         {   /* a newer Windows' number of a function VistaExt adds (delay-loaded: Chromium, xaudio2_9redist) */
             static const struct { const char *dll; DWORD n; const char *name; const WCHAR *comp; } few[] = VX_FEW_NUMBERS;
