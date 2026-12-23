@@ -247,6 +247,17 @@ VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
 }
 #endif
 
+static FARPROC kvx(const char *name)
+{
+    HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+    if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
+        WCHAR p[MAX_PATH];
+        UINT n = GetSystemDirectoryW(p, MAX_PATH);
+        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\kernelvx.dll", MAX_PATH); k = LoadLibraryW(p); }
+    }
+    return k ? GetProcAddress(k, name) : NULL;
+}
+
 /* ---- RtlWaitOnAddress, RtlWakeAddressAll, RtlWakeAddressSingle (Windows 8) -
  * ntdll's own forms of WaitOnAddress and WakeByAddress*, which some programs
  * import from ntdll directly (Claude Code's claude.exe; found on a real
@@ -258,17 +269,6 @@ VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
 #if VX_OS < 602   /* Windows 8 and later have them: their .def forwards there */
 typedef BOOL (WINAPI *woa_fn)(volatile VOID *, PVOID, SIZE_T, DWORD);
 typedef void (WINAPI *wba_fn)(PVOID);
-
-static FARPROC kvx(const char *name)
-{
-    HMODULE k = GetModuleHandleW(L"kernelvx.dll");
-    if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
-        WCHAR p[MAX_PATH];
-        UINT n = GetSystemDirectoryW(p, MAX_PATH);
-        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\kernelvx.dll", MAX_PATH); k = LoadLibraryW(p); }
-    }
-    return k ? GetProcAddress(k, name) : NULL;
-}
 
 VX_EXPORT NTSTATUS NTAPI vx_RtlWaitOnAddress(const volatile void *addr, PVOID cmp, SIZE_T size, const LARGE_INTEGER *timeout)
 {
@@ -737,6 +737,59 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlDeriveCapabilitySidsFromName(const UNICODE_STRING
     HeapFree(GetProcessHeap(), 0, w);
     SetLastError(saved);
     return st;
+}
+
+/* ---- NtAllocateVirtualMemoryEx (Windows 10) ------------------------------------
+ * mimalloc looks it up (the allocator of many programs and games). Without
+ * extended parameters it is NtAllocateVirtualMemory; with them, what kernelvx's
+ * VirtualAlloc2 does (vmem.c says which there are). Placeholders do not exist
+ * before Windows 10. As in Windows, the last error is not touched. */
+static NTSTATUS alloc_status(DWORD err)
+{
+    switch (err) {
+    case ERROR_NOT_SUPPORTED:      return (NTSTATUS)0xC00000BB;
+    case ERROR_NOT_ENOUGH_MEMORY:  return (NTSTATUS)0xC0000017;     /* STATUS_NO_MEMORY */
+    case ERROR_COMMITMENT_LIMIT:   return (NTSTATUS)0xC000012D;
+    case ERROR_INVALID_ADDRESS:    return (NTSTATUS)0xC0000018;     /* STATUS_CONFLICTING_ADDRESSES */
+    case ERROR_INVALID_HANDLE:     return (NTSTATUS)0xC0000008;
+    case ERROR_ACCESS_DENIED:      return (NTSTATUS)0xC0000022;
+    case ERROR_PRIVILEGE_NOT_HELD: return (NTSTATUS)0xC0000061;
+    case ERROR_NO_SYSTEM_RESOURCES: return (NTSTATUS)0xC000009A;
+    default:                       return (NTSTATUS)0xC000000D;
+    }
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_NtAllocateVirtualMemoryEx(HANDLE proc, PVOID *base, PSIZE_T size, ULONG type, ULONG prot,
+                                                      void *ext, ULONG n)
+{
+    typedef NTSTATUS (NTAPI *nt_fn)(HANDLE, PVOID *, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+    typedef PVOID (WINAPI *va2_fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG);
+    static nt_fn nt;
+    static va2_fn va2;
+    ULONG_PTR from, end;
+    DWORD saved = GetLastError(), err;
+    PVOID got;
+    VX_TRACE("NtAllocateVirtualMemoryEx");
+    if (!base || !size) return (NTSTATUS)0xC0000005;
+    if (type & 0x44000) return (NTSTATUS)0xC00000BB;                /* MEM_RESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER */
+    if (!n) {
+        if (!nt) nt = (nt_fn)(void *)GetProcAddress(GetModuleHandleW(NTDLL), "NtAllocateVirtualMemory");
+        return nt ? nt(proc, base, 0, size, type, prot) : (NTSTATUS)0xC0000002;
+    }
+    if (!proc) return (NTSTATUS)0xC0000008;                         /* (VirtualAlloc2 takes it for this process) */
+    if (!va2) va2 = (va2_fn)(void *)kvx("VirtualAlloc2");
+    if (!va2) { SetLastError(saved); return (NTSTATUS)0xC0000002; }
+    from = (ULONG_PTR)*base;
+    if (from + *size + 0xFFF < from) return (NTSTATUS)0xC000000D;
+    got = va2(proc, *base, *size, type, prot, ext, n);
+    err = GetLastError();
+    SetLastError(saved);
+    if (!got) return alloc_status(err);
+    if (!from) from = (ULONG_PTR)got;
+    end = (from + *size + 0xFFF) & ~(ULONG_PTR)0xFFF;
+    *base = got;
+    *size = end - (ULONG_PTR)got;
+    return 0;
 }
 
 /* ---- small Rtl functions of Windows 7, 8 and 10 ---------------------------- */
