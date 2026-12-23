@@ -12,7 +12,9 @@ Updated 2026-12-23. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-## Beta 1.9 (1.9.0)
+## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
+
+Wine 371 checks, MSI suite, the full suite on all eight VMs (3,080 checks, none failed).
 
 New since test 8, each with its cause:
 
