@@ -140,9 +140,13 @@ PY
     wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox'; expect "$out a helper in a Chromium folder gets no switches" 1 $?
     : > "$W/app/libcef.dll"
     wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox=1 --disable-gpu'; expect "$out a program with libcef.dll beside it gets them" 0 $?
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--disable-direct-composition'; expect "$out nothing about DirectComposition while it draws without the GPU" 1 $?
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--no-sandbox=1' /f /reg:64 >/dev/null 2>&1
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--no-sandbox=1 --disable-direct-composition'; expect "$out Chromium with the GPU on draws without DirectComposition" 0 $?
     rm -f "$W/app/libcef.dll"
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--my-own' /f /reg:64 >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--my-own'; expect "$out arguments a user wrote reach any program" 0 $?
+    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--disable-direct-composition'; expect "$out and nothing is added to them" 1 $?
     note "$out: folder setting applies to programs inside it"
     FOLDER=$(winepath -w "$W/app" 2>/dev/null)
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /f /reg:64 >/dev/null 2>&1
@@ -171,6 +175,14 @@ done
 note "GetAddrInfoExW without waiting"
 tests/lookup/run.sh; expect "GetAddrInfoExW without waiting" 0 $?
 
+note "Functions of Windows 8 to 11 (backport)"
+tests/backport/run.sh; expect "Functions of Windows 8 to 11 (backport)" 0 $?
+note "DirectComposition: a picture in a window"
+BUILDS="vista-x64 vista-x86 win7-x64 win7-x86" tests/dcomp/run.sh; expect "DirectComposition: a picture in a window" 0 $?
+note "libcurl with Windows' TLS on Vista's secvx.dll"
+tests/curl/run.sh; expect "libcurl with Windows' TLS on Vista's secvx.dll" 0 $?
+note "Windows 7's taskbar interfaces on Vista"
+tests/taskbar/run.sh; expect "Windows 7's taskbar interfaces on Vista" 0 $?
 note "Sorting the list of registered programs and folders"
 tests/listsort/run.sh; expect "Registered apps list sorts by the clicked column" 0 $?
 note "Error reports: what the processor lacks, and what this Windows has off (AVX on Vista)"
@@ -192,6 +204,8 @@ tests/hw/run.sh; expect "The hardware test kit's helper (vxhwcheck.exe) works" 0
 
 note "Microsoft's newest runtimes for Vista (vxctl runtimes, and how programs get them)"
 tests/runtimes/run.sh; expect "Microsoft's runtimes for Vista" 0 $?
+note "Programs that work better told the real Windows (known.h)"
+tests/known/run.sh; expect "Programs of the known list get their setting" 0 $?
 
 note "Every file for the system folders carries VistaExt's marker"
 tests/package/run.sh; expect "Files for System32/SysWOW64 carry the ownership marker" 0 $?
@@ -199,8 +213,14 @@ tests/package/run.sh; expect "Files for System32/SysWOW64 carry the ownership ma
 note "install.cmd over an install whose vxprop.dll had no marker; uninstall"
 tests/install/run.sh; expect "Updating replaces (and uninstalling removes) an unmarked vxprop.dll" 0 $?
 
+note "Direct2D without a 3D driver, its newer functions, WIC's class of Windows 8"
+tests/d2d/run.sh; expect "Direct2D and WIC answer as on Windows 8 and later" 0 $?
+tests/avx/run.sh; expect "AVX in software gives the processor's results" 0 $?
+
 note "PathCch against Windows 8's answers"
 tests/path/run.sh; expect "PathCch answers like Windows 8" 0 $?
+note "DirectWrite against Windows 10's own (needs VX_DWRITE_DLLS)"
+tests/dwrite/run.sh vista-x64 vista-x86 win7-x64 win7-x86 win7pu-x64 win7pu-x86; expect "Text, fonts and pixels are those of Windows 10's DirectWrite" 0 $?
 wineserver -k 2>/dev/null
 
 echo

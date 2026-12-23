@@ -178,11 +178,19 @@ int wmain(int argc, WCHAR **argv)
         in[1].ki.dwFlags = KEYEVENTF_KEYUP;
         return SendInput(2, in, sizeof(INPUT)) == 2 ? 0 : 3;
     }
+    if (argc == 2 && is(argv[1], L"desktop")) {      /* Windows key + D: away from Windows 8's Start screen */
+        INPUT in[4] = {0};
+        int i;
+        for (i = 0; i < 4; i++) in[i].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = in[3].ki.wVk = VK_LWIN; in[1].ki.wVk = in[2].ki.wVk = 'D';
+        in[2].ki.dwFlags = in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        return SendInput(4, in, sizeof(INPUT)) == 4 ? 0 : 3;
+    }
     if (argc == 3 && is(argv[1], L"close")) {
         HWND w = find(argv[2]);
         return w && PostMessageW(w, WM_CLOSE, 0, 0) ? 0 : 2;
     }
     if (argc == 2 && is(argv[1], L"list")) { EnumWindows(list_cb, 0); return 0; }
-    con_write(L"usage: vmui res|wait|gone|click|key|close|list ... (see vmui.c)\r\n");
+    con_write(L"usage: vmui res|wait|gone|click|key|desktop|close|list ... (see vmui.c)\r\n");
     return 2;
 }

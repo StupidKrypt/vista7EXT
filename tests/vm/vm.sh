@@ -39,6 +39,7 @@
 #       \vxvm\run.cmd is the script (it gets the CD's drive as %1; the
 #       results disk is the drive with \vxresults.marker; it must shut Windows
 #       down); the files go into \vxvm too. For looking at something inside.
+#       VX_VM_CPU=host,-avx,-avx2: another processor.
 #       VX_VM_NET=1: with network. VX_VM_TIMEOUT: seconds (default 1800).
 #   tests/vm/vm.sh shot <vm> [out.png]
 #       Screenshot of a running VM.
@@ -94,7 +95,7 @@ run_qemu() {
     rm -f "$(sock "$D")"
     : > "$D/serial.log"
     qemu-system-x86_64 -name "vistaext-$(basename "$D")" \
-        -machine pc,accel=kvm -cpu host -smp $smp,sockets=1,cores=$smp -m $mem -rtc base=utc \
+        -machine pc,accel=kvm -cpu "${VX_VM_CPU:-host}" -smp $smp,sockets=1,cores=$smp -m $mem -rtc base=utc \
         -vga std -display none -vnc 127.0.0.1:$vnc $nic -usb -device usb-tablet \
         -serial file:"$D/serial.log" -qmp unix:"$(sock "$D")",server=on,wait=off \
         "$@" &
@@ -207,12 +208,12 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
-        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c; do
+        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c tests/vm/dbwin.c tests/d2d/real.c tests/avx/prog.c; do
             clang "${CF[@]}" -c "$c" -o "$O/obj/$(basename "${c%.c}").o" || return 1
         done
-        for t in nofault vmui guishot msitest vxdbg probe mitigtest; do
+        for t in nofault vmui guishot msitest vxdbg probe mitigtest dbwin real prog; do
             clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" \
-                -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
+                -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luuid || return 1
         done
         # apitest imports through API-set DLL names: import libraries for them
         # (SetThreadDescription is Windows 10's, through a contract Vista, 7 and
@@ -287,7 +288,7 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         # 8.1 refuses cookie-less ones for another reason.
         clang "${CF[@]}" -c tests/vm/loadcfg.c -o "$O/obj/loadcfg.o" || return 1
         clang "${LF[@]}" -Wl,--subsystem,console:10.0 -Wl,--major-os-version,10 -o "$O/probe10.exe" "$O/obj/probe.o" "$O/obj/loadcfg.o" \
-            "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 || return 1
+            "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luuid || return 1
         # the same as a setup that runs by itself (only what Vista has)
         clang "${CF[@]}" -DVX_NATIVE_SETUP -c tests/vm/spawntest.c -o "$O/obj/spawnnative.o" || return 1
         clang "${LF[@]}" -o "$O/spawnnative.exe" "$O/obj/spawnnative.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" \

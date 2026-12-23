@@ -35,5 +35,19 @@ for d in gdiplus.dll privdll.dll; do
 done
 grep -q "gonedll.dll: DLL not found" <<<"$out" && echo "PASS: a DLL that is nowhere is still reported" || { echo "FAIL: gonedll.dll is not reported"; rc=1; }
 grep -q " 1 function(s) still missing" <<<"$out" && echo "PASS: only that one is counted missing" || { echo "FAIL: the count of missing is wrong"; rc=1; }
+# comctl32: task dialogs are in version 6 only (WinSxS), on every Windows; one that is nowhere stays a gap
+printf 'LIBRARY comctl32.dll\nEXPORTS\nInitCommonControlsEx\nTaskDialogIndirect\nGetWindowSubclass\nVxNowhere\n' > "$T/comctl32.def"
+llvm-dlltool -m i386:x86-64 -d "$T/comctl32.def" -l "$T/libcomctl6.a"
+cat > "$T/six.c" <<'C'
+#define F(n) __declspec(dllimport) int n(void *);
+F(InitCommonControlsEx) F(TaskDialogIndirect) F(GetWindowSubclass) F(VxNowhere)
+int mainCRTStartup(void) { return InitCommonControlsEx(0) + TaskDialogIndirect(0) + GetWindowSubclass(0) + VxNowhere(0); }
+C
+clang "${CF[@]}" "$T/six.c" -o "$T/app/six.exe" -Wl,--entry=mainCRTStartup "$T/libcomctl6.a"
+cp "$L/comctl32.dll" "$T/sys/"
+out=$( (timeout 60 wine ${VXPATCH:-out/vista-x64/vxpatch.exe} /check "$(winepath -w "$T/app/six.exe")" 2>&1 || true) | tr -d "\r")
+echo "$out"
+grep -q "TaskDialogIndirect\|GetWindowSubclass" <<<"$out" && { echo "FAIL: functions of comctl32's version 6 are reported missing"; rc=1; } || echo "PASS: functions of comctl32's version 6 are found"
+grep -q "VxNowhere" <<<"$out" && grep -q "1 missing from comctl32" <<<"$out" && echo "PASS: one that is nowhere is still reported" || { echo "FAIL: a real gap in comctl32 is not reported"; rc=1; }
 wineserver -k 2>/dev/null || true
 exit $rc

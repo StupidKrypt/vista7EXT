@@ -125,6 +125,16 @@ for a in x86_64:x86_64:x64:"$SYS" i686:i386:x86:"$WOW"; do
     wine "$A/rttest.exe" /load >"$T/load-$an.txt" 2>&1; rc=$?
     cat "$T/load-$an.txt"
     check "$an LoadLibrary(\"msvcp140_codecvt_ids.dll\") through kernelvx gets mscpcvvx.dll" [ $rc = 0 ]
+    # OBS Studio's first act: "msvcp140.dll" must be 14.40 or newer. The program
+    # runs on the copy, so that is the version it is told (versvx.dll).
+    wine "$A/rttest.exe" /version >"$T/version-$an.txt" 2>&1; rc=$?
+    cat "$T/version-$an.txt"
+    check "$an GetFileVersionInfo(\"msvcp140.dll\") tells the version of the copy" [ $rc = 0 ]
+    cp "$sysd/msvcp140.dll" "$A/msvcp140.dll"     # (Wine's own: another version)
+    wine "$A/rttest.exe" /version >"$T/version-own-$an.txt" 2>&1
+    check "$an ... but of the program's own msvcp140.dll where it has one" bash -c \
+        "grep -q '^msvcp140.dll, way 0: 14' '$T/version-own-$an.txt' && ! grep -q '14.44.35211' '$T/version-own-$an.txt'"
+    rm -f "$A/msvcp140.dll"
     # the program's own copy wins (its folder has msvcp140_atomic_wait.dll)
     cp "$sysd/mscpawvx.dll" "$A-own/msvcp140_atomic_wait.dll"
     wine "$PATCH" /rewrite "$(winepath -w "$A-own/rttest.exe" 2>/dev/null)" >/dev/null 2>&1

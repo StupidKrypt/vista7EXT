@@ -42,6 +42,8 @@ feature test. Each feature has its own folder and works alone, for example:
 - `tests/runtimes/run.sh`: Microsoft's newest runtimes for Vista (`vxctl runtimes`)
 - `tests/update/run.sh`: the Check for updates button
 - `tests/userfolder/run.sh`: user-registered folders override exclusions
+- `tests/d2d/run.sh`: Direct2D without a 3D driver, its newer functions, WIC's newer class (VM case `d2d.cmd`)
+- `tests/avx/run.sh`: AVX in software against this PC's processor, which needs AVX2, FMA and F16C (VM case `avx.cmd`)
 - `tests/listsort/run.sh`, `tests/lookup/run.sh`, `tests/path/run.sh`
 - `tests/sxs/run.sh`: `vxpatch /check` finds DLLs in side-by-side assemblies
   (Windows' WinSxS, a program's own version folder) and still reports one

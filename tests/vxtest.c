@@ -1261,7 +1261,7 @@ static void behaviour_checks(void)
             if (!impl(L"kernelvx.dll", "SetThreadInformation"))
                 con_print(L"  info  Windows' own SetThreadInformation with a wrong size: %d, error %u\r\n", r, e);
             else {
-                CHECK(!r && e == ERROR_INVALID_PARAMETER, L"SetThreadInformation: wrong size refused");
+                CHECK(!r && e == ERROR_BAD_LENGTH /* as Windows 8 and 8.1 */, L"SetThreadInformation: wrong size refused");
                 CHECK(!sti(GetCurrentThread(), 4, &lo, sizeof(lo)) && GetLastError() == ERROR_INVALID_PARAMETER,
                       L"SetThreadInformation: unknown class refused");
             }
@@ -1875,11 +1875,19 @@ static void behaviour_checks(void)
         else CHECK(fb && GetProcAddress(fb, "FlsGetValue2"), L"api-ms-win-core-fibers-l1-1-2 has FlsGetValue2");
     }
 
-    /* dcomp.dll on Vista and 7: no DirectComposition, said cleanly */
+    /* dcomp.dll on Vista and 7: a device of version 1 (what it draws: tests/dcomp);
+     * newer ones are refused the way Chromium can take (E_ACCESSDENIED) */
     if ((f = impl(L"dcomp.dll", "DCompositionCreateDevice"))) {
         static const GUID dev = { 0xc37ea93a, 0xe7aa, 0x450d, { 0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3 } };
-        void *o = &o;
-        CHECK(FAILED(((HRESULT (WINAPI *)(void *, REFIID, void **))f)(NULL, &dev, &o)) && !o, L"dcomp.dll: no device, and it says so");
+        static const GUID desk = { 0x5f4633fe, 0x1e08, 0x4cb8, { 0x8c, 0x75, 0xce, 0x24, 0x33, 0x3f, 0x56, 0x02 } };
+        HRESULT (WINAPI *mk)(void *, REFIID, void **) = (HRESULT (WINAPI *)(void *, REFIID, void **))f;
+        IUnknown *o = NULL;
+        CHECK(SUCCEEDED(mk(NULL, &dev, (void **)&o)) && o && !o->lpVtbl->Release(o), L"dcomp.dll: IDCompositionDevice, and it is freed");
+        o = (IUnknown *)&o;
+        CHECK(mk(NULL, &desk, (void **)&o) == E_NOINTERFACE && !o, L"dcomp.dll: DCompositionCreateDevice has no other interface");
+        mk = (HRESULT (WINAPI *)(void *, REFIID, void **))impl(L"dcomp.dll", "DCompositionCreateDevice3");
+        o = (IUnknown *)&o;
+        CHECK(mk && mk(NULL, &desk, (void **)&o) == E_ACCESSDENIED && !o, L"dcomp.dll: IDCompositionDesktopDevice is denied");
     }
 
     /* d3d12.dll: no Direct3D 12 here, said cleanly; Windows' export numbers */
