@@ -274,6 +274,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
          * it must behave exactly as without VistaExt. */
         if (!runs_here()) return TRUE;
         if (n && n < MAX_PATH) start_watch(exe);
+        avx_start();
         if (n && n < MAX_PATH && (g_layer_ready = TRUE, vx_effective_layer(exe, &g_layer))) {
             if (g_layer.ver) apply_version();
             /* Chromium/Electron helper processes (same program, "--type=...")

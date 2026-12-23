@@ -18,6 +18,7 @@ void init_errmode(void);                 /* thread.c */
 
 /* watch.c */
 void start_watch(const WCHAR *exe);
+void avx_start(void);         /* avxemu.c */
 void note_missing(HMODULE h, const char *name);      /* asked for, and not there */
 void note_version_read(void);       /* watch.c: it read the real Windows version */
 void note_missing_dll(const WCHAR *name);

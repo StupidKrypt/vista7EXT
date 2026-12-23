@@ -315,6 +315,17 @@ The test PC: one processor, 1 GB of memory, a disk limited to 20 MB/s and 100 op
 - **Windows Search's filter host keeps VistaExt's files in use** (see "New system DLLs" in §4): uninstalling then needs a restart, and says so.
 - **A delayed service start broke the first minutes after signing in** (see above): reverted before release.
 
+## 8d. AVX in software
+
+Windows before 7 SP1 never lets a program use AVX, whatever the processor; a program that uses it without asking ended with 0xC000001D. In the programs VistaExt runs, these instructions (AVX, AVX2, FMA, F16C) are now done in software, one exception at a time (`src/kernelvx/avxemu.c`).
+
+- **Slow:** 3 to 5 microseconds for one alone, about 0.1 for each in an unbroken row (VMs). A program that uses AVX all the time starts, but crawls.
+- CPUID and `IsProcessorFeaturePresent` still say that there is no AVX. A program that finds out by trying an instruction will believe there is.
+- **Never in protected programs:** an anti-cheat in the process or beside the program, or code that is encrypted or packed in its file. The Rockstar Games Launcher is one: on Vista it runs up to its first download and ends there.
+- Passed on as before: AVX-512, and calculations of a program that asks for floating-point exceptions.
+- Compared with one processor only (AMD Zen 3). Intel's `VRCPPS` and `VRSQRTPS` come from the processor in use, as with SSE.
+- `VX_NO_AVXEMU=1` in the environment switches it off.
+
 ## 10. Tray icon, on/off switch, setup programs
 
 **How safe it is for Windows itself.** Nothing of VistaExt's takes part in starting Windows:
@@ -445,7 +456,7 @@ The same live VM (Vista SP2 x64) with the rebuilt VistaExt. These rows take the 
 | Chrome 158 | installs and runs, opens a web page (VistaExt starts it without its sandbox, and Chrome says so) |
 | Telegram | its setup installs it; start page |
 | LocalSend | its window; Windows Firewall asks as usual |
-| GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt cannot help there. No log of this run was kept, and the silent installs of the next day did not install GIMP on Vista, 7 or 8 ("Windows 11 chosen: automatic installs" below). |
+| GIMP 3.0.6 | installs and runs **on a processor without AVX** (the VM set to an older processor model). On a processor with AVX2 it **crashes at start**: its library babl looks whether the processor has AVX2, not whether Windows supports it, and no Windows before 7 SP1 does. VistaExt could not help there then; `src/kernelvx/avxemu.c` now does such instructions in software (GIMP not tried again yet). No log of this run was kept, and the silent installs of the next day did not install GIMP on Vista, 7 or 8 ("Windows 11 chosen: automatic installs" below). |
 | EA app | installs and starts; its window was **not seen**: it draws with OpenGL 2.0 only, which the VM's graphics do not have (its own message says so). To be tried on a real PC. |
 | Signal 8.36 | the cause of "Failed to connect to server" was fixed (a flag of `WSASocket`) |
 
