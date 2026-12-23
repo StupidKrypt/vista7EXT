@@ -451,6 +451,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
         const CLSID *old = older_class(clsid, hr);
         HRESULT h;
         if (old && SUCCEEDED(h = CoCreateInstance(old, outer, ctx, iid, out))) hr = h;
+        dmanip_made(clsid, outer, iid, out, &hr);
     }
 #endif
     if (FAILED(hr)) trace_failed(clsid, ctx, hr);
@@ -476,6 +477,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, 
 #if VX_OS < 602
     {
         const CLSID *old = older_class(clsid, hr);
+        if (n == 1 && mqi && dmanip_made(clsid, outer, mqi->pIID, (void **)&mqi->pItf, &hr)) return mqi->hr = hr;
         if (old && mqi) {
             HRESULT h = CoCreateInstanceEx(old, outer, ctx, srv, n, mqi);
             if (SUCCEEDED(h)) hr = h;

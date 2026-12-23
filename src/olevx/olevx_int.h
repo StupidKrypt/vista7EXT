@@ -14,5 +14,6 @@ BOOL point_at(void *const *slot, void *to, void *volatile *was);
 /* newclass.c: the older class that answers for one of Windows 8's, after Windows'
  * answer hr; NULL: none does */
 const CLSID *older_class(REFCLSID clsid, HRESULT hr);
+BOOL dmanip_made(REFCLSID clsid, IUnknown *outer, REFIID iid, void **out, HRESULT *hr);      /* dmanip.c: Direct Manipulation */
 #endif
 #endif
