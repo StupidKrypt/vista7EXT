@@ -126,7 +126,7 @@ static ULONG STDMETHODCALLTYPE f_release(factory_wrap *f)
 }
 
 /* The methods of IDWriteFactory that go on as they are */
-GO_ON(4)  GO_ON(6)  GO_ON(7)  GO_ON(8)  GO_ON(13) GO_ON(14) GO_ON(16) GO_ON(20) GO_ON(22)
+GO_ON(5)  GO_ON(6)  GO_ON(7)  GO_ON(8)  GO_ON(13) GO_ON(14) GO_ON(16) GO_ON(20) GO_ON(22)
 
 /* Slot 23: IDWriteFactory::CreateGlyphRunAnalysis (unwrap fface3_wrap for native dwrite.dll) */
 static HRESULT STDMETHODCALLTYPE f_analysis(factory_wrap *f, const DWRITE_GLYPH_RUN *run, FLOAT ppd,
@@ -796,7 +796,7 @@ static HRESULT STDMETHODCALLTYPE f6_format(factory_wrap *f, const WCHAR *family,
 
 static const void *const g_table[55] = {
     (void *)f_query, (void *)f_addref, (void *)f_release,
-    (void *)f_get_sys_fc, (void *)go_on_4, (void *)f_custom_fc, (void *)go_on_6, (void *)go_on_7, (void *)go_on_8, (void *)f_fface,
+    (void *)f_get_sys_fc, (void *)f_custom_fc, (void *)go_on_5, (void *)go_on_6, (void *)go_on_7, (void *)go_on_8, (void *)f_fface,
     (void *)f_params, (void *)f_params_monitor, (void *)f_params_custom, (void *)go_on_13, (void *)go_on_14, (void *)f_create_text_format, (void *)go_on_16,
     (void *)f_gdi, (void *)f_layout, (void *)f_gdi_layout, (void *)go_on_20, (void *)f_analyzer, (void *)go_on_22, (void *)f_analysis,
     /* IDWriteFactory1 */

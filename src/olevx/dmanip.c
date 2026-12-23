@@ -45,7 +45,7 @@ static ULONG STDMETHODCALLTYPE u_addref(U) { return (ULONG)InterlockedIncrement(
 static ULONG STDMETHODCALLTYPE u_release(U) { LONG n = InterlockedDecrement(&((updates *)t)->refs); if (!n) FREE(t); return (ULONG)n; }
 static HRESULT STDMETHODCALLTYPE u_register(U, HANDLE h, IDirectManipulationUpdateHandler *handler, DWORD *cookie) { if (cookie) *cookie = 0; return NO("RegisterWaitHandleCallback"); }
 static HRESULT STDMETHODCALLTYPE u_unregister(U, DWORD cookie) { return E_INVALIDARG; }
-static HRESULT STDMETHODCALLTYPE u_update(U, IDirectManipulationFrameInfoProvider *frame) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE u_update(U, IDirectManipulationFrameInfoProvider *frame) { return S_FALSE; }     /* nothing moves: as Windows 8 */
 static IDirectManipulationUpdateManagerVtbl g_uvt = { u_qi, u_addref, u_release, u_register, u_unregister, u_update };
 
 /* ---- a viewport --------------------------------------------------------------- */
@@ -85,6 +85,7 @@ static HRESULT STDMETHODCALLTYPE v_disable(V) { VIEW->status = DIRECTMANIPULATIO
 static HRESULT STDMETHODCALLTYPE v_contact(V, UINT32 id) { return NO("SetContact"); }
 static HRESULT STDMETHODCALLTYPE v_nocontact(V, UINT32 id) { return S_OK; }
 static HRESULT STDMETHODCALLTYPE v_ok(V) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE v_stop(V) { return S_FALSE; }                         /* nothing to stop: as Windows 8 */
 static HRESULT STDMETHODCALLTYPE v_status(V, DIRECTMANIPULATION_STATUS *s) { if (!s) return E_POINTER; *s = VIEW->status; return S_OK; }
 static HRESULT STDMETHODCALLTYPE v_get_tag(V, REFIID iid, void **obj, UINT32 *id)
 {
@@ -137,7 +138,7 @@ static HRESULT STDMETHODCALLTYPE v_mode(V, DIRECTMANIPULATION_INPUT_MODE m) { re
 static HRESULT STDMETHODCALLTYPE v_abandon(V) { VIEW->status = DIRECTMANIPULATION_BUILDING; drop_handlers(VIEW); return S_OK; }
 static IDirectManipulationViewportVtbl g_vvt = {
     v_qi, v_addref, v_release, v_enable, v_disable, v_contact, v_nocontact, v_ok, v_status, v_get_tag, v_set_tag, v_get_rect, v_set_rect, v_zoom,
-    v_matrix, v_matrix, v_primary, v_content, v_content, v_options, v_config, v_config, v_config, v_gesture, v_chain, v_add, v_remove, v_mode, v_mode, v_ok, v_abandon,
+    v_matrix, v_matrix, v_primary, v_content, v_content, v_options, v_config, v_config, v_config, v_gesture, v_chain, v_add, v_remove, v_mode, v_mode, v_stop, v_abandon,
 };
 
 /* ---- the manager ---------------------------------------------------------------- */
