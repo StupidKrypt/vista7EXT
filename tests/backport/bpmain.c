@@ -10,7 +10,7 @@ static WCHAR g_dir[MAX_PATH];
 
 static const struct { const WCHAR *dll, *comp; } comps[] = {
     { L"kernel32.dll", L"kernelvx.dll" }, { L"user32.dll", L"uservx.dll" }, { L"gdi32.dll", L"gdivx.dll" },
-    { L"ntdll.dll", L"ntvx.dll" }, { L"advapi32.dll", L"advapivx.dll" }, { L"ws2_32.dll", L"ws2vx.dll" },
+    { L"ntdll.dll", L"ntvx.dll" }, { L"mfplat.dll", L"mfpvx.dll" }, { L"advapi32.dll", L"advapivx.dll" }, { L"ws2_32.dll", L"ws2vx.dll" },
 };
 
 HMODULE bp_load(const WCHAR *file)      /* one of VistaExt's, by its file name */
@@ -56,7 +56,7 @@ void bp_check(BOOL ok, const char *what, int line, ULONG_PTR got)
 DWORD bp_os(void) { return VX_KUSER_NT_MAJOR * 100 + VX_KUSER_NT_MINOR; }
 
 static const struct { const WCHAR *name; void (*fn)(void); } sections[] = {
-    { L"file", t_file }, { L"memory", t_memory }, { L"thread", t_thread }, { L"system", t_system }, { L"user", t_user }, { L"gdi", t_gdi }, { L"nt", t_nt }, { L"kern", t_kern },
+    { L"file", t_file }, { L"memory", t_memory }, { L"thread", t_thread }, { L"system", t_system }, { L"user", t_user }, { L"gdi", t_gdi }, { L"nt", t_nt }, { L"mf", t_mf }, { L"kern", t_kern },
 };
 
 int wmain(int argc, WCHAR **argv)

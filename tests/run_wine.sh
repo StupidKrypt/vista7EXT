@@ -218,6 +218,7 @@ tests/install/run.sh; expect "Updating replaces (and uninstalling removes) an un
 note "Direct2D without a 3D driver, its newer functions, WIC's class of Windows 8"
 tests/d2d/run.sh; expect "Direct2D and WIC answer as on Windows 8 and later" 0 $?
 tests/avx/run.sh; expect "AVX in software gives the processor's results" 0 $?
+tests/stdhandles/run.sh; expect "Standard handles that are none are cleared" 0 $?
 
 note "PathCch against Windows 8's answers"
 tests/path/run.sh; expect "PathCch answers like Windows 8" 0 $?

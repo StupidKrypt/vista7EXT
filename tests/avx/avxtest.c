@@ -242,11 +242,12 @@ static void ok_(BOOL good, const WCHAR *what, DWORD v)
 }
 
 /* the handler, as Windows calls it */
+static DWORD g_as = 0xC000001D;
 static LONG raise(CONTEXT *c, EXCEPTION_RECORD *e)
 {
     EXCEPTION_POINTERS ep = { e, c };
     vx_memset(e, 0, sizeof(*e));
-    e->ExceptionCode = 0xC000001D;
+    e->ExceptionCode = g_as;
     e->ExceptionAddress = (void *)*ip_of(c);
     return avx_exception(&ep);
 }
@@ -306,6 +307,7 @@ static void guards(void)
     EXCEPTION_RECORD e;
     void *cookie;
     HMODULE enc, plain;
+    ULONG_PTR end;
     vx_memset(c, 0, sizeof(*c));
     c->ContextFlags = CONTEXT_ALL;
     vx_memcpy(g_code, one_, sizeof(one_));
@@ -315,6 +317,22 @@ static void guards(void)
     ok_(enc && file_guarded(enc) && guarded((ULONG_PTR)enc + 0x1010) && !guarded((ULONG_PTR)g_code), L"encrypted code is seen, other code goes on", GetLastError());
     *ip_of(c) = (ULONG_PTR)g_code;
     ok_(raise(c, &e) == EXCEPTION_CONTINUE_EXECUTION, L"done before", e.ExceptionCode);
+    /* XGETBV where Windows has not switched it on: the Epic Games Launcher asks because the processor has AVX2 */
+    vx_memcpy(g_code + 64, "\x0F\x01\xD0\xC3", 4);
+    *ip_of(c) = (ULONG_PTR)g_code + 64;
+    *gpr(c, 0) = *gpr(c, 2) = (ULONG_PTR)-1; *gpr(c, 1) = 0;
+    g_as = 0xC0000096;                              /* so says Vista (0F 01 is LGDT's, too) */
+    ok_(raise(c, &e) == EXCEPTION_CONTINUE_EXECUTION && *ip_of(c) == (ULONG_PTR)g_code + 67 && *gpr(c, 0) == 3 && !*gpr(c, 2), L"XGETBV says SSE and no AVX", e.ExceptionCode);
+    *ip_of(c) = (ULONG_PTR)g_code + 64;
+    *gpr(c, 0) = 0; *gpr(c, 1) = 0; g_as = 0xC000001D;
+    ok_(raise(c, &e) == EXCEPTION_CONTINUE_EXECUTION && *gpr(c, 0) == 3, L"also as an illegal instruction", e.ExceptionCode);
+    *ip_of(c) = (ULONG_PTR)g_code + 64;
+    *gpr(c, 1) = 5;
+    ok_(raise(c, &e) == EXCEPTION_CONTINUE_SEARCH && *ip_of(c) == (ULONG_PTR)g_code + 64, L"another register of it: passed on", e.ExceptionCode);
+    plain = LoadLibraryW(L"cabinet.dll");           /* one that comes and goes: what follows it there is looked at anew */
+    end = (ULONG_PTR)plain + 0x1010;
+    ok_(plain && !known_fine(end) && !guarded(end) && known_fine(end), L"a module is looked at once", GetLastError());
+    ok_(FreeLibrary(plain) && !GetModuleHandleW(L"cabinet.dll") && !known_fine(end), L"and forgotten when it is unloaded", 0);
     plain = LoadLibraryW(DLLS L"BEClient_test" ARCH);
     *ip_of(c) = (ULONG_PTR)g_code;
     ok_(plain && raise(c, &e) == EXCEPTION_CONTINUE_SEARCH && *ip_of(c) == (ULONG_PTR)g_code && e.ExceptionCode == 0xC000001D && guard_near() /* sees it among the loaded ones */,

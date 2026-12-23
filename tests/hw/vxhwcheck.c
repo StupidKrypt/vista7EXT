@@ -155,13 +155,14 @@ static BOOL sha256_of(const WCHAR *path, char *hex, DWORD *size)
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_HASH_HANDLE hh = NULL;
     static BYTE chunk[65536];
+    static BYTE obj[4096];                  /* Vista makes none itself (Windows 7 does): it needs 286 bytes or so */
     BYTE digest[32];
     DWORD got, i;
     BOOL ok = FALSE;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return FALSE;
     *size = GetFileSize(f, NULL);
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 && BCryptCreateHash(alg, &hh, NULL, 0, NULL, 0, 0) >= 0) {
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 && BCryptCreateHash(alg, &hh, obj, sizeof(obj), NULL, 0, 0) >= 0) {
         while (ReadFile(f, chunk, sizeof(chunk), &got, NULL) && got) BCryptHashData(hh, chunk, got, 0);
         if (BCryptFinishHash(hh, digest, 32, 0) >= 0) {
             for (i = 0; i < 32; i++) { hex[2 * i] = "0123456789abcdef"[digest[i] >> 4]; hex[2 * i + 1] = "0123456789abcdef"[digest[i] & 15]; }

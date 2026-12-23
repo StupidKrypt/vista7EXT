@@ -265,8 +265,65 @@ static void t_locks(void)
     VirtualFree(a, 0, MEM_RELEASE);
 }
 
+/* ntdll's form of VirtualAlloc2 (Windows 10): statuses, the address and size it
+ * really took come back, the last error stays (mimalloc: CS2, .NET, many games) */
+static void t_nt_alloc_ex(void)
+{
+    typedef NTSTATUS (NTAPI *free_t)(HANDLE, PVOID *, PSIZE_T, ULONG);
+    FN(L"ntdll.dll", NtAllocateVirtualMemoryEx, NTSTATUS, (HANDLE, PVOID *, PSIZE_T, ULONG, ULONG, param *, ULONG));
+    reqs q = { 0 };
+    param p[2] = { { 1 } };
+    PVOID a = NULL, b;
+    SIZE_T n = 0x1234;
+    DWORD st;
+    HANDLE me = GetCurrentProcess();
+#define ST(call) ((DWORD)(call))
+    if (!pNtAllocateVirtualMemoryEx) return;
+    if (bp_vx) bp_load(L"kernelvx.dll");         /* (in a program, vxload has loaded it) */
+    p[0].p = &q;
+    SetLastError(1234);
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &a, &n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, NULL, 0)), 0);
+    EQ(GetLastError(), 1234);
+    OK(a != NULL); EQ(n, 0x2000);
+    if (a) ((BYTE *)a)[0x1fff] = 1;
+    /* in the middle of a reservation: down to the page, up to the page behind */
+    b = (BYTE *)a + 0x1010; n = 0x10;
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &b, &n, MEM_COMMIT, PAGE_READWRITE, NULL, 0)), 0);
+    OK(b == (BYTE *)a + 0x1000); EQ(n, 0x1000);
+    /* taken already */
+    b = a; n = 0x1000;
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &b, &n, MEM_RESERVE, PAGE_READWRITE, NULL, 0)), 0xC0000018);
+    OK(b == a); EQ(n, 0x1000);
+    VirtualFree(a, 0, MEM_RELEASE);
+    /* aligned, and below an address */
+    q.align = 0x400000; q.hi = (PVOID)(ULONG_PTR)0x3FFFFFFF;
+    a = NULL; n = 0x20001;
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &a, &n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, p, 1)), 0);
+    OK(a && !((ULONG_PTR)a & 0x3FFFFF) && (ULONG_PTR)a + n - 1 <= 0x3FFFFFFF); EQ(n, 0x21000);
+    if (a) { ((BYTE *)a)[0x20fff] = 1; VirtualFree(a, 0, MEM_RELEASE); }
+    /* refused; the caller's variables stay as they were, and so does the last error */
+    SetLastError(1234);
+    a = NULL; n = 0x1000; q.align = 0x30000;
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &a, &n, MEM_RESERVE, PAGE_NOACCESS, p, 1)), 0xC000000D);
+    OK(!a); EQ(n, 0x1000);
+    n = 0;                                      /* STATUS_INVALID_PARAMETER, or _4 (Vista to 8.1 name the parameter) */
+    st = ST(pNtAllocateVirtualMemoryEx(me, &a, &n, MEM_RESERVE, PAGE_NOACCESS, NULL, 0));
+    OK(st == 0xC000000D || (st >= 0xC00000EF && st <= 0xC00000FA));
+    n = 0x1000;
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &a, &n, MEM_RESERVE, 0x12345, NULL, 0)), 0xC0000045);
+    EQ(ST(pNtAllocateVirtualMemoryEx(NULL, &a, &n, MEM_RESERVE, PAGE_NOACCESS, NULL, 0)), 0xC0000008);
+    q.align = 0x20000;                          /* (no process: not this one, as VirtualAlloc2 takes it) */
+    EQ(ST(pNtAllocateVirtualMemoryEx(NULL, &a, &n, MEM_RESERVE, PAGE_NOACCESS, p, 1)), 0xC0000008);
+    OK(!a);
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, NULL, &n, MEM_RESERVE, PAGE_NOACCESS, NULL, 0)), 0xC0000005);
+    EQ(ST(pNtAllocateVirtualMemoryEx(me, &a, NULL, MEM_RESERVE, PAGE_NOACCESS, NULL, 0)), 0xC0000005);
+    EQ(GetLastError(), 1234);
+#undef ST
+}
+
 void t_memory(void)
 {
+    t_nt_alloc_ex();
     t_hints();
     t_alloc2();
     t_map3();

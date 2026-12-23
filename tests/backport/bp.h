@@ -28,6 +28,7 @@ DWORD bp_os(void);                                 /* 600, 601, 602, 603: the re
 
 #define k32 L"kernel32.dll"
 void t_file(void);
+void t_mf(void);
 void t_memory(void);
 void t_thread(void);
 void t_system(void);

@@ -660,8 +660,7 @@ cmd_run() {
       crlf "$script" "$S/vxvm/run.cmd"
       cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"; rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"
       for f in "$@"; do cp -r "$f" "$S/vxvm/"; done
-      genisoimage -quiet -udf -J -joliet-long -r -V VXRUN -o "$D/run.iso" "$S" ) 9>"$VMS/.testcd.lock" || die "could not make the CD"
-    rm -rf "$S"
+      genisoimage -quiet -udf -J -joliet-long -r -V VXRUN -o "$D/run.iso" "$S"; r=$?; rm -rf "$S"; exit $r ) 9>"$VMS/.testcd.lock" || die "could not make the CD"
     boot_cd "$name" "$D/run.iso" "${VX_VM_TIMEOUT:-1800}"
     rm -f "$D/run.iso"
 }
