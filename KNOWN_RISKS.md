@@ -520,7 +520,7 @@ Up to Beta 1.9 VistaExt started Chrome, Edge, Brave, Electron and CEF programs w
 | Edge 157, Electron 37 (32-bit) | all four 32-bit Windows | everything |
 | Chrome 158, Edge 157, Brave, Electron 37 (64- and 32-bit) | Vista, 7, 8, 8.1 x64 | everything |
 | WebView2 157 (x64), a small test program | Vista, 7, 8.1 x64; started by an administrator and by a normal user | everything |
-| Firefox 160 (x64) | Vista, 7, 8, 8.1 x64 | everything but sound (the VMs have no sound card); on Vista one or two more checks got no answer in time, different ones in each run. The same with its sandbox off (compared on Vista and 8) |
+| Firefox 160 (x64) | Vista, 7, 8, 8.1 x64 | everything but sound (the VMs have no sound card); the same on 8 with its sandbox off. On Vista one or two more checks got no answer in time: WebAssembly in two runs with the sandbox on, the page of another site in the one run with it off. Whether the sandbox plays a part there is not settled |
 | Discord, installed by its own setup | Vista, 7, 8.1 x64 | up to its sign-in window, and again after a restart |
 
 **Discord switches the sandbox off for its own window** (`sandbox: false` in its code, on every Windows); its graphics and sound processes are in theirs. VistaExt does not change that. Not tested: 32-bit Firefox, 32-bit WebView2 programs, a real graphics card, any real PC.

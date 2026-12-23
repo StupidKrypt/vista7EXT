@@ -12,6 +12,26 @@ Updated 2026-12-23. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
+## In work: 1.9.1 ("Beta 1.9 test 1"), branch `sandbox2`, not published
+
+Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
+Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
+
+| What failed with the sandbox on | Cause |
+|---|---|
+| Edge on Vista x64 ended after some seconds | It asks `user32` for a private function by number 2665, on Vista `SetRectEmpty` |
+| 32-bit Electron on Vista x64 ended (0 of 4 starts, now 4 of 4) | Wrong sign of a background thread's priority, as on 7 x64 |
+| WebView2 ended at once (Vista, 7) | Its switches did not reach it; now a setting of its folder |
+| WebView2 started by an administrator ended (Vista, 7) | `CreateProcessWithTokenW`: the Secondary Logon service's job, which no child can leave |
+
+Wine suite: 412 checks passed. Full suite on the eight VMs: running on 2026-12-23, result to be entered here.
+
+Open:
+- Firefox on Vista x64: one or two page checks time out (WebAssembly twice with the sandbox on). With and without it is to be compared over several runs.
+- A 30-minute run of each browser.
+- The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
+- Epic on 7 and 8.1, Steam's service (below).
+
 ## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
 
 Wine 371 checks, MSI suite, the full suite on all eight VMs (3,080 checks, none failed).
