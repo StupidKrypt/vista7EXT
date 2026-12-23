@@ -384,6 +384,17 @@ CROSS = {
         'BCryptOpenAlgorithmProvider', 'BCryptSetProperty')},
     'mfpvx': {'MFGetSupportedMimeTypes': 'mx', 'MFGetSupportedSchemes': 'mx', 'MFCreateSourceResolver': 'mx'},
 }
+# Functions that Windows moved: here they lie in another of Windows' own DLLs
+# ("Library Changes in Windows 7", Microsoft Learn: Vista's evr.dll has what
+# mfplat.dll has since). Forwarded there where this Windows' DLL lacks them.
+MOVED = {
+    'mfpvx': {n: 'evr' for n in (
+        'MFConvertColorInfoFromDXVA', 'MFConvertColorInfoToDXVA', 'MFConvertFromFP16Array', 'MFConvertToFP16Array',
+        'MFCopyImage', 'MFCreateVideoMediaType', 'MFCreateVideoMediaTypeFromBitMapInfoHeader',
+        'MFCreateVideoMediaTypeFromSubtype', 'MFCreateVideoMediaTypeFromVideoInfoHeader',
+        'MFCreateVideoMediaTypeFromVideoInfoHeader2', 'MFGetPlaneSize', 'MFGetStrideForBitmapInfoHeader',
+        'MFGetUncompressedVideoFormat', 'MFInitVideoFormat', 'MFInitVideoFormat_RGB')},
+}
 
 
 def cross_forwards(comp, arch, impl, fwd, os_):
@@ -402,6 +413,10 @@ def cross_forwards(comp, arch, impl, fwd, os_):
     for n, target in CROSS[comp].items():
         if n not in impl and (n not in here or comp == 'ncryvx'):
             fwd[n] = '%s.%s' % (private(target), n)
+            added.add(n)
+    for n, dll in MOVED.get(comp, {}).items():
+        if n not in impl and n not in here:
+            fwd[n] = '%s.%s' % (dll, n)
             added.add(n)
     return added
 

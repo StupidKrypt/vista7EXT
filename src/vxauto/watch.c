@@ -1,6 +1,7 @@
 /* watch.c - the folders where programs appear: they are watched, what changed is
  * queued, and looked at when it is quiet (programs.c). */
 #include "vxauto_int.h"
+#include "../common/thisversion.h"
 
 #define QUIET_MS 20000
 #define EARLY_MS 3000         /* an early look at the new programs (early_look) */
@@ -528,29 +529,31 @@ static void do_due_folders(void)
     }
 }
 
+/* Programs that were on this PC before are looked at once by each version of
+ * VistaExt, and again after "Reset" (reset_defaults clears AutoScanned): Windows
+ * starts updaters and services by itself, so nothing else would set them up
+ * again (2026-12-23: Brave's update service after a reset). The value is the version
+ * that has looked at them all; 1 while it does, so that a reset meanwhile counts. */
+static void scan_if_due(void)
+{
+    static const BYTE nums[] = { VX_VERSION_NUMS };
+    DWORD version = (DWORD)nums[0] << 24 | nums[1] << 16 | nums[2] << 8 | nums[3];
+    while (!stopping() && auto_on() && vx_setting(L"AutoScanned", 0) != version) {
+        set_dword(L"AutoScanned", 1);
+        scan_all();
+        log_close();
+        if (stopping() || !auto_on()) return;        /* (cut short: scanned again at the next start) */
+        if (vx_setting(L"AutoScanned", 0) == 1) set_dword(L"AutoScanned", version);
+    }
+}
+
 DWORD WINAPI worker(LPVOID p)
 {
-    HKEY k;
-    DWORD v = 0, cb = sizeof(v), type;
-    BOOL scanned = FALSE;
     /* below-normal CPU priority, but normal disk priority: "background mode"
      * made Vista take minutes per big program while anything else used the
      * disk, and the user usually starts the program right after installing */
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) {
-        scanned = !RegQueryValueExW(k, L"AutoScanned", NULL, &type, (BYTE *)&v, &cb) && v;
-        RegCloseKey(k);
-    }
-    if (!scanned && auto_on()) {
-        scan_all();
-        log_close();
-        if (!stopping() && auto_on() &&             /* (cut short: scanned again at the next start) */
-            !RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
-            v = 1;
-            RegSetValueExW(k, L"AutoScanned", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
-            RegCloseKey(k);
-        }
-    }
+    scan_if_due();
     /* Sleep until something is due: a queued item's time, something newly
      * queued (g_work), or a change of VistaExt's settings (switched off from
      * the command line). Nothing queued, nothing to wait for: no wake-ups. */
@@ -570,6 +573,7 @@ DWORD WINAPI worker(LPVOID p)
             if (w == WAIT_OBJECT_0 || w == WAIT_FAILED) break;
             if (w == WAIT_OBJECT_0 + 2 && rk)
                 RegNotifyChangeKeyValue(rk, FALSE, REG_NOTIFY_CHANGE_LAST_SET, regev, TRUE);
+            if (w == WAIT_OBJECT_0 + 2) scan_if_due();
             do_due_files();
             if (later != INFINITE && GetTickCount() - last_later >= later - 1000) {
                 last_later = GetTickCount();
