@@ -12,6 +12,23 @@ Updated 2026-12-23. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
+## Beta 1.9 (1.9.0)
+
+New since test 8, each with its cause:
+
+| What failed | Cause | State |
+|---|---|---|
+| Brave's update check | A reset in VistaExt took updaters and services in other folders off its list, and nothing put them back | failed in a Vista VM with test 8, works there with 1.9: updater, both services, the browser |
+| Counter-Strike 2 stood still at the logo (Vista) | Each AVX instruction in software asked Windows about the program's memory: 261 us in a program with 41 MB of code, now 2.6 us | measured in a VM; the game itself not tried yet |
+| Epic Games Launcher ended at once (Vista) | It runs XGETBV, which Vista refuses with 0xC0000096 | starts in a VM; needs Direct3D 11 to open its window |
+| Discord's window ended (Vista) | Its log was written to a handle number of the parent that means something else there | handles checked in a VM; Discord itself to be tried on a real PC |
+
+Steam's service (`Common Files\Steam`) needs a function Vista lacks since Steam's update of December 2026. Valve's
+anti-cheat runs in it, so VistaExt does not add that folder by itself: the user decides.
+
+Epic on 7 x64 (VM): installs, starts, updates itself, then ends in `libGLESv2.dll` while it restarts. On 8.1 x64 it
+installs; its launcher was not seen starting by itself. Open.
+
 ## Released: Beta 1.8 test 7 (1.8.6)
 
 Security fixes, the rich edit fix, numbers of imported functions, Chromium's
