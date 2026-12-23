@@ -232,7 +232,9 @@ static SECURITY_STATUS handshake(cred *c, PCtxtHandle h, const WCHAR *host, ULON
         nh->dwLower = (ULONG_PTR)&g_ctx_mark;
         nh->dwUpper = (ULONG_PTR)t;
     } else if (nh && nh != h) *nh = *h;
-    if (attr) *attr = req & (ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_EXTENDED_ERROR |
+    /* (libcurl compares them with what it asked for and ends the connection where one is missing:
+     * ISC_REQ_USE_SUPPLIED_CREDS, it goes without a client certificate; so it is here) */
+    if (attr) *attr = req & (ISC_REQ_USE_SUPPLIED_CREDS | ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_EXTENDED_ERROR |
                              ISC_REQ_STREAM | ISC_REQ_MANUAL_CRED_VALIDATION);
     if (life) { life->LowPart = 0xFFFFFFFF; life->HighPart = 0x7FFFFFFF; }
     return st;
