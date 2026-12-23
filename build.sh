@@ -138,7 +138,7 @@ build_arch() {
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
         "gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
-        "dcomp:src/dcomp/dcomp.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "dcomp:src/dcomp/dcomp.c$([ "$os" != win8 ] && echo " src/dcomp/tree.c")::-lgdi32 -luser32 -lkernel32 -ladvapi32"
         "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32"
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"

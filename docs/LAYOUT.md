@@ -42,7 +42,7 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 | `mmdvx` | Vista and 7: Windows 8's `ActivateAudioInterfaceAsync` (mmdevapi), which Discord's voice and video part (`discord_media_core.dll`) imports. Only for DLLs that import it | |
 | `icuuc` (as `icuvx`) | Windows 10's ICU converters, which Qt 6.11+ imports in Qt6Core.dll. No converters: Qt keeps to its own encodings, as a Qt built without ICU. Only for programs VistaExt runs that ship no icuuc.dll | |
 | `secvx` | Vista: TLS 1.2 (BearSSL; it has no TLS 1.3) for programs VistaExt runs | `secvx.c`, `newcred.c`, `tls.c`, `certs.c` |
-| `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcmpvx`, `bcryptprimvx` | `combase/uisettings.c`: Windows 10's `UISettings` class (the system colours Qt 6.9+ reads), also built into `olevx` for 8 and 8.1 |
+| `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcvx`, `bcryptprimvx` | `combase/uisettings.c`: Windows 10's `UISettings` class (the system colours Qt 6.9+ reads), also built into `olevx` for 8 and 8.1 · `dcomp/tree.c` (Vista, 7): DirectComposition's device, targets and visuals, with `dxvx/compchain.c`, the swap chains they show |
 | `vxapi` | `vxapi.dll`: all API sets in one file (made by `gen.py`) | |
 | `vxtray` | the icon in the notification area | `vxtray.c` icon and menu · `flyout.c` the small window · `version.c` the custom version · `messages.c` message boxes, for the reports · `run.c` "Open with VistaExt" |
 | `vxcenter` | VistaExt's window | `vxcenter.c` the command line · `window.c` · `jobs.c` what it does as administrator |

@@ -13,16 +13,17 @@ static char  *g_cmdA;
 /* ---- extra command line arguments ---------------------------------------
  * kernel32 caches the command line before we run, so the program
  * gets the extended line through these two wrappers. */
-static void build_cmdline(void)
+static void build_cmdline(const WCHAR *more)
 {
     const WCHAR *orig = GetCommandLineW();
-    SIZE_T n = vx_wcslen(orig) + vx_wcslen(g_layer.args) + 2;
+    SIZE_T n = vx_wcslen(orig) + vx_wcslen(g_layer.args) + vx_wcslen(more) + 2;
     int na;
     g_cmdW = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
     if (!g_cmdW) return;
     vx_wcscpyn(g_cmdW, orig, n);
     vx_wcscatn(g_cmdW, L" ", n);
     vx_wcscatn(g_cmdW, g_layer.args, n);
+    vx_wcscatn(g_cmdW, more, n);
     na = WideCharToMultiByte(CP_ACP, 0, g_cmdW, -1, NULL, 0, NULL, NULL);
     if (na > 0) {
         g_cmdA = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)na);
@@ -80,6 +81,23 @@ static BOOL args_for(const WCHAR *exe)
 {
     if (!g_layer.args[0] || has_type_switch(GetCommandLineW())) return FALSE;
     return vx_wcsnicmp(g_layer.args, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS)) || chromium_itself(exe);
+}
+
+/* Chromium's setting with the GPU on. No Windows before 10 has the
+ * DirectComposition it draws with (IDCompositionDevice3), and it has its own switch for
+ * that: "--disable-direct-composition". The browser hands it to its GPU process, which
+ * then draws into an ordinary swap chain of the window, and gives its windows
+ * the redirection surface that needs, also when it is told Windows 11 (gl_switches.cc,
+ * components/viz/common/features.cc ShouldRemoveRedirectionBitmap). Without
+ * the switch Chromium finds out by itself up to 158; 159's GPU process ends where
+ * the device is refused in any other way than src/dcomp does it. It came between 135
+ * and 138; older ones do not look at it, and need nothing. */
+static const WCHAR *chromium_more(void)
+{
+    const WCHAR *a = g_layer.args;
+    if (vx_wcsnicmp(a, VX_CHROMIUM_GPU_ARGS, vx_wcslen(VX_CHROMIUM_GPU_ARGS))) return L"";
+    for (; *a; a++) if (!vx_wcsnicmp(a, L"--disable-gpu", 13) && (!a[13] || a[13] == ' ')) return L"";
+    return L" --disable-direct-composition";
 }
 
 /* the program's settings, as looked up at start (versvx asks here instead
@@ -280,7 +298,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
             /* Chromium/Electron helper processes (same program, "--type=...")
              * get their switches from the main process, and some of them
              * (the crash reporter) refuse options they do not know */
-            if (args_for(exe)) build_cmdline();
+            if (args_for(exe)) build_cmdline(chromium_more());
         }
         {   /* what this program's children inherit when they have no setting
              * of their own (vx_effective_layer): never one from further up */
