@@ -325,124 +325,9 @@ VX_EXPORT NTSTATUS NTAPI vx_ApiSetQueryApiSetPresence(const UNICODE_STRING *name
 }
 #endif
 
-/* ---- NtWaitForAlertByThreadId / NtAlertThreadByThreadId (Windows 8 / 10) ---- */
+/* NtWaitForAlertByThreadId, NtAlertThreadByThreadId, wait completion packets: ntwait.c */
 #if VX_OS < 602
-#define ALERT_SLOTS 256
-static SRWLOCK g_alert_lock = SRWLOCK_INIT;
-static struct { DWORD tid; CONDITION_VARIABLE cv; LONG signaled; LONG waiters; } g_alerts[ALERT_SLOTS];
-
-static int alert_slot(DWORD tid, BOOL create)
-{
-    int i, free_i = -1;
-    for (i = 0; i < ALERT_SLOTS; i++) {
-        if (g_alerts[i].tid == tid) return i;
-        if (!g_alerts[i].tid && free_i < 0) free_i = i;
-    }
-    /* If all 256 slots are full, reap dead-thread slots whose unmatched alerts
-     * would otherwise leak permanently. */
-    if (create && free_i < 0) {
-        for (i = 0; i < ALERT_SLOTS; i++) {
-            if (g_alerts[i].tid && g_alerts[i].waiters == 0) {
-                HANDLE th = OpenThread(SYNCHRONIZE, FALSE, g_alerts[i].tid);
-                if (!th || WaitForSingleObject(th, 0) == WAIT_OBJECT_0) {
-                    if (th) CloseHandle(th);
-                    g_alerts[i].tid = 0;
-                    g_alerts[i].signaled = 0;
-                    if (free_i < 0) free_i = i;
-                } else {
-                    CloseHandle(th);
-                }
-            }
-        }
-    }
-    if (create && free_i >= 0) {
-        g_alerts[free_i].tid = tid;
-        g_alerts[free_i].signaled = 0;
-        g_alerts[free_i].waiters = 0;
-        InitializeConditionVariable(&g_alerts[free_i].cv);
-        return free_i;
-    }
-    return -1;
-}
-
-static void alert_gc(int s)
-{
-    if (s >= 0 && g_alerts[s].waiters == 0 && g_alerts[s].signaled == 0)
-        g_alerts[s].tid = 0;
-}
-
-static DWORD hns_to_ms(LONGLONG t)
-{
-    ULONGLONG r, q = 0;
-    int bit;
-    if (t > 0) {
-        FILETIME now;
-        GetSystemTimeAsFileTime(&now);
-        t -= ((LONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
-        if (t <= 0) return 0;
-    } else {
-        if (t == 0) return 0;
-        t = -t;
-    }
-    if (t >= 42949672940000LL) return INFINITE - 1;
-    r = (ULONGLONG)t + 9999ULL;
-    for (bit = 32; bit >= 0; bit--) {
-        ULONGLONG d = 10000ULL << bit;
-        if (r >= d) { r -= d; q |= (1ULL << bit); }
-    }
-    return q >= INFINITE ? INFINITE - 1 : (DWORD)q;
-}
-
-VX_EXPORT NTSTATUS NTAPI vx_NtWaitForAlertByThreadId(const void *addr, const LARGE_INTEGER *timeout)
-{
-    DWORD tid = GetCurrentThreadId(), ms = timeout ? hns_to_ms(timeout->QuadPart) : INFINITE;
-    DWORD saved_err = GetLastError(), start = (ms != INFINITE && ms != 0) ? GetTickCount() : 0, rem = ms;
-    int s;
-    NTSTATUS ret = 0x00000101; /* STATUS_ALERTED */
-    VX_TRACE("NtWaitForAlertByThreadId");
-    (void)addr;
-    AcquireSRWLockExclusive(&g_alert_lock);
-    s = alert_slot(tid, TRUE);
-    if (s < 0) { ReleaseSRWLockExclusive(&g_alert_lock); SetLastError(saved_err); return 0xC000009A; /* STATUS_INSUFFICIENT_RESOURCES */ }
-    g_alerts[s].waiters++;
-    while (!g_alerts[s].signaled) {
-        if (!SleepConditionVariableSRW(&g_alerts[s].cv, &g_alert_lock, rem, 0)) {
-            if (!g_alerts[s].signaled && GetLastError() == ERROR_TIMEOUT) {
-                ret = 0x00000102; /* STATUS_TIMEOUT */
-                break;
-            }
-        }
-        if (!g_alerts[s].signaled && ms != INFINITE) {
-            DWORD el = GetTickCount() - start;
-            if (el >= ms) { ret = 0x00000102; break; }
-            rem = ms - el;
-        }
-    }
-    if (g_alerts[s].signaled) {
-        g_alerts[s].signaled = 0;
-        ret = 0x00000101; /* STATUS_ALERTED */
-    }
-    g_alerts[s].waiters--;
-    alert_gc(s);
-    ReleaseSRWLockExclusive(&g_alert_lock);
-    SetLastError(saved_err);
-    return ret;
-}
-
-VX_EXPORT NTSTATUS NTAPI vx_NtAlertThreadByThreadId(HANDLE tid_h)
-{
-    DWORD tid = (DWORD)(ULONG_PTR)tid_h;
-    int s;
-    VX_TRACE("NtAlertThreadByThreadId");
-    AcquireSRWLockExclusive(&g_alert_lock);
-    s = alert_slot(tid, TRUE);
-    if (s >= 0) {
-        g_alerts[s].signaled = 1;
-        WakeConditionVariable(&g_alerts[s].cv);
-    }
-    ReleaseSRWLockExclusive(&g_alert_lock);
-    return 0;
-}
+NTSTATUS NTAPI vx_NtAlertThreadByThreadId(HANDLE);
 #endif
 
 VX_EXPORT NTSTATUS NTAPI vx_NtAlertThreadByThreadIdEx(HANDLE tid_h, PRTL_SRWLOCK lock)
@@ -593,175 +478,6 @@ VX_EXPORT NTSTATUS NTAPI vx_NtCompareObjects(HANDLE a, HANDLE b)
     return st;
 }
 
-/* ---- WaitCompletionPacket (Windows 8+, used by Firefox, libuv, tokio, Go) ----
- * Backed by a real Win32 Event handle as the packet token so CloseHandle /
- * NtClose never raises STATUS_INVALID_HANDLE, paired with RegisterWaitForSingleObject
- * + NtSetIoCompletion when associated with an IOCP and target handle. */
-#if VX_OS < 602
-typedef struct {
-    HANDLE token; /* real Win32 event handle returned to caller */
-    HANDLE wait_reg;
-    HANDLE iocp;
-    PVOID key_ctx;
-    PVOID apc_ctx;
-    NTSTATUS io_status;
-    ULONG_PTR io_info;
-    BOOL associated;
-    BOOL fired;
-} vx_wait_pkt;
-
-#define VX_MAX_WAIT_PKTS 128
-static vx_wait_pkt g_wpkts[VX_MAX_WAIT_PKTS];
-static SRWLOCK g_wpkt_lock = SRWLOCK_INIT;
-
-static NTSTATUS (NTAPI *get_nt_set_io_completion(void))(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR)
-{
-    typedef NTSTATUS (NTAPI *fn_t)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR);
-    static fn_t volatile p_fn;
-    static volatile LONG init;
-    if (!init) {
-        p_fn = (fn_t)(void *)vx_native(NTDLL, "NtSetIoCompletion");
-        InterlockedExchange(&init, 1);
-    }
-    return p_fn;
-}
-
-static void CALLBACK wpkt_cb(PVOID param, BOOLEAN timed_out)
-{
-    vx_wait_pkt *pkt = (vx_wait_pkt *)param;
-    HANDLE iocp = NULL;
-    PVOID key_ctx = NULL, apc_ctx = NULL;
-    NTSTATUS io_st = 0;
-    ULONG_PTR io_info = 0;
-    (void)timed_out;
-    AcquireSRWLockExclusive(&g_wpkt_lock);
-    if (pkt->associated && !pkt->fired) {
-        pkt->fired = TRUE;
-        pkt->associated = FALSE;
-        iocp = pkt->iocp;
-        key_ctx = pkt->key_ctx;
-        apc_ctx = pkt->apc_ctx;
-        io_st = pkt->io_status;
-        io_info = pkt->io_info;
-    }
-    ReleaseSRWLockExclusive(&g_wpkt_lock);
-    if (iocp) {
-        NTSTATUS (NTAPI *p_set)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR) = get_nt_set_io_completion();
-        if (p_set) p_set(iocp, key_ctx, apc_ctx, io_st, io_info);
-    }
-}
-
-static vx_wait_pkt *wpkt_find(HANDLE h)
-{
-    unsigned i;
-    for (i = 0; i < VX_MAX_WAIT_PKTS; i++)
-        if (g_wpkts[i].token == h) return &g_wpkts[i];
-    return NULL;
-}
-
-VX_EXPORT NTSTATUS NTAPI vx_NtCreateWaitCompletionPacket(PHANDLE out, ACCESS_MASK access, POBJECT_ATTRIBUTES oa)
-{
-    HANDLE ev;
-    unsigned i;
-    DWORD saved = GetLastError();
-    VX_TRACE("NtCreateWaitCompletionPacket");
-    (void)access; (void)oa;
-    if (!out) return (NTSTATUS)0xC0000005L;
-    *out = NULL;
-    ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    SetLastError(saved);
-    if (!ev) return (NTSTATUS)0xC0000017L; /* STATUS_NO_MEMORY */
-    AcquireSRWLockExclusive(&g_wpkt_lock);
-    for (i = 0; i < VX_MAX_WAIT_PKTS; i++) {
-        /* Reap closed handles if caller called CloseHandle directly without cancel */
-        if (g_wpkts[i].token) {
-            DWORD fl;
-            if (!GetHandleInformation(g_wpkts[i].token, &fl)) {
-                if (g_wpkts[i].wait_reg) UnregisterWaitEx(g_wpkts[i].wait_reg, NULL);
-                vx_memset(&g_wpkts[i], 0, sizeof(g_wpkts[i]));
-            }
-        }
-        if (!g_wpkts[i].token) {
-            vx_memset(&g_wpkts[i], 0, sizeof(g_wpkts[i]));
-            g_wpkts[i].token = ev;
-            ReleaseSRWLockExclusive(&g_wpkt_lock);
-            *out = ev;
-            return 0;
-        }
-    }
-    ReleaseSRWLockExclusive(&g_wpkt_lock);
-    CloseHandle(ev);
-    return (NTSTATUS)0xC0000017L;
-}
-
-VX_EXPORT NTSTATUS NTAPI vx_NtAssociateWaitCompletionPacket(HANDLE pkt_h, HANDLE iocp, HANDLE target,
-                                                            PVOID key_ctx, PVOID apc_ctx, NTSTATUS io_st,
-                                                            ULONG_PTR io_info, PBOOLEAN already_sig)
-{
-    vx_wait_pkt *pkt;
-    HANDLE old_reg = NULL;
-    DWORD saved = GetLastError();
-    VX_TRACE("NtAssociateWaitCompletionPacket");
-    if (already_sig) *already_sig = FALSE;
-    if (!pkt_h || !iocp || !target) return (NTSTATUS)0xC0000008L;
-    AcquireSRWLockExclusive(&g_wpkt_lock);
-    pkt = wpkt_find(pkt_h);
-    if (!pkt) { ReleaseSRWLockExclusive(&g_wpkt_lock); return (NTSTATUS)0xC0000008L; }
-    if (pkt->associated) { ReleaseSRWLockExclusive(&g_wpkt_lock); return (NTSTATUS)0xC000000DL; }
-    old_reg = pkt->wait_reg;
-    pkt->wait_reg = NULL;
-    ReleaseSRWLockExclusive(&g_wpkt_lock);
-    if (old_reg) UnregisterWaitEx(old_reg, INVALID_HANDLE_VALUE);
-    if (WaitForSingleObject(target, 0) == WAIT_OBJECT_0) {
-        NTSTATUS (NTAPI *p_set)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR) = get_nt_set_io_completion();
-        NTSTATUS st = p_set ? p_set(iocp, key_ctx, apc_ctx, io_st, io_info) : (NTSTATUS)0xC0000001L;
-        SetLastError(saved);
-        if (st >= 0 && already_sig) *already_sig = TRUE;
-        return st;
-    }
-    AcquireSRWLockExclusive(&g_wpkt_lock);
-    pkt = wpkt_find(pkt_h);
-    if (!pkt) { ReleaseSRWLockExclusive(&g_wpkt_lock); SetLastError(saved); return (NTSTATUS)0xC0000008L; }
-    pkt->iocp = iocp;
-    pkt->key_ctx = key_ctx;
-    pkt->apc_ctx = apc_ctx;
-    pkt->io_status = io_st;
-    pkt->io_info = io_info;
-    pkt->associated = TRUE;
-    pkt->fired = FALSE;
-    if (!RegisterWaitForSingleObject(&pkt->wait_reg, target, wpkt_cb, pkt, INFINITE, WT_EXECUTEONLYONCE)) {
-        pkt->associated = FALSE;
-        ReleaseSRWLockExclusive(&g_wpkt_lock);
-        SetLastError(saved);
-        return (NTSTATUS)0xC0000017L;
-    }
-    ReleaseSRWLockExclusive(&g_wpkt_lock);
-    SetLastError(saved);
-    return 0;
-}
-
-VX_EXPORT NTSTATUS NTAPI vx_NtCancelWaitCompletionPacket(HANDLE pkt_h, BOOLEAN remove_signaled)
-{
-    vx_wait_pkt *pkt;
-    HANDLE reg = NULL;
-    BOOL was_assoc;
-    DWORD saved = GetLastError();
-    VX_TRACE("NtCancelWaitCompletionPacket");
-    (void)remove_signaled;
-    AcquireSRWLockExclusive(&g_wpkt_lock);
-    pkt = wpkt_find(pkt_h);
-    if (!pkt) { ReleaseSRWLockExclusive(&g_wpkt_lock); return (NTSTATUS)0xC0000008L; }
-    was_assoc = pkt->associated;
-    pkt->associated = FALSE;
-    reg = pkt->wait_reg;
-    pkt->wait_reg = NULL;
-    ReleaseSRWLockExclusive(&g_wpkt_lock);
-    if (reg) UnregisterWaitEx(reg, INVALID_HANDLE_VALUE);
-    SetLastError(saved);
-    return was_assoc ? 0 : (NTSTATUS)0x00000103L /* STATUS_PENDING / already fired */;
-}
-#endif
-
 #if VX_OS < 601
 VX_EXPORT NTSTATUS NTAPI vx_NtAllocateReserveObject(PHANDLE out, POBJECT_ATTRIBUTES oa, ULONG type)
 {
@@ -780,7 +496,8 @@ VX_EXPORT NTSTATUS NTAPI vx_NtAllocateReserveObject(PHANDLE out, POBJECT_ATTRIBU
 VX_EXPORT NTSTATUS NTAPI vx_NtSetIoCompletionEx(HANDLE iocp, HANDLE reserve, PVOID key_ctx, PVOID apc_ctx,
                                                 NTSTATUS io_st, ULONG_PTR io_info)
 {
-    NTSTATUS (NTAPI *p_set)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR) = get_nt_set_io_completion();
+    NTSTATUS (NTAPI *p_set)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR) =
+        (NTSTATUS (NTAPI *)(HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR))(void *)GetProcAddress(GetModuleHandleW(NTDLL), "NtSetIoCompletion");
     VX_TRACE("NtSetIoCompletionEx");
     (void)reserve;
     return p_set ? p_set(iocp, key_ctx, apc_ctx, io_st, io_info) : (NTSTATUS)0xC0000002L;
@@ -888,6 +605,8 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlQueryWnfStateData(ULONG *change_stamp, ULONGLONG 
     return 0;
 }
 
+/* The states are published by services of Windows 8 and later; here nobody publishes
+ * one. So: never published (stamp 0, no data), and a subscription never fires. */
 static volatile LONG g_wnf_sub_id;
 
 VX_EXPORT NTSTATUS NTAPI vx_RtlSubscribeWnfStateChangeNotification(PVOID *sub, ULONGLONG state_name,

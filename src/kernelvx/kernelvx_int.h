@@ -5,8 +5,8 @@
  *   process.c    starting processes
  *   watch.c      what is known about the program when it goes wrong
  * and the functions these Windows lack, or have with less in them:
- *   absent.c (app packages, pseudo consoles), file.c, handle.c, locale.c, memory.c,
- *   path.c, pool.c, power.c, synch.c, sysinfo.c, thread.c, xstate.c */
+ *   absent.c (app packages, pseudo consoles), file.c, handle.c, locale.c, memory.c, vmem.c,
+ *   path.c, pool.c, power.c, synch.c, sysinfo.c, thread.c, threadinfo.c, xstate.c */
 #ifndef KERNELVX_INT_H
 #define KERNELVX_INT_H
 #include "../common/vx.h"

@@ -111,11 +111,11 @@ build_arch() {
     # name : sources : extra cflags : libs
     local comps=(
         "kernelvx:$(echo src/kernelvx/*.c)::-lkernel32 -ladvapi32 -lntdll"
-        "uservx:src/uservx/uservx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
+        "uservx:$(echo src/uservx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
         "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
         "shcore:src/shcore/shcore.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
-        "ntvx:src/ntvx/ntvx.c::-lntdll -lkernel32 -ladvapi32"
+        "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
         "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
@@ -137,7 +137,7 @@ build_arch() {
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
-        "gdivx:src/gdivx/gdivx.c::-lgdi32 -luser32 -lkernel32 -ladvapi32"
+        "gdivx:$(echo src/gdivx/*.c)::-lgdi32 -luser32 -lkernel32 -ladvapi32"
         "dcomp:src/dcomp/dcomp.c$([ "$os" != win8 ] && echo " src/dcomp/tree.c")::-lgdi32 -luser32 -lkernel32 -ladvapi32"
         "dwmvx:src/dwmvx/dwmvx.c::-luser32 -lkernel32 -ladvapi32"
         # UI Automation calls of Windows 8 (Vista, 7) and 10 (all)

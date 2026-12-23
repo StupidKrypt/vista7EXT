@@ -9,77 +9,6 @@ VX_EXPORT void WINAPI vx_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR 
     *high = (ULONG_PTR)((NT_TIB *)teb)->StackBase;
 }
 
-static SRWLOCK g_tdesc_lock = SRWLOCK_INIT;
-static struct { DWORD tid; WCHAR *desc; } g_tdesc[128];
-
-VX_EXPORT HRESULT WINAPI vx_SetThreadDescription(HANDLE h, PCWSTR d)
-{
-    DWORD tid = GetThreadId(h);
-    unsigned i, slot = 128;
-    WCHAR *copy = NULL, *old_desc = NULL;
-    VX_TRACE("SetThreadDescription");
-    /* SetThreadDescription only needs THREAD_SET_LIMITED_INFORMATION on Win10;
-     * if GetThreadId fails due to a set-only handle, succeed silently rather
-     * than regressing with E_ACCESSDENIED. */
-    if (!tid) {
-        DWORD err = GetLastError();
-        if (err == ERROR_ACCESS_DENIED && h && h != INVALID_HANDLE_VALUE) return S_OK;
-        return HRESULT_FROM_WIN32(err ? err : ERROR_INVALID_HANDLE);
-    }
-    if (d) {
-        SIZE_T n = vx_wcslen(d) + 1;
-        if (!(copy = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) return E_OUTOFMEMORY;
-        vx_memcpy(copy, d, n * sizeof(WCHAR));
-    }
-    AcquireSRWLockExclusive(&g_tdesc_lock);
-    for (i = 0; i < 128; i++) {
-        if (g_tdesc[i].tid == tid) { slot = i; break; }
-        if (!g_tdesc[i].tid && slot == 128) slot = i;
-    }
-    if (slot == 128) slot = tid & 127; /* evict hash slot if > 128 distinct threads named */
-    old_desc = g_tdesc[slot].desc;
-    g_tdesc[slot].tid = copy ? tid : 0;
-    g_tdesc[slot].desc = copy;
-    ReleaseSRWLockExclusive(&g_tdesc_lock);
-    if (old_desc) HeapFree(GetProcessHeap(), 0, old_desc);
-    return S_OK;
-}
-
-VX_EXPORT HRESULT WINAPI vx_GetThreadDescription(HANDLE h, PWSTR *d)
-{
-    DWORD tid;
-    unsigned i;
-    WCHAR tmp[256];
-    SIZE_T n = 0;
-    WCHAR *heap_copy = NULL;
-    VX_TRACE("GetThreadDescription");
-    if (!d) return E_INVALIDARG;
-    *d = NULL;
-    tid = GetThreadId(h);
-    if (!tid) return HRESULT_FROM_WIN32(GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE);
-    AcquireSRWLockShared(&g_tdesc_lock);
-    for (i = 0; i < 128; i++) {
-        if (g_tdesc[i].tid == tid && g_tdesc[i].desc) {
-            n = vx_wcslen(g_tdesc[i].desc) + 1;
-            if (n <= 256) vx_memcpy(tmp, g_tdesc[i].desc, n * sizeof(WCHAR));
-            break;
-        }
-    }
-    if (n > 256) {
-        heap_copy = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
-        if (heap_copy) vx_memcpy(heap_copy, g_tdesc[i].desc, n * sizeof(WCHAR));
-    }
-    ReleaseSRWLockShared(&g_tdesc_lock);
-    if (n > 256) { *d = heap_copy; return *d ? S_OK : E_OUTOFMEMORY; }
-    if (n > 0) {
-        *d = LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR));
-        if (*d) vx_memcpy(*d, tmp, n * sizeof(WCHAR));
-        return *d ? S_OK : E_OUTOFMEMORY;
-    }
-    *d = LocalAlloc(LPTR, sizeof(WCHAR));
-    return *d ? S_OK : E_OUTOFMEMORY;
-}
-
 /* CreateWaitableTimerExW is NOT wrapped: stripping CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
  * (0x2) makes Chromium/Electron/Discord skip timeBeginPeriod(1) and suffer 15.6ms jitter. */
 
@@ -115,7 +44,8 @@ static BOOL nt_result(LONG st)
 static BOOL page_priority(HANDLE h, BOOL thread, BOOL set, LPVOID info, DWORD size)
 {
     ULONG v;
-    if (!info || size != sizeof(ULONG)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (size != sizeof(ULONG)) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }     /* as Windows 8 */
+    if (!info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (set) {
         v = *(ULONG *)info;
         if (v < 1 || v > VX_MEMORY_PRIORITY_NORMAL) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -380,22 +310,3 @@ VX_EXPORT PVOID WINAPI vx_TlsGetValue2(DWORD index)
     SetLastError(e);
     return v;
 }
-
-VX_EXPORT BOOL WINAPI vx_GetProcessDefaultCpuSets(HANDLE p, PULONG ids, ULONG cap, PULONG req)
-{
-    VX_TRACE("GetProcessDefaultCpuSets");
-    (void)p; (void)ids; (void)cap;
-    if (!req) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *req = 0;
-    return TRUE;
-}
-VX_EXPORT BOOL WINAPI vx_SetProcessDefaultCpuSets(HANDLE p, const ULONG *ids, ULONG n) { VX_TRACE("SetProcessDefaultCpuSets"); (void)p; (void)ids; (void)n; return TRUE; }
-VX_EXPORT BOOL WINAPI vx_GetThreadSelectedCpuSets(HANDLE t, PULONG ids, ULONG cap, PULONG req)
-{
-    VX_TRACE("GetThreadSelectedCpuSets");
-    (void)t; (void)ids; (void)cap;
-    if (!req) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    *req = 0;
-    return TRUE;
-}
-VX_EXPORT BOOL WINAPI vx_SetThreadSelectedCpuSets(HANDLE t, const ULONG *ids, ULONG n) { VX_TRACE("SetThreadSelectedCpuSets"); (void)t; (void)ids; (void)n; return TRUE; }

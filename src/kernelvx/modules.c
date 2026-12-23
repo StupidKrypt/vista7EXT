@@ -785,13 +785,20 @@ static HMODULE load_ex(LPCWSTR name, HANDLE file, DWORD flags)
     if (native < 0) native = vx_native(K32, "AddDllDirectory") != NULL;
     if (native) {
         HMODULE h = LoadLibraryExW(name, file, flags);
-        if (!h && (flags & 0x0000E080u) && GetLastError() == ERROR_INVALID_PARAMETER)
-            h = LoadLibraryExW(name, file, flags & ~0x0000E080u);
+        /* (not without VX_REQUIRE_SIGNED: Windows 7 cannot check, and says so) */
+        if (!h && (flags & 0x0000E000u) && GetLastError() == ERROR_INVALID_PARAMETER)
+            h = LoadLibraryExW(name, file, flags & ~0x0000E000u);
+        if (!h && (flags & VX_REQUIRE_SIGNED)) VX_TRACE("LoadLibraryEx: a DLL whose signature Windows shall check was not loaded");
         return h;
     }
+    if (flags & VX_REQUIRE_SIGNED) {
+        VX_TRACE("LoadLibraryEx: a DLL whose signature Windows shall check was not loaded");
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
     search = flags & VX_SEARCH_MASK;
-    plain = flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED);
-    if (!search && !(flags & VX_REQUIRE_SIGNED) && g_default_dirs && !(flags & LOAD_WITH_ALTERED_SEARCH_PATH))
+    plain = flags & ~VX_SEARCH_MASK;
+    if (!search && g_default_dirs && !(flags & LOAD_WITH_ALTERED_SEARCH_PATH))
         search = g_default_dirs;
     if (search & VX_SEARCH_DEFAULT_DIRS) search |= VX_SEARCH_APP_DIR | VX_SEARCH_USER_DIRS | VX_SEARCH_SYSTEM32;
     if (name && search) {
@@ -840,7 +847,7 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags
     WCHAR w[MAX_PATH];
     if (!name) return vx_LoadLibraryExW(NULL, file, flags);
     if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH))
-        return LoadLibraryExA(name, file, flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED));
+        return LoadLibraryExA(name, file, flags & ~VX_SEARCH_MASK);
     return vx_LoadLibraryExW(w, file, flags);
 }
 
@@ -1095,11 +1102,12 @@ VX_EXPORT HRESULT WINAPI vx_ResolveDelayLoadsFromDll(PVOID base, LPCSTR target_d
         IMAGE_NT_HEADERS *nt;
         IMAGE_DATA_DIRECTORY dd;
         const DWORD *d;
+        BOOL found = !target_dll, failed = FALSE;
         if (dos->e_magic != IMAGE_DOS_SIGNATURE) return E_INVALIDARG;
         nt = (IMAGE_NT_HEADERS *)((BYTE *)base + dos->e_lfanew);
         if (nt->Signature != IMAGE_NT_SIGNATURE) return E_INVALIDARG;
         dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-        if (!dd.VirtualAddress) return S_OK;
+        if (!dd.VirtualAddress) return target_dll ? (HRESULT)0xC0000135L : S_OK;
         for (d = (const DWORD *)((BYTE *)base + dd.VirtualAddress); d[1]; d += 8) {
             BOOL rva = (d[0] & 1) != 0;
             const char *dll  = d[1] ? (rva ? (const char *)((const BYTE *)base + d[1]) : (const char *)(ULONG_PTR)d[1]) : NULL;
@@ -1107,9 +1115,13 @@ VX_EXPORT HRESULT WINAPI vx_ResolveDelayLoadsFromDll(PVOID base, LPCSTR target_d
             ULONG_PTR *int_p = d[4] ? (rva ? (ULONG_PTR *)((BYTE *)base + d[4]) : (ULONG_PTR *)(ULONG_PTR)d[4]) : NULL;
             if (!iat || !int_p) continue;
             if (target_dll && dll && vx_stricmp(dll, target_dll)) continue;
+            found = TRUE;
             for (; *int_p; int_p++, iat++)
-                vx_ResolveDelayLoadedAPI(base, d, NULL, NULL, iat, flags);
+                if (!vx_ResolveDelayLoadedAPI(base, d, NULL, NULL, iat, flags)) failed = TRUE;
         }
+        /* what Windows 8 answers: STATUS_DLL_NOT_FOUND, STATUS_DELAY_LOAD_FAILED */
+        if (!found) return (HRESULT)0xC0000135L;
+        if (failed) return (HRESULT)0xC0000412L;
     }
     return S_OK;
 }

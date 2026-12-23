@@ -13,13 +13,27 @@
 #define OWN(name, rettype, params, args) VX_TRACE(#name)
 #endif
 
-static volatile LONG g_dpi_awareness = -1; /* -1 unset; 0 unaware, 1 system, 2 pm, 3 pmv2 */
+/* The process's DPI awareness is kept in one place, uservx (user32's functions set it
+ * too: SetProcessDpiAwarenessContext). A user32 function by its companion: */
+static FARPROC uvx_sym(const char *name)
+{
+    HMODULE u = GetModuleHandleW(L"uservx.dll");
+    if (!u) u = LoadLibraryW(L"uservx.dll");
+    return u ? GetProcAddress(u, name) : NULL;
+}
+
+static BOOL get_awareness(HANDLE p, int *v)
+{
+    BOOL (WINAPI *get)(HANDLE, int *) = (BOOL (WINAPI *)(HANDLE, int *))(void *)uvx_sym("GetProcessDpiAwarenessInternal");
+    if (get) return get(p, v);
+    *v = IsProcessDPIAware() ? 1 : 0;
+    return TRUE;
+}
 
 static int current_awareness(void)
 {
-    LONG v = g_dpi_awareness;
-    if (v >= 0) return (int)v;
-    return IsProcessDPIAware() ? 1 : 0;
+    int v;
+    return get_awareness(GetCurrentProcess(), &v) ? v : 0;
 }
 
 VX_EXPORT HRESULT WINAPI vx_GetDpiForMonitor(HMONITOR m, int type, UINT *x, UINT *y)
@@ -35,13 +49,12 @@ VX_EXPORT HRESULT WINAPI vx_GetDpiForMonitor(HMONITOR m, int type, UINT *x, UINT
 
 VX_EXPORT HRESULT WINAPI vx_SetProcessDpiAwareness(int v)
 {
-    LONG prev;
+    BOOL (WINAPI *set)(int);
     OWN(SetProcessDpiAwareness, HRESULT, (int v), (v));
     if (v < 0 || v > 2) return E_INVALIDARG;
-    if (g_dpi_awareness >= 0) return E_ACCESSDENIED;
+    if ((set = (BOOL (WINAPI *)(int))(void *)uvx_sym("SetProcessDpiAwarenessInternal")))
+        return set(v) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
     if (IsProcessDPIAware() && v == 0) return E_ACCESSDENIED;
-    prev = InterlockedCompareExchange(&g_dpi_awareness, v, -1);
-    if (prev >= 0) return E_ACCESSDENIED;
     if (v) SetProcessDPIAware();
     return S_OK;
 }
@@ -50,8 +63,7 @@ VX_EXPORT HRESULT WINAPI vx_GetProcessDpiAwareness(HANDLE p, int *v)
 {
     OWN(GetProcessDpiAwareness, HRESULT, (HANDLE p, int *v), (p, v));
     if (!v) return E_INVALIDARG;
-    *v = current_awareness();
-    return S_OK;
+    return get_awareness(p ? p : GetCurrentProcess(), v) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
 
 static int scale_factor(void)
