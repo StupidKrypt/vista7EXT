@@ -15,6 +15,8 @@
  * instruction, for XMM0 and XMM1, is made once and kept (stub). What SSE has not
  * is written out below.
  *
+ * XGETBV is answered too: SSE only.
+ *
  * CPUID still tells the truth: a program that asks keeps its own SSE code, which is
  * many times faster than this. An instruction not done here (AVX-512, AMD's
  * XOP...) ends as before. Used only where XGETBV says that Windows does not save
@@ -1095,7 +1097,14 @@ static int avx_step(insn *d, CONTEXT *c, uppers *u)
 #endif
     d->bad = d->wrote = FALSE;
     d->raised = 0;
-    if (!decode(d, *ip)) return 0;
+    if (!decode(d, *ip)) {
+        /* XGETBV, asked without looking first whether Windows has it (CPUID's OSXSAVE; the Epic Games Launcher does
+         * if the processor has AVX2): Windows saves the x87 and SSE registers, not AVX's. */
+        if (d->i[0] != 0x0F || d->i[1] != 0x01 || d->i[2] != 0xD0 || (DWORD)*gpr(c, 1)) return 0;
+        *gpr(c, 0) = 3; *gpr(c, 2) = 0;
+        *ip += 3;
+        return 1;
+    }
     ok = d->map == 1 ? map1(d) : d->map == 2 ? map2(d) : map3(d);
     if (!ok) return 0;
     if (d->bad) return -1;
@@ -1116,7 +1125,12 @@ static void WINAPI free_uppers(void *p) { if (p) VirtualFree(p, 0, MEM_RELEASE);
 /* Protected programs watch over their own running and are left alone: nothing is done in a process with an
  * anti-cheat, or for code that is encrypted in its file (as the Rockstar launcher's is: Vista ends there). */
 static volatile LONG g_off;
-static HMODULE g_fine[64];          /* modules looked at */
+/* Modules looked at: where each begins and ends. NULL: never used; FREE: unloaded; BUSY: being written. */
+enum { FINE = 256 };
+#define FREE ((void *)1)
+#define BUSY ((void *)2)
+static void *volatile g_fine[FINE];
+static volatile ULONG_PTR g_fine_end[FINE];
 static const WCHAR *const g_guards[] = { L"EasyAntiCheat", L"BEClient", L"BattlEye", L"GameGuard", L"npggNT", L"XIGNCODE", L"x3_x", L"EAAntiCheat", L"RobloxPlayerBeta" };
 
 static BOOL guard_name(const WCHAR *path)
@@ -1172,20 +1186,37 @@ done:
     if (b) VirtualFree(b, 0, MEM_RELEASE);
     return bad;
 }
+static BOOL known_fine(ULONG_PTR ip)
+{
+    int i;
+    void *b;
+    for (i = 0; i < FINE && (b = g_fine[i]); i++)
+        if ((ULONG_PTR)b > 0xFFFF && ip >= (ULONG_PTR)b && ip < g_fine_end[i] && g_fine[i] == b) return TRUE;
+    return FALSE;
+}
 static BOOL module_guarded(HMODULE m)
 {
     int i;
-    for (i = 0; i < 64 && g_fine[i]; i++) if (g_fine[i] == m) return FALSE;
+    void *was;
+    if (known_fine((ULONG_PTR)m)) return FALSE;
     if (file_guarded(m)) return TRUE;
-    if (i < 64) g_fine[i] = m;                      /* (two threads at once: looked at again, no more) */
+    for (i = 0; i < FINE; i++) {                    /* (two threads at once: it is there twice, no more) */
+        was = g_fine[i];
+        if ((was && was != FREE) || InterlockedCompareExchangePointer(&g_fine[i], BUSY, was) != was) continue;
+        g_fine_end[i] = (ULONG_PTR)m + ((IMAGE_NT_HEADERS *)((BYTE *)m + ((IMAGE_DOS_HEADER *)m)->e_lfanew))->OptionalHeader.SizeOfImage;
+        InterlockedExchangePointer(&g_fine[i], m);
+        break;
+    }
     return FALSE;
 }
-/* the program and the code at ip */
+/* the program and the code at ip. VirtualQuery only for a module's first instruction: Vista goes through all pages
+ * of the section for it, 0.26 ms for 41 MB of code (Counter-Strike 2's phonon.dll), a hundred times the rest. */
 static BOOL guarded(ULONG_PTR ip)
 {
     MEMORY_BASIC_INFORMATION mi;
     if (g_off) return TRUE;
     if (module_guarded(GetModuleHandleW(NULL))) { g_off = 1; return TRUE; }
+    if (known_fine(ip)) return FALSE;
     if (!VirtualQuery((void *)ip, &mi, sizeof(mi))) return TRUE;
     return mi.Type == MEM_IMAGE && module_guarded((HMODULE)mi.AllocationBase);
 }
@@ -1197,7 +1228,7 @@ static void CALLBACK on_dll(ULONG why, const dll_note *n, void *ctx)
     int i;
     (void)ctx;
     if (why != 1) {                                 /* unloaded: another may come to its address */
-        for (i = 0; i < 64; i++) if (g_fine[i] == (HMODULE)n->dll) g_fine[i] = (HMODULE)(ULONG_PTR)1;
+        for (i = 0; i < FINE; i++) InterlockedCompareExchangePointer(&g_fine[i], FREE, n->dll);
         return;
     }
     for (i = 0; i < 63 && i < n->base->Length / 2; i++) name[i] = n->base->Buffer[i];
@@ -1237,7 +1268,7 @@ static LONG CALLBACK avx_exception(EXCEPTION_POINTERS *ep)
     uppers *u;
     DWORD err;
     int n, done = 0;
-    if (e->ExceptionCode != 0xC000001D) {
+    if (e->ExceptionCode != 0xC000001D && e->ExceptionCode != 0xC0000096 /* XGETBV, on Vista */) {
         /* avx_copy's memory was not there */
         if (ip >= (ULONG_PTR)avx_copy && ip < (ULONG_PTR)avx_copy_fail && e->NumberParameters >= 2) {
             *ip_of(c) = (ULONG_PTR)avx_copy_fail;
