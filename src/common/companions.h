@@ -46,8 +46,11 @@
 
 #if VX_OS < 602
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0) VX_COMPANION(tbs, tbx, 0)
+/* Windows 8 always has a Direct3D adapter, if only a software one (d2vx.c) */
+#define VX_COMPANION_D2D VX_COMPANION(d2d1, d2vx, VX_NUMBERS)
 #else
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0)
+#define VX_COMPANION_D2D
 #endif
 
 /* Windows 8 moved most of ole32 into combase.dll, which programs also reach
@@ -124,6 +127,7 @@
     VX_COMPANION(d3d11,      d11vx,    0) \
     VX_COMPANION(bcrypt,     bcryvx,   0) \
     VX_COMPANION(dwrite,     dwrvx,    0) \
+    VX_COMPANION_D2D \
     VX_COMPANION_GDI \
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \

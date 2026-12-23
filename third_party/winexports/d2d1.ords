@@ -1,0 +1,13 @@
+# d2d1.dll export ordinals: vista-32, vista-64, win7-32, win7-64, win8-32, win8-64.
+# Each line: ordinal, then <windows>:<name> ("-" = exported by number only).
+1 vista-32:D2D1CreateFactory vista-64:D2D1CreateFactory win7-32:D2D1CreateFactory win7-64:D2D1CreateFactory win8-32:D2D1CreateFactory win8-64:D2D1CreateFactory
+2 vista-32:D2D1MakeRotateMatrix vista-64:D2D1MakeRotateMatrix win7-32:D2D1MakeRotateMatrix win7-64:D2D1MakeRotateMatrix win8-32:D2D1MakeRotateMatrix win8-64:D2D1MakeRotateMatrix
+3 vista-32:D2D1MakeSkewMatrix vista-64:D2D1MakeSkewMatrix win7-32:D2D1MakeSkewMatrix win7-64:D2D1MakeSkewMatrix win8-32:D2D1MakeSkewMatrix win8-64:D2D1MakeSkewMatrix
+4 vista-32:D2D1IsMatrixInvertible vista-64:D2D1IsMatrixInvertible win7-32:D2D1IsMatrixInvertible win7-64:D2D1IsMatrixInvertible win8-32:D2D1IsMatrixInvertible win8-64:D2D1IsMatrixInvertible
+5 vista-32:D2D1InvertMatrix vista-64:D2D1InvertMatrix win7-32:D2D1InvertMatrix win7-64:D2D1InvertMatrix win8-32:D2D1InvertMatrix win8-64:D2D1InvertMatrix
+6 win8-32:D2D1ConvertColorSpace win8-64:D2D1ConvertColorSpace
+7 win8-32:D2D1CreateDevice win8-64:D2D1CreateDevice
+8 win8-32:D2D1CreateDeviceContext win8-64:D2D1CreateDeviceContext
+9 win8-32:D2D1SinCos win8-64:D2D1SinCos
+10 win8-32:D2D1Tan win8-64:D2D1Tan
+11 win8-32:D2D1Vec3Length win8-64:D2D1Vec3Length

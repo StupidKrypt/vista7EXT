@@ -335,10 +335,11 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
         'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof', 'mmdvx': 'mmdevapi',
-        'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp'}
+        'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp',
+        'd2vx': 'd2d1'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -525,7 +526,7 @@ def fixed_ordinals(dll):
 # both kernel32 and kernelbase, whose numbers differ; ws2vx has its own list)
 ORDINAL_DLL = {'uservx': 'user32', 'shellvx': 'shell32', 'advapivx': 'advapi32', 'olevx': 'ole32',
                'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll',
-               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme'}
+               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme', 'd2vx': 'd2d1'}
 
 
 def system_ordinals(dll, arch, os_=None):
@@ -617,6 +618,8 @@ def keep_ordinals(comp, arch, impl, fwd, os_=None):
             ords[name] = num
         else:
             by_number[num] = '%s.#%d' % (dll, num)
+    # functions of newer Windows get the number they have there (d2d1.lib imports by number)
+    ords.update({n: o for n, o in fixed_ordinals(dll).items() if n in impl and n not in ords and o not in by_number})
     if comp == 'uxtvx':
         # Never let lld auto-assign newly added exports into Win10's dark-mode
         # ordinal range (104, 106, 132..139; e.g. Win7 uxtheme ends at @138 so

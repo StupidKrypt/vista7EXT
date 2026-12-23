@@ -1,0 +1,10 @@
+# d2d1.dll (Windows 7 with KB2670838, 8, 8.1, 10 and 11, x86 and x64: the same number wherever
+# the function is there): Microsoft's d2d1.lib imports by number. Vista's and 7's own end at 5.
+6 D2D1ConvertColorSpace
+7 D2D1CreateDevice
+8 D2D1CreateDeviceContext
+9 D2D1SinCos
+10 D2D1Tan
+11 D2D1Vec3Length
+12 D2D1ComputeMaximumScaleFactor
+13 D2D1GetGradientMeshInteriorPointsFromCoonsPatch
