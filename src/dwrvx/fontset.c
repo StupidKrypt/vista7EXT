@@ -1,6 +1,5 @@
 /* fontset.c - IDWriteFontCollection1, IDWriteFontFamily1, IDWriteFont3,
- * IDWriteFontFace3, IDWriteFontSet, IDWriteFontSetBuilder1,
- * IDWriteFontFaceReference, IDWriteInMemoryFontFileLoader, and font aliasing
+ * IDWriteFontFace3, IDWriteInMemoryFontFileLoader, and font aliasing
  * for dwrvx.dll. */
 #include "dwrvx_int.h"
 
@@ -8,8 +7,8 @@
 typedef struct {
     const void *const *vtbl;
     LONG refs;
-    WCHAR *str;
-    WCHAR *locale;
+    UINT32 count;
+    struct { WCHAR *locale, *str; } *items;
 } locstr_wrap;
 
 static HRESULT STDMETHODCALLTYPE ls_query(locstr_wrap *l, REFIID iid, void **out)
@@ -25,130 +24,120 @@ static ULONG STDMETHODCALLTYPE ls_addref(locstr_wrap *l) { return (ULONG)Interlo
 static ULONG STDMETHODCALLTYPE ls_release(locstr_wrap *l)
 {
     LONG n = InterlockedDecrement(&l->refs);
-    if (!n) { dw_free(l->str); dw_free(l->locale); dw_free(l); }
+    if (!n) {
+        UINT32 i;
+        for (i = 0; i < l->count; i++) { dw_free(l->items[i].str); dw_free(l->items[i].locale); }
+        dw_free(l->items);
+        dw_free(l);
+    }
     return (ULONG)n;
 }
-static UINT32 STDMETHODCALLTYPE ls_count(locstr_wrap *l) { return l->str ? 1 : 0; }
+static UINT32 STDMETHODCALLTYPE ls_count(locstr_wrap *l) { return l->count; }
 static HRESULT STDMETHODCALLTYPE ls_find(locstr_wrap *l, const WCHAR *loc, UINT32 *idx, BOOL *exists)
 {
+    UINT32 i;
     if (!idx || !exists) return E_POINTER;
-    *idx = 0;
-    *exists = l->str && loc && !vx_wcsicmp(loc, l->locale ? l->locale : L"en-us");
+    *idx = ~0u;
+    *exists = FALSE;
+    for (i = 0; loc && i < l->count; i++) if (!vx_wcsicmp(loc, l->items[i].locale)) { *idx = i; *exists = TRUE; break; }
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE ls_loclen(locstr_wrap *l, UINT32 idx, UINT32 *len)
+static HRESULT ls_length(locstr_wrap *l, UINT32 idx, BOOL locale, UINT32 *len)
 {
     if (!len) return E_POINTER;
-    if (!l->str || idx > 0) return E_INVALIDARG;
-    *len = (UINT32)vx_wcslen(l->locale ? l->locale : L"en-us");
+    if (idx >= l->count) return E_INVALIDARG;
+    *len = (UINT32)vx_wcslen(locale ? l->items[idx].locale : l->items[idx].str);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE ls_loc(locstr_wrap *l, UINT32 idx, WCHAR *buf, UINT32 sz)
+static HRESULT ls_copy(locstr_wrap *l, UINT32 idx, BOOL locale, WCHAR *buf, UINT32 sz)
 {
     const WCHAR *src;
     if (!buf) return E_POINTER;
-    if (!l->str || idx > 0) return E_INVALIDARG;
-    src = l->locale ? l->locale : L"en-us";
+    if (idx >= l->count) return E_INVALIDARG;
+    src = locale ? l->items[idx].locale : l->items[idx].str;
     if (sz <= vx_wcslen(src)) return 0x8007007A; /* HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) */
     vx_wcscpyn(buf, src, sz);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE ls_strlen(locstr_wrap *l, UINT32 idx, UINT32 *len)
-{
-    if (!len) return E_POINTER;
-    if (!l->str || idx > 0) return E_INVALIDARG;
-    *len = (UINT32)vx_wcslen(l->str);
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE ls_str(locstr_wrap *l, UINT32 idx, WCHAR *buf, UINT32 sz)
-{
-    if (!buf) return E_POINTER;
-    if (!l->str || idx > 0) return E_INVALIDARG;
-    if (sz <= vx_wcslen(l->str)) return 0x8007007A;
-    vx_wcscpyn(buf, l->str, sz);
-    return S_OK;
-}
+static HRESULT STDMETHODCALLTYPE ls_loclen(locstr_wrap *l, UINT32 idx, UINT32 *len) { return ls_length(l, idx, TRUE, len); }
+static HRESULT STDMETHODCALLTYPE ls_loc(locstr_wrap *l, UINT32 idx, WCHAR *buf, UINT32 sz) { return ls_copy(l, idx, TRUE, buf, sz); }
+static HRESULT STDMETHODCALLTYPE ls_strlen(locstr_wrap *l, UINT32 idx, UINT32 *len) { return ls_length(l, idx, FALSE, len); }
+static HRESULT STDMETHODCALLTYPE ls_str(locstr_wrap *l, UINT32 idx, WCHAR *buf, UINT32 sz) { return ls_copy(l, idx, FALSE, buf, sz); }
 
 static const void *const g_ls_vtbl[9] = {
     (void *)ls_query, (void *)ls_addref, (void *)ls_release,
     (void *)ls_count, (void *)ls_find, (void *)ls_loclen, (void *)ls_loc, (void *)ls_strlen, (void *)ls_str
 };
 
-static IDWriteLocalizedStrings *make_locstr(const WCHAR *val)
+/* One more string for *list, which is made with the first */
+HRESULT dwr_add_string(IDWriteLocalizedStrings **list, const WCHAR *locale, const WCHAR *text)
 {
-    locstr_wrap *l = dw_zalloc(sizeof(*l));
-    if (!l) return NULL;
-    l->vtbl = g_ls_vtbl;
-    l->refs = 1;
-    l->str = val ? dw_wcsdup(val) : NULL;
-    l->locale = dw_wcsdup(L"en-us");
-    return (IDWriteLocalizedStrings *)l;
+    locstr_wrap *l = (locstr_wrap *)*list;
+    void *p;
+    if (!l) {
+        if (!(l = dw_zalloc(sizeof(*l)))) return E_OUTOFMEMORY;
+        l->vtbl = g_ls_vtbl;
+        l->refs = 1;
+        *list = (IDWriteLocalizedStrings *)l;
+    }
+    p = l->items ? HeapReAlloc(GetProcessHeap(), 0, l->items, (l->count + 1) * sizeof(*l->items)) : dw_alloc(sizeof(*l->items));
+    if (!p) return E_OUTOFMEMORY;
+    l->items = p;
+    l->items[l->count].locale = dw_wcsdup(locale);
+    l->items[l->count].str = dw_wcsdup(text);
+    l->count++;
+    return l->items[l->count - 1].locale && l->items[l->count - 1].str ? S_OK : E_OUTOFMEMORY;
 }
 
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-    UINT32 count;
-    WCHAR **items;
-} strlist_wrap;
+/* Windows has the names of a font in the order of the locale names; a program that finds
+ * no name in its own language takes the first */
+void dwr_sort_strings(IDWriteLocalizedStrings *list)
+{
+    locstr_wrap *l = (locstr_wrap *)list;
+    UINT32 i, k;
+    if (l) for (i = 1; i < l->count; i++)
+        for (k = i; k && lstrcmpiW(l->items[k - 1].locale, l->items[k].locale) > 0; k--) {
+            WCHAR *a = l->items[k].locale, *b = l->items[k].str;
+            l->items[k] = l->items[k - 1];
+            l->items[k - 1].locale = a;
+            l->items[k - 1].str = b;
+        }
+}
 
-static HRESULT STDMETHODCALLTYPE sl_query(strlist_wrap *s, REFIID iid, void **out)
+/* The same without what is there already */
+HRESULT dwr_add_new_string(IDWriteLocalizedStrings **list, const WCHAR *locale, const WCHAR *text)
+{
+    const locstr_wrap *l = (const locstr_wrap *)*list;
+    UINT32 i;
+    for (i = 0; l && i < l->count; i++) if (!vx_wcsicmp(l->items[i].str, text) && !vx_wcsicmp(l->items[i].locale, locale)) return S_OK;
+    return dwr_add_string(list, locale, text);
+}
+
+/* IDWriteStringList has the same methods but FindLocaleName */
+static HRESULT STDMETHODCALLTYPE sl_query(locstr_wrap *l, REFIID iid, void **out)
 {
     if (!out) return E_POINTER;
     *out = NULL;
     if (!iid || (!IsEqualGUID(iid, &g_iid_unknown) && !IsEqualGUID(iid, &g_iid_strlist))) return E_NOINTERFACE;
-    InterlockedIncrement(&s->refs);
-    *out = s;
+    InterlockedIncrement(&l->refs);
+    *out = l;
     return S_OK;
 }
-static ULONG STDMETHODCALLTYPE sl_addref(strlist_wrap *s) { return (ULONG)InterlockedIncrement(&s->refs); }
-static ULONG STDMETHODCALLTYPE sl_release(strlist_wrap *s)
-{
-    LONG n = InterlockedDecrement(&s->refs);
-    if (!n) {
-        UINT32 i;
-        for (i = 0; i < s->count; i++) dw_free(s->items[i]);
-        dw_free(s->items);
-        dw_free(s);
-    }
-    return (ULONG)n;
-}
-static UINT32 STDMETHODCALLTYPE sl_count(strlist_wrap *s) { return s->count; }
-static HRESULT STDMETHODCALLTYPE sl_loclen(strlist_wrap *s, UINT32 idx, UINT32 *len)
-{
-    if (!len) return E_POINTER;
-    if (idx >= s->count) return E_INVALIDARG;
-    *len = 5; /* "en-us" */
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE sl_loc(strlist_wrap *s, UINT32 idx, WCHAR *buf, UINT32 sz)
-{
-    if (!buf) return E_POINTER;
-    if (idx >= s->count) return E_INVALIDARG;
-    if (sz < 6) return 0x8007007A;
-    vx_wcscpyn(buf, L"en-us", sz);
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE sl_strlen(strlist_wrap *s, UINT32 idx, UINT32 *len)
-{
-    if (!len) return E_POINTER;
-    if (idx >= s->count) return E_INVALIDARG;
-    *len = (UINT32)vx_wcslen(s->items[idx]);
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE sl_str(strlist_wrap *s, UINT32 idx, WCHAR *buf, UINT32 sz)
-{
-    if (!buf) return E_POINTER;
-    if (idx >= s->count) return E_INVALIDARG;
-    if (sz <= vx_wcslen(s->items[idx])) return 0x8007007A;
-    vx_wcscpyn(buf, s->items[idx], sz);
-    return S_OK;
-}
-
 static const void *const g_sl_vtbl[8] = {
-    (void *)sl_query, (void *)sl_addref, (void *)sl_release,
-    (void *)sl_count, (void *)sl_loclen, (void *)sl_loc, (void *)sl_strlen, (void *)sl_str
+    (void *)sl_query, (void *)ls_addref, (void *)ls_release,
+    (void *)ls_count, (void *)ls_loclen, (void *)ls_loc, (void *)ls_strlen, (void *)ls_str
 };
+/* list (its only reference): NULL for no strings */
+HRESULT dwr_as_string_list(IDWriteLocalizedStrings *list, IDWriteStringList **out)
+{
+    locstr_wrap *l = (locstr_wrap *)list;
+    if (!l && !(l = dw_zalloc(sizeof(*l)))) return E_OUTOFMEMORY;
+    if (!list) l->refs = 1;
+    else InterlockedIncrement(&l->refs);
+    l->vtbl = g_sl_vtbl;
+    *out = (IDWriteStringList *)l;
+    return S_OK;
+}
 
 /* ---- Font family aliasing ------------------------------------------------- */
 HRESULT dwr_find_family_aliased(IDWriteFontCollection *fc, const WCHAR *name, UINT32 *idx, BOOL *exists, const WCHAR **resolved)
@@ -173,19 +162,63 @@ HRESULT dwr_find_family_aliased(IDWriteFontCollection *fc, const WCHAR *name, UI
 }
 
 /* ---- IDWriteFontFace3 wrapper --------------------------------------------- */
+/* There is one wrapper per font at a time, whichever of Windows' objects it was asked
+ * from: programs compare font faces by address (gpui finds a face of a text layout
+ * among its own that way). DirectWrite does the same from 7 with KB2670838 on; Vista
+ * and 7 make a new face for the same file. */
 typedef struct {
     const void *const *vtbl;
+    IDWriteFontFace *real;              /* MUST stay second (late.c) */
     LONG refs;
     factory_wrap *fac;
-    IDWriteFontFace *real;
     IDWriteFontFace1 *real1;
     IDWriteFontFace2 *real2;
-    IDWriteFont *font;
-    WCHAR *family;
-    WCHAR *face;
+    IDWriteFont *font;                  /* asked for the first time: ff3_font() */
+    LONG looked;
+    IDWriteFontFile *file;              /* with index and simulations: which font it is */
+    UINT32 index;
+    DWRITE_FONT_SIMULATIONS sim;
 } fface3_wrap;
 
-static const void *const g_fface3_vtbl[49];
+static SRWLOCK g_face_lock = SRWLOCK_INIT;
+static fface3_wrap **g_faces;
+static UINT32 g_nfaces, g_facecap;
+
+/* DirectWrite's own idea of the same file: the loader and its key */
+BOOL dwr_same_file(IDWriteFontFile *a, IDWriteFontFile *b)
+{
+    IDWriteFontFileLoader *la = NULL, *lb = NULL;
+    const void *ka, *kb;
+    UINT32 na = 0, nb = 0;
+    BOOL same = a == b;
+    if (same || !a || !b) return same;
+    if (SUCCEEDED(a->lpVtbl->GetReferenceKey(a, &ka, &na)) && SUCCEEDED(b->lpVtbl->GetReferenceKey(b, &kb, &nb)) && na == nb) {
+        const BYTE *x = ka, *y = kb;
+        while (na && *x == *y) { x++; y++; na--; }
+        same = !na && SUCCEEDED(a->lpVtbl->GetLoader(a, &la)) && SUCCEEDED(b->lpVtbl->GetLoader(b, &lb)) && la == lb;
+    }
+    DW_RELEASE(la);
+    DW_RELEASE(lb);
+    return same;
+}
+
+/* The font as DirectWrite sees it, with its names, weight and style */
+static IDWriteFont *ff3_font(fface3_wrap *w)
+{
+    IDWriteFont *font;
+    if (w->font || w->looked) return w->font;
+    font = w->fac ? dwr_font_of(w->fac->real, w->real) : NULL;
+    if (font && InterlockedCompareExchangePointer((void **)&w->font, font, NULL)) DW_RELEASE(font);
+    InterlockedExchange(&w->looked, 1);
+    return w->font;
+}
+/* known already, from who asked for the face */
+void dwr_face_is(IDWriteFontFace3 *face, IDWriteFont *font)
+{
+    fface3_wrap *w = (fface3_wrap *)face;
+    font->lpVtbl->AddRef(font);
+    if (InterlockedCompareExchangePointer((void **)&w->font, font, NULL)) font->lpVtbl->Release(font);
+}
 
 static HRESULT STDMETHODCALLTYPE ff3_query(fface3_wrap *w, REFIID iid, void **out)
 {
@@ -198,20 +231,26 @@ static HRESULT STDMETHODCALLTYPE ff3_query(fface3_wrap *w, REFIID iid, void **ou
         *out = w;
         return S_OK;
     }
-    return w->real->lpVtbl->QueryInterface(w->real, iid, out);
+    return dwr_qi(w->real, iid, out);
 }
 static ULONG STDMETHODCALLTYPE ff3_addref(fface3_wrap *w) { return (ULONG)InterlockedIncrement(&w->refs); }
 static ULONG STDMETHODCALLTYPE ff3_release(fface3_wrap *w)
 {
     LONG n = InterlockedDecrement(&w->refs);
     if (!n) {
+        /* (dwr_wrap_fface3 may have given it out again meanwhile, and that reference may even be gone) */
+        UINT32 i;
+        AcquireSRWLockExclusive(&g_face_lock);
+        for (i = 0; i < g_nfaces && g_faces[i] != w; i++) ;
+        if (i == g_nfaces || w->refs) { ReleaseSRWLockExclusive(&g_face_lock); return 0; }
+        g_faces[i] = g_faces[--g_nfaces];
+        ReleaseSRWLockExclusive(&g_face_lock);
+        DW_RELEASE(w->file);
         DW_RELEASE(w->real2);
         DW_RELEASE(w->real1);
         DW_RELEASE(w->real);
         DW_RELEASE(w->font);
         if (w->fac) ((IUnknown *)w->fac)->lpVtbl->Release((IUnknown *)w->fac);
-        dw_free(w->family);
-        dw_free(w->face);
         dw_free(w);
     }
     return (ULONG)n;
@@ -249,12 +288,7 @@ static void STDMETHODCALLTYPE ff3_metrics1(fface3_wrap *w, DWRITE_FONT_METRICS1 
     vx_memset(m, 0, sizeof(*m));
     w->real->lpVtbl->GetMetrics(w->real, &m0);
     vx_memcpy(m, &m0, sizeof(m0));
-    m->glyphBoxLeft = 0; m->glyphBoxTop = m0.ascent; m->glyphBoxRight = m0.designUnitsPerEm; m->glyphBoxBottom = -m0.descent;
-    m->subscriptPositionX = 0; m->subscriptPositionY = -(INT16)(m0.descent / 2);
-    m->subscriptSizeX = m->subscriptSizeY = (INT16)(m0.designUnitsPerEm * 2 / 3);
-    m->superscriptPositionX = 0; m->superscriptPositionY = (INT16)(m0.ascent / 2);
-    m->superscriptSizeX = m->superscriptSizeY = (INT16)(m0.designUnitsPerEm * 2 / 3);
-    m->hasTypographicMetrics = FALSE;
+    dwr_sfnt_metrics(w->real, m);
 }
 static HRESULT STDMETHODCALLTYPE ff3_gdimetrics1(fface3_wrap *w, FLOAT sz, FLOAT dip, const DWRITE_MATRIX *tr, DWRITE_FONT_METRICS1 *m)
 {
@@ -263,21 +297,20 @@ static HRESULT STDMETHODCALLTYPE ff3_gdimetrics1(fface3_wrap *w, FLOAT sz, FLOAT
     if (w->real1) return w->real1->lpVtbl->GetGdiCompatibleMetrics(w->real1, sz, dip, tr, m);
     if (!m) return E_POINTER;
     hr = w->real->lpVtbl->GetGdiCompatibleMetrics(w->real, sz, dip, tr, &m0);
-    if (SUCCEEDED(hr)) { vx_memset(m, 0, sizeof(*m)); vx_memcpy(m, &m0, sizeof(m0)); }
+    if (SUCCEEDED(hr)) { vx_memset(m, 0, sizeof(*m)); dwr_sfnt_metrics(w->real, m); vx_memcpy(m, &m0, sizeof(m0)); }
     return hr;
 }
 static void STDMETHODCALLTYPE ff3_caret(fface3_wrap *w, DWRITE_CARET_METRICS *c)
 {
     if (w->real1) { w->real1->lpVtbl->GetCaretMetrics(w->real1, c); return; }
-    if (c) { c->slopeRise = 1; c->slopeRun = 0; c->offset = 0; }
+    if (c) dwr_sfnt_caret(w->real, c);
 }
 static HRESULT STDMETHODCALLTYPE ff3_uranges(fface3_wrap *w, UINT32 maxc, DWRITE_UNICODE_RANGE *r, UINT32 *c)
 {
     if (w->real1) return w->real1->lpVtbl->GetUnicodeRanges(w->real1, maxc, r, c);
-    if (c) *c = 0;
-    return E_NOTIMPL;
+    return dwr_sfnt_ranges(w->real, maxc, r, c);
 }
-static BOOL STDMETHODCALLTYPE ff3_mono(fface3_wrap *w) { return w->real1 ? w->real1->lpVtbl->IsMonospacedFont(w->real1) : FALSE; }
+static BOOL STDMETHODCALLTYPE ff3_mono(fface3_wrap *w) { return w->real1 ? w->real1->lpVtbl->IsMonospacedFont(w->real1) : dwr_sfnt_monospaced(w->real); }
 static HRESULT STDMETHODCALLTYPE ff3_advances(fface3_wrap *w, UINT32 n, const UINT16 *g, INT32 *adv, BOOL sw)
 {
     DWRITE_GLYPH_METRICS *m;
@@ -318,7 +351,7 @@ static BOOL STDMETHODCALLTYPE ff3_haskern(fface3_wrap *w) { return w->real1 ? w-
 static HRESULT STDMETHODCALLTYPE ff3_recmode1(fface3_wrap *w, FLOAT sz, FLOAT dx, FLOAT dy, const DWRITE_MATRIX *tr, BOOL sw, DWRITE_OUTLINE_THRESHOLD th, DWRITE_MEASURING_MODE mm, DWRITE_RENDERING_MODE *rm)
 {
     if (w->real1) return w->real1->lpVtbl->GetRecommendedRenderingMode(w->real1, sz, dx, dy, tr, sw, th, mm, rm);
-    return w->real->lpVtbl->GetRecommendedRenderingMode(w->real, sz, dy > 0 ? dy / 96.0f : 1.0f, mm, NULL, rm);
+    return dwr_recommend(w->fac, w->real, sz, dx, dy, tr, sw, th, mm, NULL, rm, NULL);
 }
 static HRESULT STDMETHODCALLTYPE ff3_vert(fface3_wrap *w, UINT32 n, const UINT16 *nom, UINT16 *vert)
 {
@@ -336,86 +369,102 @@ static HRESULT STDMETHODCALLTYPE ff3_palvals(fface3_wrap *w, UINT32 p, UINT32 fi
     { return w->real2 ? w->real2->lpVtbl->GetPaletteEntries(w->real2, p, first, c, e) : 0x8898500C /* DWRITE_E_NOCOLOR */; }
 static HRESULT STDMETHODCALLTYPE ff3_recmode2(fface3_wrap *w, FLOAT sz, FLOAT dx, FLOAT dy, const DWRITE_MATRIX *tr, BOOL sw, DWRITE_OUTLINE_THRESHOLD th, DWRITE_MEASURING_MODE mm, IDWriteRenderingParams *rp, DWRITE_RENDERING_MODE *rm, DWRITE_GRID_FIT_MODE *gf)
 {
-    HRESULT hr;
     if (w->real2) return w->real2->lpVtbl->GetRecommendedRenderingMode(w->real2, sz, dx, dy, tr, sw, th, mm, rp, rm, gf);
-    if (gf) *gf = DWRITE_GRID_FIT_MODE_DEFAULT;
-    hr = w->real->lpVtbl->GetRecommendedRenderingMode(w->real, sz, dy > 0 ? dy / 96.0f : 1.0f, mm, rp, rm);
-    return hr;
+    return dwr_recommend(w->fac, w->real, sz, dx, dy, tr, sw, th, mm, rp, rm, gf);
 }
 
 /* IDWriteFontFace3 slots 35..48 */
+static DWRITE_FONT_WEIGHT STDMETHODCALLTYPE ff3_weight(fface3_wrap *w);
+static DWRITE_FONT_STRETCH STDMETHODCALLTYPE ff3_stretch(fface3_wrap *w);
+static DWRITE_FONT_STYLE STDMETHODCALLTYPE ff3_style(fface3_wrap *w);
+/* Vista's and 7's DirectWrite know no full and no PostScript name. face: NULL for the font's */
+HRESULT dwr_info_strings(IDWriteFont *font, IDWriteFontFace *face, DWRITE_INFORMATIONAL_STRING_ID id, IDWriteLocalizedStrings **out, BOOL *ex)
+{
+    HRESULT hr = S_OK;
+    IDWriteFontFace *own = NULL;
+    if (!out || !ex) return E_POINTER;
+    *out = NULL;
+    *ex = FALSE;
+    if (font && (FAILED(hr = font->lpVtbl->GetInformationalStrings(font, id, out, ex)) || *ex)) return hr;
+    if (id != DWRITE_INFORMATIONAL_STRING_FULL_NAME && id != DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME) return hr;
+    if (!face && (FAILED(hr = font->lpVtbl->CreateFontFace(font, &own)) || !(face = own))) return FAILED(hr) ? hr : E_FAIL;
+    if (id == DWRITE_INFORMATIONAL_STRING_FULL_NAME) hr = dwr_sfnt_names(face, SFNT_FULL_NAME, out);
+    else hr = dwr_sfnt_names(face, SFNT_POSTSCRIPT_NAME, out);
+    DW_RELEASE(own);
+    *ex = *out != NULL;
+    return hr;
+}
 static HRESULT STDMETHODCALLTYPE ff3_getref(fface3_wrap *w, IDWriteFontFaceReference **out)
 {
-    IDWriteFontFile *file = NULL;
-    UINT32 n = 1;
-    HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
-    if (FAILED(hr = w->real->lpVtbl->GetFiles(w->real, &n, &file)) || !file) return FAILED(hr) ? hr : E_FAIL;
-    hr = dwr_make_ffref(w->fac, file, w->real->lpVtbl->GetIndex(w->real), w->real->lpVtbl->GetSimulations(w->real),
-                        w->font, w->family, NULL, w->face, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, out);
-    DW_RELEASE(file);
-    return hr;
+    return w->file ? dwr_make_ffref(w->fac, w->file, w->index, w->sim, ff3_font(w), out) : E_FAIL;
 }
 static void STDMETHODCALLTYPE ff3_panose(fface3_wrap *w, DWRITE_PANOSE *p)
 {
     IDWriteFont1 *f1 = NULL;
+    IDWriteFont *font = ff3_font(w);
     if (!p) return;
     vx_memset(p, 0, sizeof(*p));
-    if (w->font && SUCCEEDED(w->font->lpVtbl->QueryInterface(w->font, &g_iid_font1, (void **)&f1))) {
+    if (font && SUCCEEDED(dwr_qi(font, &g_iid_font1, (void **)&f1))) {
         f1->lpVtbl->GetPanose(f1, p);
         DW_RELEASE(f1);
     }
 }
+/* What the face is simulated to be, beyond the font it is made of (dwr_font_of) */
+static UINT32 more_than(fface3_wrap *w, IDWriteFont *font, DWRITE_FONT_SIMULATIONS sim)
+    { return font && (w->sim & sim & ~font->lpVtbl->GetSimulations(font)); }
 static DWRITE_FONT_WEIGHT STDMETHODCALLTYPE ff3_weight(fface3_wrap *w)
-    { return w->font ? w->font->lpVtbl->GetWeight(w->font) : DWRITE_FONT_WEIGHT_NORMAL; }
+{
+    IDWriteFont *f = ff3_font(w);
+    return more_than(w, f, DWRITE_FONT_SIMULATIONS_BOLD) ? DWRITE_FONT_WEIGHT_BOLD : f ? f->lpVtbl->GetWeight(f) : DWRITE_FONT_WEIGHT_NORMAL;
+}
 static DWRITE_FONT_STRETCH STDMETHODCALLTYPE ff3_stretch(fface3_wrap *w)
-    { return w->font ? w->font->lpVtbl->GetStretch(w->font) : DWRITE_FONT_STRETCH_NORMAL; }
+    { IDWriteFont *f = ff3_font(w); return f ? f->lpVtbl->GetStretch(f) : DWRITE_FONT_STRETCH_NORMAL; }
 static DWRITE_FONT_STYLE STDMETHODCALLTYPE ff3_style(fface3_wrap *w)
-    { return w->font ? w->font->lpVtbl->GetStyle(w->font) : DWRITE_FONT_STYLE_NORMAL; }
+{
+    IDWriteFont *f = ff3_font(w);
+    DWRITE_FONT_STYLE style = f ? f->lpVtbl->GetStyle(f) : DWRITE_FONT_STYLE_NORMAL;
+    return !style && more_than(w, f, DWRITE_FONT_SIMULATIONS_OBLIQUE) ? DWRITE_FONT_STYLE_OBLIQUE : style;
+}
 static HRESULT STDMETHODCALLTYPE ff3_famnames(fface3_wrap *w, IDWriteLocalizedStrings **out)
 {
     IDWriteFontFamily *fam = NULL;
+    IDWriteFont *font = ff3_font(w);
     HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
-    if (w->font && SUCCEEDED(w->font->lpVtbl->GetFontFamily(w->font, &fam)) && fam) {
+    if (font && SUCCEEDED(font->lpVtbl->GetFontFamily(font, &fam)) && fam) {
         hr = fam->lpVtbl->GetFamilyNames(fam, out);
         DW_RELEASE(fam);
         return hr;
     }
-    *out = make_locstr(w->family ? w->family : L"Segoe UI");
-    return *out ? S_OK : E_OUTOFMEMORY;
+    if (FAILED(hr = dwr_sfnt_names(w->real, SFNT_FAMILY_NAME, out)) || *out) return hr;
+    return dwr_add_string(out, L"en-us", L"");
 }
 static HRESULT STDMETHODCALLTYPE ff3_facenames(fface3_wrap *w, IDWriteLocalizedStrings **out)
 {
+    IDWriteFont *font = ff3_font(w);
     if (!out) return E_POINTER;
     *out = NULL;
-    if (w->font) return w->font->lpVtbl->GetFaceNames(w->font, out);
-    *out = make_locstr(w->face ? w->face : L"Regular");
-    return *out ? S_OK : E_OUTOFMEMORY;
+    if (font) return font->lpVtbl->GetFaceNames(font, out);
+    return dwr_add_string(out, L"en-us", L"Regular");
 }
 static HRESULT STDMETHODCALLTYPE ff3_infostr(fface3_wrap *w, DWRITE_INFORMATIONAL_STRING_ID id, IDWriteLocalizedStrings **out, BOOL *ex)
-{
-    if (!out || !ex) return E_POINTER;
-    *out = NULL;
-    *ex = FALSE;
-    if (w->font) return w->font->lpVtbl->GetInformationalStrings(w->font, id, out, ex);
-    return S_OK;
-}
+    { return dwr_info_strings(ff3_font(w), w->real, id, out, ex); }
 static BOOL STDMETHODCALLTYPE ff3_haschar(fface3_wrap *w, UINT32 cp)
 {
-    BOOL ex = FALSE;
     UINT16 g = 0;
-    if (w->font && SUCCEEDED(w->font->lpVtbl->HasCharacter(w->font, cp, &ex))) return ex;
     if (SUCCEEDED(w->real->lpVtbl->GetGlyphIndices(w->real, &cp, 1, &g))) return g != 0;
     return FALSE;
 }
 static HRESULT STDMETHODCALLTYPE ff3_recmode3(fface3_wrap *w, FLOAT sz, FLOAT dx, FLOAT dy, const DWRITE_MATRIX *tr, BOOL sw, DWRITE_OUTLINE_THRESHOLD th, DWRITE_MEASURING_MODE mm, IDWriteRenderingParams *rp, DWRITE_RENDERING_MODE1 *rm, DWRITE_GRID_FIT_MODE *gf)
 {
     DWRITE_RENDERING_MODE r0 = DWRITE_RENDERING_MODE_DEFAULT;
-    HRESULT hr = ff3_recmode2(w, sz, dx, dy, tr, sw, th, mm, rp, &r0, gf);
-    if (rm) *rm = (DWRITE_RENDERING_MODE1)r0;
+    HRESULT hr;
+    if (!rm) return E_INVALIDARG;
+    hr = ff3_recmode2(w, sz, dx, dy, tr, sw, th, mm, rp, &r0, gf);
+    *rm = (DWRITE_RENDERING_MODE1)r0;
     return hr;
 }
 static BOOL STDMETHODCALLTYPE ff3_charlocal(fface3_wrap *w, UINT32 cp) { return TRUE; }
@@ -425,7 +474,7 @@ static HRESULT STDMETHODCALLTYPE ff3_charslocal(fface3_wrap *w, const WCHAR *c, 
 static HRESULT STDMETHODCALLTYPE ff3_glyphslocal(fface3_wrap *w, const UINT16 *g, UINT32 n, BOOL enq, BOOL *loc)
     { if (!loc) return E_POINTER; *loc = TRUE; return S_OK; }
 
-static const void *const g_fface3_vtbl[49] = {
+const void *const dwr_fface3_vtbl[49] = {
     (void *)ff3_query, (void *)ff3_addref, (void *)ff3_release,
     (void *)ff3_type, (void *)ff3_files, (void *)ff3_index, (void *)ff3_sim, (void *)ff3_sym,
     (void *)ff3_metrics, (void *)ff3_gcount, (void *)ff3_dgmetrics, (void *)ff3_gindices,
@@ -440,225 +489,76 @@ static const void *const g_fface3_vtbl[49] = {
     (void *)ff3_recmode3, (void *)ff3_charlocal, (void *)ff3_glyphlocal, (void *)ff3_charslocal, (void *)ff3_glyphslocal
 };
 
+/* base: Windows' own */
 HRESULT dwr_wrap_fface3(factory_wrap *fac, IDWriteFontFace *base, IDWriteFontFace3 **out)
 {
-    fface3_wrap *w;
-    IDWriteFontCollection *fc = NULL;
+    fface3_wrap *w, *new;
+    IDWriteFontFile *file = NULL;
+    UINT32 n = 0, i, index;
+    DWRITE_FONT_SIMULATIONS sim;
     if (!out) return E_POINTER;
     *out = NULL;
     if (!base) return E_INVALIDARG;
-    if (*(const void **)base == g_fface3_vtbl) {
+    if (*(const void **)base == dwr_fface3_vtbl) {
         base->lpVtbl->AddRef(base);
         *out = (IDWriteFontFace3 *)base;
         return S_OK;
     }
-    w = dw_zalloc(sizeof(*w));
-    if (!w) return E_OUTOFMEMORY;
-    w->vtbl = g_fface3_vtbl;
-    w->refs = 1;
-    w->fac = fac;
-    if (fac) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
-    (w->real = base)->lpVtbl->AddRef(base);
-    base->lpVtbl->QueryInterface(base, &g_iid_fface1, (void **)&w->real1);
-    base->lpVtbl->QueryInterface(base, &g_iid_fface2, (void **)&w->real2);
-    if (fac && SUCCEEDED(fac->real->lpVtbl->GetSystemFontCollection(fac->real, &fc, FALSE)) && fc) {
-        fc->lpVtbl->GetFontFromFontFace(fc, base, &w->font);
-        DW_RELEASE(fc);
+    if (fac) dwr_guard_factory(fac->real);
+    index = base->lpVtbl->GetIndex(base);
+    sim = base->lpVtbl->GetSimulations(base);
+    if (SUCCEEDED(base->lpVtbl->GetFiles(base, &n, NULL)) && n == 1 && FAILED(base->lpVtbl->GetFiles(base, &n, &file))) file = NULL;
+
+    /* (made before the lock: Windows' code and the program's font loaders run in here) */
+    if (!(new = dw_zalloc(sizeof(*new)))) { DW_RELEASE(file); return E_OUTOFMEMORY; }
+    new->vtbl = dwr_fface3_vtbl;
+    new->refs = 1;
+    if ((new->fac = fac)) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
+    (new->real = base)->lpVtbl->AddRef(base);
+    new->file = file;
+    new->index = index;
+    new->sim = sim;
+    dwr_qi(base, &g_iid_fface1, (void **)&new->real1);
+    dwr_qi(base, &g_iid_fface2, (void **)&new->real2);
+
+    AcquireSRWLockExclusive(&g_face_lock);
+    for (w = NULL, i = 0; i < g_nfaces && !w; i++) {
+        fface3_wrap *o = g_faces[i];
+        if (o->real == base || (o->index == index && o->sim == sim && file && dwr_same_file(o->file, file)))
+            InterlockedIncrement(&(w = o)->refs);
+    }
+    if (!w && g_nfaces == g_facecap) {
+        UINT32 cap = g_facecap ? g_facecap * 2 : 32;
+        fface3_wrap **p = g_faces ? HeapReAlloc(GetProcessHeap(), 0, g_faces, cap * sizeof(*p)) : dw_alloc(cap * sizeof(*p));
+        if (p) { g_faces = p; g_facecap = cap; }
+    }
+    if (!w && g_nfaces < g_facecap) { g_faces[g_nfaces++] = w = new; new = NULL; }
+    ReleaseSRWLockExclusive(&g_face_lock);
+    if (new) {                          /* there was one already (or no memory for the list) */
+        DW_RELEASE(new->file);
+        DW_RELEASE(new->real2);
+        DW_RELEASE(new->real1);
+        DW_RELEASE(new->real);
+        if (fac) ((IUnknown *)fac)->lpVtbl->Release((IUnknown *)fac);
+        dw_free(new);
     }
     *out = (IDWriteFontFace3 *)w;
-    return S_OK;
+    return w ? S_OK : E_OUTOFMEMORY;
 }
 
-/* ---- IDWriteFontFaceReference wrapper ------------------------------------- */
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-    factory_wrap *fac;
-    IDWriteFactory *raw_fac;
-    IDWriteFontFile *file;
-    UINT32 index;
-    DWRITE_FONT_SIMULATIONS sim;
-    IDWriteFont *font;
-    WCHAR *family;
-    WCHAR *full;
-    WCHAR *face;
-    DWRITE_FONT_WEIGHT weight;
-    DWRITE_FONT_STRETCH stretch;
-    DWRITE_FONT_STYLE style;
-} ffref_wrap;
+/* A glyph run for Windows' own code */
+const DWRITE_GLYPH_RUN *dwr_unwrap_run(const DWRITE_GLYPH_RUN *run, DWRITE_GLYPH_RUN *copy)
+{
+    if (!run || !run->fontFace || *(const void *const **)run->fontFace != dwr_fface3_vtbl) return run;
+    *copy = *run;
+    copy->fontFace = ((fface3_wrap *)run->fontFace)->real;
+    return copy;
+}
 
-static const void *const g_ffref_vtbl[17];
-
-static HRESULT STDMETHODCALLTYPE fr_query(ffref_wrap *r, REFIID iid, void **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!iid || (!IsEqualGUID(iid, &g_iid_unknown) && !IsEqualGUID(iid, &g_iid_ffref))) return E_NOINTERFACE;
-    InterlockedIncrement(&r->refs);
-    *out = r;
-    return S_OK;
-}
-static ULONG STDMETHODCALLTYPE fr_addref(ffref_wrap *r) { return (ULONG)InterlockedIncrement(&r->refs); }
-static ULONG STDMETHODCALLTYPE fr_release(ffref_wrap *r)
-{
-    LONG n = InterlockedDecrement(&r->refs);
-    if (!n) {
-        DW_RELEASE(r->file);
-        DW_RELEASE(r->font);
-        DW_RELEASE(r->raw_fac);
-        if (r->fac) ((IUnknown *)r->fac)->lpVtbl->Release((IUnknown *)r->fac);
-        dw_free(r->family);
-        dw_free(r->full);
-        dw_free(r->face);
-        dw_free(r);
-    }
-    return (ULONG)n;
-}
-static HRESULT STDMETHODCALLTYPE fr_create_sim(ffref_wrap *r, DWRITE_FONT_SIMULATIONS sim, IDWriteFontFace3 **out)
-{
-    static const DWRITE_FONT_FACE_TYPE types[] = {
-        DWRITE_FONT_FACE_TYPE_TRUETYPE, DWRITE_FONT_FACE_TYPE_OPENTYPE_COLLECTION,
-        DWRITE_FONT_FACE_TYPE_CFF, DWRITE_FONT_FACE_TYPE_TYPE1
-    };
-    IDWriteFontFace *base = NULL;
-    HRESULT hr = E_FAIL;
-    UINT i;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (r->font && sim == r->font->lpVtbl->GetSimulations(r->font))
-        hr = r->font->lpVtbl->CreateFontFace(r->font, &base);
-    if ((FAILED(hr) || !base) && r->file && (r->fac || r->raw_fac)) {
-        IDWriteFactory *raw = r->fac ? r->fac->real : r->raw_fac;
-        for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
-            hr = raw->lpVtbl->CreateFontFace(raw, types[i], 1, &r->file, r->index, sim, &base);
-            if (SUCCEEDED(hr) && base) break;
-        }
-    }
-    if (FAILED(hr) || !base) return FAILED(hr) ? hr : E_FAIL;
-    hr = dwr_wrap_fface3(r->fac, base, out);
-    if (SUCCEEDED(hr) && *out) {
-        fface3_wrap *w = (fface3_wrap *)*out;
-        if (!w->font && r->font) (w->font = r->font)->lpVtbl->AddRef(r->font);
-        if (!w->family && r->family) w->family = dw_wcsdup(r->family);
-        if (!w->face && r->face) w->face = dw_wcsdup(r->face);
-    }
-    DW_RELEASE(base);
-    return hr;
-}
 IDWriteFontFace *dwr_unwrap_fface(IDWriteFontFace *face)
 {
-    if (face && *(const void **)face == g_fface3_vtbl) return ((fface3_wrap *)face)->real;
+    if (face && *(const void **)face == dwr_fface3_vtbl) return ((fface3_wrap *)face)->real;
     return face;
-}
-static HRESULT STDMETHODCALLTYPE fr_create(ffref_wrap *r, IDWriteFontFace3 **out) { return fr_create_sim(r, r->sim, out); }
-static BOOL STDMETHODCALLTYPE fr_equals(ffref_wrap *r, IDWriteFontFaceReference *other)
-{
-    ffref_wrap *o;
-    if (!other) return FALSE;
-    if (other == (IDWriteFontFaceReference *)r) return TRUE;
-    if (*(const void **)other != g_ffref_vtbl) return FALSE;
-    o = (ffref_wrap *)other;
-    return r->file == o->file && r->index == o->index && r->sim == o->sim;
-}
-static UINT32 STDMETHODCALLTYPE fr_index(ffref_wrap *r) { return r->index; }
-static DWRITE_FONT_SIMULATIONS STDMETHODCALLTYPE fr_sim(ffref_wrap *r) { return r->sim; }
-static HRESULT STDMETHODCALLTYPE fr_file(ffref_wrap *r, IDWriteFontFile **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!r->file) return E_FAIL;
-    (*out = r->file)->lpVtbl->AddRef(r->file);
-    return S_OK;
-}
-static UINT64 STDMETHODCALLTYPE fr_filesize(ffref_wrap *r)
-{
-    const void *key = NULL;
-    UINT32 ksz = 0;
-    IDWriteFontFileLoader *ldr = NULL;
-    IDWriteFontFileStream *stm = NULL;
-    UINT64 sz = 0;
-    if (r->file && SUCCEEDED(r->file->lpVtbl->GetReferenceKey(r->file, &key, &ksz)) &&
-        SUCCEEDED(r->file->lpVtbl->GetLoader(r->file, &ldr)) && ldr) {
-        if (SUCCEEDED(ldr->lpVtbl->CreateStreamFromKey(ldr, key, ksz, &stm)) && stm) {
-            stm->lpVtbl->GetFileSize(stm, &sz);
-            DW_RELEASE(stm);
-        }
-        DW_RELEASE(ldr);
-    }
-    return sz;
-}
-static HRESULT STDMETHODCALLTYPE fr_filetime(ffref_wrap *r, FILETIME *ft)
-{
-    const void *key = NULL;
-    UINT32 ksz = 0;
-    IDWriteFontFileLoader *ldr = NULL;
-    IDWriteFontFileStream *stm = NULL;
-    UINT64 wt = 0;
-    HRESULT hr = E_FAIL;
-    if (!ft) return E_POINTER;
-    ft->dwLowDateTime = ft->dwHighDateTime = 0;
-    if (r->file && SUCCEEDED(r->file->lpVtbl->GetReferenceKey(r->file, &key, &ksz)) &&
-        SUCCEEDED(r->file->lpVtbl->GetLoader(r->file, &ldr)) && ldr) {
-        if (SUCCEEDED(hr = ldr->lpVtbl->CreateStreamFromKey(ldr, key, ksz, &stm)) && stm) {
-            hr = stm->lpVtbl->GetLastWriteTime(stm, &wt);
-            if (SUCCEEDED(hr)) {
-                ft->dwLowDateTime = (DWORD)wt;
-                ft->dwHighDateTime = (DWORD)(wt >> 32);
-            }
-            DW_RELEASE(stm);
-        }
-        DW_RELEASE(ldr);
-    }
-    return hr;
-}
-static DWRITE_LOCALITY STDMETHODCALLTYPE fr_locality(ffref_wrap *r) { return DWRITE_LOCALITY_LOCAL; }
-static HRESULT STDMETHODCALLTYPE fr_enq0(ffref_wrap *r) { return S_OK; }
-static HRESULT STDMETHODCALLTYPE fr_enq_ch(ffref_wrap *r, const WCHAR *c, UINT32 n) { return S_OK; }
-static HRESULT STDMETHODCALLTYPE fr_enq_gl(ffref_wrap *r, const UINT16 *g, UINT32 n) { return S_OK; }
-static HRESULT STDMETHODCALLTYPE fr_enq_fr(ffref_wrap *r, UINT64 o, UINT64 s) { return S_OK; }
-
-static const void *const g_ffref_vtbl[17] = {
-    (void *)fr_query, (void *)fr_addref, (void *)fr_release,
-    (void *)fr_create, (void *)fr_create_sim, (void *)fr_equals, (void *)fr_index, (void *)fr_sim,
-    (void *)fr_file, (void *)fr_filesize, (void *)fr_filesize, (void *)fr_filetime, (void *)fr_locality,
-    (void *)fr_enq0, (void *)fr_enq_ch, (void *)fr_enq_gl, (void *)fr_enq_fr
-};
-
-HRESULT dwr_make_ffref(factory_wrap *fac, IDWriteFontFile *file, UINT32 index, DWRITE_FONT_SIMULATIONS sim,
-                       IDWriteFont *font, const WCHAR *family, const WCHAR *full, const WCHAR *face,
-                       DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STRETCH stretch, DWRITE_FONT_STYLE style,
-                       IDWriteFontFaceReference **out)
-{
-    ffref_wrap *r;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!file && !font) return E_INVALIDARG;
-    r = dw_zalloc(sizeof(*r));
-    if (!r) return E_OUTOFMEMORY;
-    r->vtbl = g_ffref_vtbl;
-    r->refs = 1;
-    r->fac = fac;
-    if (fac) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
-    else if (font) {
-        IDWriteFontFamily *fam = NULL;
-        IDWriteFontCollection *fc = NULL;
-        if (SUCCEEDED(font->lpVtbl->GetFontFamily(font, &fam)) && fam) {
-            DW_RELEASE(fam);
-        }
-        (void)fc;
-    }
-    if (file) (r->file = file)->lpVtbl->AddRef(file);
-    r->index = index;
-    r->sim = sim;
-    if (font) (r->font = font)->lpVtbl->AddRef(font);
-    r->family = dw_wcsdup(family);
-    r->full = dw_wcsdup(full);
-    r->face = dw_wcsdup(face);
-    r->weight = weight ? weight : DWRITE_FONT_WEIGHT_NORMAL;
-    r->stretch = stretch ? stretch : DWRITE_FONT_STRETCH_NORMAL;
-    r->style = style;
-    *out = (IDWriteFontFaceReference *)r;
-    return S_OK;
 }
 
 /* ---- IDWriteFont3 wrapper ------------------------------------------------- */
@@ -668,6 +568,7 @@ typedef struct {
     factory_wrap *fac;
     IDWriteFont *real;
     IDWriteFont1 *real1;
+    IDWriteFont2 *real2;
 } font3_wrap;
 
 static HRESULT STDMETHODCALLTYPE fnt3_query(font3_wrap *w, REFIID iid, void **out)
@@ -681,13 +582,14 @@ static HRESULT STDMETHODCALLTYPE fnt3_query(font3_wrap *w, REFIID iid, void **ou
         *out = w;
         return S_OK;
     }
-    return w->real->lpVtbl->QueryInterface(w->real, iid, out);
+    return dwr_qi(w->real, iid, out);
 }
 static ULONG STDMETHODCALLTYPE fnt3_addref(font3_wrap *w) { return (ULONG)InterlockedIncrement(&w->refs); }
 static ULONG STDMETHODCALLTYPE fnt3_release(font3_wrap *w)
 {
     LONG n = InterlockedDecrement(&w->refs);
     if (!n) {
+        DW_RELEASE(w->real2);
         DW_RELEASE(w->real1);
         DW_RELEASE(w->real);
         if (w->fac) ((IUnknown *)w->fac)->lpVtbl->Release((IUnknown *)w->fac);
@@ -702,17 +604,26 @@ static DWRITE_FONT_STYLE STDMETHODCALLTYPE fnt3_style(font3_wrap *w) { return w-
 static BOOL STDMETHODCALLTYPE fnt3_sym(font3_wrap *w) { return w->real->lpVtbl->IsSymbolFont(w->real); }
 static HRESULT STDMETHODCALLTYPE fnt3_faces(font3_wrap *w, IDWriteLocalizedStrings **out) { return w->real->lpVtbl->GetFaceNames(w->real, out); }
 static HRESULT STDMETHODCALLTYPE fnt3_info(font3_wrap *w, DWRITE_INFORMATIONAL_STRING_ID id, IDWriteLocalizedStrings **out, BOOL *ex)
-    { return w->real->lpVtbl->GetInformationalStrings(w->real, id, out, ex); }
+    { return dwr_info_strings(w->real, NULL, id, out, ex); }
 static DWRITE_FONT_SIMULATIONS STDMETHODCALLTYPE fnt3_sim(font3_wrap *w) { return w->real->lpVtbl->GetSimulations(w->real); }
 static void STDMETHODCALLTYPE fnt3_metrics0(font3_wrap *w, DWRITE_FONT_METRICS *m) { w->real->lpVtbl->GetMetrics(w->real, m); }
 static HRESULT STDMETHODCALLTYPE fnt3_hasch0(font3_wrap *w, UINT32 cp, BOOL *ex) { return w->real->lpVtbl->HasCharacter(w->real, cp, ex); }
 static HRESULT STDMETHODCALLTYPE fnt3_mkface0(font3_wrap *w, IDWriteFontFace **out) { return w->real->lpVtbl->CreateFontFace(w->real, out); }
+/* IDWriteFont1 without Windows': from the font's face */
+static IDWriteFontFace *fnt3_face(font3_wrap *w)
+{
+    IDWriteFontFace *face = NULL;
+    return SUCCEEDED(w->real->lpVtbl->CreateFontFace(w->real, &face)) ? face : NULL;
+}
 static void STDMETHODCALLTYPE fnt3_metrics1(font3_wrap *w, DWRITE_FONT_METRICS1 *m)
 {
     DWRITE_FONT_METRICS m0;
+    IDWriteFontFace *face;
     if (w->real1) { w->real1->lpVtbl->GetMetrics(w->real1, m); return; }
     if (!m) return;
     vx_memset(m, 0, sizeof(*m));
+    if ((face = fnt3_face(w))) dwr_sfnt_metrics(face, m);
+    DW_RELEASE(face);
     w->real->lpVtbl->GetMetrics(w->real, &m0);
     vx_memcpy(m, &m0, sizeof(m0));
 }
@@ -723,12 +634,26 @@ static void STDMETHODCALLTYPE fnt3_panose(font3_wrap *w, DWRITE_PANOSE *p)
 }
 static HRESULT STDMETHODCALLTYPE fnt3_uranges(font3_wrap *w, UINT32 m, DWRITE_UNICODE_RANGE *r, UINT32 *c)
 {
+    IDWriteFontFace *face;
+    HRESULT hr;
     if (w->real1) return w->real1->lpVtbl->GetUnicodeRanges(w->real1, m, r, c);
     if (c) *c = 0;
-    return E_NOTIMPL;
+    if (!(face = fnt3_face(w))) return E_FAIL;
+    hr = dwr_sfnt_ranges(face, m, r, c);
+    DW_RELEASE(face);
+    return hr;
 }
-static BOOL STDMETHODCALLTYPE fnt3_mono(font3_wrap *w) { return w->real1 ? w->real1->lpVtbl->IsMonospacedFont(w->real1) : FALSE; }
-static BOOL STDMETHODCALLTYPE fnt3_color(font3_wrap *w) { return FALSE; }
+static BOOL STDMETHODCALLTYPE fnt3_mono(font3_wrap *w)
+{
+    IDWriteFontFace *face;
+    BOOL mono;
+    if (w->real1) return w->real1->lpVtbl->IsMonospacedFont(w->real1);
+    if (!(face = fnt3_face(w))) return FALSE;
+    mono = dwr_sfnt_monospaced(face);
+    DW_RELEASE(face);
+    return mono;
+}
+static BOOL STDMETHODCALLTYPE fnt3_color(font3_wrap *w) { return w->real2 ? w->real2->lpVtbl->IsColorFont(w->real2) : FALSE; }
 static HRESULT STDMETHODCALLTYPE fnt3_mkface3(font3_wrap *w, IDWriteFontFace3 **out)
 {
     IDWriteFontFace *base = NULL;
@@ -740,31 +665,14 @@ static HRESULT STDMETHODCALLTYPE fnt3_mkface3(font3_wrap *w, IDWriteFontFace3 **
     DW_RELEASE(base);
     return hr;
 }
+static const void *const g_font3_vtbl[24];
 static BOOL STDMETHODCALLTYPE fnt3_equals(font3_wrap *w, IDWriteFont *other)
 {
-    if (!other) return FALSE;
-    if (other == (IDWriteFont *)w || other == w->real) return TRUE;
-    return FALSE;
+    if (other && *(const void *const **)other == g_font3_vtbl) other = ((font3_wrap *)other)->real;
+    return other == w->real;
 }
 static HRESULT STDMETHODCALLTYPE fnt3_getref(font3_wrap *w, IDWriteFontFaceReference **out)
-{
-    IDWriteFontFace *face = NULL;
-    IDWriteFontFile *file = NULL;
-    UINT32 n = 1;
-    HRESULT hr;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (FAILED(hr = w->real->lpVtbl->CreateFontFace(w->real, &face)) || !face) return FAILED(hr) ? hr : E_FAIL;
-    if (SUCCEEDED(hr = face->lpVtbl->GetFiles(face, &n, &file)) && file) {
-        hr = dwr_make_ffref(w->fac, file, face->lpVtbl->GetIndex(face), face->lpVtbl->GetSimulations(face),
-                            w->real, NULL, NULL, NULL,
-                            w->real->lpVtbl->GetWeight(w->real), w->real->lpVtbl->GetStretch(w->real),
-                            w->real->lpVtbl->GetStyle(w->real), out);
-        DW_RELEASE(file);
-    }
-    DW_RELEASE(face);
-    return hr;
-}
+    { return dwr_make_ffref(w->fac, NULL, 0, w->real->lpVtbl->GetSimulations(w->real), w->real, out); }
 static BOOL STDMETHODCALLTYPE fnt3_hasch3(font3_wrap *w, UINT32 cp)
 {
     BOOL ex = FALSE;
@@ -783,7 +691,7 @@ static const void *const g_font3_vtbl[24] = {
     (void *)fnt3_hasch3, (void *)fnt3_locality
 };
 
-static HRESULT wrap_font3(factory_wrap *fac, IDWriteFont *base, IDWriteFont3 **out)
+HRESULT dwr_wrap_font3(factory_wrap *fac, IDWriteFont *base, IDWriteFont3 **out)
 {
     font3_wrap *w;
     if (!out) return E_POINTER;
@@ -796,7 +704,8 @@ static HRESULT wrap_font3(factory_wrap *fac, IDWriteFont *base, IDWriteFont3 **o
     w->fac = fac;
     if (fac) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
     (w->real = base)->lpVtbl->AddRef(base);
-    base->lpVtbl->QueryInterface(base, &g_iid_font1, (void **)&w->real1);
+    dwr_qi(base, &g_iid_font1, (void **)&w->real1);
+    dwr_qi(base, &g_iid_font2, (void **)&w->real2);
     *out = (IDWriteFont3 *)w;
     return S_OK;
 }
@@ -816,7 +725,7 @@ static HRESULT STDMETHODCALLTYPE fm1_query(fam1_wrap *w, REFIID iid, void **out)
     *out = NULL;
     if (!iid) return E_INVALIDARG;
     if (IsEqualGUID(iid, &g_iid_unknown) || IsEqualGUID(iid, &g_iid_fl) ||
-        IsEqualGUID(iid, &g_iid_ffam) || IsEqualGUID(iid, &g_iid_ffam1)) {
+        IsEqualGUID(iid, &g_iid_ffam) || IsEqualGUID(iid, &g_iid_ffam1) || IsEqualGUID(iid, &g_iid_ffam2)) {
         InterlockedIncrement(&w->refs);
         *out = w;
         return S_OK;
@@ -826,7 +735,7 @@ static HRESULT STDMETHODCALLTYPE fm1_query(fam1_wrap *w, REFIID iid, void **out)
         *out = &w->fl1_vtbl;
         return S_OK;
     }
-    return w->real->lpVtbl->QueryInterface(w->real, iid, out);
+    return dwr_qi(w->real, iid, out);
 }
 static ULONG STDMETHODCALLTYPE fm1_addref(fam1_wrap *w) { return (ULONG)InterlockedIncrement(&w->refs); }
 static ULONG STDMETHODCALLTYPE fm1_release(fam1_wrap *w)
@@ -855,32 +764,33 @@ static HRESULT STDMETHODCALLTYPE fm1_get3(fam1_wrap *w, UINT32 idx, IDWriteFont3
     if (!out) return E_POINTER;
     *out = NULL;
     if (FAILED(hr = w->real->lpVtbl->GetFont(w->real, idx, &f)) || !f) return FAILED(hr) ? hr : E_FAIL;
-    hr = wrap_font3(w->fac, f, out);
+    hr = dwr_wrap_font3(w->fac, f, out);
     DW_RELEASE(f);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE fm1_getref(fam1_wrap *w, UINT32 idx, IDWriteFontFaceReference **out)
 {
     IDWriteFont *f = NULL;
-    IDWriteFontFace *face = NULL;
-    IDWriteFontFile *file = NULL;
-    UINT32 n = 1;
     HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
     if (FAILED(hr = w->real->lpVtbl->GetFont(w->real, idx, &f)) || !f) return FAILED(hr) ? hr : E_FAIL;
-    if (SUCCEEDED(hr = f->lpVtbl->CreateFontFace(f, &face)) && face) {
-        if (SUCCEEDED(hr = face->lpVtbl->GetFiles(face, &n, &file)) && file) {
-            hr = dwr_make_ffref(w->fac, file, face->lpVtbl->GetIndex(face), face->lpVtbl->GetSimulations(face),
-                                f, NULL, NULL, NULL,
-                                f->lpVtbl->GetWeight(f), f->lpVtbl->GetStretch(f), f->lpVtbl->GetStyle(f), out);
-            DW_RELEASE(file);
-        }
-        DW_RELEASE(face);
-    }
+    hr = dwr_make_ffref(w->fac, NULL, 0, f->lpVtbl->GetSimulations(f), f, out);
     DW_RELEASE(f);
     return hr;
 }
+/* IDWriteFontFamily2 and IDWriteFontCollection2 are here for their font lists (Qt 6.8
+ * lists a PC's fonts through them). What they add besides is for variable
+ * fonts, whose instances DirectWrite before Windows 10 cannot make. */
+static HRESULT no_axes(void **out)
+{
+    VX_TRACE("DirectWrite: a method for variable fonts: not on this Windows");
+    if (!out) return E_POINTER;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fm2_match(fam1_wrap *w, const DWRITE_FONT_AXIS_VALUE *v, UINT32 n, void **out) { return no_axes(out); }
+static HRESULT STDMETHODCALLTYPE fm2_set(fam1_wrap *w, void **out) { return no_axes(out); }
 
 static inline fam1_wrap *fl1_parent(void *p)
 {
@@ -902,13 +812,14 @@ static const void *const g_fl1_vtbl[9] = {
     (void *)fl1_loc, (void *)fl1_get3, (void *)fl1_getref
 };
 
-static const void *const g_fam1_vtbl[12] = {
+static const void *const g_fam1_vtbl[14] = {
     (void *)fm1_query, (void *)fm1_addref, (void *)fm1_release,
     (void *)fm1_col, (void *)fm1_cnt, (void *)fm1_get0, (void *)fm1_names, (void *)fm1_first, (void *)fm1_match,
-    (void *)fm1_loc, (void *)fm1_get3, (void *)fm1_getref
+    (void *)fm1_loc, (void *)fm1_get3, (void *)fm1_getref,
+    (void *)fm2_match, (void *)fm2_set
 };
 
-static HRESULT wrap_fam1(factory_wrap *fac, IDWriteFontFamily *base, IDWriteFontFamily1 **out)
+HRESULT dwr_wrap_fam1(factory_wrap *fac, IDWriteFontFamily *base, IDWriteFontFamily1 **out)
 {
     fam1_wrap *w;
     if (!out) return E_POINTER;
@@ -926,563 +837,15 @@ static HRESULT wrap_fam1(factory_wrap *fac, IDWriteFontFamily *base, IDWriteFont
     return S_OK;
 }
 
-/* ---- IDWriteFontSet implementation ---------------------------------------- */
-typedef struct {
-    IDWriteFontFile *file;
-    UINT32 index;
-    DWRITE_FONT_SIMULATIONS sim;
-    IDWriteFont *font;
-    WCHAR *family;
-    WCHAR *full;
-    WCHAR *face;
-    DWRITE_FONT_WEIGHT weight;
-    DWRITE_FONT_STRETCH stretch;
-    DWRITE_FONT_STYLE style;
-} fs_entry;
-
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-    factory_wrap *fac;
-    IDWriteFactory *raw_fac;
-    UINT32 count;
-    fs_entry *entries;
-} fontset_wrap;
-
-static const void *const g_fontset_vtbl[13];
-
-static WCHAR *read_loc_str(IDWriteLocalizedStrings *ls)
-{
-    UINT32 cnt = 0, idx = 0, len = 0;
-    BOOL ex = FALSE;
-    WCHAR *buf;
-    if (!ls) return NULL;
-    cnt = ls->lpVtbl->GetCount(ls);
-    if (!cnt) return NULL;
-    if (FAILED(ls->lpVtbl->FindLocaleName(ls, L"en-us", &idx, &ex)) || !ex) idx = 0;
-    if (FAILED(ls->lpVtbl->GetStringLength(ls, idx, &len))) return NULL;
-    buf = dw_alloc((len + 1) * sizeof(WCHAR));
-    if (!buf) return NULL;
-    if (FAILED(ls->lpVtbl->GetString(ls, idx, buf, len + 1))) { dw_free(buf); return NULL; }
-    return buf;
-}
-
-static HRESULT STDMETHODCALLTYPE fs_query(fontset_wrap *s, REFIID iid, void **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!iid || (!IsEqualGUID(iid, &g_iid_unknown) && !IsEqualGUID(iid, &g_iid_fontset))) return E_NOINTERFACE;
-    InterlockedIncrement(&s->refs);
-    *out = s;
-    return S_OK;
-}
-static ULONG STDMETHODCALLTYPE fs_addref(fontset_wrap *s) { return (ULONG)InterlockedIncrement(&s->refs); }
-static ULONG STDMETHODCALLTYPE fs_release(fontset_wrap *s)
-{
-    LONG n = InterlockedDecrement(&s->refs);
-    if (!n) {
-        UINT32 i;
-        for (i = 0; i < s->count; i++) {
-            DW_RELEASE(s->entries[i].file);
-            DW_RELEASE(s->entries[i].font);
-            dw_free(s->entries[i].family);
-            dw_free(s->entries[i].full);
-            dw_free(s->entries[i].face);
-        }
-        dw_free(s->entries);
-        DW_RELEASE(s->raw_fac);
-        if (s->fac) ((IUnknown *)s->fac)->lpVtbl->Release((IUnknown *)s->fac);
-        dw_free(s);
-    }
-    return (ULONG)n;
-}
-static UINT32 STDMETHODCALLTYPE fs_count(fontset_wrap *s) { return s->count; }
-static HRESULT STDMETHODCALLTYPE fs_getref(fontset_wrap *s, UINT32 idx, IDWriteFontFaceReference **out)
-{
-    fs_entry *e;
-    HRESULT hr;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (idx >= s->count) return E_INVALIDARG;
-    e = &s->entries[idx];
-    hr = dwr_make_ffref(s->fac, e->file, e->index, e->sim, e->font, e->family, e->full, e->face,
-                          e->weight, e->stretch, e->style, out);
-    if (SUCCEEDED(hr) && *out && !s->fac && s->raw_fac)
-        (((ffref_wrap *)*out)->raw_fac = s->raw_fac)->lpVtbl->AddRef(s->raw_fac);
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE fs_findref(fontset_wrap *s, IDWriteFontFaceReference *ref, UINT32 *idx, BOOL *ex)
-{
-    UINT32 i;
-    IDWriteFontFile *f = NULL;
-    UINT32 fi;
-    if (!idx || !ex) return E_POINTER;
-    *idx = 0; *ex = FALSE;
-    if (!ref) return E_INVALIDARG;
-    if (SUCCEEDED(ref->lpVtbl->GetFontFile(ref, &f)) && f) {
-        fi = ref->lpVtbl->GetFontFaceIndex(ref);
-        for (i = 0; i < s->count; i++) {
-            if (s->entries[i].file == f && s->entries[i].index == fi) {
-                *idx = i; *ex = TRUE; break;
-            }
-        }
-        DW_RELEASE(f);
-    }
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fs_findface(fontset_wrap *s, IDWriteFontFace *face, UINT32 *idx, BOOL *ex)
-{
-    IDWriteFontFace *raw = face;
-    IDWriteFontFile *f = NULL;
-    UINT32 n = 1, fi, i;
-    if (!idx || !ex) return E_POINTER;
-    *idx = 0; *ex = FALSE;
-    if (!face) return E_INVALIDARG;
-    if (*(const void **)face == g_fface3_vtbl) raw = ((fface3_wrap *)face)->real;
-    if (SUCCEEDED(raw->lpVtbl->GetFiles(raw, &n, &f)) && f) {
-        fi = raw->lpVtbl->GetIndex(raw);
-        for (i = 0; i < s->count; i++) {
-            if (s->entries[i].file == f && s->entries[i].index == fi) {
-                *idx = i; *ex = TRUE; break;
-            }
-        }
-        DW_RELEASE(f);
-    }
-    return S_OK;
-}
-
-static const WCHAR *entry_prop_str(const fs_entry *e, DWRITE_FONT_PROPERTY_ID id)
-{
-    switch (id) {
-    case DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME:
-    case DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME:
-    case DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME:
-        return e->family;
-    case DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FACE_NAME:
-    case DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FACE_NAME:
-        return e->face;
-    case DWRITE_FONT_PROPERTY_ID_FULL_NAME:
-        return e->full ? e->full : e->family;
-    case DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME:
-        return e->full ? e->full : e->family;
-    default:
-        return NULL;
-    }
-}
-
-static HRESULT STDMETHODCALLTYPE fs_props_loc(fontset_wrap *s, DWRITE_FONT_PROPERTY_ID id, const WCHAR *locs, IDWriteStringList **out)
-{
-    strlist_wrap *sl;
-    UINT32 i, j, cap;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    sl = dw_zalloc(sizeof(*sl));
-    if (!sl) return E_OUTOFMEMORY;
-    sl->vtbl = g_sl_vtbl;
-    sl->refs = 1;
-    cap = s->count ? s->count : 1;
-    sl->items = dw_zalloc(cap * sizeof(WCHAR *));
-    if (!sl->items) { dw_free(sl); return E_OUTOFMEMORY; }
-    for (i = 0; i < s->count; i++) {
-        const WCHAR *v = entry_prop_str(&s->entries[i], id);
-        BOOL dup = FALSE;
-        if (!v || !*v) continue;
-        for (j = 0; j < sl->count; j++) if (!vx_wcsicmp(sl->items[j], v)) { dup = TRUE; break; }
-        if (!dup) {
-            WCHAR *copy = dw_wcsdup(v);
-            if (!copy) { sl_release(sl); return E_OUTOFMEMORY; }
-            sl->items[sl->count++] = copy;
-        }
-    }
-    *out = (IDWriteStringList *)sl;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fs_props(fontset_wrap *s, DWRITE_FONT_PROPERTY_ID id, IDWriteStringList **out)
-    { return fs_props_loc(s, id, NULL, out); }
-static HRESULT STDMETHODCALLTYPE fs_prop_at(fontset_wrap *s, UINT32 idx, DWRITE_FONT_PROPERTY_ID id, BOOL *ex, IDWriteLocalizedStrings **out)
-{
-    const WCHAR *v;
-    if (!out || !ex) return E_POINTER;
-    *out = NULL; *ex = FALSE;
-    if (idx >= s->count) return E_INVALIDARG;
-    v = entry_prop_str(&s->entries[idx], id);
-    if (v && *v) {
-        *out = make_locstr(v);
-        *ex = *out != NULL;
-        return *out ? S_OK : E_OUTOFMEMORY;
-    }
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fs_occ(fontset_wrap *s, const DWRITE_FONT_PROPERTY *p, UINT32 *cnt)
-{
-    UINT32 i, n = 0;
-    if (!p || !cnt) return E_POINTER;
-    for (i = 0; i < s->count; i++) {
-        const WCHAR *v = entry_prop_str(&s->entries[i], p->propertyId);
-        if (v && p->propertyValue && !vx_wcsicmp(v, p->propertyValue)) n++;
-    }
-    *cnt = n;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fs_match_props(fontset_wrap *s, const DWRITE_FONT_PROPERTY *props, UINT32 pc, IDWriteFontSet **out)
-{
-    fontset_wrap *dst;
-    UINT32 i, j, cap = 0;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (pc && !props) return E_INVALIDARG;
-    dst = dw_zalloc(sizeof(*dst));
-    if (!dst) return E_OUTOFMEMORY;
-    dst->vtbl = g_fontset_vtbl;
-    dst->refs = 1;
-    if ((dst->fac = s->fac)) ((IUnknown *)s->fac)->lpVtbl->AddRef((IUnknown *)s->fac);
-    else if ((dst->raw_fac = s->raw_fac)) s->raw_fac->lpVtbl->AddRef(s->raw_fac);
-    cap = s->count ? s->count : 1;
-    dst->entries = dw_zalloc(cap * sizeof(fs_entry));
-    if (!dst->entries) { fs_release(dst); return E_OUTOFMEMORY; }
-    for (i = 0; i < s->count; i++) {
-        const fs_entry *e = &s->entries[i];
-        BOOL ok = TRUE;
-        for (j = 0; j < pc && ok; j++) {
-            const WCHAR *v = entry_prop_str(e, props[j].propertyId);
-            if (v) {
-                const WCHAR *want = props[j].propertyValue;
-                const vx_font_alias_entry *al;
-                if (!want || !*want) continue;
-                if (!vx_wcsicmp(v, want)) continue;
-                if ((props[j].propertyId == DWRITE_FONT_PROPERTY_ID_FAMILY_NAME ||
-                     props[j].propertyId == DWRITE_FONT_PROPERTY_ID_PREFERRED_FAMILY_NAME ||
-                     props[j].propertyId == DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME) &&
-                    (al = vx_find_font_alias(want)) &&
-                    ((al->fallback1 && !vx_wcsicmp(v, al->fallback1)) || (al->fallback2 && !vx_wcsicmp(v, al->fallback2))))
-                    continue;
-                ok = FALSE;
-            }
-        }
-        if (ok) {
-            fs_entry *d = &dst->entries[dst->count++];
-            *d = *e;
-            if (d->file) d->file->lpVtbl->AddRef(d->file);
-            if (d->font) d->font->lpVtbl->AddRef(d->font);
-            d->family = dw_wcsdup(e->family);
-            d->full = dw_wcsdup(e->full);
-            d->face = dw_wcsdup(e->face);
-        }
-    }
-    *out = (IDWriteFontSet *)dst;
-    return S_OK;
-}
-static UINT32 font_match_dist(const fs_entry *e, DWRITE_FONT_WEIGHT wt, DWRITE_FONT_STRETCH st, DWRITE_FONT_STYLE sy)
-{
-    UINT32 d_style = (e->style == sy) ? 0 : ((e->style != DWRITE_FONT_STYLE_NORMAL && sy != DWRITE_FONT_STYLE_NORMAL) ? 1 : 2);
-    UINT32 d_stretch = (e->stretch > st) ? (UINT32)(e->stretch - st) : (UINT32)(st - e->stretch);
-    UINT32 d_weight = (e->weight > wt) ? (UINT32)(e->weight - wt) : (UINT32)(wt - e->weight);
-    return (d_style << 20) | (d_stretch << 12) | (d_weight & 0xFFFu);
-}
-
-static HRESULT STDMETHODCALLTYPE fs_match1(fontset_wrap *s, const WCHAR *fam, DWRITE_FONT_WEIGHT wt, DWRITE_FONT_STRETCH st, DWRITE_FONT_STYLE sy, IDWriteFontSet **out)
-{
-    DWRITE_FONT_PROPERTY prop;
-    HRESULT hr;
-    fontset_wrap *res;
-    UINT32 i, j;
-    if (!fam || !*fam) hr = fs_match_props(s, NULL, 0, out);
-    else {
-        prop.propertyId = DWRITE_FONT_PROPERTY_ID_FAMILY_NAME;
-        prop.propertyValue = fam;
-        prop.localeName = L"";
-        hr = fs_match_props(s, &prop, 1, out);
-    }
-    if (FAILED(hr) || !out || !*out) return hr;
-    /* Sort matching entries by closest (style, stretch, weight) so callers
-     * selecting index 0 receive the requested Bold/Italic face instead of Regular. */
-    res = (fontset_wrap *)*out;
-    for (i = 1; i < res->count; i++) {
-        fs_entry tmp = res->entries[i];
-        UINT32 dt = font_match_dist(&tmp, wt, st, sy);
-        j = i;
-        while (j > 0 && font_match_dist(&res->entries[j - 1], wt, st, sy) > dt) {
-            res->entries[j] = res->entries[j - 1];
-            j--;
-        }
-        res->entries[j] = tmp;
-    }
-    return S_OK;
-}
-
-static const void *const g_fontset_vtbl[13] = {
-    (void *)fs_query, (void *)fs_addref, (void *)fs_release,
-    (void *)fs_count, (void *)fs_getref, (void *)fs_findref, (void *)fs_findface,
-    (void *)fs_props, (void *)fs_props_loc, (void *)fs_prop_at, (void *)fs_occ,
-    (void *)fs_match1, (void *)fs_match_props
-};
-
-HRESULT dwr_get_sys_fontset(factory_wrap *fac, IDWriteFontSet **out)
-{
-    IDWriteFontCollection *fc = NULL;
-    fontset_wrap *fs;
-    UINT32 nfam, i, j, cap = 64;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!fac) return E_INVALIDARG;
-    AcquireSRWLockExclusive(&fac->lock);
-    if (fac->cached_fs) {
-        (*out = fac->cached_fs)->lpVtbl->AddRef(fac->cached_fs);
-        ReleaseSRWLockExclusive(&fac->lock);
-        return S_OK;
-    }
-    ReleaseSRWLockExclusive(&fac->lock);
-
-    if (FAILED(fac->real->lpVtbl->GetSystemFontCollection(fac->real, &fc, FALSE)) || !fc) return E_FAIL;
-    fs = dw_zalloc(sizeof(*fs));
-    if (!fs) { DW_RELEASE(fc); return E_OUTOFMEMORY; }
-    fs->vtbl = g_fontset_vtbl;
-    fs->refs = 1;
-    fs->entries = dw_zalloc(cap * sizeof(fs_entry));
-    if (!fs->entries) { DW_RELEASE(fc); dw_free(fs); return E_OUTOFMEMORY; }
-    nfam = fc->lpVtbl->GetFontFamilyCount(fc);
-    for (i = 0; i < nfam; i++) {
-        IDWriteFontFamily *fam = NULL;
-        IDWriteLocalizedStrings *fnames = NULL;
-        WCHAR *fam_str = NULL;
-        UINT32 nf;
-        if (FAILED(fc->lpVtbl->GetFontFamily(fc, i, &fam)) || !fam) continue;
-        if (SUCCEEDED(fam->lpVtbl->GetFamilyNames(fam, &fnames)) && fnames) {
-            fam_str = read_loc_str(fnames);
-            DW_RELEASE(fnames);
-        }
-        nf = fam->lpVtbl->GetFontCount(fam);
-        for (j = 0; j < nf; j++) {
-            IDWriteFont *f = NULL;
-            IDWriteFontFace *face = NULL;
-            IDWriteFontFile *file = NULL;
-            IDWriteLocalizedStrings *fcs = NULL, *fulls = NULL;
-            BOOL ex = FALSE;
-            UINT32 nfiles = 1;
-            if (FAILED(fam->lpVtbl->GetFont(fam, j, &f)) || !f) continue;
-            if (SUCCEEDED(f->lpVtbl->CreateFontFace(f, &face)) && face) {
-                if (SUCCEEDED(face->lpVtbl->GetFiles(face, &nfiles, &file)) && file) {
-                    if (fs->count == cap) {
-                        fs_entry *ne = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, fs->entries, (cap * 2) * sizeof(fs_entry));
-                        if (!ne) { DW_RELEASE(file); DW_RELEASE(face); DW_RELEASE(f); break; }
-                        fs->entries = ne;
-                        cap *= 2;
-                    }
-                    {
-                        fs_entry *e = &fs->entries[fs->count++];
-                        e->file = file; /* take ref */
-                        e->index = face->lpVtbl->GetIndex(face);
-                        e->sim = face->lpVtbl->GetSimulations(face);
-                        (e->font = f)->lpVtbl->AddRef(f);
-                        e->family = dw_wcsdup(fam_str);
-                        if (SUCCEEDED(f->lpVtbl->GetFaceNames(f, &fcs)) && fcs) { e->face = read_loc_str(fcs); DW_RELEASE(fcs); }
-                        if (SUCCEEDED(f->lpVtbl->GetInformationalStrings(f, DWRITE_INFORMATIONAL_STRING_FULL_NAME, &fulls, &ex)) && ex && fulls) {
-                            e->full = read_loc_str(fulls);
-                            DW_RELEASE(fulls);
-                        }
-                        e->weight = f->lpVtbl->GetWeight(f);
-                        e->stretch = f->lpVtbl->GetStretch(f);
-                        e->style = f->lpVtbl->GetStyle(f);
-                    }
-                }
-                DW_RELEASE(face);
-            }
-            DW_RELEASE(f);
-        }
-        dw_free(fam_str);
-        DW_RELEASE(fam);
-    }
-    DW_RELEASE(fc);
-
-    AcquireSRWLockExclusive(&fac->lock);
-    if (fac->cached_fs) {
-        (*out = fac->cached_fs)->lpVtbl->AddRef(fac->cached_fs);
-        ReleaseSRWLockExclusive(&fac->lock);
-        fs_release(fs);
-        return S_OK;
-    }
-    /* Avoid fac<->fs reference cycle: fs->fac is NULL for cached_fs; hold raw_fac instead */
-    fs->fac = NULL;
-    (fs->raw_fac = fac->real)->lpVtbl->AddRef(fac->real);
-    fac->cached_fs = (IDWriteFontSet *)fs;
-    (*out = (IDWriteFontSet *)fs)->lpVtbl->AddRef((IDWriteFontSet *)fs);
-    ReleaseSRWLockExclusive(&fac->lock);
-    return S_OK;
-}
-
-/* ---- IDWriteFontSetBuilder1 implementation -------------------------------- */
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-    factory_wrap *fac;
-    UINT32 count, cap;
-    fs_entry *entries;
-} fsbuilder_wrap;
-
-static HRESULT STDMETHODCALLTYPE fsb_query(fsbuilder_wrap *b, REFIID iid, void **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!iid || (!IsEqualGUID(iid, &g_iid_unknown) && !IsEqualGUID(iid, &g_iid_fsbuilder) && !IsEqualGUID(iid, &g_iid_fsbuilder1)))
-        return E_NOINTERFACE;
-    InterlockedIncrement(&b->refs);
-    *out = b;
-    return S_OK;
-}
-static ULONG STDMETHODCALLTYPE fsb_addref(fsbuilder_wrap *b) { return (ULONG)InterlockedIncrement(&b->refs); }
-static ULONG STDMETHODCALLTYPE fsb_release(fsbuilder_wrap *b)
-{
-    LONG n = InterlockedDecrement(&b->refs);
-    if (!n) {
-        UINT32 i;
-        for (i = 0; i < b->count; i++) {
-            DW_RELEASE(b->entries[i].file);
-            DW_RELEASE(b->entries[i].font);
-            dw_free(b->entries[i].family);
-            dw_free(b->entries[i].full);
-            dw_free(b->entries[i].face);
-        }
-        dw_free(b->entries);
-        if (b->fac) ((IUnknown *)b->fac)->lpVtbl->Release((IUnknown *)b->fac);
-        dw_free(b);
-    }
-    return (ULONG)n;
-}
-static HRESULT fsb_grow(fsbuilder_wrap *b)
-{
-    if (b->count < b->cap) return S_OK;
-    UINT32 nc = b->cap ? b->cap * 2 : 16;
-    fs_entry *ne = b->entries ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, b->entries, nc * sizeof(fs_entry))
-                              : dw_zalloc(nc * sizeof(fs_entry));
-    if (!ne) return E_OUTOFMEMORY;
-    b->entries = ne;
-    b->cap = nc;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fsb_addref_props(fsbuilder_wrap *b, IDWriteFontFaceReference *ref, const DWRITE_FONT_PROPERTY *props, UINT32 pc)
-{
-    HRESULT hr;
-    IDWriteFontFile *f = NULL;
-    fs_entry *e;
-    UINT32 i;
-    if (!ref) return E_INVALIDARG;
-    if (pc && !props) return E_INVALIDARG;
-    if (FAILED(hr = fsb_grow(b))) return hr;
-    e = &b->entries[b->count];
-    vx_memset(e, 0, sizeof(*e));
-    if (SUCCEEDED(ref->lpVtbl->GetFontFile(ref, &f)) && f) e->file = f;
-    e->index = ref->lpVtbl->GetFontFaceIndex(ref);
-    e->sim = ref->lpVtbl->GetSimulations(ref);
-    e->weight = DWRITE_FONT_WEIGHT_NORMAL;
-    e->stretch = DWRITE_FONT_STRETCH_NORMAL;
-    e->style = DWRITE_FONT_STYLE_NORMAL;
-    if (*(const void **)ref == g_ffref_vtbl) {
-        ffref_wrap *r = (ffref_wrap *)ref;
-        if (r->font) (e->font = r->font)->lpVtbl->AddRef(r->font);
-        if (r->family) e->family = dw_wcsdup(r->family);
-        if (r->full) e->full = dw_wcsdup(r->full);
-        if (r->face) e->face = dw_wcsdup(r->face);
-        e->weight = r->weight;
-        e->stretch = r->stretch;
-        e->style = r->style;
-    }
-    for (i = 0; i < pc; i++) {
-        if (props[i].propertyId == DWRITE_FONT_PROPERTY_ID_FAMILY_NAME ||
-            props[i].propertyId == DWRITE_FONT_PROPERTY_ID_PREFERRED_FAMILY_NAME) {
-            dw_free(e->family); e->family = dw_wcsdup(props[i].propertyValue);
-        }
-        if (props[i].propertyId == DWRITE_FONT_PROPERTY_ID_FULL_NAME) {
-            dw_free(e->full); e->full = dw_wcsdup(props[i].propertyValue);
-        }
-        if (props[i].propertyId == DWRITE_FONT_PROPERTY_ID_FACE_NAME) {
-            dw_free(e->face); e->face = dw_wcsdup(props[i].propertyValue);
-        }
-    }
-    b->count++;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fsb_addref_plain(fsbuilder_wrap *b, IDWriteFontFaceReference *ref)
-    { return fsb_addref_props(b, ref, NULL, 0); }
-static HRESULT STDMETHODCALLTYPE fsb_addset(fsbuilder_wrap *b, IDWriteFontSet *fs)
-{
-    UINT32 n, i;
-    HRESULT hr = S_OK;
-    if (!fs) return E_INVALIDARG;
-    n = fs->lpVtbl->GetFontCount(fs);
-    for (i = 0; i < n && SUCCEEDED(hr); i++) {
-        IDWriteFontFaceReference *ref = NULL;
-        if (SUCCEEDED(hr = fs->lpVtbl->GetFontFaceReference(fs, i, &ref)) && ref) {
-            hr = fsb_addref_plain(b, ref);
-            DW_RELEASE(ref);
-        }
-    }
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE fsb_create(fsbuilder_wrap *b, IDWriteFontSet **out)
-{
-    fontset_wrap *fs;
-    UINT32 i;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    fs = dw_zalloc(sizeof(*fs));
-    if (!fs) return E_OUTOFMEMORY;
-    fs->vtbl = g_fontset_vtbl;
-    fs->refs = 1;
-    if ((fs->fac = b->fac)) ((IUnknown *)b->fac)->lpVtbl->AddRef((IUnknown *)b->fac);
-    fs->count = b->count;
-    fs->entries = dw_zalloc((b->count ? b->count : 1) * sizeof(fs_entry));
-    if (!fs->entries) { fs_release(fs); return E_OUTOFMEMORY; }
-    for (i = 0; i < b->count; i++) {
-        fs->entries[i] = b->entries[i];
-        if (fs->entries[i].file) fs->entries[i].file->lpVtbl->AddRef(fs->entries[i].file);
-        if (fs->entries[i].font) fs->entries[i].font->lpVtbl->AddRef(fs->entries[i].font);
-        fs->entries[i].family = dw_wcsdup(b->entries[i].family);
-        fs->entries[i].full = dw_wcsdup(b->entries[i].full);
-        fs->entries[i].face = dw_wcsdup(b->entries[i].face);
-    }
-    *out = (IDWriteFontSet *)fs;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fsb_addfile(fsbuilder_wrap *b, IDWriteFontFile *file)
-{
-    IDWriteFontFaceReference *ref = NULL;
-    HRESULT hr;
-    if (!file) return E_INVALIDARG;
-    hr = dwr_make_ffref(b->fac, file, 0, DWRITE_FONT_SIMULATIONS_NONE, NULL, NULL, NULL, NULL,
-                        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &ref);
-    if (SUCCEEDED(hr) && ref) {
-        hr = fsb_addref_plain(b, ref);
-        DW_RELEASE(ref);
-    }
-    return hr;
-}
-
-static const void *const g_fsbuilder_vtbl[8] = {
-    (void *)fsb_query, (void *)fsb_addref, (void *)fsb_release,
-    (void *)fsb_addref_props, (void *)fsb_addref_plain, (void *)fsb_addset, (void *)fsb_create, (void *)fsb_addfile
-};
-
-HRESULT dwr_create_fsbuilder(factory_wrap *fac, IDWriteFontSetBuilder1 **out)
-{
-    fsbuilder_wrap *b;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    b = dw_zalloc(sizeof(*b));
-    if (!b) return E_OUTOFMEMORY;
-    b->vtbl = g_fsbuilder_vtbl;
-    b->refs = 1;
-    if ((b->fac = fac)) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
-    *out = (IDWriteFontSetBuilder1 *)b;
-    return S_OK;
-}
-
 /* ---- IDWriteFontCollection1 wrapper --------------------------------------- */
 typedef struct {
     const void *const *vtbl;
     LONG refs;
     factory_wrap *fac;
     IDWriteFontCollection *real;
-    IDWriteFontSet *fs;
+    IDWriteFontSet *fs;                 /* the one it was made of */
+    UINT32 *families;                   /* which of Windows' families it has, or NULL for all */
+    UINT32 nfamilies;
 } fc1_wrap;
 
 static HRESULT STDMETHODCALLTYPE fc1_query(fc1_wrap *c, REFIID iid, void **out)
@@ -1490,12 +853,12 @@ static HRESULT STDMETHODCALLTYPE fc1_query(fc1_wrap *c, REFIID iid, void **out)
     if (!out) return E_POINTER;
     *out = NULL;
     if (!iid) return E_INVALIDARG;
-    if (IsEqualGUID(iid, &g_iid_unknown) || IsEqualGUID(iid, &g_iid_fc) || IsEqualGUID(iid, &g_iid_fc1)) {
+    if (IsEqualGUID(iid, &g_iid_unknown) || IsEqualGUID(iid, &g_iid_fc) || IsEqualGUID(iid, &g_iid_fc1) || IsEqualGUID(iid, &g_iid_fc2)) {
         InterlockedIncrement(&c->refs);
         *out = c;
         return S_OK;
     }
-    return c->real ? c->real->lpVtbl->QueryInterface(c->real, iid, out) : E_NOINTERFACE;
+    return dwr_qi(c->real, iid, out);
 }
 static ULONG STDMETHODCALLTYPE fc1_addref(fc1_wrap *c) { return (ULONG)InterlockedIncrement(&c->refs); }
 static ULONG STDMETHODCALLTYPE fc1_release(fc1_wrap *c)
@@ -1504,42 +867,43 @@ static ULONG STDMETHODCALLTYPE fc1_release(fc1_wrap *c)
     if (!n) {
         DW_RELEASE(c->real);
         DW_RELEASE(c->fs);
+        dw_free(c->families);
         if (c->fac) ((IUnknown *)c->fac)->lpVtbl->Release((IUnknown *)c->fac);
         dw_free(c);
     }
     return (ULONG)n;
 }
-static UINT32 STDMETHODCALLTYPE fc1_count(fc1_wrap *c)
-{
-    if (c->real) return c->real->lpVtbl->GetFontFamilyCount(c->real);
-    return 0;
-}
+static UINT32 STDMETHODCALLTYPE fc1_count(fc1_wrap *c) { return c->families ? c->nfamilies : c->real->lpVtbl->GetFontFamilyCount(c->real); }
 static HRESULT STDMETHODCALLTYPE fc1_getfam0(fc1_wrap *c, UINT32 idx, IDWriteFontFamily **out)
 {
     if (!out) return E_POINTER;
     *out = NULL;
-    if (!c->real) return E_NOTIMPL;
+    if (c->families) {
+        if (idx >= c->nfamilies) return E_INVALIDARG;
+        idx = c->families[idx];
+    }
     return c->real->lpVtbl->GetFontFamily(c->real, idx, out);
 }
 static HRESULT STDMETHODCALLTYPE fc1_find(fc1_wrap *c, const WCHAR *name, UINT32 *idx, BOOL *ex)
 {
-    if (!c->real) {
-        if (idx) *idx = 0;
-        if (ex) *ex = FALSE;
-        return S_OK;
-    }
-    return dwr_find_family_aliased(c->real, name, idx, ex, NULL);
+    UINT32 i;
+    HRESULT hr = dwr_find_family_aliased(c->real, name, idx, ex, NULL);
+    if (FAILED(hr) || !*ex || !c->families) return hr;
+    for (i = 0; i < c->nfamilies; i++) if (c->families[i] == *idx) { *idx = i; return hr; }
+    *idx = ~0u;
+    *ex = FALSE;
+    return hr;
 }
 static HRESULT STDMETHODCALLTYPE fc1_fromface(fc1_wrap *c, IDWriteFontFace *face, IDWriteFont **out)
 {
     IDWriteFontFace *raw = face;
     if (!out) return E_POINTER;
     *out = NULL;
-    if (!c->real || !face) return E_INVALIDARG;
+    if (!face) return E_INVALIDARG;
     raw = dwr_unwrap_fface(face);
     return c->real->lpVtbl->GetFontFromFontFace(c->real, raw, out);
 }
-static const void *const g_fc1_vtbl[9];
+static const void *const g_fc1_vtbl[13];
 IDWriteFontCollection *dwr_unwrap_fc(IDWriteFontCollection *fc)
 {
     if (fc && *(const void **)fc == g_fc1_vtbl) return ((fc1_wrap *)fc)->real;
@@ -1547,10 +911,15 @@ IDWriteFontCollection *dwr_unwrap_fc(IDWriteFontCollection *fc)
 }
 static HRESULT STDMETHODCALLTYPE fc1_getfs(fc1_wrap *c, IDWriteFontSet **out)
 {
+    IDWriteFontCollection *all = NULL;
+    HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
     if (c->fs) { (*out = c->fs)->lpVtbl->AddRef(c->fs); return S_OK; }
-    return dwr_get_sys_fontset(c->fac, out);
+    c->fac->real->lpVtbl->GetSystemFontCollection(c->fac->real, &all, FALSE);
+    hr = all == c->real ? dwr_get_sys_fontset(c->fac, out) : dwr_set_of(c->fac, c->real, out);
+    DW_RELEASE(all);
+    return hr;
 }
 static HRESULT STDMETHODCALLTYPE fc1_getfam1(fc1_wrap *c, UINT32 idx, IDWriteFontFamily1 **out)
 {
@@ -1558,17 +927,21 @@ static HRESULT STDMETHODCALLTYPE fc1_getfam1(fc1_wrap *c, UINT32 idx, IDWriteFon
     HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
-    if (!c->real) return E_NOTIMPL;
-    if (FAILED(hr = c->real->lpVtbl->GetFontFamily(c->real, idx, &fam)) || !fam) return FAILED(hr) ? hr : E_FAIL;
-    hr = wrap_fam1(c->fac, fam, out);
+    if (FAILED(hr = fc1_getfam0(c, idx, &fam)) || !fam) return FAILED(hr) ? hr : E_FAIL;
+    hr = dwr_wrap_fam1(c->fac, fam, out);
     DW_RELEASE(fam);
     return hr;
 }
+static HRESULT STDMETHODCALLTYPE fc2_match(fc1_wrap *c, const WCHAR *family, const DWRITE_FONT_AXIS_VALUE *v, UINT32 n, void **out) { return no_axes(out); }
+/* Whichever was asked for, these are the families this Windows has */
+static DWRITE_FONT_FAMILY_MODEL STDMETHODCALLTYPE fc2_model(fc1_wrap *c) { return DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE; }
+static HRESULT STDMETHODCALLTYPE fc2_set(fc1_wrap *c, void **out) { return no_axes(out); }
 
-static const void *const g_fc1_vtbl[9] = {
+static const void *const g_fc1_vtbl[13] = {
     (void *)fc1_query, (void *)fc1_addref, (void *)fc1_release,
     (void *)fc1_count, (void *)fc1_getfam0, (void *)fc1_find, (void *)fc1_fromface,
-    (void *)fc1_getfs, (void *)fc1_getfam1
+    (void *)fc1_getfs, (void *)fc1_getfam1,
+    (void *)fc1_getfam1, (void *)fc2_match, (void *)fc2_model, (void *)fc2_set
 };
 
 HRESULT dwr_wrap_fc1(factory_wrap *fac, IDWriteFontCollection *base, IDWriteFontCollection1 **out)
@@ -1576,7 +949,7 @@ HRESULT dwr_wrap_fc1(factory_wrap *fac, IDWriteFontCollection *base, IDWriteFont
     fc1_wrap *c;
     if (!out) return E_POINTER;
     *out = NULL;
-    if (!base) return E_INVALIDARG;
+    if (!base || !fac) return E_INVALIDARG;
     c = dw_zalloc(sizeof(*c));
     if (!c) return E_OUTOFMEMORY;
     c->vtbl = g_fc1_vtbl;
@@ -1587,159 +960,24 @@ HRESULT dwr_wrap_fc1(factory_wrap *fac, IDWriteFontCollection *base, IDWriteFont
     return S_OK;
 }
 
-/* Custom IDWriteFontCollectionLoader + IDWriteFontFileEnumerator so
- * CreateFontCollectionFromFontSet actually exposes in-memory / custom font
- * files added via IDWriteFontSetBuilder1::AddFontFile instead of returning
- * the system font collection. */
-static const GUID g_iid_fc_loader = { 0xcca920e4, 0x52f0, 0x492b, { 0xbf, 0xa8, 0x29, 0xc7, 0x2e, 0xe0, 0xa4, 0x68 } };
-static const GUID g_iid_ff_enum   = { 0x72755049, 0x5ff7, 0x435d, { 0x83, 0x48, 0x4b, 0xe9, 0x7c, 0xfa, 0x6c, 0x7c } };
-
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-    IDWriteFontFile **files;
-    UINT32 count;
-    UINT32 cur;
-} fs_enum_obj;
-
-static HRESULT STDMETHODCALLTYPE fse_query(fs_enum_obj *e, REFIID iid, void **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!iid) return E_INVALIDARG;
-    if (IsEqualGUID(iid, &g_iid_unknown) || IsEqualGUID(iid, &g_iid_ff_enum)) {
-        InterlockedIncrement(&e->refs);
-        *out = e;
-        return S_OK;
-    }
-    return E_NOINTERFACE;
-}
-static ULONG STDMETHODCALLTYPE fse_addref(fs_enum_obj *e) { return (ULONG)InterlockedIncrement(&e->refs); }
-static ULONG STDMETHODCALLTYPE fse_release(fs_enum_obj *e)
-{
-    LONG n = InterlockedDecrement(&e->refs);
-    if (!n) {
-        UINT32 i;
-        for (i = 0; i < e->count; i++) DW_RELEASE(e->files[i]);
-        dw_free(e->files);
-        dw_free(e);
-    }
-    return (ULONG)n;
-}
-static HRESULT STDMETHODCALLTYPE fse_next(fs_enum_obj *e, BOOL *has_cur)
-{
-    if (!has_cur) return E_POINTER;
-    if (e->cur < e->count) {
-        e->cur++;
-        *has_cur = TRUE;
-    } else {
-        *has_cur = FALSE;
-    }
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE fse_cur(fs_enum_obj *e, IDWriteFontFile **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!e->cur || e->cur > e->count) return E_FAIL;
-    *out = e->files[e->cur - 1];
-    if (*out) (*out)->lpVtbl->AddRef(*out);
-    return S_OK;
-}
-static const void *const g_fse_vtbl[5] = {
-    (void *)fse_query, (void *)fse_addref, (void *)fse_release, (void *)fse_next, (void *)fse_cur
-};
-
-typedef struct {
-    const void *const *vtbl;
-    LONG refs;
-} fs_col_loader;
-
-static HRESULT STDMETHODCALLTYPE fsl_query(fs_col_loader *l, REFIID iid, void **out)
-{
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!iid) return E_INVALIDARG;
-    if (IsEqualGUID(iid, &g_iid_unknown) || IsEqualGUID(iid, &g_iid_fc_loader)) {
-        InterlockedIncrement(&l->refs);
-        *out = l;
-        return S_OK;
-    }
-    return E_NOINTERFACE;
-}
-static ULONG STDMETHODCALLTYPE fsl_addref(fs_col_loader *l) { return (ULONG)InterlockedIncrement(&l->refs); }
-static ULONG STDMETHODCALLTYPE fsl_release(fs_col_loader *l)
-{
-    LONG n = InterlockedDecrement(&l->refs);
-    if (!n) dw_free(l);
-    return (ULONG)n;
-}
-static HRESULT STDMETHODCALLTYPE fsl_create_enum(fs_col_loader *l, IDWriteFactory *fac, const void *key, UINT32 key_sz,
-                                                 IDWriteFontFileEnumerator **out)
-{
-    fontset_wrap *fs;
-    fs_enum_obj *e;
-    UINT32 i, cnt = 0;
-    (void)l; (void)fac;
-    if (!out) return E_POINTER;
-    *out = NULL;
-    if (!key || key_sz != sizeof(void *)) return E_INVALIDARG;
-    fs = *(fontset_wrap *const *)key;
-    if (!fs) return E_INVALIDARG;
-    e = dw_zalloc(sizeof(*e));
-    if (!e) return E_OUTOFMEMORY;
-    e->vtbl = g_fse_vtbl;
-    e->refs = 1;
-    if (fs->count) {
-        e->files = dw_zalloc(fs->count * sizeof(IDWriteFontFile *));
-        if (!e->files) { fse_release(e); return E_OUTOFMEMORY; }
-        for (i = 0; i < fs->count; i++) {
-            if (fs->entries[i].file) {
-                e->files[cnt] = fs->entries[i].file;
-                e->files[cnt]->lpVtbl->AddRef(e->files[cnt]);
-                cnt++;
-            }
-        }
-        e->count = cnt;
-    }
-    *out = (IDWriteFontFileEnumerator *)e;
-    return S_OK;
-}
-static const void *const g_fsl_vtbl[4] = {
-    (void *)fsl_query, (void *)fsl_addref, (void *)fsl_release, (void *)fsl_create_enum
-};
-
 HRESULT dwr_create_fc_from_fontset(factory_wrap *fac, IDWriteFontSet *fs, IDWriteFontCollection1 **out)
 {
-    fc1_wrap *c;
+    IDWriteFontCollection *real = NULL;
+    UINT32 *families = NULL, n = 0;
+    HRESULT hr;
     if (!out) return E_POINTER;
     *out = NULL;
     if (!fs) return E_INVALIDARG;
-    c = dw_zalloc(sizeof(*c));
-    if (!c) return E_OUTOFMEMORY;
-    c->vtbl = g_fc1_vtbl;
-    c->refs = 1;
-    if ((c->fac = fac)) ((IUnknown *)fac)->lpVtbl->AddRef((IUnknown *)fac);
-    (c->fs = fs)->lpVtbl->AddRef(fs);
-    if (fac && *(const void *const **)fs == g_fontset_vtbl) {
-        fontset_wrap *fsw = (fontset_wrap *)fs;
-        if (fsw->count > 0) {
-            fs_col_loader *ldr = dw_zalloc(sizeof(*ldr));
-            if (ldr) {
-                ldr->vtbl = g_fsl_vtbl;
-                ldr->refs = 1;
-                if (SUCCEEDED(fac->real->lpVtbl->RegisterFontCollectionLoader(fac->real, (IDWriteFontCollectionLoader *)ldr))) {
-                    const void *key = fsw;
-                    fac->real->lpVtbl->CreateCustomFontCollection(fac->real, (IDWriteFontCollectionLoader *)ldr, &key, sizeof(key), &c->real);
-                    fac->real->lpVtbl->UnregisterFontCollectionLoader(fac->real, (IDWriteFontCollectionLoader *)ldr);
-                }
-                fsl_release(ldr);
-            }
-        }
+    if (SUCCEEDED(hr = dwr_collection_of_set(fac, fs, &real, &families, &n)) && SUCCEEDED(hr = dwr_wrap_fc1(fac, real, out))) {
+        fc1_wrap *c = (fc1_wrap *)*out;
+        (c->fs = fs)->lpVtbl->AddRef(fs);
+        c->families = families;
+        c->nfamilies = n;
+        families = NULL;
     }
-    if (!c->real && fac) fac->real->lpVtbl->GetSystemFontCollection(fac->real, &c->real, FALSE);
-    *out = (IDWriteFontCollection1 *)c;
-    return S_OK;
+    dw_free(families);
+    DW_RELEASE(real);
+    return hr;
 }
 
 /* ---- IDWriteInMemoryFontFileLoader & Stream ------------------------------- */
