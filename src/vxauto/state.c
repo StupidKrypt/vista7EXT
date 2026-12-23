@@ -240,6 +240,7 @@ int reset_defaults(void)
     if (was_off) do_switch(TRUE, FALSE);
     else set_dword(L"Enabled", 1);
     set_version(L"WIN10");
+    set_dword(L"AutoScanned", 0);                   /* the service looks at every installed program again (scan_if_due) */
     logw(L"settings and registered programs reset to defaults");
     return failed;
 }
