@@ -270,9 +270,23 @@ static void ui_tell(HWND owner, const WCHAR *icon, const WCHAR *point, const WCH
 
 /* the same, with <a href="..."> links in text that open in the browser */
 #include <shellapi.h>
+#include "toolpath.h"
+/* "vistaext:runtimes": no page, but Microsoft's runtimes for Vista (prereq.h), fetched in a window that
+ * stays until a key is pressed; as administrator, which Windows asks about */
+static void ui_get_runtimes(HWND h)
+{
+    WCHAR ctl[MAX_PATH], cmd[MAX_PATH], arg[MAX_PATH + 40];
+    if (!tool_path(L"vxctl.exe", ctl) || !GetSystemDirectoryW(cmd, MAX_PATH - 10)) return;
+    vx_wcscatn(cmd, L"\\cmd.exe", MAX_PATH);
+    wsprintfW(arg, L"/c \"\"%s\" runtimes get & pause\"", ctl);
+    ShellExecuteW(h, L"runas", cmd, arg, NULL, SW_SHOWNORMAL);
+}
 static HRESULT CALLBACK ui_link_cb(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
 {
-    if (msg == TDN_HYPERLINK_CLICKED && lp) ShellExecuteW(h, L"open", (LPCWSTR)lp, NULL, NULL, SW_SHOWNORMAL);
+    if (msg == TDN_HYPERLINK_CLICKED && lp) {
+        if (!vx_wcscmp((LPCWSTR)lp, L"vistaext:runtimes")) ui_get_runtimes(h);
+        else ShellExecuteW(h, L"open", (LPCWSTR)lp, NULL, NULL, SW_SHOWNORMAL);
+    }
     return S_OK;
 }
 

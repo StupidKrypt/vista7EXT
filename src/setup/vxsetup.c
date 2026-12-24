@@ -13,6 +13,10 @@
  *   /quiet                         no windows, no questions (deployment, tests);
  *                                  /restorepoint makes the restore point there too
  *   /noauto                        install without the VistaExt service
+ *   /noruntimes                    Vista: do not fetch Microsoft's newest Visual
+ *                                  C++ runtime and shader compiler (runtimes.h).
+ *                                  That it does not work, as on a PC without
+ *                                  internet, never stops the installation
  *
  * Exit codes: 0 done, 1 and 5 nothing changed, 2 partly, 3 not for this
  * Windows, 4 cancelled.
@@ -662,6 +666,35 @@ static void unpack_and_install(install_job *j)
     j->off = log_line("is switched off", l, 300);
 }
 
+BOOL runtimes_wanted(void)
+{
+    static const WCHAR *names[] = { L"mscpvx.dll", L"d3dcvx.dll" };
+    WCHAR p[MAX_PATH];
+    DWORD maj = 0, min = 0;
+    BOOL wow = FALSE;
+    int i;
+    vx_real_version(&maj, &min);
+    if (maj != 6 || min != 0) return FALSE;
+    IsWow64Process(GetCurrentProcess(), &wow);
+    for (i = 0; i < 2; i++) {
+        if (!GetWindowsDirectoryW(p, MAX_PATH - 40)) return FALSE;
+        vx_wcscatn(p, wow ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
+        vx_wcscatn(p, names[i], MAX_PATH);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return TRUE;
+    }
+    return FALSE;
+}
+
+static void get_runtimes(install_job *j, const ui_calls *ui)
+{
+    WCHAR vx[MAX_PATH], cmd[MAX_PATH + 40];
+    if (!j->runtimes || !install_changed(j) || !runtimes_wanted()) return;
+    if (ui) ui->say(ui->wnd, L"Getting Microsoft's newest runtimes from Microsoft (about 45 MB). VistaExt itself is installed already...");
+    vx_folder(vx);
+    wsprintfW(cmd, L"\"%s\\vxctl.exe\" runtimes get", vx);
+    j->rt_failed = run_hidden(cmd, TRUE) != 0;
+}
+
 void install_run(install_job *j, const ui_calls *ui)
 {
     if (!begin_restore_point(j->rp, &j->rp_made, ui)) { j->code = 4; return; }
@@ -678,11 +711,12 @@ void install_run(install_job *j, const ui_calls *ui)
     }
     unpack_and_install(j);
     if (j->rp_made) restore_point(FALSE, install_changed(j));
+    get_runtimes(j, ui);
 }
 
 static int do_uninstall(BOOL fromtemp, BOOL rp);
 
-static int do_install(BOOL noauto, BOOL rp)
+static int do_install(BOOL noauto, BOOL rp, BOOL runtimes)
 {
     DWORD maj = 0, min = 0;
     const WCHAR *point, *why;
@@ -709,11 +743,12 @@ static int do_install(BOOL noauto, BOOL rp)
     g_cmp = g_existing ? cmp_version(g_oldver, VX_THIS_VERSION) : -1;
     if (!g_quiet) {
         BOOL remove = FALSE, remove_rp = TRUE;
-        int r = wizard(noauto, &remove, &remove_rp);
+        int r = wizard(noauto, runtimes, &remove, &remove_rp);
         return remove ? do_uninstall(FALSE, remove_rp) : r;
     }
     j.noauto = noauto;
     j.rp = rp;
+    j.runtimes = runtimes;
     install_run(&j, NULL);
     return (int)j.code;
 }
@@ -952,13 +987,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
 {
     int argc = 0, i;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE, norp = FALSE;
+    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE, norp = FALSE, runtimes = TRUE;
     safe_dll_search();
     native_environment();
     for (i = 1; argv && i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/quiet") || !vx_wcsicmp(argv[i], L"/S")) g_quiet = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/uninstall")) uninstall = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/noauto")) noauto = TRUE;
+        else if (!vx_wcsicmp(argv[i], L"/noruntimes")) runtimes = FALSE;
         else if (!vx_wcsicmp(argv[i], L"/fromtemp")) fromtemp = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/restorepoint")) rp = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/norestorepoint")) norp = TRUE;
@@ -967,7 +1003,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, NULL,
                          EOAC_DYNAMIC_CLOAKING, NULL);
-    return uninstall ? do_uninstall(fromtemp, norp ? FALSE : (rp || !g_quiet)) : do_install(noauto, rp);
+    return uninstall ? do_uninstall(fromtemp, norp ? FALSE : (rp || !g_quiet)) : do_install(noauto, rp, runtimes);
 }
 
 void WinMainCRTStartup(void)

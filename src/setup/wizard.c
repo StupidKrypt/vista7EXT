@@ -96,7 +96,7 @@ static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 
 /* ---- the wizard ------------------------------------------------------------------- */
 static install_job g_job;
-static BOOL g_done, g_remove, g_remove_rp = TRUE;
+static BOOL g_done, g_remove, g_remove_rp = TRUE, g_runtimes = TRUE;
 static WCHAR g_missing[6000];               /* the Microsoft updates this Windows lacks */
 
 static void buttons(HWND page, DWORD which) { SendMessageW(GetParent(page), PSM_SETWIZBUTTONS, 0, (LPARAM)which); }
@@ -161,6 +161,9 @@ static void init_rp_box(HWND h)
     if (maj == 6 && min >= 2)
         SetDlgItemTextW(h, IDC_RP, L"Create a System &Restore point first (skipped if one exists within 24h)");
     CheckDlgButton(h, IDC_RP, BST_CHECKED);
+    /* Vista only, and only while they are missing */
+    ShowWindow(GetDlgItem(h, IDC_RUNTIMES), runtimes_wanted() ? SW_SHOW : SW_HIDE);
+    CheckDlgButton(h, IDC_RUNTIMES, g_runtimes ? BST_CHECKED : BST_UNCHECKED);
 }
 
 static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -175,6 +178,7 @@ static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
             set_start_buttons(h);
         } else if (n->code == PSN_WIZNEXT) {
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
+            g_job.runtimes = IsDlgButtonChecked(h, IDC_RUNTIMES) == BST_CHECKED;
             return answer(h, IDD_PROGRESS);
         } else if (n->idFrom == IDC_UPDATES && (n->code == NM_CLICK || n->code == NM_RETURN)) {
             show_missing(h);
@@ -217,6 +221,7 @@ static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_UPDATE) {
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
+            g_job.runtimes = IsDlgButtonChecked(h, IDC_RUNTIMES) == BST_CHECKED;
             go_to(h, IDD_PROGRESS);
         } else if (LOWORD(wp) == IDC_REMOVE) {
             g_remove_rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
@@ -311,6 +316,9 @@ static const WCHAR *installed_text(WCHAR *t, SIZE_T cch)
     if (g_job.noservice)
         vx_wcscatn(t, L"\n\nVistaExt's service did not start. Restart Windows. If new programs are still not set up after that, run "
                       L"this setup again and choose Reinstall.", cch);
+    if (g_job.rt_failed)
+        vx_wcscatn(t, L"\n\nMicrosoft's newest runtimes could not be fetched (is there an internet connection?). Get them later with "
+                      L"the link below.", cch);
     return g_existing ? L"VistaExt is updated" : L"VistaExt is installed";
 }
 
@@ -373,7 +381,7 @@ static void add_page(PROPSHEETHEADERW *sh, HPROPSHEETPAGE *pages, int id, DLGPRO
     if ((pages[sh->nPages] = CreatePropertySheetPageW(&p))) sh->nPages++;
 }
 
-int wizard(BOOL noauto, BOOL *uninstall, BOOL *rp)
+int wizard(BOOL noauto, BOOL runtimes, BOOL *uninstall, BOOL *rp)
 {
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS };
     PROPSHEETHEADERW sh;
@@ -381,6 +389,7 @@ int wizard(BOOL noauto, BOOL *uninstall, BOOL *rp)
     DWORD maj = 0, min = 0;
     InitCommonControlsEx(&icc);
     g_job.noauto = noauto;
+    g_runtimes = runtimes;
     g_remove = FALSE;
     g_remove_rp = TRUE;
     vx_memset(&sh, 0, sizeof(sh));

@@ -11,6 +11,10 @@
  *                         Programs that draw through ANGLE (Flutter's, Chromium's) have a
  *                         black window without one, unless they bring it along
  *                         support.microsoft.com KB4019990
+ *                         "vxctl runtimes" gets 7's on Vista too, with the newest
+ *                         Visual C++ runtime, for the programs VistaExt runs
+ *                         (runtimes.h): offered once VistaExt is installed, by a
+ *                         link of its own (PREREQ_RUNTIMES, ui_link_cb)
  *   DLL search update     kernel32 has SetDefaultDllDirectories. KB2533623, Vista and 7
  *                         Microsoft Learn, SetDefaultDllDirectories, "Remarks"
  *   .NET Framework 4.5    NDP\v4\Full "Release" >= 378389; the newest for Vista is
@@ -53,6 +57,7 @@
 #ifndef VX_PREREQ_H
 #define VX_PREREQ_H
 #include "vx.h"
+#include "toolpath.h"
 
 static BOOL prereq_wow(void)                 /* a 32-bit program on 64-bit Windows */
 {
@@ -232,6 +237,7 @@ static BOOL prereq_https(DWORD min)
     return ie11;
 }
 static BOOL g_prereq_https;
+#define PREREQ_RUNTIMES L"vistaext:runtimes"
 
 static void prereq_url(WCHAR *out, SIZE_T cch, const WCHAR *url)
 {
@@ -253,6 +259,7 @@ static void prereq_add2(WCHAR *out, SIZE_T cch, int *n, BOOL links, const WCHAR 
     vx_wcscatn(out, text, cch);
     if (url) {
         vx_wcscatn(out, links ? L"\n<a href=\"" : L"\n  ", cch);
+        if (!links && !vx_wcscmp(url, PREREQ_RUNTIMES)) url = L"As administrator: vxctl runtimes get";
         prereq_url(out, cch, url);
         if (links) {
             vx_wcscatn(out, L"\">", cch);
@@ -425,9 +432,16 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
         ADD(L"Segoe UI Emoji and Symbol fonts update (KB2729094)\nPrevents missing emoji/symbol glyphs in browsers and modern apps.",
             L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094",
             L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2729094");
-    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcompiler_43.dll"))
-        ADD(L"DirectX Shader Compiler (D3DCompiler_47.dll) / DirectX End-User Runtimes (June 2010)\n"
-            L"Games, Flutter and GPU-accelerated browsers stay black without d3dcompiler_47.dll.",
+    if (min == 0 && (!prereq_file(L"mscpvx.dll") || !prereq_file(L"d3dcvx.dll"))) {
+        WCHAR ctl[MAX_PATH];
+        if (tool_path(L"vxctl.exe", ctl))
+            prereq_add2(out, cch, &n, links, L"Microsoft's newest Visual C++ runtime and shader compiler, for the programs VistaExt runs\n"
+                        L"Their setups do not install on Vista. OBS and many other current programs cannot start without them.",
+                        L"Get them now from Microsoft (about 45 MB)", PREREQ_RUNTIMES, NULL, NULL);
+    }
+    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcvx.dll") && !prereq_file(L"d3dcompiler_43.dll"))
+        ADD(L"Shader compiler (DirectX End-User Runtimes, June 2010)\n"
+            L"Some games' and programs' windows stay black without it.",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe");
     if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll")) {

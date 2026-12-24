@@ -20,6 +20,8 @@ typedef struct { HWND wnd; say_fn say; rp_failed_fn rp_failed; } ui_calls;
 
 typedef struct {
     BOOL noauto, rp;         /* without the service; with a restore point */
+    BOOL runtimes;           /* get Microsoft's newest runtimes too (runtimes_wanted) */
+    BOOL rt_failed;          /* that did not work: no internet connection, usually */
     DWORD code;              /* install.cmd's exit code (0: done, 1: nothing changed, 2: some files
                               * could not be replaced); 4: given up at the restore point;
                               * 5: unpacking failed, nothing changed; 9009: install.cmd not started */
@@ -30,6 +32,7 @@ typedef struct {
     BOOL rp_made;
 } install_job;
 void install_run(install_job *j, const ui_calls *ui);
+BOOL runtimes_wanted(void);                      /* Vista, and they are not there yet */
 BOOL install_changed(const install_job *j);      /* did it change anything? */
 
 typedef struct {
@@ -50,7 +53,7 @@ extern WCHAR g_oldver[64];                       /* its version ("" if unknown) 
 extern int g_cmp;                                /* it against this one: <0 older, 0 the same, >0 newer */
 
 /* the windows */
-int  wizard(BOOL noauto, BOOL *uninstall, BOOL *rp); /* the exit code (4: cancelled); or the user chose Uninstall */
+int  wizard(BOOL noauto, BOOL runtimes, BOOL *uninstall, BOOL *rp); /* the exit code (4: cancelled); or the user chose Uninstall */
 int  uninstall_window(uninstall_job *j);         /* asks, removes, tells; the exit code */
 void setup_tell(const WCHAR *icon, const WCHAR *point, const WCHAR *text);
 BOOL setup_ask(const WCHAR *point, const WCHAR *text, const WCHAR *yes);
