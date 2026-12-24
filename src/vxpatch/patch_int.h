@@ -103,6 +103,7 @@ int windows_apiset_has(const WCHAR *sysdir, const char *dll, const char *name);
 enum { FROM_WINDOWS, FROM_VISTAEXT, FROM_ITSELF, FROM_RUNTIME, FROM_NOBODY };
 int where_from(job *j, const char *dll, const char *name);
 const char *known_function(job *j, const char *name);
+int where_quick(job *j, const char *dll, const char *name);
 DWORD thunk_names(pe *p, DWORD rva, const char **names, DWORD max, DWORD *ordinals);
 
 /* ---- register.c ---- */

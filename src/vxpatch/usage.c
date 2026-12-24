@@ -332,7 +332,7 @@ static BOOL upper(BYTE c) { return c >= 'A' && c <= 'Z'; }
 static int who_has(job *j, const api *a)
 {
     static const char *const usual[] = { "kernel32.dll", "user32.dll", "advapi32.dll", "ntdll.dll", "ole32.dll", "combase.dll", "version.dll", "psapi.dll",
-        "api-ms-win-core-winrt-error-l1-1-0.dll", "api-ms-win-core-winrt-error-l1-1-1.dll", "secur32.dll", "shlwapi.dll", "shell32.dll", "gdi32.dll", "rpcrt4.dll" };
+        "secur32.dll", "shlwapi.dll", "shell32.dll", "gdi32.dll", "rpcrt4.dll", "" };
     const char *m = a->more;
     int who = where_from(j, a->dll, a->name), k;
     unsigned i;
@@ -341,10 +341,10 @@ static int who_has(job *j, const api *a)
         for (i = 0; *m && *m != ','; m++) if (i < 63) dll[i++] = *m;
         dll[i] = 0;
         if (*m) m++;
-        if ((k = where_from(j, dll, a->name)) < FROM_RUNTIME) who = k;
+        if ((k = where_quick(j, dll, a->name)) < FROM_RUNTIME) who = k;
     }
     for (i = 0; who >= FROM_RUNTIME && i < sizeof(usual) / sizeof(usual[0]); i++)
-        if ((k = where_from(j, usual[i], a->name)) < FROM_RUNTIME) who = k;
+        if ((k = where_quick(j, usual[i], a->name)) < FROM_RUNTIME) who = k;
     return who;
 }
 

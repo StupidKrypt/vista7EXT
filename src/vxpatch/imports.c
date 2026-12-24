@@ -495,6 +495,24 @@ int where_from(job *j, const char *dll, const char *name)
     return FROM_NOBODY;
 }
 
+/* where_from for many questions: only the DLL in Windows' folder and VistaExt's for it (no
+ * store of side-by-side DLLs, which is searched on disk each time). "" : VistaExt's API sets */
+int where_quick(job *j, const char *dll, const char *name)
+{
+    WCHAR path[MAX_PATH];
+    const char *comp = dll[0] ? NULL : "vxapi.dll";
+    unsigned k;
+    if (dll[0]) {
+        join(path, j->sysdir, dll);
+        if (file_has(get_exports(path), name)) return FROM_WINDOWS;
+    }
+    for (k = 0; k < NMAP && !comp; k++) if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) comp = g_map[k].comp;
+    for (k = 0; k < NNEW && !comp; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
+    if (!comp) return FROM_NOBODY;
+    join(path, j->sysdir, comp);
+    return file_has(get_exports(path), name) ? FROM_VISTAEXT : FROM_NOBODY;
+}
+
 static void header(job *j)
 {
     if (!j->header_done) { vxlog(j->log, L"%s", j->path); j->header_done = TRUE; }
