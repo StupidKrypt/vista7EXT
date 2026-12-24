@@ -266,6 +266,10 @@ or similar.
   VS 2017's, which installed in the test, is the safe choice. A program built with
   a newer v14 still runs on an older v14 runtime only if it does not use what the
   newer one added: VistaExt's `vxapi` has the system functions, not the C++ ones.
+- **Vista, programs VistaExt runs:** VistaExt's Setup gets 14.44.35211 and
+  `d3dcompiler_47.dll` from Microsoft and keeps them under names of its own
+  (`vxctl runtimes`; **Missing updates** in its window offers it later). Programs
+  VistaExt does not run still need the older package above.
 - The runtimes of 2005 to 2013 are one each. They do not replace each other: a
   program built with 2010 needs 2010's.
 - **DirectX June 2010** brings the old D3DX9/10/11, XAudio 2.7, XInput 1.3 and

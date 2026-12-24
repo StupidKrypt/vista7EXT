@@ -33,6 +33,7 @@ Nothing has to be done per program. Download a setup or install a program as usu
 1. **First, Microsoft's updates.** Most current programs need some updates and runtimes that a freshly installed Vista, 7, 8 or 8.1 lacks. The last page of VistaExt's setup lists the ones this PC is missing, with links to Microsoft. You can see the list again later: open VistaExt from the Start menu, click **More options**, then **Missing updates**. Install them in the order shown and restart when asked. The most important ones:
    - the Universal C Runtime (KB2999226, or KB3118401 on 7 and 8.1): without it many programs say "could not start" or "api-ms-win-crt-... is missing";
    - on Vista, the Platform Update (KB971644): browsers, Discord, Spotify and other programs built on Chromium do not start without it;
+   - on Vista, Microsoft's newest Visual C++ runtime and shader compiler, which do not install there: VistaExt's setup downloads them from Microsoft for the programs it runs (about 45 MB; you can untick it);
    - on 7 and 8, the shader compiler (KB4019990): without it some windows stay black;
    - on 8.1, the "Update" KB2919355 (with KB2919442 before it), which the list does not name but the other updates need;
    - the Visual C++ runtimes (2005 to 2022, 32-bit and on 64-bit Windows also 64-bit) and .NET Framework.
