@@ -24,10 +24,22 @@ Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC ye
 | WebView2 ended at once (Vista, 7) | Its switches did not reach it; now a setting of its folder |
 | WebView2 started by an administrator ended (Vista, 7) | `CreateProcessWithTokenW`: the Secondary Logon service's job, which no child can leave |
 
-Wine suite: 412 checks passed. Full suite on the eight VMs: 3,088 checks, none failed (2026-12-23).
+Reported from the owner's Vista PC (Beta 1.9, 2026-12-23), reproduced in VMs and fixed here:
+
+| What failed | Cause | State |
+|---|---|---|
+| Epic's new setup: "WebView2 Runtime installer failed", 0x8007007F | VistaExt left Microsoft's WebView2 setup alone, so the updater it starts was not set up | WebView2's setup works on Vista and 7 (VM); Epic's own setup not run yet |
+| Spotify's setup: error 50 | VistaExt's TLS did not say how much of a record was missing when under 5 bytes were there; WinINet broke off. 3 of 4 long downloads failed on Vista, then 0 of 12. Windows 8.0 had it too | fixed (VM); test in `tlslocal` |
+| Counter-Strike 2 reaches a game, sound is broken | not known: what it sounds like is asked. Lead: AVX in software may be too slow for a sound thread | open |
+| Roblox: "not supported" | RobloxPlayerBeta.exe ends itself after 1.4 s with 0xC00000BB. Its anti-tamper is in that program: left alone | will not be changed |
+
+The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
+0xC0000139; twice the crash window's restart) do not happen in the VMs: to be looked at.
+
+An earlier build of this version (before the two fixes above) passed Wine (412 checks), MSI and all eight VMs (3,088).
 
 Open:
-- Firefox on Vista x64: one or two page checks time out (WebAssembly twice with the sandbox on). With and without it is to be compared over several runs.
+- Firefox on Vista x64: some requests get no answer, with and without its sandbox.
 - A 30-minute run of each browser.
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
