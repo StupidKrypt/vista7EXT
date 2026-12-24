@@ -310,3 +310,29 @@ VX_EXPORT PVOID WINAPI vx_TlsGetValue2(DWORD index)
     SetLastError(e);
     return v;
 }
+
+/* ---- QueueUserAPC2 (Windows 11) ------------------------------------------------
+ * Flag 1 ("special": the thread is interrupted, it need not wait) and 0x10000 (passes the
+ * thread's state) need Windows 10's kernel. .NET tries them once and, refused, stops
+ * its threads the way it does on older Windows. */
+VX_EXPORT BOOL WINAPI vx_QueueUserAPC2(PAPCFUNC fn, HANDLE thread, ULONG_PTR data, int flags)
+{
+    VX_TRACE("QueueUserAPC2");
+    if (flags & ~0x10001) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    return QueueUserAPC(fn, thread, data) != 0;
+}
+
+/* ---- Wow64GetThreadSelectorEntry (Windows 7) ------------------------------------ */
+#if VX_OS < 601 && defined(_WIN64)
+typedef int THREADINFOCLASS;                 /* (winternl.h, which is not used here) */
+#include "../common/wow64sel.h"
+VX_EXPORT BOOL WINAPI vx_Wow64GetThreadSelectorEntry(HANDLE thread, DWORD selector, PWOW64_LDT_ENTRY entry)
+{
+    LONG st = wow64_selector(thread, selector, (ULONG *)entry);
+    VX_TRACE("Wow64GetThreadSelectorEntry");
+    if (st >= 0) return TRUE;
+    SetLastError(RtlNtStatusToDosError(st));
+    return FALSE;
+}
+#endif

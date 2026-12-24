@@ -3,10 +3,7 @@
  * lacks, and the Windows 8 "growable function tables" that JIT compilers
  * (Firefox's SpiderMonkey, V8, .NET) use to register unwind data for code
  * they generate. */
-#include "../common/vx.h"
-#include <winternl.h>
-
-#define NTDLL L"ntdll.dll"
+#include "ntvx_int.h"
 
 /* Windows 7: NtOpenKey with open options (backup/restore and the like); the
  * options only widen access checks, so the plain open is the safe fallback */
@@ -247,7 +244,8 @@ VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
 }
 #endif
 
-static FARPROC kvx(const char *name)
+#define kvx ntvx_kernel
+FARPROC ntvx_kernel(const char *name)
 {
     HMODULE k = GetModuleHandleW(L"kernelvx.dll");
     if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
@@ -285,9 +283,8 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlWaitOnAddress(const volatile void *addr, PVOID cm
             GetSystemTimeAsFileTime(&now);
             t -= ((LONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
             if (t < 0) t = 0;
-        } else t = -t;
-        t = (t + 9999) / 10000;
-        ms = t >= INFINITE ? INFINITE - 1 : (DWORD)t;
+        } else t = t == MINLONGLONG ? t : -t;     /* the smallest number: for ever */
+        if (t >= 0) { t = t / 10000 + (t % 10000 != 0); ms = t >= INFINITE ? INFINITE - 1 : (DWORD)t; }
     }
     ok = woa((volatile VOID *)addr, cmp, size, ms);
     SetLastError(err);                                       /* (ntdll's own leaves it alone) */
@@ -744,10 +741,15 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlDeriveCapabilitySidsFromName(const UNICODE_STRING
  * extended parameters it is NtAllocateVirtualMemory; with them, what kernelvx's
  * VirtualAlloc2 does (vmem.c says which there are). Placeholders do not exist
  * before Windows 10. As in Windows, the last error is not touched. */
-static NTSTATUS alloc_status(DWORD err)
+NTSTATUS ntvx_status(DWORD err)
 {
+    NTSTATUS last = RtlGetLastNtStatus();
+    if (last < 0 && err != ERROR_INVALID_PARAMETER && RtlNtStatusToDosError(last) == err) return last;
     switch (err) {
     case ERROR_NOT_SUPPORTED:      return (NTSTATUS)0xC00000BB;
+    case ERROR_FILE_NOT_FOUND:     return (NTSTATUS)0xC0000034;     /* STATUS_OBJECT_NAME_NOT_FOUND */
+    case ERROR_PATH_NOT_FOUND:     return (NTSTATUS)0xC000003A;
+    case ERROR_SHARING_VIOLATION:  return (NTSTATUS)0xC0000043;
     case ERROR_NOT_ENOUGH_MEMORY:  return (NTSTATUS)0xC0000017;     /* STATUS_NO_MEMORY */
     case ERROR_COMMITMENT_LIMIT:   return (NTSTATUS)0xC000012D;
     case ERROR_INVALID_ADDRESS:    return (NTSTATUS)0xC0000018;     /* STATUS_CONFLICTING_ADDRESSES */
@@ -784,7 +786,7 @@ VX_EXPORT NTSTATUS NTAPI vx_NtAllocateVirtualMemoryEx(HANDLE proc, PVOID *base, 
     got = va2(proc, *base, *size, type, prot, ext, n);
     err = GetLastError();
     SetLastError(saved);
-    if (!got) return alloc_status(err);
+    if (!got) return ntvx_status(err);
     if (!from) from = (ULONG_PTR)got;
     end = (from + *size + 0xFFF) & ~(ULONG_PTR)0xFFF;
     *base = got;
