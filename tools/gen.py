@@ -120,7 +120,18 @@ APISET_NEW['api-ms-win-core-file-fromapp-l1-1-0'] = (None, {n: 'kernelvx' for n 
 APISET_IMPORT_ONLY = {n: 'kernelvx' for n in (
     'QueryIoRingCapabilities', 'IsIoRingOpSupported', 'CreateIoRing', 'GetIoRingInfo', 'SubmitIoRing', 'CloseIoRing',
     'PopIoRingCompletion', 'SetIoRingCompletionEvent', 'BuildIoRingCancelRequest', 'BuildIoRingReadFile',
-    'BuildIoRingRegisterFileHandles', 'BuildIoRingRegisterBuffers')}
+    'BuildIoRingRegisterFileHandles', 'BuildIoRingRegisterBuffers',
+    # and what sets of Windows 10 and 11 add to one that is there (src/kernelvx/new11.c, absent.c)
+    'QueryVirtualMemoryInformation', 'SetProcessValidCallTargets', 'AllocateUserPhysicalPages2',
+    'GetThreadEnabledXStateFeatures', 'EnableProcessOptionalXStateFeatures', 'GetNumaNodeProcessorMask2', 'SetSystemTimeAdjustmentPrecise',
+    'QueryAuxiliaryCounterFrequency', 'ConvertAuxiliaryCounterToPerformanceCounter', 'ConvertPerformanceCounterToAuxiliaryCounter',
+    'GetCommPorts', 'OpenCommPort', 'GetDeveloperDriveEnablementState', 'IsProcessInIsolatedContainer', 'IsProcessInWDAGContainer',
+    'GetGamingDeviceModelInformation', 'GetSystemWow64Directory2A', 'GetSystemWow64Directory2W', 'GetCurrentPackagePath2',
+    'GetCurrentPackageInfo2', 'GetPackageInfo2', 'GetPackagePathByFullName2', 'GetStagedPackagePathByFullName2',
+    'GetApplicationUserModelIdFromToken', 'VerifyPackageRelativeApplicationId', 'VerifyApplicationUserModelId', 'VerifyPackageId')}
+APISET_NEW['api-ms-win-core-file-l1-2-5'] = ('api-ms-win-core-file-l1-2-4', {n: 'kernelvx' for n in (
+    'CreateDirectory2A', 'CreateDirectory2W', 'RemoveDirectory2A', 'RemoveDirectory2W', 'DeleteFile2A', 'DeleteFile2W',
+    'CreateFile3', 'AreShortNamesEnabled')})
 # what only VistaExt's companion for Vista and 7 has (Windows 8's own DLL has
 # it: there the contract forwards to Windows, from the stub rule below)
 APISET_EXTRA_OLD = {

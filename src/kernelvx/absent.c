@@ -458,3 +458,106 @@ VX_EXPORT LONG WINAPI vx_ParseApplicationUserModelId(PCWSTR aumid, UINT32 *flen,
     b = put_part(bang + 1, vx_wcslen(bang + 1), alen, app);
     return a && b ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
 }
+
+/* ---- the same questions for a package with several folders (Windows 10 1903) ------------
+ * PackagePathType: 0 install, 1 mutable (a package has none here), 2 effective, ... */
+#define NO_FOLDER(type) ((type) == 1 || (type) >= 3)     /* mutable, or outside the package */
+#define FOUND(e) (!(e) || (e) == ERROR_INSUFFICIENT_BUFFER)
+VX_EXPORT LONG WINAPI vx_GetCurrentPackagePath2(INT type, UINT32 *len, PWSTR path)
+{
+    VX_TRACE("GetCurrentPackagePath2");
+#if VX_OS >= 602
+    {
+        LONG (WINAPI *p)(UINT32 *, PWSTR) = (void *)vx_native(K32, "GetCurrentPackagePath");
+        LONG e = p ? p(len, path) : NO_PACKAGE;
+        return FOUND(e) && NO_FOLDER(type) ? ERROR_NOT_FOUND : e;
+    }
+#else
+    return NO_PACKAGE;
+#endif
+}
+VX_EXPORT LONG WINAPI vx_GetCurrentPackageInfo2(UINT32 flags, INT type, UINT32 *len, BYTE *buf, UINT32 *count)
+{
+    VX_TRACE("GetCurrentPackageInfo2");
+#if VX_OS >= 602
+    {
+        LONG (WINAPI *p)(UINT32, UINT32 *, BYTE *, UINT32 *) = (void *)vx_native(K32, "GetCurrentPackageInfo");
+        LONG e = p ? p(flags, len, buf, count) : NO_PACKAGE;
+        return FOUND(e) && NO_FOLDER(type) ? ERROR_NOT_FOUND : e;
+    }
+#else
+    return NO_PACKAGE;
+#endif
+}
+VX_EXPORT LONG WINAPI vx_GetPackageInfo2(PVOID ref, UINT32 flags, INT type, UINT32 *len, BYTE *buf, UINT32 *count)
+{
+    VX_TRACE("GetPackageInfo2");
+#if VX_OS >= 602
+    {
+        LONG (WINAPI *p)(PVOID, UINT32, UINT32 *, BYTE *, UINT32 *) = (void *)vx_native(K32, "GetPackageInfo");
+        LONG e = p ? p(ref, flags, len, buf, count) : ERROR_INVALID_PARAMETER;
+        return FOUND(e) && NO_FOLDER(type) ? ERROR_NOT_FOUND : e;
+    }
+#else
+    return vx_GetPackageInfo(ref, flags, len, buf, count);
+#endif
+}
+VX_EXPORT LONG WINAPI vx_GetPackagePathByFullName2(PCWSTR name, INT type, UINT32 *len, PWSTR path)
+{
+    LONG e = vx_GetPackagePathByFullName(name, len, path);
+    return FOUND(e) && NO_FOLDER(type) ? ERROR_NOT_FOUND : e;
+}
+VX_EXPORT LONG WINAPI vx_GetStagedPackagePathByFullName2(PCWSTR name, INT type, UINT32 *len, PWSTR path)
+{
+    LONG e = vx_GetStagedPackagePathByFullName(name, len, path);
+    return FOUND(e) && NO_FOLDER(type) ? ERROR_NOT_FOUND : e;
+}
+/* of an app's token: no desktop program's is one (Windows 8.1's token does not tell which app of a package it is) */
+VX_EXPORT LONG WINAPI vx_GetApplicationUserModelIdFromToken(HANDLE token, UINT32 *len, PWSTR out)
+{
+    VX_TRACE("GetApplicationUserModelIdFromToken");
+#if VX_OS >= 602
+    {
+        LONG (WINAPI *p)(HANDLE, UINT32 *, PWSTR) = (void *)vx_native(K32, "GetPackageFamilyNameFromToken");
+        UINT32 n = 0;
+        LONG e = p ? p(token, &n, NULL) : NO_PACKAGE;
+        if (e == ERROR_INSUFFICIENT_BUFFER) return ERROR_NOT_SUPPORTED;
+        if (e && e != NO_PACKAGE) return e;
+    }
+#endif
+    return 15703L;                                  /* APPMODEL_ERROR_NO_APPLICATION */
+}
+VX_EXPORT LONG WINAPI vx_GetStagedPackageOrigin(PCWSTR full, INT *origin)
+{
+    UINT32 n = 0;
+    LONG e;
+#if VX_OS >= 602
+    VX_NATIVE_UPDATE(K32, GetStagedPackageOrigin, LONG, (PCWSTR, INT *), (full, origin));
+#endif
+    VX_TRACE("GetStagedPackageOrigin");
+    if (!origin || vx_VerifyPackageFullName(full)) return ERROR_INVALID_PARAMETER;
+    e = vx_GetStagedPackagePathByFullName(full, &n, NULL);
+    if (!FOUND(e)) return e;
+    *origin = 0;                                    /* PackageOrigin_Unknown: Windows 8.0 does not keep it */
+    return ERROR_SUCCESS;
+}
+
+/* syntax only: "ERROR_SUCCESS if the input is syntactically valid; otherwise ERROR_INVALID_PARAMETER" */
+VX_EXPORT LONG WINAPI vx_VerifyPackageRelativeApplicationId(PCWSTR app)
+{
+    VX_TRACE("VerifyPackageRelativeApplicationId");
+    return app && app_id_ok(app, vx_wcslen(app)) ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}
+VX_EXPORT LONG WINAPI vx_VerifyApplicationUserModelId(PCWSTR aumid)
+{
+    UINT32 a = 0, b = 0;
+    LONG e = vx_ParseApplicationUserModelId(aumid, &a, NULL, &b, NULL);
+    VX_TRACE("VerifyApplicationUserModelId");
+    return e == ERROR_INSUFFICIENT_BUFFER ? ERROR_SUCCESS : e;
+}
+VX_EXPORT LONG WINAPI vx_VerifyPackageId(const vx_package_id *id)
+{
+    UINT32 n = 0;
+    VX_TRACE("VerifyPackageId");
+    return vx_PackageFullNameFromId(id, &n, NULL) == ERROR_INSUFFICIENT_BUFFER ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}

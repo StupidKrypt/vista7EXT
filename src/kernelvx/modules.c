@@ -270,12 +270,12 @@ static BOOL named_number(HMODULE h, ULONG_PTR n)
  * emulate (e.g. virtual-memory placeholder splitting via VirtualFree 0x8002). */
 static BOOL hidden_probe(LPCSTR name)
 {
-    /* I/O rings: only for who imports them (ioring.c) */
-    static const char *const rings[] = { "QueryIoRingCapabilities", "IsIoRingOpSupported", "CreateIoRing", "GetIoRingInfo", "SubmitIoRing",
+    /* only for who imports them: who asks has a way without, which is better here (ioring.c, new11.c) */
+    static const char *const only_imports[] = { "SetProcessValidCallTargets", "QueryIoRingCapabilities", "IsIoRingOpSupported", "CreateIoRing", "GetIoRingInfo", "SubmitIoRing",
         "CloseIoRing", "PopIoRingCompletion", "SetIoRingCompletionEvent", "BuildIoRingCancelRequest", "BuildIoRingReadFile",
         "BuildIoRingRegisterFileHandles", "BuildIoRingRegisterBuffers" };
     unsigned i;
-    for (i = 0; i < sizeof(rings) / sizeof(*rings); i++) if (!vx_strcmp(name, rings[i])) return TRUE;
+    for (i = 0; i < sizeof(only_imports) / sizeof(*only_imports); i++) if (!vx_strcmp(name, only_imports[i])) return TRUE;
     return !vx_strcmp(name, "VirtualAlloc2") || !vx_strcmp(name, "VirtualAlloc2FromApp") ||
            !vx_strcmp(name, "MapViewOfFile3") || !vx_strcmp(name, "MapViewOfFile3FromApp") ||
            !vx_strcmp(name, "UnmapViewOfFile2") ||
