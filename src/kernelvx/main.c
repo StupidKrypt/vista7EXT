@@ -107,6 +107,28 @@ static BOOL ends_like(const char *s, const char *end)
     return n >= m && !vx_stricmp(s + n - m, end);
 }
 
+/* "libcef" in what the program has besides code. Command line tools are small: Spotify's */
+static BOOL names_cef(const BYTE *base, const IMAGE_NT_HEADERS *nh)
+{
+    static const char want[] = "libcef";
+    const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nh);
+    WORD i;
+    for (i = 0; i < nh->FileHeader.NumberOfSections; i++) {
+        const BYTE *p = base + s[i].VirtualAddress;
+        DWORD n = s[i].Misc.VirtualSize, k, j, step;
+        if ((s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) || !(s[i].Characteristics & IMAGE_SCN_MEM_READ) ||
+            s[i].VirtualAddress >= nh->OptionalHeader.SizeOfImage || n > nh->OptionalHeader.SizeOfImage - s[i].VirtualAddress) continue;
+        for (k = 0; k + 2 * sizeof(want) <= n; k++) {
+            if ((p[k] | 32) != 'l') continue;
+            for (step = 1; step <= 2; step++) {                      /* (one byte a letter, or two) */
+                for (j = 0; want[j] && (p[k + j * step] | 32) == want[j] && (step == 1 || !p[k + j * 2 + 1]); j++) ;
+                if (!want[j]) return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
 static BOOL chromium_itself(const WCHAR *exe)
 {
     BYTE *base = (BYTE *)GetModuleHandleW(NULL);
@@ -127,7 +149,9 @@ static BOOL chromium_itself(const WCHAR *exe)
     for (n = vx_wcslen(cef); n && cef[n - 1] != '\\'; n--) ;
     cef[n] = 0;
     vx_wcscatn(cef, L"libcef.dll", MAX_PATH);
-    return GetFileAttributesW(cef) != INVALID_FILE_ATTRIBUTES;
+    if (GetFileAttributesW(cef) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    /* but so has a command line tool of the same program: that one is only taken for it if it speaks of it */
+    return nh->OptionalHeader.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI || names_cef(base, nh);
 }
 
 static BOOL args_for(const WCHAR *exe)
