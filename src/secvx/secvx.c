@@ -339,7 +339,11 @@ static SECURITY_STATUS WINAPI my_DecryptMessage(PCtxtHandle h, PSecBufferDesc d,
     st = tls_decrypt(t, rec, n, &reclen, &plain, &len);
     LeaveCriticalSection(&t->cs);
     if (st == SEC_E_INCOMPLETE_MESSAGE) {
-        if (n >= 5 && (e = find(d, SECBUFFER_EMPTY))) { e->BufferType = SECBUFFER_MISSING; e->cbBuffer = 5 + ((DWORD)rec[3] << 8 | rec[4]) - n; }
+        /* (also when not even the record's header is there: WinINet reads on by this number) */
+        if ((e = find(d, SECBUFFER_EMPTY))) {
+            e->BufferType = SECBUFFER_MISSING;
+            e->cbBuffer = n < 5 ? 5 - n : 5 + ((DWORD)rec[3] << 8 | rec[4]) - n;
+        }
         return st;
     }
     if (st < 0) return st;
