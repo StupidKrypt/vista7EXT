@@ -1,5 +1,6 @@
 /* vxcenter.exe - the command line of VistaExt's window:
  *   vxcenter [program or folder]        the window (window.c)
+ *   vxcenter /uses <program or folder>  the window, asking where to save what it uses
  *   vxcenter /run <program> [arguments] "Open with VistaExt", as administrator:
  *                                       where the service cannot do it (vxtray/run.c)
  *   vxcenter /register, /unregister     Explorer's entries and the Start menu
@@ -214,7 +215,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/unregister")) return do_register(FALSE);
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/job")) return job_child();
     if (argc > 2 && !vx_wcsicmp(argv[1], L"/run")) return do_run(argv[2], rest_of_line(3));
-    return center_window(argc > 1 ? argv[argc - 1] : NULL, show);
+    return center_window(argc > 1 ? argv[argc - 1] : NULL, argc > 2 && !vx_wcsicmp(argv[1], L"/uses"), show);
 }
 
 void WinMainCRTStartup(void)

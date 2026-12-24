@@ -18,6 +18,8 @@ Nothing has to be done per program. Download a setup or install a program as usu
 
 - **A program does not start:** right-click it (or its shortcut) and choose **Open with VistaExt**.
 - **A program's settings:** right-click it (or its shortcut), choose **Properties** and the tab **VistaExt**, next to **Compatibility**: whether VistaExt runs it, the Windows version it is told, and its other settings.
+- **What a program needs, and what is missing:** right-click its folder and choose **What does it use? (VistaExt)** (on a program: hold Shift; or open VistaExt and click the link under the program's settings). VistaExt looks at every file, starts none, and saves a list where you want it: each function, DLL and class of Windows it uses, whether at start, when needed or by name, what that is for, and who has it: this Windows, VistaExt, or no one. Beside the text lies the same as a table (`.csv`). It says what the files ask for; it cannot see what is packed or encrypted in them, nor COM objects asked for by number.
+- **What VistaExt lacks:** the link next to it saves every documented function of Windows that this PC does not have, with VistaExt too. From a command prompt: `vxctl uses <program or folder> [list.txt]` and `vxctl lacks [list.txt]`.
 - **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, copying them to a USB drive or a folder by itself, the log, "Show this icon when Windows starts".
 - **VistaExt in the Start menu:** the same switch (also in Safe Mode), and the settings of a single program or folder.
 - **Turning it off** takes it out of Windows without a restart. Programs that are running keep it until they are closed.
@@ -118,4 +120,4 @@ Its `tests/README.md` explains how to run each level.
 
 ## License
 
-GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0). `secvx.dll` for Vista contains BearSSL by Thomas Pornin (MIT licence, `third_party/bearssl/LICENSE.txt`).
+GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0). `secvx.dll` for Vista contains BearSSL by Thomas Pornin (MIT licence, `third_party/bearssl/LICENSE.txt`). What Windows' functions are for (`winapi.txt`) comes from Microsoft's documentation (Creative Commons Attribution 4.0). [THIRD_PARTY.md](THIRD_PARTY.md) has the sources.

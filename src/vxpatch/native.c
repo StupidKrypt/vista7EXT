@@ -207,8 +207,7 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
 
 /* The DLL names written in a file (ASCII or UTF-16): each ".dll" with the
  * name characters before it. One pass over the file. */
-#define NAMED_MAX 256
-static int named_in(const BYTE *d, DWORD size, WCHAR (*out)[64])
+int named_in(const BYTE *d, DWORD size, WCHAR (*out)[64])
 {
     int n = 0, k;
     DWORD i;

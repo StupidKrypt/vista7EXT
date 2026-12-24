@@ -230,7 +230,7 @@ build_arch() {
     # tools
     local main=mainCRTStartup wmainw=WinMainCRTStartup
     local pl=()
-    for f in pefile exports imports native register putback folders recommend explorer; do
+    for f in pefile exports imports native register putback folders recommend explorer usage; do
         clang "${CFLAGS[@]}" -c src/vxpatch/$f.c -o "$OBJ/patch_$f.o"
         pl+=("$OBJ/patch_$f.o")
     done

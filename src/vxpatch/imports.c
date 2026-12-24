@@ -414,6 +414,87 @@ BOOL resolves(job *j, const char *dll, const char *name, int depth)
     return resolves(j, buf, dot + 1, depth + 1);
 }
 
+static BOOL has_ordinal(expset *e, DWORD o);
+
+static BOOL starts_wi(const WCHAR *s, const WCHAR *pre) { return !vx_wcsnicmp(s, pre, vx_wcslen(pre)); }
+
+/* does this Windows know the API set at all? */
+static BOOL windows_has_set(const WCHAR *sysdir, const char *dll)
+{
+    char host[128];
+    DWORD maj = 0, min = 0;
+    vx_real_version(&maj, &min);
+    return !(maj == 6 && min == 0) && apiset_host_from_schema(sysdir, dll, host, sizeof(host));
+}
+
+/* does this DLL file have the function (or the number)? */
+static BOOL file_has(expset *e, const char *name)
+{
+    DWORD o = 0;
+    if (!e || !e->found) return FALSE;
+    if (!name) return TRUE;
+    if (name[0] != '#') return find(e, name) >= 0;
+    for (name++; *name; name++) o = o * 10 + (DWORD)(*name - '0');
+    return has_ordinal(e, o);
+}
+
+/* A function without documentation, by its name alone: whose DLL has it? (A companion
+ * exports all that Windows' DLL has, and what VistaExt adds.) */
+const char *known_function(job *j, const char *name)
+{
+    static const char *const dlls[] = { "kernel32.dll", "ntdll.dll", "user32.dll", "advapi32.dll", "ole32.dll", "gdi32.dll" };
+    WCHAR path[MAX_PATH];
+    unsigned i, k;
+    for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++)
+        for (k = 0; k < NMAP; k++) {
+            if (vx_stricmp(dlls[i], g_map[k].orig) || !vx_companion_here(g_map[k].ordinals)) continue;
+            join(path, j->sysdir, g_map[k].comp);
+            if (file_has(get_exports(path), name)) return dlls[i];
+        }
+    return NULL;
+}
+
+int where_from(job *j, const char *dll, const char *name)
+{
+    static const char *const vc[] = { "vcruntime", "msvcp1", "msvcr1", "concrt", "vccorlib", "ucrtbase", "vcomp", "mfc1", "api-ms-win-crt-" };
+    WCHAR path[MAX_PATH];
+    const char *comp = NULL;
+    expset *e;
+    unsigned k;
+    BOOL set = is_apiset(dll), here;
+    /* the program's own copy */
+    if (j->appdir[0] && !set && !is_known(dll)) {
+        join(path, j->appdir, dll);
+        if (!in_windows_dir(path) && file_exists(path)) return file_has(get_exports(path), name) ? FROM_ITSELF : FROM_NOBODY;
+    }
+    /* Windows as it is */
+    j->windows_only = TRUE;
+    e = locate(j, dll);
+    here = e ? file_has(e, name) || (set && name && name[0] != '#' && resolves(j, dll, name, 0))
+             : set && (name ? name[0] != '#' && windows_apiset_has(j->sysdir, dll, name) > 0 : windows_has_set(j->sysdir, dll));
+    j->windows_only = FALSE;
+    if (here) return e && !in_windows_dir(e->path) && !starts_wi(e->path, j->sysdir) ? FROM_ITSELF : FROM_WINDOWS;
+    /* VistaExt */
+    for (k = 0; k < NMAP; k++) if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) comp = g_map[k].comp;
+    for (k = 0; !comp && k < NNEW; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
+    if (!comp && set) comp = "vxapi.dll";
+    if (comp && !(set && !name)) {
+        join(path, j->sysdir, comp);
+        e = get_exports(path);
+        if (file_has(e, name) && (!name || name[0] == '#' || resolves(j, comp, name, 0))) return FROM_VISTAEXT;
+    }
+    for (k = 0; k < NRT; k++) {
+        if (vx_stricmp(dll, g_rt[k].orig)) continue;
+        join(path, j->sysdir, g_rt[k].priv);
+        if (file_has(get_exports(path), name)) return FROM_VISTAEXT;
+    }
+    /* Windows' store of side-by-side DLLs, the program's own assemblies */
+    if (!vx_stricmp(dll, "comctl32.dll") && file_has(controls6(j), name)) return FROM_WINDOWS;
+    if (!set && side_by_side(j, dll, path) && file_has(get_exports(path), name)) return in_windows_dir(path) ? FROM_WINDOWS : FROM_ITSELF;
+    for (k = 0; k < sizeof(vc) / sizeof(vc[0]); k++) if (starts_i(dll, vc[k])) return FROM_RUNTIME;
+    return FROM_NOBODY;
+}
+
 static void header(job *j)
 {
     if (!j->header_done) { vxlog(j->log, L"%s", j->path); j->header_done = TRUE; }

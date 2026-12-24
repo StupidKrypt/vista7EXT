@@ -7,6 +7,7 @@
  *   putback.c     undo, and files that earlier versions changed
  *   folders.c     whole folders, programs that were removed
  *   recommend.c   the settings a program needs
+ *   usage.c       what a program uses, and what VistaExt lacks, as lists
  *   explorer.c    right-click entries, "Open with VistaExt" */
 #ifndef PATCH_INT_H
 #define PATCH_INT_H
@@ -98,9 +99,15 @@ extern const char *g_names[MAXNAMES];
 expset *locate(job *j, const char *dll);
 BOOL resolves(job *j, const char *dll, const char *name, int depth);
 int windows_apiset_has(const WCHAR *sysdir, const char *dll, const char *name);
+/* who has <dll>!<name> for this program ("#12": by number; NULL: the DLL itself)? */
+enum { FROM_WINDOWS, FROM_VISTAEXT, FROM_ITSELF, FROM_RUNTIME, FROM_NOBODY };
+int where_from(job *j, const char *dll, const char *name);
+const char *known_function(job *j, const char *name);
 DWORD thunk_names(pe *p, DWORD rva, const char **names, DWORD max, DWORD *ordinals);
 
 /* ---- register.c ---- */
+#define NAMED_MAX 256
+int named_in(const BYTE *d, DWORD size, WCHAR (*out)[64]);      /* the DLL names written in a file (native.c) */
 BOOL too_new(const pe *p);                          /* its header asks for a newer Windows */
 const WCHAR *mem_kind(DWORD flags);
 BOOL mem_outranks(const WCHAR *path, const WCHAR *kind);

@@ -115,6 +115,8 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
         CLASSES L"exefile\\shell\\VistaExtRun",
         CLASSES L"exefile\\shell\\VistaExt",
         CLASSES L"Directory\\shell\\VistaExt",
+        CLASSES L"Directory\\shell\\VistaExtUses",
+        CLASSES L"exefile\\shell\\VistaExtUses",
         CLASSES L"lnkfile\\shell\\VistaExtRun",            /* up to 1.3.1 */
         CLASSES L"Msi.Package\\shell\\VistaExtInstall",    /* up to 1.3.1 */
     };
@@ -132,6 +134,8 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
         add_entry(keys[0], L"Open with VistaExt", dir, L"vxtray.exe", L"/run \"%1\" %*", TRUE, FALSE);
         add_entry(keys[1], L"VistaExt settings...", dir, L"vxcenter.exe", L"\"%1\"", FALSE, TRUE);
         add_entry(keys[2], L"VistaExt settings...", dir, L"vxcenter.exe", L"\"%1\"", FALSE, FALSE);
+        add_entry(keys[3], L"What does it use? (VistaExt)", dir, L"vxcenter.exe", L"/uses \"%1\"", FALSE, FALSE);
+        add_entry(keys[4], L"What does it use? (VistaExt)", dir, L"vxcenter.exe", L"/uses \"%1\"", FALSE, TRUE);
         if (get_sz(MSI_OPEN, NULL, prev, MAX_PATH * 2) && !contains_i(prev, L"msifix.exe"))
             set_sz(VX_REG_ROOT, L"MsiOpenCommand", prev);
         wsprintfW(cmd, L"\"%smsifix.exe\" /install \"%%1\"", dir);

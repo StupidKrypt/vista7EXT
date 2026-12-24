@@ -61,6 +61,8 @@ void job_do(job *j, vxp_log_fn log, void *ctx)
         else vxp_process_file(j->path, VXP_DRYRUN, log, ctx, &j->st);
         return;
     }
+    if (j->op == OP_USES) { j->failed = !vxp_uses_list(j->path, j->out, log, ctx, &j->uses); return; }
+    if (j->op == OP_LACKS) { j->failed = (j->lacks = vxp_lacks_list(j->out)) < 0; return; }
     vxp_work_begin(INFINITE);                              /* (the service may be at work) */
     if (j->op == OP_APPLY) apply(j, log, ctx);
     else {

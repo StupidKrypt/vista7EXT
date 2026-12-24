@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-23. Keep this current: a new session starts here.
+Updated 2026-12-24. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -43,11 +43,22 @@ The kit's five failures there (GetAddrInfoExW with a timeout; twice a program af
 | Steam did not open; its helpers ended by the thousand (0x80000003) | New with the sandbox on: Steam's Chromium asks for random numbers (`bcryptprimitives.dll`) only after its sandbox closed, when no file can be opened any more. Windows 10 has that DLL in every process. Windows 7 is affected too | loaded before the sandbox closes. Vista VM: 2,037 crashes before; now the sign-in window opens |
 | Spotify installed, then crashed | the same | Vista VM: its sign-in window opens, no crash |
 | Epic's launcher 0.139 | `MFCreateMFByteStreamOnStream` and `DevGetObjectProperties` missing on Vista | both written (Vista VM: 42 checks of the stream pass); the launcher itself not run here (its installer has no public address we found) |
-| Browser: some helpers end with 0xC0000005 at once, others live on | not found | not reproduced in Vista VMs (50 starts with 8 pages each, none crashed); reports now name the place inside a sandboxed child |
+| Browser: some helpers end with 0xC0000005 at once, others live on | not found | not reproduced in Vista VMs (50 starts with 8 pages each, none crashed); reports now name the place inside a sandboxed child; see the first line of the next table |
 
 Found in the VMs before the second local build went out: with Steam open, Vista took over 4 minutes to shut down
 (new with the sandbox on: Windows ended Steam's helpers first and Steam started them again). Sandboxed children now
 end after their program, as Chrome's own do: 10 s (Beta 1.9: 12 s).
+
+Found while going through that PC's most common errors (2026-12-24), third local build:
+
+| What failed | Cause | State |
+|---|---|---|
+| Windows moved some of its own DLLs, at some starts `user32.dll` (x64, all Windows) | VistaExt's jump page took the place behind `kernel32` that belonged to another DLL. Windows calls `user32` at its usual place | the page is far away now. `dllplace.cmd`, six starts each: 7, 8 and 8.1 x64 right (7 and 8.1 wrong before). A possible cause of the browser helpers' 0xC0000005, not proven |
+| Vista: a browser that a script or launcher starts in the first minute after sign-in ended ("GPU process isn't usable") | Explorer's job for startup programs: helpers could not get a job of their own | they wait until Explorer opens it, up to a minute. `startup.cmd` with Brave: no process left before, whole now. What Windows starts directly was right already (`vxrun`) |
+| `gldriverquery.exe` 0xC0000135 (Steam) | Steam's 32-bit helper needs an `SDL3.dll` that Steam ships as 64-bit only | Steam's own mistake, Steam goes on without it; nothing to fix |
+| `steamsysinfo.exe` ends with -2 | not looked into; Steam goes on without it | open, harmless as far as seen |
+| NVIDIA App setup 0xE6000000 | unknown; that version (11.0.9.603) is no longer at NVIDIA's address | open: needs `C:\ProgramData\NVIDIA Corporation\NVIDIA App\Installer\Logs` from that PC |
+| Epic's launcher 20.3.3 (public .msi) on Vista | installs, starts, finds every function; then `D3D11CreateDevice` gives 0x887A0004: the VM's adapter has no feature level 11, and the launcher crashes without a device | VM limit; the laptop's card has feature level 11 |
 
 A false alarm: Steam's helpers (Chromium 109 there) crashed without fonts on Windows 7 in the test. The test's
 `limited.exe` only imitates a normal account's rights; the same Chromium fails with it without VistaExt too. With
