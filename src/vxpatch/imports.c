@@ -510,7 +510,8 @@ int where_quick(job *j, const char *dll, const char *name)
     for (k = 0; k < NNEW && !comp; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
     if (!comp) return FROM_NOBODY;
     join(path, j->sysdir, comp);
-    return file_has(get_exports(path), name) ? FROM_VISTAEXT : FROM_NOBODY;
+    /* (it passes most names on to Windows' DLL, which may lack one that came with an update) */
+    return file_has(get_exports(path), name) && resolves(j, comp, name, 0) ? FROM_VISTAEXT : FROM_NOBODY;
 }
 
 static void header(job *j)
