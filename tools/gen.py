@@ -310,7 +310,7 @@ def impl_symbols(objs, arch):
                 out[m.group(1)] = sym
     # what a DLL's files share among themselves must not be called vx_...: the
     # 64-bit builds exported eleven such helpers once (allow real BSD Winsock names)
-    bsd = {'accept', 'bind', 'closesocket', 'connect', 'getpeername', 'getsockname', 'socket'}
+    bsd = {'accept', 'bind', 'closesocket', 'connect', 'getpeername', 'getsockname', 'setsockopt', 'socket'}
     helpers = sorted(n for n in out if n[0].islower() and n not in bsd)
     if helpers:
         sys.exit('exported by mistake (a helper called vx_...): ' + ', '.join(helpers))
