@@ -75,6 +75,23 @@ Found while going through that PC's most common errors (2026-12-24), third local
 
 The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
 
+Fourth local build (807e079, installer sha256 3fe4fc02d3390b63...): Wine suite 442 checks, .msi suite, and the full
+suite on all eight VMs passed (3,144 checks, none failed). It had first failed there: uninstall left VistaExt's folder
+(the new `winapi.txt`), and on 32-bit Windows the lists named functions only 64-bit programs have. Both fixed.
+`startup`, `dllplace` (7 x64) and `shutdown` passed on the build before; `sandbox` is still to run before a release.
+
+Real programs with the two builds before it (VMs, 2026-12-24):
+
+| Program | Vista x64 | 7 x64 | 8.1 x64 |
+|---|---|---|---|
+| Steam, signed in to Windows as a normal account: its sign-in window, no web process crashed | yes | yes | yes |
+| Brave: five starts, each shows a page, none crashed | yes | yes | not run |
+| Spotify: installs, its window with a page is there, no crash | yes | yes | not run |
+
+`limited.exe` (an imitation of a normal account) ends what it started after 60 seconds: it is no way to judge Steam,
+which updates itself for longer (`regress.cmd` no longer does). Two checks of the Wine suite failed once each and in
+no repeat, cause not found (a helper's command line; a 50 ms wait): both print what they saw from now on.
+
 A false alarm: Steam's helpers (Chromium 109 there) crashed without fonts on Windows 7 in the test. The test's
 `limited.exe` only imitates a normal account's rights; the same Chromium fails with it without VistaExt too. With
 Windows signed in as a normal account (`tests/vm/cases/steam-user.cmd`), Steam's sign-in window opens on Vista and 7
