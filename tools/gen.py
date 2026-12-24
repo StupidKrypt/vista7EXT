@@ -112,6 +112,15 @@ APISET_OVERRIDE = {
 APISET_NEW['api-ms-win-core-featurestaging-l1-1-1'] = ('api-ms-win-core-featurestaging-l1-1-0', {'GetFeatureVariant': 'kernelvx'})
 APISET_NEW['api-ms-win-devices-query-l1-1-0'] = (None, {n: 'cfgmgrvx' for n in ('DevGetObjectProperties', 'DevFreeObjectProperties')})
 APISET_NEW['api-ms-win-core-apiquery-l2-1-0'] = (None, {'IsApiSetImplemented': 'kernelvx'})
+_fromapp = [n + 'FromAppW' for n in ('CopyFile', 'CreateDirectory', 'CreateFile', 'DeleteFile', 'FindFirstFileEx', 'GetFileAttributesEx',
+                                     'MoveFile', 'RemoveDirectory', 'ReplaceFile', 'SetFileAttributes')] + ['CreateFile2FromAppW']
+APISET_NEW['api-ms-win-core-file-fromapp-l1-1-0'] = (None, {n: 'kernelvx' for n in _fromapp})
+# Sets whose functions a DLL may import, but whose name is not given out: who asks for it
+# has another way, which is better here (I/O rings: src/kernelvx/ioring.c)
+APISET_IMPORT_ONLY = {n: 'kernelvx' for n in (
+    'QueryIoRingCapabilities', 'IsIoRingOpSupported', 'CreateIoRing', 'GetIoRingInfo', 'SubmitIoRing', 'CloseIoRing',
+    'PopIoRingCompletion', 'SetIoRingCompletionEvent', 'BuildIoRingCancelRequest', 'BuildIoRingReadFile',
+    'BuildIoRingRegisterFileHandles', 'BuildIoRingRegisterBuffers')}
 # what only VistaExt's companion for Vista and 7 has (Windows 8's own DLL has
 # it: there the contract forwards to Windows, from the stub rule below)
 APISET_EXTRA_OLD = {
@@ -133,6 +142,10 @@ PRIVATE = {
              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx'},
     'win8': {'shcore': 'shcrvx', 'dcomp': 'dcvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
+for _o in PRIVATE:      # Windows 8.1's
+    PRIVATE[_o].update({'atlthunk': 'atlvx', 'rtworkq': 'rtwqvx', 'mdmregistration': 'mdmvx', 'wldp': 'wlvx'})
+    if _o != 'win8':
+        PRIVATE[_o]['rometadata'] = 'romvx'
 _OS = None      # this run's Windows (set from --os)
 
 
@@ -839,7 +852,7 @@ def cmd_apisets(a):
     for fwd in sets.values():
         for exp, t in fwd.items():
             have.setdefault(exp, t)
-    unnamed = {}
+    unnamed = {f: '%s.%s' % (dll, f) for f, dll in APISET_IMPORT_ONLY.items()}
     added = 0
     # Contracts whose names must NOT be advertised to IsApiSetImplemented/LoadLibrary/
     # PEB ApiSetMap (apps probe them and commit to unemulatable Win10+ kernel features

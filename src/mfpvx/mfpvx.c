@@ -19,9 +19,10 @@
  *       * MFCreateDXGISurfaceBuffer: clean E_NOTIMPL with *ppBuffer = NULL.
  *       * MFCreateMFByteStreamOnStreamEx: QIs IStream and forwards to
  *         MFCreateMFByteStreamOnStream (Win7's; on Vista stream.c).
- *       * MFLockSharedWorkQueue, MFAllocateSerialWorkQueue,
- *         MFPutWorkItem2, MFPutWorkItemEx2: work-queue shims over
- *         MFAllocateWorkQueue[Ex] / MFPutWorkItem[Ex].
+ *       * MFAllocateSerialWorkQueue, MFPutWorkItem2, MFPutWorkItemEx2:
+ *         work-queue shims over MFAllocateWorkQueue / MFPutWorkItem[Ex].
+ *       * mf8.c: shared work queues, MMCSS, IStream over a byte stream,
+ *         tracked samples; buffer2d.c: two-dimensional buffers, formats.
  *       * MFPutWaitingWorkItem, MFCancelWorkItem: items that wait for an event.
  *
  * Native exports already present on Vista/7/8 (forwarded by gen.py):
@@ -956,29 +957,6 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream,
 }
 
 /* ---- 6. Win8 Work-Queue Shims -------------------------------------------- */
-
-VX_EXPORT HRESULT WINAPI vx_MFLockSharedWorkQueue(PCWSTR wszClass, LONG BasePriority, DWORD *pdwTaskId, DWORD *pID)
-{
-    typedef HRESULT (WINAPI *alloc_ex_t)(MFASYNC_WORKQUEUE_TYPE, DWORD *);
-    typedef HRESULT (WINAPI *alloc_t)(DWORD *);
-    alloc_ex_t p_alloc_ex;
-    alloc_t p_alloc;
-    HRESULT hr;
-
-    VX_TRACE("MFLockSharedWorkQueue");
-    if (!pID) return E_POINTER;
-    *pID = 0;
-
-    p_alloc_ex = (alloc_ex_t)(void *)mfplat_proc("MFAllocateWorkQueueEx");
-    if (p_alloc_ex) {
-        hr = p_alloc_ex(MF_MULTITHREADED_WORKQUEUE, pID);
-        if (SUCCEEDED(hr)) return hr;
-    }
-
-    p_alloc = (alloc_t)(void *)mfplat_proc("MFAllocateWorkQueue");
-    if (!p_alloc) return E_NOTIMPL;
-    return p_alloc(pID);
-}
 
 VX_EXPORT HRESULT WINAPI vx_MFAllocateSerialWorkQueue(DWORD dwWorkQueue, DWORD *pdwWorkQueue)
 {

@@ -59,6 +59,11 @@ priv_name() {
         vista:dpapi|win7:dpapi)     echo dpvx ;;
         *:icuuc)                    echo icuvx ;;
         vista:kernelbase)           echo kernelvx ;;
+        *:atlthunk)                 echo atlvx ;;
+        *:rtworkq)                  echo rtwqvx ;;
+        *:mdmregistration)          echo mdmvx ;;
+        *:wldp)                     echo wlvx ;;
+        *:rometadata)               echo romvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
         *)                          echo "$2" ;;
     esac
@@ -148,6 +153,11 @@ build_arch() {
         "mx:src/mx/mx.c::-lkernel32 -ladvapi32 -lole32"
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
+        # DLLs of Windows 8.1: ATL's thunks, work queues, device management, lockdown policy
+        "atlthunk:src/atlvx/atlvx.c::-lkernel32 -ladvapi32"
+        "rtworkq:src/rtwqvx/rtwqvx.c::-lkernel32 -ladvapi32"
+        "mdmregistration:src/mdmvx/mdmvx.c::-lkernel32 -ladvapi32"
+        "wldp:src/wlvx/wlvx.c::-lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
@@ -158,7 +168,8 @@ build_arch() {
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
         "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
-        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
+        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "rometadata:src/romvx/romvx.c::-lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
