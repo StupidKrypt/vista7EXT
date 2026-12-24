@@ -36,6 +36,18 @@ Reported from the owner's Vista PC (Beta 1.9, 2026-12-23), reproduced in VMs and
 The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
 0xC0000139; twice the crash window's restart) do not happen in the VMs: to be looked at.
 
+**The next local build (1.9.1, same evening) broke more on that PC.** Its reports, and what was found:
+
+| What failed | Cause | State |
+|---|---|---|
+| Steam did not open; its helpers ended by the thousand (0x80000003) | New with the sandbox on: Steam's Chromium asks for random numbers (`bcryptprimitives.dll`) only after its sandbox closed, when no file can be opened any more. Windows 10 has that DLL in every process. Windows 7 is affected too | loaded before the sandbox closes. Vista VM: 2,037 crashes before; now the sign-in window opens |
+| Spotify installed, then crashed | the same | Vista VM: its sign-in window opens, no crash |
+| Epic's launcher 0.139 | `MFCreateMFByteStreamOnStream` and `DevGetObjectProperties` missing on Vista | both written (Vista VM: 42 checks of the stream pass); the launcher itself not run here (its installer has no public address we found) |
+| Browser: some helpers end with 0xC0000005 at once, others live on | not found | not reproduced in Vista VMs (50 starts with 8 pages each, none crashed); reports now name the place inside a sandboxed child |
+
+Lesson: the VM suite had no real Steam. `tests/vm/cases/regress.cmd` (real programs, counts crashed helpers)
+belongs to every release that touches the sandbox.
+
 An earlier build of this version (before the two fixes above) passed Wine (412 checks), MSI and all eight VMs (3,088).
 
 Open:
