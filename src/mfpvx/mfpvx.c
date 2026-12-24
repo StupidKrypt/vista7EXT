@@ -22,6 +22,7 @@
  *       * MFLockSharedWorkQueue, MFAllocateSerialWorkQueue,
  *         MFPutWorkItem2, MFPutWorkItemEx2: work-queue shims over
  *         MFAllocateWorkQueue[Ex] / MFPutWorkItem[Ex].
+ *       * MFPutWaitingWorkItem, MFCancelWorkItem: items that wait for an event.
  *
  * Native exports already present on Vista/7/8 (forwarded by gen.py):
  *   - MFCreateAlignedMemoryBuffer (present on Vista, Win7, Win8)
@@ -1009,6 +1010,97 @@ VX_EXPORT HRESULT WINAPI vx_MFPutWorkItemEx2(DWORD dwQueue, LONG Priority, IMFAs
     VX_TRACE("MFPutWorkItemEx2");
     if (!fn) return E_NOTIMPL;
     return fn(dwQueue, pResult);
+}
+
+/* MFPutWaitingWorkItem (Windows 8): an item that is put on its queue when an event is set.
+ * Windows' thread pool waits for the event; then the item goes on the queue its callback
+ * names (Microsoft Learn: IMFAsyncCallback::GetParameters decides). Measured on 8.1: an item
+ * that is cancelled calls back once too, with MF_E_OPERATION_CANCELLED; MFCancelWorkItem on
+ * one that has run already is MF_E_NOT_FOUND. Priorities: none here (as MFPutWorkItem2). */
+typedef struct waiting { struct waiting *next; DWORD id; IMFAsyncResult *result; HANDLE event, wait; } waiting;
+static struct { SRWLOCK lock; waiting *head; DWORD last; } g_waiting = { SRWLOCK_INIT };
+#define WAITING_KEY 0x5658A5A500000000ULL           /* the upper half says that a key is one of these */
+
+static waiting *take_waiting(DWORD id)
+{
+    waiting **pp, *w;
+    AcquireSRWLockExclusive(&g_waiting.lock);
+    for (pp = &g_waiting.head; (w = *pp) && w->id != id; pp = &w->next) ;
+    if (w) *pp = w->next;
+    ReleaseSRWLockExclusive(&g_waiting.lock);
+    return w;
+}
+
+static HRESULT run_waiting(waiting *w)
+{
+    typedef HRESULT (WINAPI *fn_t)(DWORD, IMFAsyncResult *);
+    fn_t fn = (fn_t)(void *)mfplat_proc("MFPutWorkItemEx");
+    IMFAsyncCallback *cb = ((MFASYNCRESULT *)w->result)->pCallback;     /* (mfapi.h: every such object starts so) */
+    DWORD flags = 0, queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+    HRESULT hr;
+    if (!cb || FAILED(cb->lpVtbl->GetParameters(cb, &flags, &queue)) || !queue) queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+    hr = fn ? fn(queue, w->result) : E_NOTIMPL;
+    w->result->lpVtbl->Release(w->result);
+    CloseHandle(w->event);
+    HeapFree(GetProcessHeap(), 0, w);
+    return hr;
+}
+
+static void CALLBACK event_set(void *id, BOOLEAN timeout)
+{
+    waiting *w = take_waiting((DWORD)(ULONG_PTR)id);
+    if (!w) return;                                 /* cancelled at the same moment */
+    UnregisterWaitEx(w->wait, NULL);                /* (from its own callback: must not wait for it) */
+    run_waiting(w);
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFPutWaitingWorkItem(HANDLE hEvent, LONG Priority, IMFAsyncResult *pResult, MFWORKITEM_KEY *pKey)
+{
+    waiting *w;
+    DWORD id, e = 0;
+    VX_TRACE("MFPutWaitingWorkItem");
+    if (!pResult) return E_POINTER;
+    if (!(w = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*w)))) return E_OUTOFMEMORY;
+    if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(), &w->event, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        e = GetLastError();
+        HeapFree(GetProcessHeap(), 0, w);
+        return HRESULT_FROM_WIN32(e);
+    }
+    w->result = pResult;
+    pResult->lpVtbl->AddRef(pResult);
+    /* under the lock: a callback that comes at once finds a finished record */
+    AcquireSRWLockExclusive(&g_waiting.lock);
+    id = w->id = ++g_waiting.last;
+    if (RegisterWaitForSingleObject(&w->wait, w->event, event_set, (void *)(ULONG_PTR)id, INFINITE, WT_EXECUTEONLYONCE)) {
+        w->next = g_waiting.head;
+        g_waiting.head = w;
+    } else e = GetLastError();
+    ReleaseSRWLockExclusive(&g_waiting.lock);
+    if (e) {
+        pResult->lpVtbl->Release(pResult);
+        CloseHandle(w->event);
+        HeapFree(GetProcessHeap(), 0, w);
+        return HRESULT_FROM_WIN32(e);
+    }
+    if (pKey) *pKey = WAITING_KEY | id;
+    return S_OK;
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFCancelWorkItem(MFWORKITEM_KEY Key)
+{
+    typedef HRESULT (WINAPI *fn_t)(MFWORKITEM_KEY);
+    fn_t fn;
+    waiting *w;
+    if ((Key & 0xFFFFFFFF00000000ULL) != WAITING_KEY) {
+        fn = (fn_t)(void *)mfplat_proc("MFCancelWorkItem");
+        return fn ? fn(Key) : E_NOTIMPL;
+    }
+    VX_TRACE("MFCancelWorkItem");
+    if (!(w = take_waiting((DWORD)Key))) return MF_E_NOT_FOUND;
+    UnregisterWaitEx(w->wait, INVALID_HANDLE_VALUE);        /* nobody waits for the event any more: its handle can go */
+    w->result->lpVtbl->SetStatus(w->result, MF_E_OPERATION_CANCELLED);
+    run_waiting(w);
+    return S_OK;
 }
 
 #endif /* VX_OS < 602 */

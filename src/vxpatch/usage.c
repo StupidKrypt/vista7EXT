@@ -771,6 +771,13 @@ BOOL vxp_uses_list(const WCHAR *path, const WCHAR *out, vxp_log_fn step, void *c
     return ok;
 }
 
+/* RtlAddFunctionTable and its like: 32-bit programs have no function tables, on any Windows */
+static BOOL names_64bit_only(const char *n)
+{
+    for (; *n; n++) if (starts_i(n, "FunctionTable")) return TRUE;
+    return FALSE;
+}
+
 /* ---- what VistaExt lacks ------------------------------------------------------------------ */
 int vxp_lacks_list(const WCHAR *out)
 {
@@ -806,6 +813,7 @@ int vxp_lacks_list(const WCHAR *out)
         int who[2] = { FROM_NOBODY, FROM_NOBODY };
         for (b = first; b < 2; b++) lacks[b] = (who[b] = who_has(&j[b], a)) >= FROM_RUNTIME;
         if (who[0] == FROM_WINDOWS || who[1] == FROM_WINDOWS) continue;        /* (Windows has it for one kind of program only: as made) */
+        if (names_64bit_only(a->name)) lacks[1] = FALSE;
         if (!lacks[0] && !lacks[1]) continue;
         since_words(a, since);
         cell(&c, a->name, FALSE); cell(&c, a->dll, FALSE); cell(&c, since, FALSE); cell(&c, area_of(a->dll, a, a->name), FALSE);
