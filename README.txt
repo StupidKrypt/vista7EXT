@@ -95,6 +95,11 @@ WHEN SOMETHING GOES WRONG
   icon next to the clock, "Help", "Open error reports". To turn this off:
   the same menu, "Automatic error reports". Nothing is ever sent.
 
+  To have them copied to a USB drive or a folder by themselves: right-click the
+  icon, "Copy diagnostics automatically", and choose the drive or a folder. New
+  reports go to its folder "VistaExt Diagnostics"; if the drive is not plugged
+  in, they are copied when it is. Crash dumps can hold private things.
+
   For a full snapshot of this PC as well:
   In the VistaExt window choose "More options", "Save diagnostics", or right-click
   the icon next to the clock, "Help", "Save diagnostics...". It collects a

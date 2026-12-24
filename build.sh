@@ -303,7 +303,7 @@ build_arch() {
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
     local tray=()
-    for f in vxtray flyout version run messages; do
+    for f in vxtray flyout version run messages copydiag; do
         clang "${CFLAGS[@]}" -c src/vxtray/$f.c -o "$OBJ/vxtray_$f.o"
         tray+=("$OBJ/vxtray_$f.o")
     done

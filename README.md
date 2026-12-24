@@ -18,7 +18,7 @@ Nothing has to be done per program. Download a setup or install a program as usu
 
 - **A program does not start:** right-click it (or its shortcut) and choose **Open with VistaExt**.
 - **A program's settings:** right-click it (or its shortcut), choose **Properties** and the tab **VistaExt**, next to **Compatibility**: whether VistaExt runs it, the Windows version it is told, and its other settings.
-- **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, the log, "Show this icon when Windows starts".
+- **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, copying them to a USB drive or a folder by itself, the log, "Show this icon when Windows starts".
 - **VistaExt in the Start menu:** the same switch (also in Safe Mode), and the settings of a single program or folder.
 - **Turning it off** takes it out of Windows without a restart. Programs that are running keep it until they are closed.
 - **Safe Mode:** VistaExt does nothing there, and Windows does not need it to start. From a command prompt: `"%ProgramFiles%\VistaExt\vxauto.exe" /disable`.
