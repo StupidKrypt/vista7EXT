@@ -60,6 +60,21 @@ Found while going through that PC's most common errors (2026-12-24), third local
 | NVIDIA App setup 0xE6000000 | unknown; that version (11.0.9.603) is no longer at NVIDIA's address | open: needs `C:\ProgramData\NVIDIA Corporation\NVIDIA App\Installer\Logs` from that PC |
 | Epic's launcher 20.3.3 (public .msi) on Vista | installs, starts, finds every function; then `D3D11CreateDevice` gives 0x887A0004: the VM's adapter has no feature level 11, and the launcher crashes without a device | VM limit; the laptop's card has feature level 11 |
 
+**What a program uses, and what VistaExt lacks (new, 2026-12-24):** a link in the window, an entry in the right-click menu of folders, `vxctl uses`, `vxctl lacks`: text and table (`src/vxpatch/usage.c`; function data from Microsoft's documentation, `THIRD_PARTY.md`). Run on Vista, 7, 8 and 8.1 x64 (VMs). [MISSING.md](MISSING.md) is the combined list, ranked with 57 real programs (`tools/lacks_rank.py`): of about 2,300 missing functions about 320 have their name in one of them, and 16 keep a file of one from loading. Those 16, in order:
+
+| Function | Who needs it | Plan |
+|---|---|---|
+| `D3DCompile` and three more (`d3dcompiler_47.dll`, Vista) | OBS, Zoom, PowerShell, ... | there once `vxctl runtimes get` has run (the list was made without it) |
+| `MFTranscode...`, `MFCreateTranscode...`, `MFPCreateMediaPlayer` (Vista) | Zoom's `mfAdapter.dll` | next |
+| `MFCreateAggregateSource` (Vista) | Shotcut's plugin | next |
+| `QueryContextAttributesExW` | MsQuic (PowerShell 7, .NET) | not worth it: MsQuic then needs Windows 10's TLS 1.3 |
+| `MetaDataGetDispenser`, `WSManPluginOperationComplete` | Windows App SDK part of Firefox; PowerShell remoting | later |
+| `Enclave...`, `COLORS` | Edge's enclave (needs Windows 10's kernel); not a Windows function | no |
+
+`MFPutWaitingWorkItem` (Zoom, Vista and 7) is written: 15 checks, the same behaviour as 8.1's own (VMs).
+
+The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
+
 A false alarm: Steam's helpers (Chromium 109 there) crashed without fonts on Windows 7 in the test. The test's
 `limited.exe` only imitates a normal account's rights; the same Chromium fails with it without VistaExt too. With
 Windows signed in as a normal account (`tests/vm/cases/steam-user.cmd`), Steam's sign-in window opens on Vista and 7
