@@ -585,6 +585,10 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out, BOOL allow_load)
     for (i = 0; i < sizeof(g_newdll) / sizeof(g_newdll[0]); i++) {
         SIZE_T ol = vx_wcslen(g_newdll[i].orig) - 4;
         if (ol == bl && ieq_w(base, g_newdll[i].orig, bl)) {
+            /* (a process whose sandbox is closed can look at no file, but it may have it already) */
+            vx_wcscatn(out, g_newdll[i].priv, MAX_PATH);
+            if (in_sandbox() && GetModuleHandleW(out)) return TRUE;
+            out[sl + 1] = 0;
             vx_wcscatn(out, g_newdll[i].orig, MAX_PATH);
             if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return FALSE;
             out[sl + 1] = 0;

@@ -295,17 +295,35 @@ BOOL in_sandbox(void)
     return r == 2;
 }
 
-/* On Windows 10 an API set is another name for a DLL that every process has
- * (WaitOnAddress: kernelbase.dll). VistaExt's are in a DLL of their own, and
- * Chromium asks for them when it needs them first (delay-loaded): in a sandboxed
- * child that must not be the first time. */
-static void api_sets_first(void)
+/* What a process on Windows 10 has from its start, and here comes from DLLs of VistaExt's
+ * own. A sandboxed child must have them before it closes its sandbox: afterwards it can
+ * open no file, and Chromium asks for them when it first needs them:
+ *  - the API sets (WaitOnAddress: kernelbase.dll there);
+ *  - random numbers (bcryptprimitives.dll, ProcessPrng). Chrome asks before, but not the
+ *    Chromium in Steam and Spotify, and stops itself without. They come from a device, which
+ *    is opened by asking once. */
+static void before_the_sandbox_closes(void)
 {
+    static const WCHAR *const dll[] = { L"\\vxapi.dll",
+#if VX_OS >= 601
+        L"\\bcryptprimitives.dll",                        /* Windows' own, asked for by its name */
+#endif
+#if VX_OS < 602
+        L"\\bcryptprimvx.dll",
+#endif
+    };
+    BOOL (WINAPI *prng)(PBYTE, SIZE_T);
     WCHAR p[MAX_PATH];
-    UINT n = GetSystemDirectoryW(p, MAX_PATH);
-    if (!n || n > MAX_PATH - 16) return;
-    vx_wcscatn(p, L"\\vxapi.dll", MAX_PATH);
-    LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE m = NULL;
+    BYTE one;
+    UINT n = GetSystemDirectoryW(p, MAX_PATH), i;
+    if (!n || n > MAX_PATH - 24) return;
+    for (i = 0; i < sizeof(dll) / sizeof(dll[0]); i++) {
+        vx_wcscpyn(p + n, dll[i], MAX_PATH - n);
+        m = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+    prng = m ? (BOOL (WINAPI *)(PBYTE, SIZE_T))(void *)GetProcAddress(m, "ProcessPrng") : NULL;
+    if (prng) prng(&one, 1);
 }
 
 /* ---- start-up ----------------------------------------------------------- */
@@ -362,7 +380,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
          * real Windows version, its own command line and no crash window -
          * it must behave exactly as without VistaExt. */
         if (!runs_here()) return TRUE;
-        if (in_sandbox()) api_sets_first();
+        if (in_sandbox()) before_the_sandbox_closes();
         if (n && n < MAX_PATH) start_watch(exe);
         avx_start();
         std_handles();

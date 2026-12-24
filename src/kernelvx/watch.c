@@ -543,7 +543,9 @@ void start_watch(const WCHAR *exe)
      * start up (Chromium lends them to it), and a new one runs the program's own thread
      * callbacks without them. Chromium's ask for random numbers there, once for the whole
      * process: when that failed first on our thread, the first thread waited for it for
-     * ever (32-bit Electron 37 on Vista, 12 of 36 starts: the page stayed empty). If such a
-     * child crashes, the service sees its end and its exit code, not the place. */
-    if (!in_sandbox() && (th = CreateThread(NULL, 0, watch_start, NULL, 0, NULL))) CloseHandle(th);
+     * ever (32-bit Electron 37 on Vista, 12 of 36 starts: the page stayed empty). The service
+     * is told from here instead, as vxload tells it that the child runs: without the block,
+     * its report of a crash in such a child had an exit code and no place (Steam, Brave). */
+    if (in_sandbox()) { g_window = FALSE; watch_start(NULL); return; }
+    if ((th = CreateThread(NULL, 0, watch_start, NULL, 0, NULL))) CloseHandle(th);
 }
