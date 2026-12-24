@@ -110,6 +110,7 @@ APISET_OVERRIDE = {
     'api-ms-win-core-apiquery-l1-1-0': {'ApiSetQueryApiSetPresence': 'ntvx'},
 }
 APISET_NEW['api-ms-win-core-featurestaging-l1-1-1'] = ('api-ms-win-core-featurestaging-l1-1-0', {'GetFeatureVariant': 'kernelvx'})
+APISET_NEW['api-ms-win-devices-query-l1-1-0'] = (None, {n: 'cfgmgrvx' for n in ('DevGetObjectProperties', 'DevFreeObjectProperties')})
 APISET_NEW['api-ms-win-core-apiquery-l2-1-0'] = (None, {'IsApiSetImplemented': 'kernelvx'})
 # what only VistaExt's companion for Vista and 7 has (Windows 8's own DLL has
 # it: there the contract forwards to Windows, from the stub rule below)

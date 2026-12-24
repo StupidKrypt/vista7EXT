@@ -144,7 +144,7 @@ build_arch() {
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
         "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32"
         # Media Foundation, UxTheme (OpenThemeDataForDpi), DXCore (DXGI-backed)
-        "mfpvx:src/mfpvx/mfpvx.c::-lkernel32 -ladvapi32 -lole32"
+        "mfpvx:$(echo src/mfpvx/*.c)::-lkernel32 -ladvapi32 -lole32"
         "mx:src/mx/mx.c::-lkernel32 -ladvapi32 -lole32"
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"

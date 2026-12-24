@@ -282,6 +282,8 @@ VX_EXPORT DWORD WINAPI vx_CM_MapCrToWin32Err(CONFIGRET cr, DWORD dflt)
     return dflt;
 }
 
+#endif
+
 /* ---- device properties by key -----------------------------------------------
  * Windows 7's cfgmgr32 has them; Vista's has not, but its setupapi gives the same
  * properties for a device or an interface in a "device information set". hidapi and
@@ -343,6 +345,7 @@ static CONFIGRET property(PCWSTR id, PCWSTR path, const VX_DEVPROPKEY *key, ULON
     return e == ERROR_ACCESS_DENIED ? CR_ACCESS_DENIED : e == ERROR_INVALID_DATA ? CR_INVALID_PROPERTY : CR_FAILURE;
 }
 
+#if VX_OS < 601
 VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_PropertyW(DWORD dev, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
 {
     static CONFIGRET (WINAPI * volatile id_of)(DWORD, PWSTR, ULONG, ULONG);
@@ -363,3 +366,60 @@ VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_PropertyW(PCWSTR path, con
     return path ? property(NULL, path, key, type, buf, size) : CR_INVALID_POINTER;
 }
 #endif
+
+/* ---- devquery.h (Windows 10: api-ms-win-devices-query-l1-1-0) -----------------
+ * DevGetObjectProperties: several properties of one device or device interface at
+ * once, from the same place. The answer is one block: the entries, then their data. A
+ * property the object does not have gets an entry of the type "empty" (Microsoft
+ * Learn). Other kinds of objects (containers, Bluetooth and network devices still to be
+ * paired) are not known to these Windows' setupapi: not implemented. */
+typedef struct { VX_DEVPROPKEY key; int store; PCWSTR locale; } VX_COMPKEY;
+typedef struct { VX_COMPKEY key; ULONG type, size; PVOID buf; } VX_DEVPROPERTY;
+#define OBJ_INTERFACE 1             /* DevObjectTypeDeviceInterface */
+#define OBJ_DEVICE    3             /* DevObjectTypeDevice */
+
+VX_EXPORT HRESULT WINAPI vx_DevGetObjectProperties(int kind, PCWSTR id, ULONG flags, ULONG n, const VX_COMPKEY *keys,
+                                                   ULONG *count, const VX_DEVPROPERTY **out)
+{
+    static const VX_DEVPROPKEY any = { { 0xa8b865dd, 0x2e3d, 0x4094, { 0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6 } }, 2 };   /* DEVPKEY_Device_DeviceDesc */
+    VX_DEVPROPERTY *p;
+    PCWSTR dev = kind == OBJ_DEVICE ? id : NULL, path = kind == OBJ_INTERFACE ? id : NULL;
+    ULONG i, type, size;
+    SIZE_T all = (SIZE_T)n * sizeof(*p);
+    BYTE *at;
+    CONFIGRET cr;
+    VX_TRACE("DevGetObjectProperties");
+    if (count) *count = 0;
+    if (out) *out = NULL;
+    if (!count || !out || !id || (n && !keys) || (!n && keys) || n > 0x10000 || (flags & ~6u)) return E_INVALIDARG;
+    if ((kind != OBJ_INTERFACE && kind != OBJ_DEVICE) || (flags & 2 /* all properties */)) return E_NOTIMPL;
+    size = 0;                       /* is it there at all? */
+    cr = property(dev, path, &any, &type, NULL, &size);
+    if (cr == CR_NO_SUCH_DEVNODE || cr == CR_NO_SUCH_DEVICE_INTERFACE) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    for (i = 0; i < n; i++) {
+        size = 0;
+        if (property(dev, path, &keys[i].key, &type, NULL, &size) == CR_BUFFER_SMALL) all += (size + 15) & ~(SIZE_T)15;
+    }
+    all += 16;
+    if (!(p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, all))) return E_OUTOFMEMORY;
+    at = (BYTE *)(((ULONG_PTR)(p + n) + 15) & ~(ULONG_PTR)15);
+    for (i = 0; i < n; i++) {
+        p[i].key = keys[i];
+        size = (ULONG)((BYTE *)p + all - at);
+        if (!size || property(dev, path, &keys[i].key, &type, at, &size) != CR_SUCCESS || !size) continue;
+        p[i].type = type;
+        p[i].size = size;
+        p[i].buf = at;
+        at += (size + 15) & ~(SIZE_T)15;
+        if (at > (BYTE *)p + all) at = (BYTE *)p + all;
+    }
+    *count = n;
+    *out = p;
+    return S_OK;
+}
+
+VX_EXPORT void WINAPI vx_DevFreeObjectProperties(ULONG n, const VX_DEVPROPERTY *p)
+{
+    (void)n;
+    if (p) HeapFree(GetProcessHeap(), 0, (void *)p);
+}

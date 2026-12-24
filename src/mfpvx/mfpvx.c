@@ -18,7 +18,7 @@
  *         generation tracking, and CRITICAL_SECTION device lock.
  *       * MFCreateDXGISurfaceBuffer: clean E_NOTIMPL with *ppBuffer = NULL.
  *       * MFCreateMFByteStreamOnStreamEx: QIs IStream and forwards to
- *         MFCreateMFByteStreamOnStream when present (Win7), else E_NOTIMPL.
+ *         MFCreateMFByteStreamOnStream (Win7's; on Vista stream.c).
  *       * MFLockSharedWorkQueue, MFAllocateSerialWorkQueue,
  *         MFPutWorkItem2, MFPutWorkItemEx2: work-queue shims over
  *         MFAllocateWorkQueue[Ex] / MFPutWorkItem[Ex].
@@ -923,6 +923,10 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateDXGISurfaceBuffer(
 
 /* ---- 5. MFCreateMFByteStreamOnStreamEx ----------------------------------- */
 
+#if VX_OS < 601
+HRESULT WINAPI vx_MFCreateMFByteStreamOnStream(IStream *from, IMFByteStream **out);
+#endif
+
 VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream, IMFByteStream **ppByteStream)
 {
     typedef HRESULT (WINAPI *fn_t)(IStream *, IMFByteStream **);
@@ -935,8 +939,12 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream,
     *ppByteStream = NULL;
     if (!punkStream) return E_INVALIDARG;
 
+#if VX_OS < 601
+    fn = vx_MFCreateMFByteStreamOnStream;    /* stream.c */
+#else
     fn = (fn_t)(void *)mfplat_proc("MFCreateMFByteStreamOnStream");
     if (!fn) return E_NOTIMPL;
+#endif
 
     hr = punkStream->lpVtbl->QueryInterface(punkStream, &g_iid_istream, (void **)&stm);
     if (FAILED(hr) || !stm) return FAILED(hr) ? hr : E_NOINTERFACE;
