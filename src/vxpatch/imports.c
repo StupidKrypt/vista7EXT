@@ -8,6 +8,7 @@
  * companion's name is never longer than the original's, so that the file's
  * layout stays the same. */
 #include "patch_int.h"
+#include "../common/byname.h"
 #include "../common/companions.h"
 #include "../common/runtimes.h"
 
@@ -508,7 +509,12 @@ int where_quick(job *j, const char *dll, const char *name)
     }
     for (k = 0; k < NMAP && !comp; k++) if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) comp = g_map[k].comp;
     for (k = 0; k < NNEW && !comp; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
-    if (!comp) return FROM_NOBODY;
+    if (!comp) {
+#define X(d, fn) if (!vx_stricmp(dll, d) && !vx_strcmp(name, #fn)) return FROM_VISTAEXT;
+        VX_BY_NAME(X)
+#undef X
+        return FROM_NOBODY;
+    }
     join(path, j->sysdir, comp);
     /* (it passes most names on to Windows' DLL, which may lack one that came with an update) */
     return file_has(get_exports(path), name) && resolves(j, comp, name, 0) ? FROM_VISTAEXT : FROM_NOBODY;

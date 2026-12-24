@@ -338,6 +338,7 @@ static int who_has(job *j, const api *a)
     const char *m = a->more;
     int who = where_from(j, a->dll, a->name), k;
     unsigned i;
+    if (who >= FROM_RUNTIME && (k = where_quick(j, a->dll, a->name)) < FROM_RUNTIME) who = k;    /* (given by name only: byname.h) */
     while (who >= FROM_RUNTIME && *m) {
         char dll[64];
         for (i = 0; *m && *m != ','; m++) if (i < 63) dll[i++] = *m;

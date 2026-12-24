@@ -1,5 +1,6 @@
 /* kernelvx - GetProcAddress and loading DLLs: what Windows lacks comes from VistaExt. */
 #include "kernelvx_int.h"
+#include "../common/byname.h"
 #include "../common/companions.h"
 #include "../common/runtimes.h"
 
@@ -407,15 +408,9 @@ static FARPROC dynamic_shim(HMODULE h, LPCSTR name)
 {
     const char *en = export_name(h, TRUE);
     if (!en) return NULL;
-    if (!ascii_wicmp(en, L"iphlpapi.dll")) {
-        if (!vx_strcmp(name, "GetNetworkConnectivityHint")) return (FARPROC)(void *)shim_GetNetworkConnectivityHint;
-        if (!vx_strcmp(name, "GetNetworkConnectivityHintForInterface")) return (FARPROC)(void *)shim_GetNetworkConnectivityHintForInterface;
-        if (!vx_strcmp(name, "NotifyNetworkConnectivityHintChange")) return (FARPROC)(void *)shim_NotifyNetworkConnectivityHintChange;
-        if (!vx_strcmp(name, "GetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_GetCurrentThreadCompartmentId;
-        if (!vx_strcmp(name, "SetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_SetCurrentThreadCompartmentId;
-    } else if (!ascii_wicmp(en, L"crypt32.dll")) {
-        if (!vx_strcmp(name, "CertIsWeakHash")) return (FARPROC)(void *)shim_CertIsWeakHash;
-    }
+#define X(dll, fn) if (!ascii_wicmp(en, L"" dll) && !vx_strcmp(name, #fn)) return (FARPROC)(void *)shim_##fn;
+    VX_BY_NAME(X)
+#undef X
     return NULL;
 }
 
