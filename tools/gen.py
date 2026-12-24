@@ -338,6 +338,8 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof', 'mmdvx': 'mmdevapi',
         'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp',
         'd2vx': 'd2d1', 'cryvx': 'crypt32'}
+# companions of several DLLs (Vista's build; their names do not clash)
+MULTI = {'svx': ('secur32', 'credui', 'propsys', 'wtsapi32', 'wsdapi', 'newdev', 'tdh')}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
 REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx'}
@@ -478,7 +480,16 @@ def forwards_for(comp, arch, outdir, os_=None):
 def forwards_all(comp, arch, outdir):
     f = {}
     simple = {'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32', 'olevx': 'ole32', 'versvx': 'version'}
-    if comp in REAL_ONLY:
+    if comp in MULTI:
+        tag = '%s-%s' % (_OS, '32' if arch == 'i686' else '64')
+        # it is sechost.dll too, whose functions lie in advapi32 on Vista
+        for n in real_exports('sechost', 'win7') & real_exports('advapi32', tag):
+            f[n] = 'advapivx.' + n
+        for dll in MULTI[comp]:
+            for n in real_exports(dll, tag):
+                if not n.startswith('Dll'):
+                    f[n] = '%s.%s' % (dll, n)
+    elif comp in REAL_ONLY:
         dll = BASE[comp]
         for n in real_exports(dll):
             f[n] = '%s.%s' % (dll, n)

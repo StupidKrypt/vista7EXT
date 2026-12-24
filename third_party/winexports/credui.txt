@@ -1,0 +1,32 @@
+# credui.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+CredPackAuthenticationBufferA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredPackAuthenticationBufferW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUICmdLinePromptForCredentialsA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUICmdLinePromptForCredentialsW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIConfirmCredentialsA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIConfirmCredentialsW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIInitControls vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIParseUserNameA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIParseUserNameW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIPromptForCredentialsA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIPromptForCredentialsW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIPromptForWindowsCredentialsA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIPromptForWindowsCredentialsW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIPromptForWindowsCredentialsWorker vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIReadSSOCredA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIReadSSOCredW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIStoreSSOCredA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUIStoreSSOCredW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUnPackAuthenticationBufferA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+CredUnPackAuthenticationBufferW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllCanUnloadNow vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllGetClassObject vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllRegisterServer vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllUnregisterServer vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+SspiGetCredUIContext win7-32,win7-64,win8-32,win8-64
+SspiIsPromptingNeeded win7-32,win7-64,win8-32,win8-64
+SspiPromptForCredentialsA win7-32,win7-64,win8-32,win8-64
+SspiPromptForCredentialsW win7-32,win7-64,win8-32,win8-64
+SspiUnmarshalCredUIContext win7-32,win7-64,win8-32,win8-64
+SspiUpdateCredentials win7-32,win7-64,win8-32,win8-64

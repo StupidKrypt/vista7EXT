@@ -22,6 +22,7 @@ static const struct { const char *orig, *comp; int ordinals; } g_map[] = {
 #undef VX_COMPANION
 };
 #define NMAP (sizeof(g_map) / sizeof(g_map[0]))
+_Static_assert(NMAP <= 64, "one bit for each in job.need");
 
 /* DLLs Windows lacks, VistaExt's under names of its own (companions.h) */
 static const struct { const char *orig, *priv; } g_new[] = {

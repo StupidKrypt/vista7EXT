@@ -36,7 +36,9 @@ def main():
                 p = os.path.join(ROOT, 'out', '%s-%s' % (os_, arch), comp + '.dll')
                 if not os.path.exists(p):
                     continue
-                real = gen.real_exports(orig, '%s-%s' % (os_, bits)) or set()
+                real = set()
+                for dll in (*gen.MULTI[comp], 'sechost') if comp in gen.MULTI else (orig,):
+                    real |= gen.real_exports(dll, '%s-%s' % (os_ if dll != 'sechost' else 'win7', bits)) or set()
                 miss = sorted(n for n in set(PE(p).exports()) - real - added if not n.startswith(('Dll', '_')))
                 if miss:
                     bad += 1
