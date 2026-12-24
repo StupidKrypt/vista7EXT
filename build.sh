@@ -57,6 +57,7 @@ priv_name() {
         *:dxcore)                   echo dxcrvx ;;
         vista:xinput1_4|win7:xinput1_4) echo xinpvx ;;
         vista:dpapi|win7:dpapi)     echo dpvx ;;
+        vista:websocket|win7:websocket) echo websockvx ;;
         *:icuuc)                    echo icuvx ;;
         vista:kernelbase)           echo kernelvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
@@ -158,7 +159,8 @@ build_arch() {
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
         "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
-        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
+        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "websocket:src/websockvx/websockvx.c::-ladvapi32 -lkernel32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
