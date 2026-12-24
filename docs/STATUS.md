@@ -45,8 +45,17 @@ The kit's five failures there (GetAddrInfoExW with a timeout; twice a program af
 | Epic's launcher 0.139 | `MFCreateMFByteStreamOnStream` and `DevGetObjectProperties` missing on Vista | both written (Vista VM: 42 checks of the stream pass); the launcher itself not run here (its installer has no public address we found) |
 | Browser: some helpers end with 0xC0000005 at once, others live on | not found | not reproduced in Vista VMs (50 starts with 8 pages each, none crashed); reports now name the place inside a sandboxed child |
 
+Found in the VMs before the second local build went out: with Steam open, Vista took over 4 minutes to shut down
+(new with the sandbox on: Windows ended Steam's helpers first and Steam started them again). Sandboxed children now
+end after their program, as Chrome's own do: 10 s (Beta 1.9: 12 s).
+
+A false alarm: Steam's helpers (Chromium 109 there) crashed without fonts on Windows 7 in the test. The test's
+`limited.exe` only imitates a normal account's rights; the same Chromium fails with it without VistaExt too. With
+Windows signed in as a normal account (`tests/vm/cases/steam-user.cmd`), Steam's sign-in window opens on Vista and 7
+(64-bit) and no helper crashes.
+
 Lesson: the VM suite had no real Steam. `tests/vm/cases/regress.cmd` (real programs, counts crashed helpers)
-belongs to every release that touches the sandbox.
+belongs to every release that touches the sandbox, and so do `steam-user.cmd` and `shutdown.cmd`.
 
 An earlier build of this version (before the two fixes above) passed Wine (412 checks), MSI and all eight VMs (3,088).
 
