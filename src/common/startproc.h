@@ -64,6 +64,26 @@ static BOOL vx_debugger_is_vxrun(HANDLE key)
     return FALSE;
 }
 
+/* The entry of a Visual C++ setup of Microsoft's that refuses Vista (register.c,
+ * vxp_redists): vxrun answers for that one, so it is to be started also by the
+ * programs VistaExt runs (setups, mostly). vxrun itself starts the real one. */
+#define VX_IFEO_REDIST L"VistaExtRedist"
+static BOOL vx_debugger_answers(HANDLE key)
+{
+#ifdef VX_STARTPROC_VXRUN
+    return FALSE;
+#else
+    static const WCHAR name[] = VX_IFEO_REDIST;
+    BYTE b[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16];
+    UNICODE_STRING us;
+    ULONG got;
+    us.Buffer = (PWSTR)name;
+    us.Length = sizeof(name) - sizeof(WCHAR);
+    us.MaximumLength = sizeof(name);
+    return NtQueryValueKey(key, &us, KeyValuePartialInformation, b, sizeof(b), &got) >= 0;
+#endif
+}
+
 /* Windows 8.1: a program whose header asks for 6.3 or later must have a
  * security cookie in its load configuration, or its process ends while it
  * starts, with STATUS_INVALID_IMAGE_FORMAT (mingw-w64 bug 968, "Subsystem
@@ -188,7 +208,8 @@ static NTSTATUS vx_start(vx_cup_fn real, PHANDLE ph, PHANDLE th, ACCESS_MASK pa,
     for (i = 0; i < words; i++) was[i] = ci->u.all[i];
     st = real(ph, th, pa, ta, poa, toa, pf, tf, params, info, attrs);
     if (fixed) *fixed = FALSE;
-    if (st == VX_STATUS_DEBUGGER && words && ci->state == VX_PS_STATE_DEBUGGER && vx_debugger_is_vxrun(ci->u.ifeo)) {
+    if (st == VX_STATUS_DEBUGGER && words && ci->state == VX_PS_STATE_DEBUGGER && vx_debugger_is_vxrun(ci->u.ifeo) &&
+        !vx_debugger_answers(ci->u.ifeo)) {
         NtClose(ci->u.ifeo);
         via_vxrun = TRUE;
         /* All of it as CreateProcess had it: the key's handle also lies over the

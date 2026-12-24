@@ -124,6 +124,7 @@ rem ifeo_set; src/vxpatch/explorer.c) ------------------------------------------
 for %%r in ("HKLM\SOFTWARE\Microsoft" "HKLM\SOFTWARE\Wow6432Node\Microsoft") do (
     for /f "delims=" %%k in ('reg query "%%~r\Windows NT\CurrentVersion\Image File Execution Options" 2^>nul ^| find /i "Image File Execution Options\"') do (
         reg query "%%k" /v VistaExt >nul 2>&1 && call :put_back_program "%%k"
+        reg query "%%k" /v VistaExtArriving >nul 2>&1 && call :put_back_runner "%%k"
     )
 )
 set "MSIKEY=HKLM\SOFTWARE\Classes\Msi.Package\shell\Open\command"
@@ -155,10 +156,12 @@ if defined DLLS (
     if not defined DLLS (reg delete %1 /v VerifierDlls /f >nul 2>&1) else reg add %1 /v VerifierDlls /t REG_SZ /d "!DLLS!" /f >nul
 )
 reg query %1 /v VistaExtSetVerifierFlags >nul 2>&1 && reg delete %1 /v VerifierFlags /f >nul 2>&1
+rem (a program that was just arriving, and Visual C++ setups on Vista, have only this part)
+:put_back_runner
 reg query %1 /v VistaExtSetDebugger >nul 2>&1 && (
     reg query %1 /v Debugger 2>nul | find /i "\vxrun" >nul && reg delete %1 /v Debugger /f >nul 2>&1
 )
-for %%v in (VistaExtPrevGlobalFlag VistaExtSetVerifierFlags VistaExtSetDebugger VistaExt) do reg delete %1 /v %%v /f >nul 2>&1
+for %%v in (VistaExtPrevGlobalFlag VistaExtSetVerifierFlags VistaExtSetDebugger VistaExtArriving VistaExtRedist VistaExt) do reg delete %1 /v %%v /f >nul 2>&1
 rem nothing else in it: the key was VistaExt's alone
 set "REST="
 for /f "delims=" %%l in ('reg query %1 2^>nul ^| findstr /r /c:"REG_" /c:"^HKEY.*Options\\[^\\]*\\."') do set "REST=1"

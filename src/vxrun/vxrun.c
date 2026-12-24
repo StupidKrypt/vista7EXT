@@ -24,7 +24,9 @@
 #include <winternl.h>
 #include <shellapi.h>
 #include <objbase.h>
+#define VX_STARTPROC_VXRUN
 #include "../common/startproc.h"
+#include "../common/toolpath.h"
 
 static BOOL g_console;                  /* vxrunc.exe */
 static HANDLE g_child;
@@ -401,6 +403,94 @@ static HANDLE explorer_outside(void) { return NULL; }
 static BOOL start_outside(HANDLE explorer, const WCHAR *path, WCHAR *line, const STARTUPINFOW *si, PROCESS_INFORMATION *pi) { return FALSE; }
 #endif
 
+/* ---- Vista: a Visual C++ setup of Microsoft's that refuses it ---------------------
+ * vc_redist.x64.exe and its kind from 14.30 on end with 1 on Vista, and so does
+ * the setup that brought it along. What it would install, VistaExt has for the
+ * programs it runs (vxctl runtimes): that is put in place instead, and only when it
+ * is there is the answer "done". Otherwise Microsoft's own runs, and says what it says. */
+#if VX_OS < 601
+static BOOL has_word(const WCHAR *s, const WCHAR *w)
+{
+    SIZE_T n = vx_wcslen(w);
+    for (; *s; s++) if (!vx_wcsnicmp(s, w, n)) return TRUE;
+    return FALSE;
+}
+
+static BOOL too_new_redist(const WCHAR *path)
+{
+    DWORD (WINAPI *size_fn)(LPCWSTR, LPDWORD);
+    BOOL (WINAPI *info_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
+    BOOL (WINAPI *query_fn)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
+    WCHAR dll[MAX_PATH], q[80], *name;
+    struct { WORD lang, cp; } *tr;
+    VS_FIXEDFILEINFO *fi;
+    HMODULE m;
+    DWORD h, size;
+    BYTE *d;
+    UINT n;
+    BOOL r = FALSE;
+    if (!GetSystemDirectoryW(dll, MAX_PATH - 16)) return FALSE;
+    vx_wcscatn(dll, L"\\version.dll", MAX_PATH);
+    if (!(m = LoadLibraryW(dll))) return FALSE;
+    size_fn = (void *)GetProcAddress(m, "GetFileVersionInfoSizeW");
+    info_fn = (void *)GetProcAddress(m, "GetFileVersionInfoW");
+    query_fn = (void *)GetProcAddress(m, "VerQueryValueW");
+    if (!size_fn || !info_fn || !query_fn || !(size = size_fn(path, &h)) || size > 1 << 20 ||
+        !(d = HeapAlloc(GetProcessHeap(), 0, size))) return FALSE;
+    if (info_fn(path, 0, size, d) && query_fn(d, L"\\", (void **)&fi, &n) && n >= sizeof(*fi) &&
+        fi->dwFileVersionMS >= ((14u << 16) | 30u) && fi->dwFileVersionMS < (15u << 16) &&
+        query_fn(d, L"\\VarFileInfo\\Translation", (void **)&tr, &n) && n >= 4) {
+        wsprintfW(q, L"\\StringFileInfo\\%04x%04x\\ProductName", tr->lang, tr->cp);
+        r = query_fn(d, q, (void **)&name, &n) && n && has_word(name, L"Microsoft Visual C++") && has_word(name, L"Redistributable");
+    }
+    HeapFree(GetProcessHeap(), 0, d);
+    return r;
+}
+
+static DWORD wait_code(HANDLE p)
+{
+    DWORD code = 1;
+    WaitForSingleObject(p, INFINITE);
+    GetExitCodeProcess(p, &code);
+    CloseHandle(p);
+    return code;
+}
+
+/* TRUE: the runtime is there */
+static BOOL redist(const WCHAR *path, const WCHAR *args)
+{
+    static const WCHAR what[] = L"runtimes get --only vcredist";
+    static const WCHAR *const not_ours[] = { L"/uninstall", L"-uninstall", L"/layout", L"-layout", L"/?", L"-?", L"/help", L"-help" };
+    WCHAR ctl[MAX_PATH], line[MAX_PATH + 48];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD maj, min, code;
+    unsigned i;
+    vx_real_version(&maj, &min);
+    if (maj != 6 || min != 0) return FALSE;
+    for (i = 0; i < sizeof(not_ours) / sizeof(not_ours[0]); i++) if (has_word(args, not_ours[i])) return FALSE;
+    if (!too_new_redist(path) || !tool_path(L"vxctl.exe", ctl)) return FALSE;
+    wsprintfW(line, L"\"%s\" %s", ctl, what);
+    vx_memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(ctl, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return FALSE;
+    CloseHandle(pi.hThread);
+    if ((code = wait_code(pi.hProcess)) == 5) {                /* it needs administrator rights, as Microsoft's asks for them */
+        if (start_elevated(ctl, what, SW_HIDE) || !g_child) return FALSE;
+        code = wait_code(g_child);
+        g_child = NULL;
+    }
+    if (code) return FALSE;
+    if (!has_word(args, L"/q") && !has_word(args, L"-q") && !has_word(args, L"/passive") && !has_word(args, L"-passive") &&
+        !has_word(args, L"/s") && !has_word(args, L"-s"))
+        MessageBoxW(NULL, L"This version of Microsoft's setup does not install on Windows Vista.\n\nVistaExt has put the newest Visual C++ "
+                          L"runtime in place itself, for the programs it runs.", L"VistaExt", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    return TRUE;
+}
+#else
+static BOOL redist(const WCHAR *path, const WCHAR *args) { (void)path; (void)args; return FALSE; }
+#endif
+
 static DWORD run(void)
 {
     WCHAR name[MAX_PATH], path[MAX_PATH], req[MAX_PATH + 16], rep[128];
@@ -424,6 +514,7 @@ static DWORD run(void)
     for (c = e + 1; *c == ' '; c++) ;
 
     if (!find_program(name, c, path, &args, &quote)) { say_error(name, ERROR_FILE_NOT_FOUND); return ERROR_FILE_NOT_FOUND; }
+    if (redist(path, args)) return 0;
     g_ours = registered(path, NULL, NULL);
     if (!g_ours) {                                 /* a new one of that name? the service knows */
         vx_wcscpyn(req, L"PREPARE ", MAX_PATH + 16);

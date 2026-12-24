@@ -96,6 +96,7 @@ BOOL vxp_renew_start(const WCHAR *path);
 void vxp_arrive(const WCHAR *path, BOOL on);
 BOOL vxp_arriving(const WCHAR *path);
 void vxp_arrivals_end(void);
+void vxp_redists(BOOL on);                      /* Vista: vxrun answers for Microsoft's newest Visual C++ setups */
 BOOL vxp_is_runner(const WCHAR *image);          /* VistaExt's vxrun.exe or vxrunc.exe */
 /* what Windows is told about every registered program, on or off */
 int  vxp_memory_switch(BOOL on, vxp_log_fn log, void *ctx);

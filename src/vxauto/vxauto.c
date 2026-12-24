@@ -197,6 +197,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     lock();
     vxp_cleanup_missing(log_cb, NULL);              /* programs removed while it was not running */
     vxp_arrivals_end();                             /* new programs it was looking at when it stopped (scanned again) */
+    vxp_redists(TRUE);
     unlock();
     reports_start();
     if ((th[nth] = CreateThread(NULL, 0, pipe_server, NULL, 0, NULL))) nth++;
@@ -376,7 +377,7 @@ int wmain(int argc, WCHAR **argv)
         goto out;
     }
     if (argc > 1 && (!vx_wcsicmp(argv[1], L"/enable") || !vx_wcsicmp(argv[1], L"/disable") ||
-                     !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") || !vx_wcsicmp(argv[1], L"/refused") ||
+                     !vx_wcsicmp(argv[1], L"/setver") || !vx_wcsicmp(argv[1], L"/redists") || !vx_wcsicmp(argv[1], L"/scan") || !vx_wcsicmp(argv[1], L"/prepare") || !vx_wcsicmp(argv[1], L"/refused") ||
                      !vx_wcsicmp(argv[1], L"/setups") || !vx_wcsicmp(argv[1], L"/reports") ||
                      !vx_wcsicmp(argv[1], L"/auto") || !vx_wcsicmp(argv[1], L"/gpu") || !vx_wcsicmp(argv[1], L"/reset"))) {
         if (!is_elevated()) {
@@ -386,7 +387,10 @@ int wmain(int argc, WCHAR **argv)
         }
         g_stop = NULL;
         init_common();
-        if (!vx_wcsicmp(argv[1], L"/scan")) {
+        if (!vx_wcsicmp(argv[1], L"/redists")) {               /* what the service does when it starts and ends (tests) */
+            vxp_redists(argc > 2 && argv[2][0] == '1');
+            r = 0;
+        } else if (!vx_wcsicmp(argv[1], L"/scan")) {
             con_print(L"Making installed programs compatible (log: %s) ...\r\n", g_logpath);
             scan_all();
             r = 0;

@@ -39,6 +39,7 @@ void vxp_work_end(void)
  * finds there (another tool's GlobalFlag or verifier DLLs) are kept and put
  * back when the program is unregistered. Both registry views are written on
  * 64-bit Windows. */
+#define VX_IFEO_REDIST L"VistaExtRedist"             /* (startproc.h) */
 #define VX_IFEO L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\"
 #define FLG_APPLICATION_VERIFIER 0x100
 
@@ -516,6 +517,7 @@ int vxp_memory_switch(BOOL on, vxp_log_fn fn, void *ctx)
     vxlog(&lg, on ? L"%d program(s): VistaExt redirects their imports again when they start"
                   : L"%d program(s): Image File Execution Options removed (the list is kept for switching on)", count);
     vxp_reimpersonate(imp);
+    if (on) vxp_redists(TRUE);
     return count;
 }
 
@@ -594,6 +596,40 @@ int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *
  * Debugger has "VistaExtSetDebugger", as registration's own has, so that a
  * registration that needs vxrun meanwhile keeps it. */
 
+/* Visual C++ setups. Vista refuses Microsoft's from 14.30 on (exit code 1), and a
+ * setup that brings one along then says it failed, or leaves a program without
+ * its runtime. VistaExt has that runtime for the programs it runs (runtimes.h),
+ * so for as long as the service runs, the names Microsoft and setups give such a
+ * file are "arriving", too, listed without a folder: vxrun is started for them,
+ * and has the runtime put in place (vxrun.c, redist). Whatever else has such
+ * a name, an older one among them, vxrun starts as it is. */
+#if VX_OS < 601
+static const WCHAR *const g_redists[] = { L"vc_redist.x64.exe", L"vc_redist.x86.exe", L"vcredist_x64.exe", L"vcredist_x86.exe" };
+
+void vxp_redists(BOOL on)
+{
+    REGSAM v[2];
+    int nv = reg_views(v), i;
+    unsigned n;
+    WCHAR key[MAX_PATH + 100];
+    HKEY k;
+    DWORD mark;
+    for (n = 0; n < sizeof(g_redists) / sizeof(g_redists[0]); n++) {
+        vxp_arrive(g_redists[n], on);
+        if (!on || !vxp_arriving(g_redists[n])) continue;
+        vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
+        vx_wcscatn(key, g_redists[n], MAX_PATH + 100);
+        for (i = 0; i < nv; i++) {
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | v[i], &k)) continue;
+            if (qdword(k, L"VistaExtArriving", &mark)) sdword(k, VX_IFEO_REDIST, 1);     /* (else another tool's Debugger) */
+            RegCloseKey(k);
+        }
+    }
+}
+#else
+void vxp_redists(BOOL on) { (void)on; }
+#endif
+
 /* the header's kind: 'c' console, 'w' windows, 0 not readable (yet) */
 static WCHAR header_kind(const WCHAR *path)
 {
@@ -656,6 +692,7 @@ static void leave_ifeo(const WCHAR *exe, REGSAM view)
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
     if (!qdword(k, L"VistaExtArriving", &mark)) { RegCloseKey(k); return; }
     RegDeleteValueW(k, L"VistaExtArriving");
+    RegDeleteValueW(k, VX_IFEO_REDIST);
     vx_memset(now, 0, sizeof(now));
     if (!runner_needed(exe) && qdword(k, L"VistaExtSetDebugger", &v) &&
         !RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now)) {
