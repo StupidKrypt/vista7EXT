@@ -6,8 +6,18 @@
  * For one of ntdll's system calls (stub_hook): a jump at its start. */
 #include "vxload_int.h"
 
-/* Both reach 2 GB at most on x64: a small jump, placed right after the DLL, goes on
- * to the function. (A DLL that is unloaded and loaded again gets the same ones.) */
+/* Both reach 2 GB at most on x64: a small jump, placed that near to the DLL, goes on
+ * to the function. (A DLL that is unloaded and loaded again gets the same ones.)
+ * Not right after the DLL: Windows gives each DLL one place for all programs, side by
+ * side in an order made anew at each start, so there another DLL belongs. Up to 1.9 it
+ * was there, and at some starts user32.dll was moved, which Windows calls at its usual
+ * place. Vista and 7 deal the places out in two areas of 640 MB, so 1.25 GB up is
+ * behind either; the spot after the DLL is the last resort. */
+#ifdef _WIN64
+#define PAST_THE_DLLS 0x50000000
+/* where programs' memory ends: 8 TB, on Windows 8.1 128 TB */
+#define USER_END(base) ((ULONG_PTR)(base) < 0x80000000000 ? (ULONG_PTR)0x7FFFFFF0000 : (ULONG_PTR)0x7FFFFFFF0000)
+#endif
 static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_below)
 {
 #ifdef _WIN64
@@ -27,9 +37,16 @@ static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_belo
         /* PE export RVAs are unsigned 32-bit offsets from base, so export_hook
          * requires a page strictly above base. Signed rel32 jumps (stub_hook on
          * high-VA Win8/8.1 ntdll) may also allocate within 2 GB below base. */
-        ULONG_PTR a = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
-        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000;
-        for (; a < hi; a += 0x10000) {
+        ULONG_PTR first = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
+        ULONG_PTR far_up = ((ULONG_PTR)base + PAST_THE_DLLS) & ~(ULONG_PTR)0xFFFF;
+        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000, a = far_up > first ? far_up : first;
+        BOOL again = a != first;
+        for (;; a += 0x10000) {
+            if (a >= hi || a >= USER_END(base)) {
+                if (!again) break;
+                again = FALSE;
+                a = first;
+            }
             void *q = (void *)a;
             SIZE_T sz = 4096;
             if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
