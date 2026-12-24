@@ -100,9 +100,11 @@ expset *locate(job *j, const char *dll);
 BOOL resolves(job *j, const char *dll, const char *name, int depth);
 int windows_apiset_has(const WCHAR *sysdir, const char *dll, const char *name);
 /* who has <dll>!<name> for this program ("#12": by number; NULL: the DLL itself)? */
-enum { FROM_WINDOWS, FROM_VISTAEXT, FROM_ITSELF, FROM_RUNTIME, FROM_NOBODY };
+enum { FROM_WINDOWS, FROM_VISTAEXT, FROM_ITSELF, FROM_RUNTIME, FROM_NOBODY,
+       FROM_NO /* nobody, but vxno.dll says so when it is called: the program starts */ };
 int where_from(job *j, const char *dll, const char *name);
 const char *known_function(job *j, const char *name);
+BOOL says_no(job *j, const char *name);
 int where_quick(job *j, const char *dll, const char *name);
 DWORD thunk_names(pe *p, DWORD rva, const char **names, DWORD max, DWORD *ordinals);
 

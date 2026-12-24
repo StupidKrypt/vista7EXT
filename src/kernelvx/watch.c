@@ -368,6 +368,18 @@ void note_missing(HMODULE h, const char *name)
     note(t);
 }
 
+/* vxno.dll: the program called a function that only says "not supported" */
+void WINAPI vx_VxNoteUnsupported(const char *name)
+{
+    WCHAR t[VX_MISSING_TEXT];
+    SIZE_T n;
+    if (!g_watch) return;
+    for (n = 0; name[n] && n < VX_MISSING_TEXT / 2; n++) t[n] = (WCHAR)(BYTE)name[n];
+    t[n] = 0;
+    vx_wcscatn(t, L" (called: not supported)", VX_MISSING_TEXT);
+    note(t);
+}
+
 void note_missing_dll(const WCHAR *name)
 {
     WCHAR t[VX_MISSING_TEXT];

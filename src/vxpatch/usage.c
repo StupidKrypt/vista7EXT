@@ -17,8 +17,8 @@
 enum { AT_START, WHEN_NEEDED, BY_NAME };
 static const char *const g_how[] = { "at start", "when needed", "by name" };
 /* (FROM_NOBODY for a DLL that is not Windows': OTHERS) */
-enum { OTHERS = FROM_NOBODY + 1 };
-static const char *const g_who[] = { "Windows", "VistaExt", "own", "Visual C++ runtime", "MISSING", "not found" };
+enum { OTHERS = FROM_NO + 1 };
+static const char *const g_who[] = { "Windows", "VistaExt", "own", "Visual C++ runtime", "MISSING", "NOT SUPPORTED", "not found" };
 
 /* ---- text ------------------------------------------------------------------------ */
 typedef struct { char *s; SIZE_T n, cap; BOOL bad; } buf;
@@ -266,6 +266,15 @@ static BOOL among_them(const list *l, const char *dll)
     return FALSE;
 }
 
+/* a DLL that is not there, and of all its functions vxno.dll says so */
+static BOOL all_say_no(job *j, DWORD thunk_rva)
+{
+    DWORD n, ord, i;
+    n = thunk_names(j->p, thunk_rva, g_names, MAXNAMES, &ord);
+    for (i = 0; i < n && says_no(j, g_names[i]); i++) ;
+    return n && !ord && i == n;
+}
+
 static void table(list *l, job *j, int file, DWORD name_rva, DWORD thunk_rva, int how)
 {
     const char *s = pe_str(j->p, name_rva);
@@ -280,6 +289,7 @@ static void table(list *l, job *j, int file, DWORD name_rva, DWORD thunk_rva, in
     whole = set ? FROM_WINDOWS : where_from(j, dll->s, NULL);
     if (whole == FROM_NOBODY && among_them(l, dll->s)) whole = FROM_ITSELF;
     if (whole == FROM_NOBODY && !dll->windows) whole = OTHERS;
+    if (whole == FROM_NOBODY && how == AT_START && all_say_no(j, thunk_rva)) whole = FROM_NO;
     if (whole == FROM_ITSELF && !l->folder) {
         WCHAR p[MAX_PATH];
         join(p, j->appdir, dll->s);
@@ -299,7 +309,8 @@ static void table(list *l, job *j, int file, DWORD name_rva, DWORD thunk_rva, in
         if (!(w = keep(name, vx_strlen(name), FALSE))) { l->bad = TRUE; return; }
         if (!w->a) w->a = find_api(name);
         w->file = file + 1;
-        who = whole == FROM_NOBODY ? FROM_NOBODY : where_from(j, dll->s, name);
+        who = whole == FROM_NOBODY || whole == FROM_NO ? FROM_NOBODY : where_from(j, dll->s, name);
+        if (who == FROM_NOBODY && how == AT_START && says_no(j, name)) who = FROM_NO;
         put(l, dll, w, w->a, file, how, who);
     }
 }
@@ -546,7 +557,7 @@ static DWORD same(const list *l, DWORD i, int *how)
     return e;
 }
 
-static void missing(const list *l, buf *b, int which, const char *title, const char *means)
+static void missing(const list *l, buf *b, int who, int which, const char *title, const char *means)
 {
     DWORD i, e, n = 0;
     int how;
@@ -555,7 +566,7 @@ static void missing(const list *l, buf *b, int which, const char *title, const c
         char since[40];
         DWORD k, files = 0;
         e = same(l, i, &how);
-        if (u->who != FROM_NOBODY || how != which) continue;
+        if (u->who != who || how != which) continue;
         if (!n++) { add(b, "\r\n"); add(b, title); add(b, "\r\n  ("); add(b, means); add(b, ")\r\n"); }
         add(b, "  ");
         add(b, u->name->s[0] ? u->name->s : "the whole DLL");
@@ -612,7 +623,7 @@ static void areas(const list *l, buf *b)
         s = area_of(u->dll->s, u->a, u->name->s);
         for (k = 0; k < n && cmp(a[k].area, s); k++) ;
         if (k == n) { if (n == 160) continue; a[n++].area = s; }
-        a[k].lacks += u->who == FROM_NOBODY;
+        a[k].lacks += u->who == FROM_NOBODY || u->who == FROM_NO;
         a[k].ours += u->who == FROM_VISTAEXT;
         if (a[k].n < 4) a[k].some[a[k].n] = u->name->s[0] ? u->name->s : u->dll->s;
         a[k].n++;
@@ -695,7 +706,7 @@ static void write_uses(list *l, buf *t, buf *c, vxp_uses *u)
         u->uses++;
         if (k == FROM_WINDOWS) u->windows++;
         else if (k == FROM_VISTAEXT) u->vistaext++;
-        else { u->missing++; u->at_start += how == AT_START; }
+        else { u->missing++; u->at_start += how == AT_START && k == FROM_NOBODY; }
     }
     for (k = 0; k < l->nf; k++) if (l->f[k].looked) { bits[l->f[k].is64]++; programs += l->f[k].program; }
     u->files = l->seen;
@@ -719,9 +730,10 @@ static void write_uses(list *l, buf *t, buf *c, vxp_uses *u)
     if (u->missing) { add(t, " ("); add_num(t, (DWORD)u->at_start); add(t, " of them needed at the start of a file)"); }
     add(t, ".\r\nEvery one of them, with the file that uses it: the table beside this text (.csv; a spreadsheet opens it).\r\n");
     if (!u->missing) add(t, "\r\nNothing is missing.\r\n");
-    missing(l, t, AT_START, "MISSING, NEEDED AT START", "Windows does not start a program, or load a DLL, that needs one of these");
-    missing(l, t, WHEN_NEEDED, "MISSING, LOADED WHEN NEEDED", "the program starts; the part of it that uses one of these fails");
-    missing(l, t, BY_NAME, "MISSING, ASKED FOR BY NAME", "the names are written in the program: it asks for them while it runs, and most programs go on without");
+    missing(l, t, FROM_NOBODY, AT_START, "MISSING, NEEDED AT START", "Windows does not start a program, or load a DLL, that needs one of these");
+    missing(l, t, FROM_NO, AT_START, "NOT SUPPORTED, BUT IT STARTS", "VistaExt cannot do these either; it tells the program so when it calls one, instead of Windows not starting it");
+    missing(l, t, FROM_NOBODY, WHEN_NEEDED, "MISSING, LOADED WHEN NEEDED", "the program starts; the part of it that uses one of these fails");
+    missing(l, t, FROM_NOBODY, BY_NAME, "MISSING, ASKED FOR BY NAME", "the names are written in the program: it asks for them while it runs, and most programs go on without");
     areas(l, t);
     by_dll(l, t, FROM_VISTAEXT, "ADDED BY VISTAEXT");
     by_dll(l, t, FROM_RUNTIME, "FROM MICROSOFT'S VISUAL C++ RUNTIME, NOT ON THIS PC (its own installer brings it)");

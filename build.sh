@@ -191,6 +191,13 @@ build_arch() {
     clang "${LDFLAGS[@]}" -shared -o "$OUT/vxapi.dll" "$OBJ/vxapi.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxapi.def" \
         -Wl,--entry=$entry -lkernel32
 
+    # vxno.dll: "not supported" for what is still missing then (tools/gen.py lacking)
+    python3 -I tools/gen.py lacking --os $os --arch $arch --out "$OBJ/vxno_entries" --bindir "$OUT"
+    clang "${CFLAGS[@]}" -c "$OBJ/vxno_entries.s" -o "$OBJ/vxno_entries.o"
+    clang "${CFLAGS[@]}" -c src/vxno/vxno.c -o "$OBJ/vxno.o"
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxno.dll" "$OBJ/vxno.o" "$OBJ/vxno_entries.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxno_entries.def" \
+        -Wl,--entry=$entry -lkernel32
+
     # secvx.dll: TLS 1.2 with modern suites for the programs VistaExt runs (src/secvx, with
     # BearSSL); from 7 on newcred.c stands in front of Windows' own for the rest
     local BDIR=$ROOT/out/obj/bearssl-$arch
@@ -206,7 +213,7 @@ build_arch() {
 
     # what Windows loads into a program first (ntdll only): src/vxload/vxload_int.h lists the files
     vxl=()
-    for f in vxload util registered imports apisets verifier redirect version ieversion com tls start \
+    for f in vxload util registered imports lacking apisets verifier redirect version ieversion com tls start \
              $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib os_vista_openkeyex) $([ $os != win8 ] && echo os_vista_win7_token) \
              $([ $os != vista ] && echo os_win7_win8_apisetmap) $([ $os = win8 ] && echo os_win8_maphook); do
         clang "${CFLAGS[@]}" -c src/vxload/$f.c -o "$OBJ/vxload_$f.o"

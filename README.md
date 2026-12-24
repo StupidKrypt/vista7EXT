@@ -55,6 +55,7 @@ Nothing has to be done per program. Download a setup or install a program as usu
 | **`vxload.dll`** | Points the program's imports, and those of every DLL that is not Windows' own, at VistaExt's DLLs while they load. In memory only: files and their signatures stay as they are. |
 | **The companion DLLs** `kernelvx`, `uservx`, `advapivx`, … | One for each Windows DLL with gaps. They have the functions this Windows lacks and pass everything else on to Windows itself. |
 | **`vxapi.dll`** | All API sets (`api-ms-win-…`) in one file. |
+| **`vxno.dll`** | Answers "not supported" for functions neither this Windows nor VistaExt has, so that a program that names one still starts. |
 | **DLLs Windows does not have** | `combase`, `shcore`, `d3d12`, `dcomp`, Vista's `kernelbase` and `bcryptprimitives`, under names of VistaExt's own, so that only programs it runs find them. |
 | **`vxrun.exe`** | Windows refuses to start a program whose header asks for a newer Windows. For such a program it starts `vxrun` (a `Debugger` entry), which starts the real one with everything it was given and ends with its exit code. Programs VistaExt runs start such programs themselves. |
 | **The told version** | The same everywhere: `GetVersionEx`, `RtlGetVersion`, `VerifyVersionInfo`, the registry, WMI, the file version of `kernel32`. For all programs together, or for one program or folder. |

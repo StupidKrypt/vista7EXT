@@ -706,7 +706,7 @@ def own_code(bindir):
     out = {}
     for p in sorted(glob.glob(os.path.join(bindir, '*.dll'))):
         c = os.path.basename(p)[:-4]
-        if c not in ('vxapi', 'vxload'):
+        if c not in ('vxapi', 'vxload', 'vxno'):
             for exp, f in PE(p).exports().items():
                 if f is None:
                     out.setdefault(exp, c)
@@ -910,6 +910,44 @@ def sets_of(arch):
     return out
 
 
+ANSWERS = ('hresult', 'error', 'bool', 'ntstatus', 'cr', 'rpc', 'null', 'minus1', 'zero', 'scard', 'nothing')     # as in src/vxno/vxno.c
+
+
+def cmd_lacking(a):
+    """vxno.dll's entry points: the functions of src/vxno/lacking.txt that this Windows lacks and this build has no
+    code for. Each gives its number to vxno_answer and takes its arguments off the stack (32-bit)."""
+    here, code = {'vista': 'v', 'win7': '7', 'win8': '81'}[a.os], own_code(a.bindir)
+    rows = []
+    for line in open(os.path.join(ROOT, 'src', 'vxno', 'lacking.txt'), encoding='utf-8'):
+        if line[0] == '#':
+            continue
+        name, on, answer, size = line.rstrip('\n').split('\t')
+        if set(on) & set(here) and name not in code and not (a.arch == 'i686' and size == '-1'):
+            rows.append((name, ANSWERS.index(answer), 0 if size == 'c' else int(size)))
+    rows.sort(key=lambda r: r[0].encode())
+    x64 = a.arch != 'i686'
+    u = '' if x64 else '_'
+    with open(a.out + '.s', 'w') as f:
+        f.write('.text\n')
+        for i, (name, _, size) in enumerate(rows):
+            if x64:
+                f.write('.p2align 4\n.globl vn_%d\n.def vn_%d; .scl 2; .type 32; .endef\n.seh_proc vn_%d\nvn_%d:\n subq $40, %%rsp\n'
+                        ' .seh_stackalloc 40\n .seh_endprologue\n movl $%d, %%ecx\n callq vxno_answer\n addq $40, %%rsp\n retq\n.seh_endproc\n' % (i, i, i, i, i))
+            else:
+                f.write('.p2align 4\n.globl _vn_%d\n_vn_%d:\n pushl $%d\n calll _vxno_answer@4\n retl $%d\n' % (i, i, i, size))
+        ptr = '.quad' if x64 else '.long'
+        f.write('.section .rdata,"dr"\n.p2align 3\n.globl %svxno_names\n%svxno_names:\n' % (u, u))
+        f.writelines(' %s n%d\n' % (ptr, i) for i in range(len(rows)))
+        f.write('.globl %svxno_count\n%svxno_count:\n .long %d\n.globl %svxno_kinds\n%svxno_kinds:\n' % (u, u, len(rows), u, u))
+        f.writelines(' .byte %d\n' % r[1] for r in rows)
+        f.writelines('n%d: .asciz "%s"\n' % (i, r[0]) for i, r in enumerate(rows))
+    with open(a.out + '.def', 'w') as f:
+        f.write('LIBRARY vxno.dll\nEXPORTS\n')
+        f.writelines('  %s = vn_%d\n' % (r[0], i) for i, r in enumerate(rows))
+    if len(rows) > 2048:
+        sys.exit('vxno.c: said[] is too small')
+
+
 def rank(exp, target, names):
     """Where a function goes that two sets have in two places (about 20 of
     2,700, each time one function reached by two ways): never to one of
@@ -935,6 +973,11 @@ if __name__ == '__main__':
     s.add_argument('--out', required=True)
     s.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     s.add_argument('--bindir', required=True, help='this build\'s folder with kernelvx.dll')
+    ln = sub.add_parser('lacking', help='the entry points of vxno.dll: <out>.s, <out>.def (build.sh)')
+    ln.add_argument('--arch', required=True)
+    ln.add_argument('--out', required=True)
+    ln.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
+    ln.add_argument('--bindir', required=True)
     pv = sub.add_parser('private', help='print the file name VistaExt gives a DLL on this Windows (build.sh)')
     pv.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     pv.add_argument('dll')
@@ -948,4 +991,4 @@ if __name__ == '__main__':
     if a.cmd == 'private':
         print(private(a.dll))
     else:
-        {'component': cmd_component, 'apisets': cmd_apisets}[a.cmd](a)
+        {'component': cmd_component, 'apisets': cmd_apisets, 'lacking': cmd_lacking}[a.cmd](a)

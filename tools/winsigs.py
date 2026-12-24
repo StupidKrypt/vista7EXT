@@ -97,7 +97,14 @@ def kind(r):
     e = size(r)
     if {a for k, a in types.get(n, ()) if k == 'alias'} & {'*mut core::ffi::c_void', '*const core::ffi::c_void'}:
         return 'pointer'
-    return 'number%d' % e[0] if e else 'other'
+    if n in SIZE:
+        return n                            # u32, i32: a status, a count...: not known from this
+    t = n
+    while len(types.get(t, ())) == 1 and next(iter(types[t]))[0] == 'alias':
+        t = next(iter(types[t]))[1]
+    if t in ('isize', 'usize'):
+        return 'pointer'                    # (a handle)
+    return 'enum%d' % e[0] if t in SIZE and e else 'other'
 
 
 rows = {}

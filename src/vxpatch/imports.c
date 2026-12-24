@@ -496,6 +496,17 @@ int where_from(job *j, const char *dll, const char *name)
     return FROM_NOBODY;
 }
 
+/* An imported function nobody has, for which vxload takes vxno.dll's "not supported"
+ * (vxload/lacking.c). Not for one looked up later (delay-loaded), and not for a file that is
+ * rewritten: vxload does it in memory. */
+BOOL says_no(job *j, const char *name)
+{
+    WCHAR path[MAX_PATH];
+    if (!name || name[0] == '#' || j->windows_only || (j->flags & VXP_REWRITE)) return FALSE;
+    join(path, j->sysdir, "vxno.dll");
+    return file_has(get_exports(path), name);
+}
+
 /* where_from for many questions: only the DLL in Windows' folder and VistaExt's for it (no
  * store of side-by-side DLLs, which is searched on disk each time). "" : VistaExt's API sets */
 int where_quick(job *j, const char *dll, const char *name)
@@ -567,6 +578,21 @@ static void list_names(job *j, const WCHAR *prefix, const char **names, DWORD n)
     vxlog(j->log, L"%s", line);
 }
 
+/* the functions among names that say "not supported": told, and taken out. How many are left */
+static DWORD take_no(job *j, BOOL delay, const char **names, DWORD n, const WCHAR *wdll)
+{
+    static const char *no[MAXNAMES];
+    DWORD i, w = 0, k = 0;
+    if (delay) return n;
+    for (i = 0; i < n; i++) if (says_no(j, names[i])) no[k++] = names[i]; else names[w++] = names[i];
+    if (!k) return n;
+    list_names(j, L"  ", no, k);
+    vxlog(j->log, L"    ^ %d of %s: neither this Windows nor VistaExt can do this. The program starts, and is told \"not supported\" when it calls one",
+          (int)k, wdll);
+    j->changed = TRUE;
+    return w;
+}
+
 /* API-set imports ("api-ms-win-core-synch-l1-2-0.dll"). On Vista they are
  * files (VistaExt's, or the Universal C Runtime update's); Windows 7 has the
  * older ones built in and finds newer ones as files. When this Windows
@@ -597,7 +623,8 @@ static void do_apiset(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay, const
         j->changed = TRUE;
         return;
     }
-    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0)) g_names[w++] = g_names[i];
+    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0) && !resolves(j, host, g_names[i], 0)) g_names[w++] = g_names[i];
+    if (!ord && w && !(w = take_no(j, delay, g_names, w, wdll))) return;
     list_names(j, L"  ", g_names, w);
     vxlog(j->log, L"    ^ %d missing from %s%s", (int)w, wdll,
           ord ? L" (it also imports by number, so it is left unchanged)" : L", no VistaExt replacement");
@@ -729,6 +756,8 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         }
         if (m < 0) {
             header(j);
+            n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
+            if (n && !ord && !take_no(j, delay, g_names, n, wdll)) return;
             vxlog(j->log, L"  %s: DLL not found on this system%s", wdll, delay ? L" (loaded on demand)" : L"");
             j->unsupported++;
             return;
@@ -748,6 +777,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             DWORD w = 0;
             for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) miss[w++] = g_names[i];
             header(j);
+            if (!(w = take_no(j, delay, miss, w, wdll))) return;
             list_names(j, L"  ", miss, w);
             vxlog(j->log, L"    ^ %d missing from %s, no VistaExt replacement", (int)w, wdll);
             j->unsupported += (int)w;
@@ -785,7 +815,11 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             const char **bad = g_names;
             DWORD w = 0;
             for (i = 0; i < n; i++) if (g_names[i]) bad[w++] = g_names[i];
-            list_names(j, L"  still missing: ", bad, w);
+            i = w - take_no(j, delay, bad, w, wdll);
+            uncovered -= i;
+            missing -= i;
+            notexp -= i < notexp ? i : notexp;
+            if (w -= i) list_names(j, L"  still missing: ", bad, w);
             j->unsupported += (int)uncovered;
         }
         if (ord && !((g_map[m].ordinals & VX_NUMBERS) && ordinals_ok(j, thunk_rva, real, comp))) {

@@ -39,7 +39,7 @@ static BOOL thunk_at(const thunks *t, DWORD i, const char **name)
 }
 
 /* "api-..." and "ext-...": an API set's name */
-static BOOL is_apiset(const char *dll)
+BOOL is_apiset(const char *dll)
 {
     return (lc(dll[0]) == 'a' && lc(dll[1]) == 'p' && lc(dll[2]) == 'i' && dll[3] == '-') ||
            (lc(dll[0]) == 'e' && lc(dll[1]) == 'x' && lc(dll[2]) == 't' && dll[3] == '-');
@@ -47,7 +47,7 @@ static BOOL is_apiset(const char *dll)
 
 static const char g_api[] = "vxapi.dll";       /* (names are written over: no set has a shorter one) */
 
-/* Does vxapi.dll have all of it? Also asked for sets of newer Windows that
+/* Does vxapi.dll have all of it (but for what nobody has: lacking.c)? Also asked for sets of newer Windows that
  * VistaExt has no name for: what counts is that each function is there. The C
  * runtime's sets (api-ms-win-crt-*) belong to Microsoft's own update. */
 static BOOL apiset_there(const char *dll, const thunks *t)
@@ -58,7 +58,7 @@ static BOOL apiset_there(const char *dll, const thunks *t)
     for (k = 0; crt[k] && lc(dll[k]) == crt[k]; k++) ;
     if (!crt[k] || slen(dll) < sizeof(g_api) - 1 || !api_open()) return FALSE;
     for (k = 0; thunk_at(t, k, &nm); k++)
-        if (!nm || !api_has(nm)) return FALSE;              /* by number, or missing: left as it is */
+        if (!nm || (!api_has(nm) && !lacks(dll, nm))) return FALSE;              /* by number, or missing: left as it is */
     return TRUE;
 }
 
@@ -360,6 +360,7 @@ static void rewrite_image(BYTE *base)
             }
             changed = TRUE;
         }
+        if (split_imports(base, img_sz, is64, &dir[1], poke_batch)) changed = TRUE;
     }
     if (ndir > 13 && rva_ok(img_sz, dir[13].VirtualAddress, 32)) {               /* delay-loaded: the program's helper reads the name later */
         DWORD *dd = (DWORD *)(base + dir[13].VirtualAddress);
