@@ -127,7 +127,7 @@ build_arch() {
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
         "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
-        "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
+        "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
@@ -185,6 +185,7 @@ build_arch() {
         python3 -I tools/gen.py component --os $os --arch $arch --comp $name --out "$OBJ/$name.def" --outdir "$OUT" "${objs[@]}"
         local late=()
         [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
+        [ "$name" = dnsvx ] && late=($(delay ws2_32))
         clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
     done
@@ -337,7 +338,7 @@ else
 fi
 build_bearssl i686
 build_bearssl x86_64
-DELAYED="advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version $SVX_DELAYED"
+DELAYED="advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version ws2_32 $SVX_DELAYED"
 delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 $DELAYED
 delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 $DELAYED
 pids=()
