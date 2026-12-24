@@ -169,8 +169,9 @@ static BOOL path_of(DWORD pid, const WCHAR *app, WCHAR *path)
 /* Where is it, and who started it? Windows 7 and 8 name the file in their
  * report; on Vista, and for a message box, the process is still there: Windows
  * ends it when the box is closed. */
-/* why (when NULL): what was missing, for the log */
-static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR *path, WCHAR *why /* 120 */)
+/* why (when NULL): what was missing, for the log. The longest text is under 150 characters. */
+#define WHY_MAX 200
+static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR *path, WCHAR why[WHY_MAX])
 {
     HANDLE user = NULL, snap;
     DWORD session = WTSGetActiveConsoleSessionId();
@@ -187,7 +188,7 @@ static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR
             found = !vx_wcsicmp(e.szExeFile, app) && path_of(pid, app, path);
         } while (!found && Process32NextW(snap, &e));
         CloseHandle(snap);
-        if (!found) { vx_wcscpyn(why, L"it had ended before VistaExt could see where it is", 120); return NULL; }
+        if (!found) { vx_wcscpyn(why, L"it had ended before VistaExt could see where it is", WHY_MAX); return NULL; }
     }
     if (pid) ProcessIdToSessionId(pid, &session);
     if (WTSQueryUserToken(session, &user)) return user;
@@ -197,7 +198,7 @@ static HANDLE who_started(const WCHAR *app, DWORD pid, const WCHAR *named, WCHAR
 
 static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const WCHAR *what, const WCHAR *box)
 {
-    WCHAR t[600], path[MAX_PATH], whynot[120] = L"";
+    WCHAR t[600], path[MAX_PATH], whynot[WHY_MAX] = L"";
     HKEY k;
     HANDLE user = NULL;
     DWORD id = GetTickCount();
