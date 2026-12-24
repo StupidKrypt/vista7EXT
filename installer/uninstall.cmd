@@ -40,6 +40,9 @@ if not exist "%VX%\vxauto.exe" (
     taskkill /f /im vxwatch.exe >nul 2>&1
     sc stop VistaExtAuto >nul 2>&1
     sc delete VistaExtAuto >nul 2>&1
+    rem first: a program that still names vxload.dll would not start without it (and
+    rem VistaExt's own key, deleted below, holds the .msi command from before)
+    call :put_back
     if exist "%VX%\installed.txt" for /f "usebackq delims=" %%f in ("%VX%\installed.txt") do (
         for %%p in ("%%f" "%%~dpfVistaExt.off\%%~nxf") do if exist "%%~p" (
             findstr /m /l /c:"VistaExt-owned-file" "%%~p" >nul 2>&1 && del /f /q "%%~p" >nul 2>&1
@@ -113,4 +116,51 @@ rem empty) folder last: "(goto)" ends the script before cmd reads further.
 if /i "%~dp0"=="%VX%\" (goto) 2>nul & del /f /q "%~f0" & rd "%VX%"
 if exist "%VX%\uninstall.cmd" del /f /q "%VX%\uninstall.cmd" >nul 2>&1
 rd "%VX%" >nul 2>&1
+exit /b 0
+
+rem ---- without vxauto.exe: what it would undo in the registry (src/vxpatch/register.c,
+rem ifeo_set; src/vxpatch/explorer.c) -----------------------------------------------
+:put_back
+for %%r in ("HKLM\SOFTWARE\Microsoft" "HKLM\SOFTWARE\Wow6432Node\Microsoft") do (
+    for /f "delims=" %%k in ('reg query "%%~r\Windows NT\CurrentVersion\Image File Execution Options" 2^>nul ^| find /i "Image File Execution Options\"') do (
+        reg query "%%k" /v VistaExt >nul 2>&1 && call :put_back_program "%%k"
+    )
+)
+set "MSIKEY=HKLM\SOFTWARE\Classes\Msi.Package\shell\Open\command"
+reg query "%MSIKEY%" /ve 2>nul | find /i "msifix.exe" >nul && (
+    set "MSICMD="
+    for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\VistaExt" /v MsiOpenCommand 2^>nul ^| find "MsiOpenCommand"') do set "MSICMD=%%b"
+    if not defined MSICMD set "MSICMD="%%SystemRoot%%\System32\msiexec.exe" /i "%%1" %%*"
+    set "MSICMD=!MSICMD:"=\"!"
+    reg add "%MSIKEY%" /ve /t REG_EXPAND_SZ /d "!MSICMD!" /f >nul
+)
+for %%k in ("exefile\shell\VistaExtRun" "exefile\shell\VistaExt" "exefile\shell\VistaExtUses" "Directory\shell\VistaExt" "Directory\shell\VistaExtUses"
+            "exefile\shellex\PropertySheetHandlers\VistaExt" "lnkfile\shellex\PropertySheetHandlers\VistaExt" "CLSID\{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}") do (
+    reg delete "HKLM\SOFTWARE\Classes\%%~k" /f >nul 2>&1
+)
+reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved" /v "{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" /f >nul 2>&1
+exit /b 0
+
+rem one program's Image File Execution Options: VistaExt's part of it
+:put_back_program
+set "OLDFLAG="
+for /f "tokens=3" %%a in ('reg query %1 /v VistaExtPrevGlobalFlag 2^>nul ^| find "VistaExtPrevGlobalFlag"') do set "OLDFLAG=%%a"
+if defined OLDFLAG (reg add %1 /v GlobalFlag /t REG_DWORD /d !OLDFLAG! /f >nul) else reg delete %1 /v GlobalFlag /f >nul 2>&1
+set "DLLS="
+for /f "tokens=2*" %%a in ('reg query %1 /v VerifierDlls 2^>nul ^| find "VerifierDlls"') do set "DLLS=%%b"
+if defined DLLS (
+    set "DLLS=!DLLS:vxload.dll=!"
+    for /f "tokens=*" %%d in ("!DLLS!") do set "DLLS=%%d"
+    if defined DLLS if "!DLLS: =!"=="" set "DLLS="
+    if not defined DLLS (reg delete %1 /v VerifierDlls /f >nul 2>&1) else reg add %1 /v VerifierDlls /t REG_SZ /d "!DLLS!" /f >nul
+)
+reg query %1 /v VistaExtSetVerifierFlags >nul 2>&1 && reg delete %1 /v VerifierFlags /f >nul 2>&1
+reg query %1 /v VistaExtSetDebugger >nul 2>&1 && (
+    reg query %1 /v Debugger 2>nul | find /i "\vxrun" >nul && reg delete %1 /v Debugger /f >nul 2>&1
+)
+for %%v in (VistaExtPrevGlobalFlag VistaExtSetVerifierFlags VistaExtSetDebugger VistaExt) do reg delete %1 /v %%v /f >nul 2>&1
+rem nothing else in it: the key was VistaExt's alone
+set "REST="
+for /f "delims=" %%l in ('reg query %1 2^>nul ^| findstr /r /c:"REG_" /c:"^HKEY.*Options\\[^\\]*\\."') do set "REST=1"
+if not defined REST reg delete %1 /f >nul 2>&1
 exit /b 0
