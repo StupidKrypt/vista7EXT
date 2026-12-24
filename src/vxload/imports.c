@@ -263,6 +263,7 @@ static const char *new_name(const char *dll, const thunks *t)
         if (!ieq(dll, g_map[m].from)) continue;
         if (!vx_companion_here(g_map[m].ordinals)) return NULL;
         if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(dll, t))) return NULL;
+        if ((g_map[m].ordinals & VX_OWN) && in_program_dir("dxgi.dll") && in_program_dir(dll)) return NULL;
         if (!(g_map[m].ordinals & VX_NUMBERS))
             for (k = 0; thunk_at(t, k, &nm); k++)
                 if (!nm && !few_number(dll, thunk_number(t, k))) return NULL;         /* by number: the companion may differ */

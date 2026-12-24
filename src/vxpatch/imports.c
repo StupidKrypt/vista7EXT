@@ -671,6 +671,13 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         join(path, j->appdir, dll);
         if (file_exists(path)) m = -1;                       /* ships with the program */
     }
+    if (m >= 0 && (g_map[m].ordinals & VX_OWN)) {
+        join(path, j->appdir, "dxgi.dll");
+        if (file_exists(path)) {
+            join(path, j->appdir, dll);
+            if (file_exists(path)) m = -1;
+        }
+    }
     for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
     wdll[i] = 0;
 

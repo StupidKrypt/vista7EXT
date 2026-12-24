@@ -172,6 +172,19 @@ static HMODULE load_beside(const WCHAR *file)
     return LoadLibraryExW(me, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 }
 
+/* a dxgi.dll outside Windows' folder, or a d3d11.dll beside such a one (VX_OWN) */
+static BOOL its_own_graphics(HMODULE h)
+{
+    WCHAR p[MAX_PATH + 12], win[MAX_PATH];
+    DWORD n = GetModuleFileNameW(h, p, MAX_PATH);
+    UINT w = GetSystemWindowsDirectoryW(win, MAX_PATH);
+    if (!n || n >= MAX_PATH || !w || w >= MAX_PATH) return FALSE;
+    if (!vx_wcsnicmp(p, win, w) && p[w] == '\\') return FALSE;
+    while (n && p[n - 1] != '\\') n--;
+    vx_wcscpyn(p + n, L"dxgi.dll", 12);
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
 static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE **hi, unsigned *idx)
 {
     const char *name = export_name(h, known);
@@ -182,6 +195,7 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
     if (cached == -1) return FALSE;
     for (m = cached >= 0 ? (unsigned)cached : 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers) || (g_map[m].numbers & VX_FEW))) continue;
+        if (cached < 0 && (g_map[m].numbers & VX_OWN) && its_own_graphics(h)) break;
         if (cached < 0) recent_put(h, name, (LONG)m);
         if (g_comp[m].state != 2) {
             HMODULE c = load_beside(g_map[m].comp);

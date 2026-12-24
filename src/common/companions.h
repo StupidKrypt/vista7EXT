@@ -10,6 +10,9 @@
  * only a few functions are added (VX_FEW_ADDED): a DLL is pointed at the
  * companion only if it imports one of them and the program brings no DLL of this
  * name itself (dbghelp); whoever asks with GetProcAddress gets Windows' answer.
+ * VX_OWN: a program with a dxgi.dll in its folder (DXVK, ReShade) gets that one, and
+ * its d3d11.dll as well if both are there: DXVK's two work only with each other.
+ * (A d3d11.dll alone, as ENB's, is called by the companion, which asks for the DLL by name.)
  *
  * Per Windows (build.sh: -DVX_OS): Vista has no bcryptprimitives.dll at all;
  * VistaExt has one (VX_NEWDLLS). Windows 7 has one without ProcessPrng, which
@@ -35,6 +38,7 @@
 #define VX_NUMBERS 1
 #define VX_ON_80 2
 #define VX_FEW 4
+#define VX_OWN 8
 #define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
 #define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80) VX_COMPANION(dcomp, dcvx, 0)
@@ -124,8 +128,8 @@
     VX_COMPANION(version,    versvx,   1) \
     VX_COMPANION(msi,        mvx,      1) \
     VX_COMPANION(dwmapi,     dwmvx,    VX_NUMBERS) \
-    VX_COMPANION(dxgi,       dxvx,     0) \
-    VX_COMPANION(d3d11,      d11vx,    0) \
+    VX_COMPANION(dxgi,       dxvx,     VX_OWN) \
+    VX_COMPANION(d3d11,      d11vx,    VX_OWN) \
     VX_COMPANION(bcrypt,     bcryvx,   0) \
     VX_COMPANION(dwrite,     dwrvx,    0) \
     VX_COMPANION_D2D \
