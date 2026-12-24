@@ -189,7 +189,14 @@ static void begin(void)
     /* the verifier was switched on for VistaExt (by file name): keep it out of
      * the way also in programs of the same name that VistaExt leaves alone */
     quiet_verifier();
-    if (!g_on) return;
+    if (!g_on) {
+        if (!VX_KUSER_SAFE_BOOT && !env_set(L"VX_NO_CHILDHOOK") && name_has_runner()) {
+            g_bystander = TRUE;
+            trace("a program of this name is started through vxrun: this one's helpers are not", NULL, NULL);
+            start_hook();
+        }
+        return;
+    }
     if (g_watch) {
         g_on = FALSE;
         trace("watched only: programs it starts are looked at first", NULL, NULL);

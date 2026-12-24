@@ -11,6 +11,7 @@
  * [setup ]<path>") with the path Windows resolved. It registers the program if it
  * needs VistaExt - or to watch it, if it is a setup's helper that runs by itself. */
 static void *g_real_cup;
+BOOL g_bystander;
 
 /* "PREPARE [setup ]<path>" to VistaExt's service; the answer means it is done.
  * It acts as this program (the file work is this user's) and bounds its own
@@ -154,8 +155,9 @@ static NTSTATUS NTAPI hook_cup(PHANDLE ph, PHANDLE th, ACCESS_MASK pa, ACCESS_MA
             UNICODE_STRING us;
             ustr(&us, b, n);
             tell = g_setup;                                  /* a setup's msiexec, regsvr32, cmd ... */
-            if (is_file(&us, L"msiexec.exe") && (np = package_params(pp))) params = pp = np;
+            if (!g_bystander && is_file(&us, L"msiexec.exe") && (np = package_params(pp))) params = pp = np;
         }
+        else if (g_bystander) ours = child_registered(b, n, FALSE);         /* (nothing is asked for it) */
         else if (child_registered(b, n, TRUE)) ours = TRUE;
         else {
             trace_w("a program about to start:", b, n);

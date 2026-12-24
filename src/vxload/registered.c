@@ -195,3 +195,36 @@ BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask)
     int r = look_up(path, n);
     return r != NOT_LISTED && !(ask && r == WATCH);
 }
+
+/* A program VistaExt does not run, with the name of one that Windows starts through vxrun
+ * (that entry goes by the name alone): each helper it starts under that name would be vxrun,
+ * not its own process, and an older browser's pages stay blank. Not for games and
+ * anti-cheats: nothing of theirs is touched. */
+BOOL name_has_runner(void)
+{
+    static const WCHAR ifeo[] = L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\";
+    static const char *const marks[] = { "EasyAntiCheat", "BattlEye", "EasyAntiCheat_x64.dll", "EasyAntiCheat_x86.dll", "BEClient_x64.dll",
+        "BEClient.dll", "EasyAntiCheat_EOS_Setup.exe", "start_protected_game.exe", ".egstore", "GameGuard", "XIGNCODE",
+        "EAAntiCheat.GameServiceLauncher.exe", "RobloxPlayerBeta.dll" };
+    static const WCHAR steam[] = L"\\steamapps\\";
+    static WCHAR key[sizeof(ifeo) / sizeof(WCHAR) + MAX_PATH];
+    const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    SIZE_T n = img->Length / sizeof(WCHAR), s = n, i, k;
+    ULONG v = 0;
+    HANDLE h;
+    while (s && img->Buffer[s - 1] != '\\') s--;
+    if (n == s || n - s >= MAX_PATH) return FALSE;
+    for (k = 0; ifeo[k]; k++) key[k] = ifeo[k];
+    for (i = s; i < n; i++) key[k++] = img->Buffer[i];
+    key[k] = 0;
+    if (!(h = key_open(key))) return FALSE;
+    key_dword(h, L"VistaExtSetDebugger", &v);
+    NtClose(h);
+    if (!v) return FALSE;
+    for (i = 0; i + 11 <= n; i++) {
+        for (k = 0; k < 11 && (img->Buffer[i + k] | 32) == (steam[k] | 32); k++) ;
+        if (k == 11) return FALSE;
+    }
+    for (i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) if (in_program_dir(marks[i])) return FALSE;
+    return TRUE;
+}

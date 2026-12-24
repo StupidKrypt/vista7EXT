@@ -67,6 +67,8 @@ extern BOOL g_watch;                      /* registered to watch only ("watch"):
 extern BOOL g_setup;                      /* a setup ("setup" or "watch"): so are its helpers */
 BOOL registered(void);
 BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask);
+BOOL name_has_runner(void);
+extern BOOL g_bystander;                     /* start.c: not a program VistaExt runs; its helpers only pass by vxrun */
 
 /* imports.c */
 void rewrite(BYTE *base);                 /* a DLL that is not in the Windows folder, or the program */
