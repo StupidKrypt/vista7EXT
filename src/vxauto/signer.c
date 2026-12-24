@@ -111,6 +111,23 @@ BOOL by_microsoft(const WCHAR *path)
     return r;
 }
 
+/* An update to a part of Windows itself, by Microsoft (its signature, and its name or what its
+ * version information says): never run with VistaExt, also when it cannot start by itself. Not
+ * the runtimes: a setup for one may need VistaExt to start. */
+BOOL windows_update_part(const WCHAR *path)
+{
+    static const WCHAR *const words[] = { L"Windows Update", L"Update for Windows", L"Security Update", L"Hotfix", L"Service Pack",
+                                    L"Windows Malicious", L"Windows Defender", L"Malware" };
+    const WCHAR *b = setup_base_name(path);
+    int e = embedded_by_microsoft(path), i;
+    if (e == 0) return FALSE;
+    if (e < 0) return by_microsoft(path);                 /* Windows' catalogs: Windows' own */
+    if (!vx_wcsnicmp(b, L"KB", 2) || !vx_wcsnicmp(b, L"mpam", 4) || !vx_wcsnicmp(b, L"mpsigstub", 9) ||
+        (!vx_wcsnicmp(b, L"Windows", 7) && contains_ci(b, L"-KB"))) return TRUE;
+    for (i = 0; i < (int)(sizeof(words) / sizeof(words[0])); i++) if (contains_ci(b, words[i])) return TRUE;
+    return version_strings_have(path, words, sizeof(words) / sizeof(words[0]));
+}
+
 /* One of Microsoft's that must see the real Windows: a part of Windows or an
  * update to it (listed in Windows' catalogs, or named so), a runtime or
  * redistributable (Visual C++, .NET, DirectX, WebView2's full package): they choose by the

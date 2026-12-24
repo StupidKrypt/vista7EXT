@@ -93,6 +93,7 @@ BOOL probe_rel(WCHAR *rel, const WCHAR *pre, const WCHAR *name);
 HANDLE user_token(const root *r);
 BOOL is_off(const WCHAR *path, BOOL dir);
 BOOL is_game_dir(const WCHAR *dir, const WCHAR *name);
+BOOL in_game_dir(const WCHAR *dir);
 BOOL user_chose(const WCHAR *path);         /* registered by the user (Meta "manual"), or in a folder they registered */
 BOOL is_link(const WCHAR *path);
 BOOL system_place(const WCHAR *path);
@@ -106,6 +107,7 @@ void tool_dir(WCHAR *out);                  /* VistaExt's own folder */
 /* ---- signer.c ---- */
 BOOL by_microsoft(const WCHAR *path);
 BOOL microsoft_component(const WCHAR *path);   /* Microsoft's, and a part of Windows or a runtime */
+BOOL windows_update_part(const WCHAR *path);
 
 /* ---- programs.c ---- */
 /* who is about to start the program: a setup VistaExt runs or watches; a setup

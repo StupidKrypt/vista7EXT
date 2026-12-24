@@ -129,6 +129,38 @@ BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
     return FALSE;
 }
 
+/* a folder that holds programs of all kinds: an anti-cheat's own folder in it (Easy
+ * Anti-Cheat installs into "Program Files (x86)") says nothing about the others */
+static BOOL shared_folder(const WCHAR *name, SIZE_T n)
+{
+    static const WCHAR *const names[] = { L"Program Files", L"Program Files (x86)", L"Common Files", L"ProgramData", L"Users",
+        L"AppData", L"Local", L"LocalLow", L"Roaming", L"Programs", L"Downloads", L"Desktop", L"Documents", L"Temp" };
+    unsigned i;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (vx_wcslen(names[i]) == n && !vx_wcsnicmp(name, names[i], n)) return TRUE;
+    return FALSE;
+}
+
+/* The same for a folder anywhere below a game's: the anti-cheat's files lie in the game's
+ * own folder, its programs often in one below (Binaries\Win64). */
+BOOL in_game_dir(const WCHAR *dir)
+{
+    WCHAR p[MAX_PATH], name[MAX_PATH];
+    SIZE_T n, e;
+    BOOL first = TRUE;
+    vx_wcscpyn(p, dir, MAX_PATH);
+    n = vx_wcslen(p);
+    while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+    while (n > 3) {                                          /* (not the drive itself) */
+        for (e = n; n > 0 && p[n - 1] != '\\'; n--) ;
+        if (!first && shared_folder(p + n, e - n)) return FALSE;
+        vx_wcscpyn(name, p + n, MAX_PATH);
+        if (is_game_dir(p, name)) return TRUE;
+        first = FALSE;
+        if (n) p[--n] = 0;
+    }
+    return FALSE;
+}
+
 /* The user registered this program, or a folder it is in, themselves
  * (VistaExt's window, vxctl add: Meta source "manual"). Their choice counts
  * over what VistaExt would decide alone: a game or anti-cheat folder they

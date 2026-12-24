@@ -87,7 +87,7 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
     WCHAR pat[MAX_PATH], full[MAX_PATH], why[400];
     WIN32_FIND_DATAW fd;
     HANDLE h;
-    if (depth > 6 || (is_game_dir(dir, NULL) && !user_chose(dir))) return;
+    if (depth > 6 || ((depth ? is_game_dir(dir, NULL) : in_game_dir(dir)) && !user_chose(dir))) return;
     vx_wcscpyn(pat, dir, MAX_PATH);
     vx_wcscatn(pat, L"\\*", MAX_PATH);
     if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return;
@@ -446,6 +446,11 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
                     path, why, miss);
         }
         slow_step(path, L"checking its imports", t);
+        /* (made for a newer Windows; told that it runs on one, it would change this one) */
+        if (need && !user_chose(path) && windows_update_part(path)) {
+            logf(L"%s (%s): Microsoft's update of a part of Windows: it sees this Windows as it is", path, why);
+            return 0;
+        }
     }
     if (!need) {
         /* A setup that runs by itself often unpacks and starts a helper that
@@ -498,7 +503,7 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
         }
         slow_step(path, L"looking for what it says", t);
     }
-    if (is_game_dir(dir, NULL) && !user_chose(path)) {
+    if (in_game_dir(dir) && !user_chose(path)) {
         logf(L"%s (%s): a game or anti-cheat folder; not changed automatically", path, why);
         return 0;
     }
@@ -611,7 +616,7 @@ static BOOL anti_cheat_place(const WCHAR *path)
     UINT i;
     for (i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) if (contains_ci(path, parts[i])) return TRUE;
     file_dir(path, dir);
-    return is_game_dir(dir, NULL);
+    return in_game_dir(dir);
 }
 
 /* A program VistaExt runs said, after it was started, that it needs Windows
@@ -707,7 +712,7 @@ BOOL set_up_by_loader(const WCHAR *path, HANDLE user)
     int code = VXP_OPEN_FAILED;
     if (!user || !vxp_enabled() || !auto_on() || is_off(path, FALSE) || system_place(path) || !ImpersonateLoggedOnUser(user)) return FALSE;
     file_dir(path, dir);
-    if ((!is_game_dir(dir, NULL) || user_chose(path)) && !by_microsoft(path)) code = vxp_open_with(path, FALSE);
+    if ((!in_game_dir(dir) || user_chose(path)) && !by_microsoft(path)) code = vxp_open_with(path, FALSE);
     RevertToSelf();
     vxp_cache_flush();
     if (code == VXP_OPEN_READY) decided(L"%s: a DLL it loads later needs what this Windows lacks; runs with VistaExt from now on", path);
