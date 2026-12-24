@@ -398,6 +398,28 @@ static DWORD breakaway(void)
     return 0;
 }
 
+/* Vista's Explorer keeps what starts with Windows in a job for the first minute after
+ * sign-in (src/vxrun/vxrun.c, which starts such a program outside it). One that another
+ * program or a script there starts is still in it, and so is each child: it cannot be put
+ * into a job of its own until Explorer opens the job (measured: limits 0x20, class "below
+ * normal"; after 60 seconds 0x1000). A browser whose helpers are refused ends, so its
+ * helpers wait instead. */
+static void wait_for_startup_job(void)
+{
+#if VX_OS < 601
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+    DWORD t = GetTickCount();
+    BOOL in;
+    while (IsProcessInJob(GetCurrentProcess(), NULL, &in) && in &&
+           QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &x, sizeof(x), NULL) &&
+           x.BasicLimitInformation.LimitFlags == JOB_OBJECT_LIMIT_PRIORITY_CLASS &&
+           x.BasicLimitInformation.PriorityClass == BELOW_NORMAL_PRIORITY_CLASS && GetTickCount() - t < 75000) {
+        VX_TRACE("CreateProcess: waiting until Windows opens the job of the programs that start with it");
+        Sleep(250);
+    }
+#endif
+}
+
 typedef BOOL (WINAPI *create_fn)(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi);
 
 /* CreateProcess for a list with jobs kept: the child is made suspended, put
@@ -412,6 +434,7 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
     if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW))
         n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs, FALSE);
     if (!n) return create(ctx, flags, pi);
+    wait_for_startup_job();
     extra = CREATE_SUSPENDED | breakaway();
     ok = create(ctx, flags | extra, pi);
     if (!ok && (extra & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED)
