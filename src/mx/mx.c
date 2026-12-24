@@ -10,6 +10,10 @@
  *   - MFCreateDeviceSourceActivate:     Win7, Win8        (emulated on < 601)
  *   - MFEnumDeviceSources:              Win7, Win8        (emulated on < 601)
  *   - MFCreateProtectedEnvironmentAccess: Win8            (emulated on < 602)
+ *   - MFCreateTranscodeProfile, MFTranscodeGetAudioOutputAvailableTypes:
+ *                                       Win7, Win8        (own ones on < 601)
+ *   - MFCreateTranscodeTopology, MFCreateAggregateSource, mfplay's
+ *     MFPCreateMediaPlayer:             Win7, Win8        (refused on < 601)
  *   - MFCreateMediaEngineClassFactory:  none              (provided on all OS)
  */
 #include "../common/vx.h"
@@ -133,6 +137,192 @@ VX_EXPORT HRESULT WINAPI vx_MFEnumDeviceSources(
     if (pcSourceActivate) *pcSourceActivate = 0;
     if (!pppSourceActivate || !pcSourceActivate) return E_POINTER;
     return S_OK;
+}
+/* ---- Windows 7's transcode profile, for Vista ------------------------------------------
+ * Zoom's and Shotcut's DLLs import these, so without them they do not load at all. The
+ * profile is a real one (three sets of attributes, kept by reference, as Windows 7 does);
+ * the list of audio formats comes from Vista's own encoders. What needs Windows 7's writer
+ * for .mp4 files or its player says so with an error. */
+typedef struct tprofile tprofile;
+typedef struct {
+    HRESULT (WINAPI *QueryInterface)(tprofile *, REFIID, void **);
+    ULONG (WINAPI *AddRef)(tprofile *);
+    ULONG (WINAPI *Release)(tprofile *);
+    HRESULT (WINAPI *SetAudioAttributes)(tprofile *, IMFAttributes *);
+    HRESULT (WINAPI *GetAudioAttributes)(tprofile *, IMFAttributes **);
+    HRESULT (WINAPI *SetVideoAttributes)(tprofile *, IMFAttributes *);
+    HRESULT (WINAPI *GetVideoAttributes)(tprofile *, IMFAttributes **);
+    HRESULT (WINAPI *SetContainerAttributes)(tprofile *, IMFAttributes *);
+    HRESULT (WINAPI *GetContainerAttributes)(tprofile *, IMFAttributes **);
+} tprofile_vtbl;
+struct tprofile { const tprofile_vtbl *v; LONG refs; SRWLOCK lock; IMFAttributes *a[3]; };
+
+static const GUID g_iid_tprofile = { 0x4adfdba3, 0x7ab0, 0x4953, { 0xa6, 0x2b, 0x46, 0x1e, 0x7f, 0xf3, 0xda, 0x1e } };
+static const GUID g_iid_unknown  = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+
+static BOOL same_guid(const GUID *a, const GUID *b)
+{
+    const DWORD *x = (const DWORD *)a, *y = (const DWORD *)b;
+    return x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3];
+}
+
+static HRESULT WINAPI tp_qi(tprofile *p, REFIID riid, void **out)
+{
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!riid) return E_INVALIDARG;
+    if (!same_guid(riid, &g_iid_unknown) && !same_guid(riid, &g_iid_tprofile)) return E_NOINTERFACE;
+    InterlockedIncrement(&p->refs);
+    *out = p;
+    return S_OK;
+}
+
+static ULONG WINAPI tp_addref(tprofile *p) { return (ULONG)InterlockedIncrement(&p->refs); }
+
+static ULONG WINAPI tp_release(tprofile *p)
+{
+    LONG n = InterlockedDecrement(&p->refs);
+    unsigned i;
+    if (n) return (ULONG)n;
+    for (i = 0; i < 3; i++) if (p->a[i]) p->a[i]->lpVtbl->Release(p->a[i]);
+    HeapFree(GetProcessHeap(), 0, p);
+    return 0;
+}
+
+static HRESULT tp_set(tprofile *p, unsigned i, IMFAttributes *a)
+{
+    IMFAttributes *old;
+    if (a) a->lpVtbl->AddRef(a);
+    AcquireSRWLockExclusive(&p->lock);
+    old = p->a[i];
+    p->a[i] = a;
+    ReleaseSRWLockExclusive(&p->lock);
+    if (old) old->lpVtbl->Release(old);
+    return S_OK;
+}
+
+static HRESULT tp_get(tprofile *p, unsigned i, IMFAttributes **out)
+{
+    if (!out) return E_POINTER;
+    AcquireSRWLockShared(&p->lock);
+    *out = p->a[i];                                 /* (none set: S_OK and NULL, as on Windows 7) */
+    if (*out) (*out)->lpVtbl->AddRef(*out);
+    ReleaseSRWLockShared(&p->lock);
+    return S_OK;
+}
+
+static HRESULT WINAPI tp_set0(tprofile *p, IMFAttributes *a)  { return tp_set(p, 0, a); }
+static HRESULT WINAPI tp_get0(tprofile *p, IMFAttributes **a) { return tp_get(p, 0, a); }
+static HRESULT WINAPI tp_set1(tprofile *p, IMFAttributes *a)  { return tp_set(p, 1, a); }
+static HRESULT WINAPI tp_get1(tprofile *p, IMFAttributes **a) { return tp_get(p, 1, a); }
+static HRESULT WINAPI tp_set2(tprofile *p, IMFAttributes *a)  { return tp_set(p, 2, a); }
+static HRESULT WINAPI tp_get2(tprofile *p, IMFAttributes **a) { return tp_get(p, 2, a); }
+
+static const tprofile_vtbl g_tprofile_vtbl = {
+    tp_qi, tp_addref, tp_release, tp_set0, tp_get0, tp_set1, tp_get1, tp_set2, tp_get2
+};
+
+VX_EXPORT HRESULT WINAPI vx_MFCreateTranscodeProfile(void **out)
+{
+    tprofile *p;
+    VX_TRACE("MFCreateTranscodeProfile");
+    if (!out) return E_POINTER;
+    *out = NULL;
+    p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p));
+    if (!p) return E_OUTOFMEMORY;
+    p->v = &g_tprofile_vtbl;
+    p->refs = 1;
+    InitializeSRWLock(&p->lock);
+    *out = p;
+    return S_OK;
+}
+
+/* the formats one encoder offers, added to the list */
+static HRESULT add_types(IMFTransform *t, const GUID *subtype, IMFCollection *list)
+{
+    static const GUID k_subtype = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+    HRESULT hr = S_OK;
+    DWORD i;
+    for (i = 0; SUCCEEDED(hr) && i < 10000; i++) {
+        IMFMediaType *m = NULL;
+        GUID g;
+        if (FAILED(t->lpVtbl->GetOutputAvailableType(t, 0, i, &m)) || !m) break;
+        if (SUCCEEDED(m->lpVtbl->GetGUID(m, &k_subtype, &g)) && same_guid(&g, subtype))
+            hr = list->lpVtbl->AddElement(list, (IUnknown *)m);
+        m->lpVtbl->Release(m);
+    }
+    return hr;
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFTranscodeGetAudioOutputAvailableTypes(REFGUID subtype, DWORD flags,
+                                                                    IMFAttributes *config, IMFCollection **out)
+{
+    static const GUID k_encoders = { 0x91c64bd0, 0xf91e, 0x4d8c, { 0x92, 0x76, 0xdb, 0x24, 0x82, 0x79, 0xd9, 0x75 } };
+    static const GUID k_audio = { 0x73647561, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } };
+    static const GUID k_transform = { 0xbf94c121, 0x5b05, 0x4e6f, { 0x80, 0, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d } };
+    HRESULT (WINAPI *enumerate)(GUID, UINT32, MFT_REGISTER_TYPE_INFO *, MFT_REGISTER_TYPE_INFO *, IMFAttributes *, CLSID **, UINT32 *);
+    HRESULT (WINAPI *collection)(IMFCollection **);
+    HMODULE plat = LoadLibraryW(L"mfplat.dll");
+    MFT_REGISTER_TYPE_INFO want;
+    IMFCollection *list = NULL;
+    CLSID *ids = NULL;
+    UINT32 n = 0, i;
+    DWORD found = 0;
+    HRESULT hr;
+    VX_TRACE("MFTranscodeGetAudioOutputAvailableTypes");
+    (void)config;                                   /* (chooses among encoders with a field of use: Vista has none) */
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!subtype) return E_POINTER;
+    enumerate = plat ? (void *)GetProcAddress(plat, "MFTEnum") : NULL;
+    collection = plat ? (void *)GetProcAddress(plat, "MFCreateCollection") : NULL;
+    if (!enumerate || !collection) return E_NOTIMPL;
+    if ((flags & 0x3F) && !(flags & 1)) return MF_E_NOT_FOUND;      /* Vista has synchronous encoders only */
+    want.guidMajorType = k_audio;
+    want.guidSubtype = *subtype;
+    hr = enumerate(k_encoders, 0, NULL, &want, NULL, &ids, &n);
+    if (SUCCEEDED(hr)) hr = collection(&list);
+    for (i = 0; SUCCEEDED(hr) && i < n; i++) {
+        IMFTransform *t = NULL;
+        if (FAILED(CoCreateInstance(&ids[i], NULL, CLSCTX_INPROC_SERVER, &k_transform, (void **)&t)) || !t) continue;
+        hr = add_types(t, subtype, list);
+        t->lpVtbl->Release(t);
+    }
+    if (ids) CoTaskMemFree(ids);
+    if (SUCCEEDED(hr)) hr = list->lpVtbl->GetElementCount(list, &found);
+    if (SUCCEEDED(hr) && !found) hr = MF_E_NOT_FOUND;
+    if (FAILED(hr)) { if (list) list->lpVtbl->Release(list); return hr; }
+    *out = list;
+    return S_OK;
+}
+
+/* These need parts of Windows 7 that Vista has not (the .mp4 writer, the encoders for it, the
+ * player). */
+VX_EXPORT HRESULT WINAPI vx_MFCreateTranscodeTopology(IMFMediaSource *source, PCWSTR file, void *profile, IMFTopology **out)
+{
+    VX_TRACE("MFCreateTranscodeTopology");
+    (void)source; (void)file; (void)profile;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFCreateAggregateSource(IMFCollection *sources, IMFMediaSource **out)
+{
+    VX_TRACE("MFCreateAggregateSource");
+    (void)sources;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+
+/* mfplay.dll, which Vista has not at all (companions.h) */
+VX_EXPORT HRESULT WINAPI vx_MFPCreateMediaPlayer(PCWSTR url, BOOL start, DWORD options, void *callback, HWND wnd, void **out)
+{
+    VX_TRACE("MFPCreateMediaPlayer");
+    (void)url; (void)start; (void)options; (void)callback; (void)wnd;
+    if (out) *out = NULL;                           /* (it may be NULL) */
+    return E_NOTIMPL;
 }
 #endif
 
