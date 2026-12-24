@@ -1,4 +1,4 @@
-/* secvx.dll - TLS 1.2 for the programs VistaExt runs on Windows Vista and 8.0.
+/* secvx.dll - TLS 1.2 with modern cipher suites for the programs VistaExt runs.
  *
  * Vista's SChannel ends at TLS 1.0; with Microsoft's KB4019276 it has 1.2, but
  * none of the AES-GCM suites most servers ask for, and WinINet and WinHTTP do
@@ -13,14 +13,18 @@
  * Everything else - NTLM, Kerberos, servers, client certificates - goes to
  * Windows unchanged: a handle made here is recognised by its first half.
  *
- * Windows 8.0 (the Windows 8 build): its SChannel has TLS 1.2, but no
- * ECDHE_RSA cipher suite with AES-GCM (Microsoft Learn, "TLS Cipher Suites in
- * Windows 8"), and servers that accept only those refuse it: Steam's store
- * through WinHTTP ends with error 12175. So there the outgoing connections are
- * made here as on Vista, and what goes to Windows passes newcred.c's
- * translation first (SCH_CREDENTIALS, ALPN). Windows 8.1 and later keep
- * Windows' own TLS (it offers ALPN, which this one does not); there only the
- * translation is done. VX_SCHANNEL=1 (environment) keeps Windows' own on 8.0.
+ * Windows 7, 8 and 8.1: their SChannel has TLS 1.2, but no ECDHE_RSA cipher
+ * suite with AES-GCM (Microsoft Learn, "TLS Cipher Suites in Windows 7", "...
+ * 8", "... 8.1"), and servers that accept only those refuse it: Steam's store
+ * through WinHTTP ends with error 12175. Windows 7 also offers TLS 1.0 only to
+ * a program that names no version. So there the outgoing connections are made
+ * here as on Vista, and what goes to Windows passes newcred.c's translation
+ * first (SCH_CREDENTIALS, ALPN). VX_SCHANNEL=1 (environment) or the program's
+ * setting "No TLS shim" keeps Windows' own, with the translation only.
+ *
+ * A server that asks for the user's certificate and ends the handshake without
+ * one: the program is told so as SChannel does (SEC_I_INCOMPLETE_CREDENTIALS).
+ * It then asks the user and comes back with a certificate, which goes to Windows.
  *
  * Microsoft Learn: "Creating a Secure Connection Using Schannel",
  * InitializeSecurityContext (Schannel), "Extra Buffers Returned by Schannel",
@@ -29,7 +33,7 @@
 #include "secvx_int.h"
 #include "newcred.h"
 
-#if VX_OS >= 602
+#if VX_OS >= 601
 #define SEC_LIST "sspicli8.inc"
 #else
 #define SEC_LIST "secur32.inc"
@@ -380,6 +384,18 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
         *(PCCERT_CONTEXT *)out = CertDuplicateCertificateContext(t->certs.leaf);
         return SEC_E_OK;
     }
+    if (attr == SECPKG_ATTR_ISSUER_LIST_EX && t->asked) { /* whose certificates the server takes (WinINet asks before it asks its program for one) */
+        SecPkgContext_IssuerListInfoEx *l = out;
+        DWORD n = tls_issuers(t, NULL, NULL);
+        BYTE *p, *q;
+        l->aIssuers = NULL;
+        l->cIssuers = 0;
+        if (!n) return SEC_E_OK;
+        if (!(p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n))) return SEC_E_INSUFFICIENT_MEMORY;
+        if ((q = give(p, n))) { tls_issuers(t, q, q); l->aIssuers = (PCERT_NAME_BLOB)q; l->cIssuers = t->names_n; }
+        HeapFree(GetProcessHeap(), 0, p);
+        return q ? SEC_E_OK : SEC_E_INSUFFICIENT_MEMORY;
+    }
     if (!t->done) return SEC_E_INVALID_HANDLE;
     switch (attr) {
     case SECPKG_ATTR_STREAM_SIZES: {
@@ -479,7 +495,7 @@ static SECURITY_STATUS WINAPI my_QueryContextAttributesW(PCtxtHandle h, ULONG at
     return st;
 }
 
-#if VX_OS >= 602
+#if VX_OS >= 601
 /* Windows 8's WinINet sets two things on each TLS connection: a window for
  * questions to the user (SECPKG_ATTR_UI_INFO, 0x68 in the SDK's sspi.h) and whether to send data
  * before the handshake ends (SECPKG_ATTR_EARLY_START, 0x69; Microsoft Learn,
@@ -534,8 +550,8 @@ static PSecurityFunctionTableW WINAPI my_InitSecurityInterfaceW(void)
     return &t;
 }
 
-/* ---- the Windows 8 build: Windows' own behind newcred.c ---------------------- */
-#if VX_OS >= 602
+/* ---- Windows 7 and later: Windows' own behind newcred.c ---------------------- */
+#if VX_OS >= 601
 void newcred_attach(void);
 const void *const *newcred_init(void *const *real);
 enum {
@@ -545,13 +561,13 @@ enum {
     MY_COUNT
 };
 
-/* Windows 8.0 only (8.1 has ALPN and keeps its own), unless VX_SCHANNEL is set */
+/* 7, 8 and 8.1 (Windows 10 has the suites itself), unless VX_SCHANNEL is set */
 static BOOL own_tls(void)
 {
     DWORD major, minor;
     WCHAR v[4];
     vx_real_version(&major, &minor);
-    return major == 6 && minor == 2 && !GetEnvironmentVariableW(L"VX_SCHANNEL", v, 4) && !vx_shim_off(VX_SHIM_NO_TLS);
+    return major == 6 && !GetEnvironmentVariableW(L"VX_SCHANNEL", v, 4) && !vx_shim_off(VX_SHIM_NO_TLS);
 }
 
 /* (under g_cs) what g_real calls for Windows' own: newcred.c's functions
@@ -580,20 +596,20 @@ VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real)
 #include SEC_LIST
 #undef SEC_FN
     };
-#if VX_OS >= 602
-    static const void *windows[MY_COUNT];                 /* 8.1 and later: Windows' own, translated */
+#if VX_OS >= 601
+    static const void *windows[MY_COUNT];                 /* Windows' own, translated */
     BOOL own = own_tls();
 #endif
     vx_pin(real[0]);                  /* Windows' DLL stays from now on: a program can load, use and drop it again and again */
     EnterCriticalSection(&g_cs);
     vx_memcpy(&g_real, real, sizeof(g_real));
-#if VX_OS >= 602
+#if VX_OS >= 601
     behind_newcred(real);
     if (!own) vx_memcpy(windows, &g_real, sizeof(windows));
 #endif
     LeaveCriticalSection(&g_cs);
-#if VX_OS >= 602
-    VX_TRACE(own ? "TLS: VistaExt's own (Windows 8.0)" : "TLS: Windows' own");
+#if VX_OS >= 601
+    VX_TRACE(own ? "TLS: VistaExt's own" : "TLS: Windows' own");
     if (!own) return windows;
 #endif
     return mine;
@@ -604,7 +620,7 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_cs);
-#if VX_OS >= 602
+#if VX_OS >= 601
         newcred_attach();
 #endif
         vx_pin((void *)DllMainCRTStartup);                /* its functions are in others' tables */

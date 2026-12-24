@@ -46,6 +46,10 @@ typedef struct {
     char selected_alpn[64];         /* retained across resumed sessions */
     DWORD lowest, flags;
     BOOL done, closing, resumed;
+    const br_ssl_client_certificate_class *asker;     /* (tls.c: the server wants the user's certificate) */
+    enum { NOT_ASKED, ASKED, TOLD } asked;            /* ... and whether the program knows of it */
+    BYTE *names;                    /* whose certificates it takes: DWORD length, name, and so on */
+    DWORD names_len, names_n;
     SECURITY_STATUS failed;
     DWORD header, trailer, most;    /* SecPkgContext_StreamSizes */
     unsigned char buf[BR_SSL_BUFSIZE_BIDI];
@@ -59,6 +63,9 @@ SECURITY_STATUS tls_close(tls *t, unsigned char **out, DWORD *outlen);
 SECURITY_STATUS tls_encrypt(tls *t, SecBuffer *head, SecBuffer *data, SecBuffer *trail);
 /* one record; in place. *plain, *plainlen: the text in it */
 SECURITY_STATUS tls_decrypt(tls *t, unsigned char *rec, DWORD n, DWORD *reclen, unsigned char **plain, DWORD *plainlen);
+/* the names in the server's request, as SecPkgContext_IssuerListInfoEx has them: its size, or
+ * (out: that much room) written with addresses for a copy that will lie at <at> */
+DWORD tls_issuers(tls *t, BYTE *out, const BYTE *at);
 void tls_info(tls *t, SecPkgContext_ConnectionInfo *ci);
 void tls_cipher(tls *t, SecPkgContext_CipherInfo *ci);
 #endif

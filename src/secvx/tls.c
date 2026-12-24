@@ -225,6 +225,69 @@ static void sess_forget(const tls *t)
     if (freed) CertFreeCertificateContext(freed);
 }
 
+/* The server asks for the user's certificate: none is sent, and it is noted.
+ * Most servers go on without; one that does not ends the handshake. */
+static void no_list(const br_ssl_client_certificate_class **p) { (void)p; }
+/* (the length of the whole list is two bytes in the message, so 64 KB hold all names) */
+static BYTE *names_room(tls *t, DWORD n)
+{
+    BYTE *b;
+    if (n > 0x40000 || t->names_len > 0x40000 - n) return NULL;
+    b = t->names ? HeapReAlloc(GetProcessHeap(), 0, t->names, t->names_len + n) : HeapAlloc(GetProcessHeap(), 0, n);
+    if (!b) return NULL;
+    t->names = b;
+    t->names_len += n;
+    return b + t->names_len - n;
+}
+static void names_begin(const br_ssl_client_certificate_class **p) { tls *t = CONTAINING_RECORD(p, tls, asker); t->names_len = t->names_n = 0; }
+static void name_begin(const br_ssl_client_certificate_class **p, size_t n)
+{
+    tls *t = CONTAINING_RECORD(p, tls, asker);
+    BYTE *b = names_room(t, sizeof(DWORD));
+    DWORD none = 0;
+    (void)n;                                              /* (what comes counts, not what was announced) */
+    if (b) { vx_memcpy(b, &none, sizeof(none)); t->names_n++; }
+}
+static void name_part(const br_ssl_client_certificate_class **p, const unsigned char *d, size_t n)
+{
+    tls *t = CONTAINING_RECORD(p, tls, asker);
+    DWORD at, k, len;
+    BYTE *b;
+    if (!t->names_n || !(b = names_room(t, (DWORD)n))) return;
+    vx_memcpy(b, d, n);
+    for (at = k = 0; k + 1 < t->names_n; k++) { vx_memcpy(&len, t->names + at, sizeof(len)); at += sizeof(len) + len; }      /* the last one */
+    vx_memcpy(&len, t->names + at, sizeof(len));
+    len += (DWORD)n;
+    vx_memcpy(t->names + at, &len, sizeof(len));
+}
+
+DWORD tls_issuers(tls *t, BYTE *out, const BYTE *at)
+{
+    DWORD i, from = 0, to = t->names_n * sizeof(CERT_NAME_BLOB), len;
+    for (i = 0; i < t->names_n; i++) {
+        vx_memcpy(&len, t->names + from, sizeof(len));
+        if (out) {
+            CERT_NAME_BLOB *b = (CERT_NAME_BLOB *)out + i;
+            b->cbData = len;
+            b->pbData = (BYTE *)at + to;
+            vx_memcpy(out + to, t->names + from + sizeof(len), len);
+        }
+        from += sizeof(len) + len;
+        to += len;
+    }
+    return to;
+}
+static void no_cert(const br_ssl_client_certificate_class **p, const br_ssl_client_context *cc, uint32_t types, br_ssl_client_certificate *c)
+{
+    (void)cc; (void)types;
+    CONTAINING_RECORD(p, tls, asker)->asked = ASKED;
+    vx_memset(c, 0, sizeof(*c));
+}
+/* (never called: no certificate, nothing to sign) */
+static uint32_t no_keyx(const br_ssl_client_certificate_class **p, unsigned char *d, size_t *n) { (void)p; (void)d; (void)n; return 0; }
+static size_t no_sign(const br_ssl_client_certificate_class **p, int hash, size_t hv, unsigned char *d, size_t n) { (void)p; (void)hash; (void)hv; (void)d; (void)n; return 0; }
+static const br_ssl_client_certificate_class g_no_cert = { sizeof(void *), names_begin, name_begin, name_part, no_list, no_list, no_cert, no_keyx, no_sign };
+
 tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BYTE *alpn_blob, DWORD alpn_len)
 {
     tls *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
@@ -253,6 +316,8 @@ tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BY
     certs_init(&t->certs, t->host ? t->host : L"", flags, manual);
     br_ssl_engine_set_x509(&t->cc.eng, &t->certs.vtable);
     br_ssl_engine_set_versions(&t->cc.eng, lowest, BR_TLS12);
+    t->asker = &g_no_cert;
+    br_ssl_client_set_client_certificate(&t->cc, &t->asker);
     br_ssl_engine_add_flags(&t->cc.eng, BR_OPT_NO_RENEGOTIATION);
     if (t->alpn_count > 0) br_ssl_engine_set_protocol_names(&t->cc.eng, t->alpn_ptrs, (size_t)t->alpn_count);
     br_ssl_engine_set_buffer(&t->cc.eng, t->buf, sizeof(t->buf), 1);
@@ -271,6 +336,7 @@ void tls_free(tls *t)
 {
     certs_free(&t->certs);
     if (t->host) HeapFree(GetProcessHeap(), 0, t->host);
+    if (t->names) HeapFree(GetProcessHeap(), 0, t->names);
     DeleteCriticalSection(&t->cs);
     SecureZeroMemory(t, sizeof(*t));                      /* (keys) */
     HeapFree(GetProcessHeap(), 0, t);
@@ -372,7 +438,11 @@ SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *u
     k = br_ssl_engine_current_state(&t->cc.eng);
     if (k & BR_SSL_CLOSED) {
         if (t->resumed) sess_forget(t);
-        return br_ssl_engine_last_error(&t->cc.eng) ? why(t) : (t->failed = SEC_E_ILLEGAL_MESSAGE);
+        if (!br_ssl_engine_last_error(&t->cc.eng)) t->failed = SEC_E_ILLEGAL_MESSAGE;
+        else why(t);
+        if (t->asked != ASKED) return t->failed;
+        t->asked = TOLD;
+        return SEC_I_INCOMPLETE_CREDENTIALS;
     }
     if (!(k & BR_SSL_SENDAPP)) return SEC_I_CONTINUE_NEEDED;
     sizes(t);

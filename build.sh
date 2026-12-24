@@ -191,29 +191,18 @@ build_arch() {
     clang "${LDFLAGS[@]}" -shared -o "$OUT/vxapi.dll" "$OBJ/vxapi.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxapi.def" \
         -Wl,--entry=$entry -lkernel32
 
-    # Vista and Windows 8.0: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
-    # Win8 links newcred.c inside secvx.dll (-DVX_SECVX_INNER) so 8.0 gets BearSSL
-    # and 8.1+ gets Windows' own SChannel with newcred translation.
+    # secvx.dll: TLS 1.2 with modern suites for the programs VistaExt runs (src/secvx, with
+    # BearSSL); from 7 on newcred.c stands in front of Windows' own for the rest
     local BDIR=$ROOT/out/obj/bearssl-$arch
     printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
-    if [ "$os" = vista ] || [ "$os" = win8 ]; then
-        local secobjs=()
-        for f in secvx tls certs; do
-            clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"
-            secobjs+=("$OBJ/secvx_$f.o")
-        done
-        if [ "$os" = win8 ]; then
-            clang "${CFLAGS[@]}" -DVX_SECVX_INNER -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
-            secobjs+=("$OBJ/secvx_newcred.o")
-        fi
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "${secobjs[@]}" "$OBJ/chkstk.o" "$BDIR/libbearssl.a" "$OBJ/libvxcommon.a" \
-            "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
-    else
-        # Windows 7: its own TLS, asked for the Windows 10 way
-        clang "${CFLAGS[@]}" -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ/secvx_newcred.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/secvx.def" \
-            -Wl,--entry=$entry -lkernel32 -ladvapi32
-    fi
+    local secobjs=() secsrc=(secvx tls certs)
+    [ "$os" = vista ] || secsrc+=(newcred)
+    for f in "${secsrc[@]}"; do
+        clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"
+        secobjs+=("$OBJ/secvx_$f.o")
+    done
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "${secobjs[@]}" "$OBJ/chkstk.o" "$BDIR/libbearssl.a" "$OBJ/libvxcommon.a" \
+        "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
 
     # what Windows loads into a program first (ntdll only): src/vxload/vxload_int.h lists the files
     vxl=()
