@@ -403,9 +403,10 @@ static DWORD breakaway(void)
  * program or a script there starts is still in it, and so is each child: it cannot be put
  * into a job of its own until Explorer opens the job (measured: limits 0x20, class "below
  * normal"; after 60 seconds 0x1000). A browser whose helpers are refused ends, so its
- * helpers wait instead. */
-static void wait_for_startup_job(void)
+ * helpers wait instead. TRUE: it waited. */
+static BOOL wait_for_startup_job(void)
 {
+    BOOL waited = FALSE;
 #if VX_OS < 601
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
     DWORD t = GetTickCount();
@@ -416,8 +417,10 @@ static void wait_for_startup_job(void)
            x.BasicLimitInformation.PriorityClass == BELOW_NORMAL_PRIORITY_CLASS && GetTickCount() - t < 75000) {
         VX_TRACE("CreateProcess: waiting until Windows opens the job of the programs that start with it");
         Sleep(250);
+        waited = TRUE;
     }
 #endif
+    return waited;
 }
 
 typedef BOOL (WINAPI *create_fn)(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi);
@@ -430,11 +433,11 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
 {
     HANDLE jobs[VX_MAX_JOBS];
     DWORD n = 0, i, extra, e;
-    BOOL ok;
+    BOOL ok, again = FALSE;
     if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW))
         n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs, FALSE);
     if (!n) return create(ctx, flags, pi);
-    wait_for_startup_job();
+retry:
     extra = CREATE_SUSPENDED | breakaway();
     ok = create(ctx, flags | extra, pi);
     if (!ok && (extra & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED)
@@ -453,6 +456,8 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
             CloseHandle(pi->hThread);
             CloseHandle(pi->hProcess);
             vx_memset(pi, 0, sizeof(*pi));
+            /* (only a child that is refused waits; it has not run yet) */
+            if (!again && wait_for_startup_job()) { again = TRUE; goto retry; }
             SetLastError(e);
             return FALSE;
         }
