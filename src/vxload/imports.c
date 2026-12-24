@@ -95,6 +95,23 @@ static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
     return NtQueryAttributesFile(&oa, &fbi) >= 0;
 }
 
+/* is <dir (count characters, with its "\")> Windows' System32 or SysWOW64 itself? */
+static BOOL is_system_dir(const WCHAR *dir, SIZE_T count)
+{
+    static const WCHAR *const sub[] = { L"\\System32\\", L"\\SysWOW64\\" };
+    const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    SIZE_T r = 0, i, k;
+    while (root[r]) r++;
+    if (r && root[r - 1] == '\\') r--;
+    if (count != r + 10) return FALSE;
+    for (i = 0; i < r; i++) if ((dir[i] | 32) != (root[i] | 32)) return FALSE;
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < 10 && (dir[r + i] | 32) == (sub[k][i] | 32); i++) ;
+        if (i == 10) return TRUE;
+    }
+    return FALSE;
+}
+
 /* the program's own folder: the .exe's (where the loader looks first) */
 BOOL in_program_dir(const char *name)
 {
@@ -102,6 +119,25 @@ BOOL in_program_dir(const char *name)
     SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
     while (n > pre && img->Buffer[n - 1] != '\\') n--;
     return n > pre && file_in(img->Buffer + pre, n - pre, name);
+}
+
+/* A file with the name of one of VistaExt's DLLs in the program's own folder: the loader
+ * would take it before System32's, although it never looks there for the DLL the program
+ * asked for (kernel32 and the others are KnownDLLs). Anyone can put a file beside a setup in
+ * the Downloads folder. Such a name is never written into a program: it runs without that
+ * part of VistaExt. */
+BOOL planted(const char *name)
+{
+    static struct { const char *name; BOOL yes; } seen[80];     /* (rewrite(): one at a time) */
+    const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n), i;
+    BOOL yes;
+    for (i = 0; i < sizeof(seen) / sizeof(seen[0]) && seen[i].name; i++) if (seen[i].name == name) return seen[i].yes;
+    while (n > pre && img->Buffer[n - 1] != '\\') n--;
+    yes = in_program_dir(name) && !is_system_dir(img->Buffer + pre, n - pre);
+    if (yes) trace("a file with the name of a VistaExt DLL is in the program's folder: not used", name, NULL);
+    if (i < sizeof(seen) / sizeof(seen[0])) { seen[i].yes = yes; seen[i].name = name; }
+    return yes;
 }
 
 /* System32 (SysWOW64 in a 32-bit process: the redirection applies here too) */
@@ -218,8 +254,7 @@ static BOOL wants_added(const char *dll, const thunks *t)
     return FALSE;
 }
 
-/* the new name for one import (NULL: leave it) */
-static const char *target(const char *dll, const thunks *t)
+static const char *new_name(const char *dll, const thunks *t)
 {
     unsigned m;
     const char *nm;
@@ -236,6 +271,13 @@ static const char *target(const char *dll, const thunks *t)
     if ((nm = rtdll_target(dll))) return nm;
     if ((nm = newdll_target(dll))) return nm;
     return is_apiset(dll) && apiset_there(dll, t) ? g_api : NULL;
+}
+
+/* the new name for one import (NULL: leave it) */
+static const char *target(const char *dll, const thunks *t)
+{
+    const char *to = new_name(dll, t);
+    return to && !planted(to) ? to : NULL;
 }
 
 /* rewrite() changes many small things on the same few pages: each page is

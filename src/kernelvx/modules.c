@@ -156,6 +156,22 @@ static void recent_put(HMODULE h, const char *name, LONG m)
     InterlockedExchange(&g_recent[r].seq, seq + 2);
 }
 
+/* one of VistaExt's DLLs, from the folder this one is in (System32): by its name alone
+ * Windows would look in the program's own folder first. One that is loaded from there is
+ * found without touching the disk (a process whose sandbox is closed can open no file). */
+static HMODULE load_beside(const WCHAR *file)
+{
+    extern IMAGE_DOS_HEADER __ImageBase;
+    WCHAR me[MAX_PATH + 40], its[MAX_PATH + 40];
+    HMODULE m = GetModuleHandleW(file);
+    DWORD n = GetModuleFileNameW((HMODULE)&__ImageBase, me, MAX_PATH);
+    if (!n || n >= MAX_PATH) return NULL;
+    while (n && me[n - 1] != '\\') n--;
+    vx_wcscpyn(me + n, file, 39);
+    if (m && GetModuleFileNameW(m, its, MAX_PATH) && !vx_wcsicmp(me, its)) return m;
+    return LoadLibraryExW(me, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
 static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE **hi, unsigned *idx)
 {
     const char *name = export_name(h, known);
@@ -168,8 +184,7 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
         if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers) || (g_map[m].numbers & VX_FEW))) continue;
         if (cached < 0) recent_put(h, name, (LONG)m);
         if (g_comp[m].state != 2) {
-            HMODULE c = GetModuleHandleW(g_map[m].comp);
-            if (!c) c = LoadLibraryW(g_map[m].comp);
+            HMODULE c = load_beside(g_map[m].comp);
             if (InterlockedCompareExchange(&g_comp[m].state, 1, 0) == 0) {
                 if (c && c != h) {
                     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((BYTE *)c + ((IMAGE_DOS_HEADER *)c)->e_lfanew);
@@ -437,7 +452,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
             const char *en;
             for (m = 0; m < sizeof(few) / sizeof(few[0]); m++)
                 if (few[m].n == (ULONG_PTR)name && (en = export_name(h, TRUE)) && !vx_stricmp(en, few[m].dll) &&
-                    (comp = LoadLibraryW(few[m].comp)) && (c = GetProcAddress(comp, few[m].name))) return c;
+                    (comp = load_beside(few[m].comp)) && (c = GetProcAddress(comp, few[m].name))) return c;
         }
 #endif
         /* a number means the same in the companion, where it keeps numbers */

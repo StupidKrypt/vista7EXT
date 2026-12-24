@@ -54,6 +54,7 @@ LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name);   /* (lower case) */
 IMAGE_DATA_DIRECTORY *directories(BYTE *base);          /* of a loaded image; NULL: it is none */
 BOOL env_set(const WCHAR *name);
 BOOL in_program_dir(const char *name);       /* imports.c: is <name> in the .exe's folder? */
+BOOL planted(const char *name);              /* imports.c: is there a file there with the name of a DLL of VistaExt's? */
 BOOL is_rt_copy(const UNICODE_STRING *full);  /* imports.c: one of the runtime copies (runtimes.h)? */
 void *own_function(const WCHAR *dll, const char *name);
 void poke(void *dst, const void *src, SIZE_T n);
