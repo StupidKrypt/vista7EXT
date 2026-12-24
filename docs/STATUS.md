@@ -30,7 +30,7 @@ Reported from the owner's Vista PC (Beta 1.9, 2026-12-23), reproduced in VMs and
 |---|---|---|
 | Epic's new setup: "WebView2 Runtime installer failed", 0x8007007F | VistaExt left Microsoft's WebView2 setup alone, so the updater it starts was not set up | WebView2's setup works on Vista and 7 (VM); Epic's own setup not run yet |
 | Spotify's setup: error 50 | VistaExt's TLS did not say how much of a record was missing when under 5 bytes were there; WinINet broke off. 3 of 4 long downloads failed on Vista, then 0 of 12. Windows 8.0 had it too | fixed (VM); test in `tlslocal` |
-| Counter-Strike 2 reaches a game, sound is broken | not known: what it sounds like is asked. Lead: AVX in software may be too slow for a sound thread | open |
+| Counter-Strike 2 is silent, in the menu too | likely: its sound (SDL3) asks Windows to convert 44100 Hz, which Vista refuses. Seen with SDL3 in a VM, not with the game | VistaExt converts (`common/audioconv.c`); SDL3 plays in a VM. The laptop's test decides |
 | Roblox: "not supported" | RobloxPlayerBeta.exe ends itself after 1.4 s with 0xC00000BB. Its anti-tamper is in that program: left alone | will not be changed |
 
 The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
