@@ -324,6 +324,10 @@ static void before_the_sandbox_closes(void)
     }
     prng = m ? (BOOL (WINAPI *)(PBYTE, SIZE_T))(void *)GetProcAddress(m, "ProcessPrng") : NULL;
     if (prng) prng(&one, 1);
+    /* When Windows shuts down it ends the newest programs first. Steam starts a helper that
+     * was ended again at once, so Windows ended helpers for four minutes and did not come to
+     * Steam itself (Vista). After the program that started it (0x280), as Chrome does it. */
+    SetProcessShutdownParameters(0x27F, SHUTDOWN_NORETRY);
 }
 
 /* ---- start-up ----------------------------------------------------------- */
