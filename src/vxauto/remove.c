@@ -181,7 +181,7 @@ static void remove_logs(void)
 int remove_all(void)
 {
     static const WCHAR *const tools[] = { L"vxcenter.exe", L"vxctl.exe", L"vxpatch.exe", L"msifix.exe", L"vxtray.exe", L"vxrun.exe", L"vxrunc.exe", L"vxupd.exe", L"vx-webview2-setup.cmd",
-                                          L"vx-diagnostics.cmd", L"README.txt", L"installed.new" };
+                                          L"vx-diagnostics.cmd", L"README.txt", L"winapi.txt", L"installed.new" };
     static const WCHAR *const sys[] = { L"System32", L"SysWOW64", L"System32\\VistaExt.off", L"SysWOW64\\VistaExt.off" };
     WCHAR vx[MAX_PATH], win[MAX_PATH], f[MAX_PATH + 40], cmd[MAX_PATH + 60], *list, *p;
     SC_HANDLE m, s = NULL;

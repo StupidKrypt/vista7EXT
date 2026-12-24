@@ -7,7 +7,7 @@ Source: https://github.com/MicrosoftDocs/sdk-api (Creative Commons Attribution 4
 (c) Microsoft Corporation). Kept of each function's page: its name, the first Windows
 that has it, its DLL, its header, and the first sentence of its description, shortened.
 Output, one line each, sorted by name:
-    name <TAB> version <TAB> dll[,dll...] <TAB> header <TAB> description
+    name <TAB> version <TAB> dll[,dll...] <TAB> header <TAB> description [<TAB> 64 or 32: Windows has it for such programs only]
 version: "" Vista or older or not said, "7", "8", "8.1", "10", "10.<build>", "11"
 """
 import os
@@ -67,6 +67,19 @@ def page(path):
     return names, version(one.get('req.target-min-winverclnt', '')), ','.join(plain[:4]), one.get('req.header', '').lower().strip(), d
 
 
+def one_kind():
+    """{name: '64' or '32'}: real Windows (third_party/winexports) has it for one kind of program only"""
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'third_party', 'winexports')
+    where = {}
+    for f in os.listdir(folder):
+        if f.endswith('.txt'):
+            for line in open(os.path.join(folder, f), encoding='utf-8', errors='replace'):
+                p = line.split()
+                if len(p) == 2 and p[0] != '#':
+                    where.setdefault(p[0], set()).update(p[1].split(','))
+    return {n: b for n, w in where.items() for b in ('64', '32') if all(x.endswith('-' + b) for x in w)}
+
+
 def main():
     src, commit, out = sys.argv[1:4]
     rows = {}
@@ -85,12 +98,13 @@ def main():
             del rows[n]
         elif n.startswith('Interlocked') and 'SList' not in n and n not in REAL:
             del rows[n]                               # (made by the compiler, in no DLL)
+    kind = one_kind()
     with open(out, 'w', encoding='utf-8', newline='\n') as o:
         o.write('# Functions of the Windows API. From https://github.com/MicrosoftDocs/sdk-api, commit %s,\n'
                 '# (c) Microsoft Corporation, Creative Commons Attribution 4.0 International\n'
                 '# (https://creativecommons.org/licenses/by/4.0/). Shortened by tools/winapi.py.\n' % commit)
         for n in sorted(rows):
-            o.write('\t'.join((n,) + rows[n]) + '\n')
+            o.write('\t'.join((n,) + rows[n] + ((kind[n],) if n in kind else ())) + '\n')
     print(len(rows), 'functions')
 
 

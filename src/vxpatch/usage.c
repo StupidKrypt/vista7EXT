@@ -75,7 +75,8 @@ static void beside(const WCHAR *out, WCHAR *csv)
 }
 
 /* ---- the functions of Windows (winapi.txt) ------------------------------------------ */
-typedef struct { const char *name, *since, *dll, *header, *text, *more; } api;      /* more: other DLLs that have it, "b.dll,c.dll" or "" */
+typedef struct { const char *name, *since, *dll, *header, *text, *more; char only; } api;
+/* more: other DLLs that have it, "b.dll,c.dll" or ""; only: '6' (64-bit) or '3' (32-bit) if Windows has it for such programs only, else 0 */
 static struct { char *mem; api *a; DWORD n; } g_api;
 
 static int cmp(const char *a, const char *b)
@@ -107,13 +108,13 @@ static void load_api(void)
     for (i = 0; i < got; i++) lines += g_api.mem[i] == '\n';
     if (!(g_api.a = HeapAlloc(GetProcessHeap(), 0, (lines + 1) * sizeof(api)))) return;
     for (p = g_api.mem, end = p + got; p < end; ) {
-        char *field[5];
+        char *field[6];
         int k = 0;
         BOOL skip = *p == '#';
         field[k++] = p;
         for (; p < end && *p != '\n'; p++) {
             if (*p == '\r') *p = 0;
-            else if (*p == '\t' && k < 5) { *p = 0; field[k++] = p + 1; }
+            else if (*p == '\t' && k < 6) { *p = 0; field[k++] = p + 1; }
         }
         if (p < end) *p++ = 0;
         if (skip || k < 5) continue;
@@ -124,6 +125,7 @@ static void load_api(void)
             while (*c && *c != ',') c++;
             if (*c) *c++ = 0;
             a->more = c;
+            a->only = k > 5 ? field[5][0] : 0;
         }
     }
 }
@@ -356,6 +358,7 @@ static BOOL other_bits_only(const job *j, const api *a)
     WCHAR dir[MAX_PATH];
     pe p;
     job o;
+    if (a->only) return a->only != (j->p->is64 ? '6' : '3');               /* (a 32-bit Windows has no other DLLs to look in) */
     vx_memset(&p, 0, sizeof(p));
     vx_memset(&o, 0, sizeof(o));
     p.is64 = !j->p->is64;
@@ -771,13 +774,6 @@ BOOL vxp_uses_list(const WCHAR *path, const WCHAR *out, vxp_log_fn step, void *c
     return ok;
 }
 
-/* RtlAddFunctionTable and its like: 32-bit programs have no function tables, on any Windows */
-static BOOL names_64bit_only(const char *n)
-{
-    for (; *n; n++) if (starts_i(n, "FunctionTable")) return TRUE;
-    return FALSE;
-}
-
 /* ---- what VistaExt lacks ------------------------------------------------------------------ */
 int vxp_lacks_list(const WCHAR *out)
 {
@@ -813,7 +809,8 @@ int vxp_lacks_list(const WCHAR *out)
         int who[2] = { FROM_NOBODY, FROM_NOBODY };
         for (b = first; b < 2; b++) lacks[b] = (who[b] = who_has(&j[b], a)) >= FROM_RUNTIME;
         if (who[0] == FROM_WINDOWS || who[1] == FROM_WINDOWS) continue;        /* (Windows has it for one kind of program only: as made) */
-        if (names_64bit_only(a->name)) lacks[1] = FALSE;
+        if (a->only == '6') lacks[1] = FALSE;                                   /* (32-bit programs have no function tables, on any Windows) */
+        if (a->only == '3') lacks[0] = FALSE;
         if (!lacks[0] && !lacks[1]) continue;
         since_words(a, since);
         cell(&c, a->name, FALSE); cell(&c, a->dll, FALSE); cell(&c, since, FALSE); cell(&c, area_of(a->dll, a, a->name), FALSE);

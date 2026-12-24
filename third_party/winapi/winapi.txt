@@ -518,13 +518,13 @@ CITextToFullTreeEx		ntquery.dll	ntquery.h	Creates a full command tree using the 
 CITextToSelectTree		ntquery.dll	ntquery.h	Creates a SELECT node for a DBCOMMANDTREE structure using Query Language Dialect 1
 CITextToSelectTreeEx		ntquery.dll	ntquery.h	Creates a SELECT node for a DBCOMMANDTREE structure using the Query Language Dialect that you specify
 CLIPFORMAT_UserFree		ole32.dll	oleidl.h	The CLIPFORMAT_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-CLIPFORMAT_UserFree64		ole32.dll	oleidl.h	The CLIPFORMAT_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+CLIPFORMAT_UserFree64		ole32.dll	oleidl.h	The CLIPFORMAT_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 CLIPFORMAT_UserMarshal		ole32.dll	oleidl.h	The CLIPFORMAT_UserMarshal function (oleidl.h) marshals a CLIPFORMAT object into the RPC buffer
-CLIPFORMAT_UserMarshal64		ole32.dll	oleidl.h	The CLIPFORMAT_UserMarshal64 function (oleidl.h) marshals a CLIPFORMAT object into the RPC buffer
+CLIPFORMAT_UserMarshal64		ole32.dll	oleidl.h	The CLIPFORMAT_UserMarshal64 function (oleidl.h) marshals a CLIPFORMAT object into the RPC buffer	64
 CLIPFORMAT_UserSize		ole32.dll	oleidl.h	The CLIPFORMAT_UserSize function (oleidl.h) calculates the wire size of the CLIPFORMAT object and gets its handle and data
-CLIPFORMAT_UserSize64		ole32.dll	oleidl.h	The CLIPFORMAT_UserSize64 function (oleidl.h) calculates the wire size of the CLIPFORMAT object and gets its handle and data
+CLIPFORMAT_UserSize64		ole32.dll	oleidl.h	The CLIPFORMAT_UserSize64 function (oleidl.h) calculates the wire size of the CLIPFORMAT object and gets its handle and data	64
 CLIPFORMAT_UserUnmarshal		ole32.dll	oleidl.h	The CLIPFORMAT_UserUnmarshal function (oleidl.h) unmarshals a CLIPFORMAT object from the RPC buffer
-CLIPFORMAT_UserUnmarshal64		ole32.dll	oleidl.h	The CLIPFORMAT_UserUnmarshal64 function (oleidl.h) unmarshals a CLIPFORMAT object from the RPC buffer
+CLIPFORMAT_UserUnmarshal64		ole32.dll	oleidl.h	The CLIPFORMAT_UserUnmarshal64 function (oleidl.h) unmarshals a CLIPFORMAT object from the RPC buffer	64
 CLIPOBJ_bEnum		ext-ms-win-core-win32k-common-export-l1-1-0.dll	winddi.h	The CLIPOBJ_bEnum function enumerates a batch of rectangles from a specified clip region; a prior call to CLIPOBJ_cEnumStart determines the order...
 CLIPOBJ_cEnumStart		ext-ms-win-core-win32k-common-export-l1-1-0.dll	winddi.h	The CLIPOBJ_cEnumStart function sets parameters for enumerating rectangles in a specified clip region
 CLIPOBJ_ppoGetPath		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The CLIPOBJ_ppoGetPath function creates a PATHOBJ structure that contains the outline of the specified clip region
@@ -1605,8 +1605,8 @@ CreateTransaction		ktmw32.dll	ktmw32.h	Creates a new transaction object
 CreateTransactionManager		ktmw32.dll	ktmw32.h	Creates a new transaction manager (TM) object and returns a handle with the specified access
 CreateTypeLib		oleaut32.dll	oleauto.h	Provides access to a new object instance that supports the ICreateTypeLib interface
 CreateTypeLib2		oleaut32.dll	oleauto.h	Creates a type library in the current file format
-CreateUmsCompletionList	7	kernel32.dll	winbase.h	Creates a user-mode scheduling (UMS) completion list
-CreateUmsThreadContext	7	kernel32.dll	winbase.h	Creates a user-mode scheduling (UMS) thread context to represent a UMS worker thread
+CreateUmsCompletionList	7	kernel32.dll	winbase.h	Creates a user-mode scheduling (UMS) completion list	64
+CreateUmsThreadContext	7	kernel32.dll	winbase.h	Creates a user-mode scheduling (UMS) thread context to represent a UMS worker thread	64
 CreateUnicastIpAddressEntry		iphlpapi.dll	netioapi.h	Adds a new unicast IP address entry on the local computer
 CreateUpDownControl		comctl32.dll	commctrl.h	Creates an up-down control
 CreateUrlCacheContainerA		wininet.dll	winineti.h	Creates a cache container in the specified cache path to hold cache entries based on the specified name, cache prefix, and container type
@@ -2282,8 +2282,8 @@ DeleteSynchronizationBarrier	8	kernel32.dll,minkernelbase.dll,vertdll.dll,kernel
 DeleteTimerQueue		kernel32.dll	threadpoollegacyapiset.h	Deletes a timer queue
 DeleteTimerQueueEx		kernel32.dll,minkernelbase.dll,kernelbase.dll	threadpoollegacyapiset.h	Deletes a timer queue
 DeleteTimerQueueTimer		kernel32.dll,minkernelbase.dll,kernelbase.dll	threadpoollegacyapiset.h	Removes a timer from the timer queue and optionally waits for currently running timer callback functions to complete before deleting the timer
-DeleteUmsCompletionList	7	kernel32.dll	winbase.h	Deletes the specified user-mode scheduling (UMS) completion list
-DeleteUmsThreadContext	7	kernel32.dll	winbase.h	Deletes the specified user-mode scheduling (UMS) thread context
+DeleteUmsCompletionList	7	kernel32.dll	winbase.h	Deletes the specified user-mode scheduling (UMS) completion list	64
+DeleteUmsThreadContext	7	kernel32.dll	winbase.h	Deletes the specified user-mode scheduling (UMS) thread context	64
 DeleteUnicastIpAddressEntry		iphlpapi.dll	netioapi.h	Deletes an existing unicast IP address entry on the local computer
 DeleteUrlCacheContainerA		wininet.dll	winineti.h	Deletes a cache container (which contains cache entries) based on the specified name
 DeleteUrlCacheContainerW		wininet.dll	winineti.h	Deletes a cache container (which contains cache entries) based on the specified name
@@ -2293,7 +2293,7 @@ DeleteUrlCacheGroup		wininet.dll	wininet.h	Releases the specified GROUPID and an
 DeleteVirtualDiskMetadata	8	virtdisk.dll	virtdisk.h	Deletes metadata from a virtual disk
 DeleteVolumeMountPointA		kernel32.dll,minkernelbase.dll,kernel32legacy.dll,kernelbase.dll	fileapi.h	Deletes a drive letter or mounted folder
 DeleteVolumeMountPointW		kernel32.dll,minkernelbase.dll,kernel32legacy.dll,kernelbase.dll	fileapi.h	Deletes a drive letter or mounted folder
-DequeueUmsCompletionListItems	7	kernel32.dll	winbase.h	Retrieves user-mode scheduling (UMS) worker threads from the specified UMS completion list
+DequeueUmsCompletionListItems	7	kernel32.dll	winbase.h	Retrieves user-mode scheduling (UMS) worker threads from the specified UMS completion list	64
 DeregisterEventSource		advapi32.dll,advapi32legacy.dll	winbase.h	Closes the specified event log
 DeregisterManageableLogClient		clfsw32.dll	clfsmgmtw32.h	Deregisters a client with the log manager
 DeregisterOnlineBackupFromWindowsServerBackup		wsbonline.dll	wsbonline.h	De-registers an already registered Cloud backup provider
@@ -3131,7 +3131,7 @@ EngWritePrinter		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The EngW
 EnterCriticalPolicySection		userenv.dll	userenv.h	The EnterCriticalPolicySection function pauses the application of policy to allow applications to safely read policy settings
 EnterCriticalSection		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	synchapi.h	Waits for ownership of the specified critical section object
 EnterSynchronizationBarrier	8	kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	synchapi.h	Causes the calling thread to wait at a synchronization barrier until the maximum number of threads have entered the barrier
-EnterUmsSchedulingMode	7	kernel32.dll	winbase.h	Converts the calling thread into a user-mode scheduling (UMS) scheduler thread
+EnterUmsSchedulingMode	7	kernel32.dll	winbase.h	Converts the calling thread into a user-mode scheduling (UMS) scheduler thread	64
 EnumCalendarInfoA		kernel32.dll,kernel32legacy.dll,kernelbase.dll	winnls.h	Enumerates calendar information for a specified locale.Note To receive a calendar identifier in addition to calendar information, the application...
 EnumCalendarInfoExA		kernel32.dll,kernel32legacy.dll,kernelbase.dll	winnls.h	Enumerates calendar information for a locale specified by identifier.Note Any application that runs only on Windows Vista and later should use...
 EnumCalendarInfoExEx		kernel32.dll,kernelbase.dll	winnls.h	Enumerates calendar information for a locale specified by name.Note The application should call this function in preference to EnumCalendarInfo or...
@@ -3296,7 +3296,7 @@ EvtSubscribe		wevtapi.dll	winevt.h	Creates a subscription that will receive curr
 EvtUpdateBookmark		wevtapi.dll	winevt.h	Updates the bookmark with information that identifies the specified event
 ExcludeClipRect		gdi32.dll,gdi32full.dll	wingdi.h	The ExcludeClipRect function creates a new clipping region that consists of the existing clipping region minus the specified rectangle
 ExcludeUpdateRgn		user32.dll	winuser.h	The ExcludeUpdateRgn function prevents drawing within invalid areas of a window by excluding an updated region in the window from a clipping region
-ExecuteUmsThread	7	kernel32.dll	winbase.h	Runs the specified UMS worker thread
+ExecuteUmsThread	7	kernel32.dll	winbase.h	Runs the specified UMS worker thread	64
 ExitProcess		kernel32.dll,minkernelbase.dll,kernelbase.dll	processthreadsapi.h	Ends the calling process and all its threads
 ExitThread		kernel32.dll,minkernelbase.dll,kernelbase.dll	processthreadsapi.h	Ends the calling thread
 ExitWindowsEx		user32.dll	winuser.h	Logs off the interactive user, shuts down the system, or shuts down and restarts the system
@@ -3851,8 +3851,8 @@ GetClassInfoExA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves informa
 GetClassInfoExW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about a window class, including a handle to the small icon associated with the window class
 GetClassInfoW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about a window class
 GetClassLongA		user32.dll	winuser.h	Retrieves the specified 32-bit (DWORD) value from the WNDCLASSEX structure associated with the specified window
-GetClassLongPtrA		user32.dll	winuser.h	Retrieves the specified value from the WNDCLASSEX structure associated with the specified window
-GetClassLongPtrW		user32.dll	winuser.h	Retrieves the specified value from the WNDCLASSEX structure associated with the specified window
+GetClassLongPtrA		user32.dll	winuser.h	Retrieves the specified value from the WNDCLASSEX structure associated with the specified window	64
+GetClassLongPtrW		user32.dll	winuser.h	Retrieves the specified value from the WNDCLASSEX structure associated with the specified window	64
 GetClassLongW		user32.dll	winuser.h	Retrieves the specified 32-bit (DWORD) value from the WNDCLASSEX structure associated with the specified window
 GetClassNameA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	The GetClassName function retrieves the name of the class to which the specified window belongs
 GetClassNameW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	The GetClassName function retrieves the name of the class to which the specified window belongs
@@ -3958,7 +3958,7 @@ GetCurrentThemeName		uxtheme.dll	uxtheme.h	Retrieves the name of the current vis
 GetCurrentThread		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	processthreadsapi.h	Retrieves a pseudo handle for the calling thread
 GetCurrentThreadId		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	processthreadsapi.h	Retrieves the thread identifier of the calling thread
 GetCurrentThreadStackLimits	8	kernel32.dll,minkernelbase.dll,kernelbase.dll	processthreadsapi.h	Retrieves the boundaries of the stack that was allocated by the system for the current thread
-GetCurrentUmsThread	7	kernel32.dll	winbase.h	Returns the user-mode scheduling (UMS) thread context of the calling UMS thread
+GetCurrentUmsThread	7	kernel32.dll	winbase.h	Returns the user-mode scheduling (UMS) thread context of the calling UMS thread	64
 GetCursor		user32.dll,ie_stubs.dll,minuser.dll	winuser.h	Retrieves a handle to the current cursor
 GetCursorInfo		user32.dll,ie_stubs.dll,minuser.dll	winuser.h	Retrieves information about the global cursor
 GetCursorPos		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves the position of the mouse cursor, in screen coordinates
@@ -4325,7 +4325,7 @@ GetNetworkParams		iphlpapi.dll	iphlpapi.h	The GetNetworkParams function retrieve
 GetNextDlgGroupItem		user32.dll	winuser.h	Retrieves a handle to the first control in a group of controls that precedes (or follows) the specified control in a dialog box
 GetNextDlgTabItem		user32.dll	winuser.h	Retrieves a handle to the first control that has the WS_TABSTOP style that precedes (or follows) the specified control
 GetNextLogArchiveExtent		clfsw32.dll	clfsw32.h	Retrieves the next set of archive extents in a log archive context
-GetNextUmsListItem	7	kernel32.dll	winbase.h	Returns the next user-mode scheduling (UMS) thread context in a list of thread contexts
+GetNextUmsListItem	7	kernel32.dll	winbase.h	Returns the next user-mode scheduling (UMS) thread context in a list of thread contexts	64
 GetNodeClusterState		clusapi.dll	clusapi.h	Determines whether the Cluster service is installed and running on a node
 GetNotificationResourceManager		ktmw32.dll	ktmw32.h	Requests and receives a notification for a resource manager (RM)
 GetNotificationResourceManagerAsync		ktmw32.dll	ktmw32.h	Requests and receives asynchronous notification for a resource manager (RM)
@@ -4729,8 +4729,8 @@ GetUdpStatistics		iphlpapi.dll	iphlpapi.h	The GetUdpStatistics function retrieve
 GetUdpStatisticsEx		iphlpapi.dll	iphlpapi.h	The GetUdpStatisticsEx function retrieves the User Datagram Protocol (UDP) statistics for the current computer
 GetUdpStatisticsEx2	10.16299	iphlpapi.dll	iphlpapi.h	The GetUdpStatisticsEx2 function retrieves the User Datagram Protocol (UDP) statistics for the current computer
 GetUdpTable		iphlpapi.dll	iphlpapi.h	Retrieves the IPv4 User Datagram Protocol (UDP) listener table
-GetUmsCompletionListEvent	7	kernel32.dll	winbase.h	Retrieves a handle to the event associated with the specified user-mode scheduling (UMS) completion list
-GetUmsSystemThreadInformation	7	kernel32.dll	winbase.h	Queries whether the specified thread is a UMS scheduler thread, a UMS worker thread, or a non-UMS thread
+GetUmsCompletionListEvent	7	kernel32.dll	winbase.h	Retrieves a handle to the event associated with the specified user-mode scheduling (UMS) completion list	64
+GetUmsSystemThreadInformation	7	kernel32.dll	winbase.h	Queries whether the specified thread is a UMS scheduler thread, a UMS worker thread, or a non-UMS thread	64
 GetUniDirectionalAdapterInfo		iphlpapi.dll	iphlpapi.h	The GetUniDirectionalAdapterInfo function retrieves information about the unidirectional adapters installed on the local computer
 GetUnicastIpAddressEntry		iphlpapi.dll	netioapi.h	Retrieves information for an existing unicast IP address entry on the local computer
 GetUnicastIpAddressTable		iphlpapi.dll	netioapi.h	Retrieves the unicast IP address table on the local computer
@@ -4795,8 +4795,8 @@ GetWindowExtEx		gdi32.dll,gdi32full.dll	wingdi.h	This function retrieves the x-e
 GetWindowFeedbackSetting	8	user32.dll,minuser.dll	winuser.h	Retrieves the feedback configuration for a window
 GetWindowInfo		user32.dll,minuser.dll	winuser.h	Retrieves information about the specified window
 GetWindowLongA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window
-GetWindowLongPtrA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window
-GetWindowLongPtrW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window
+GetWindowLongPtrA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window	64
+GetWindowLongPtrW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window	64
 GetWindowLongW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Retrieves information about the specified window
 GetWindowModuleFileNameA		user32.dll	winuser.h	Retrieves the full path and file name of the module associated with the specified window handle
 GetWindowModuleFileNameW		user32.dll	winuser.h	Retrieves the full path and file name of the module associated with the specified window handle
@@ -4855,13 +4855,13 @@ GrayStringA		user32.dll	winuser.h	The GrayString function draws gray text at the
 GrayStringW		user32.dll	winuser.h	The GrayString function draws gray text at the specified location
 GridPattern_GetItem		uiautomationcore.dll	uiautomationcoreapi.h	Gets the node for an item in a grid
 HACCEL_UserFree		ole32.dll	oleidl.h	The HACCEL_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-HACCEL_UserFree64		ole32.dll	oleidl.h	The HACCEL_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+HACCEL_UserFree64		ole32.dll	oleidl.h	The HACCEL_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 HACCEL_UserMarshal		ole32.dll	oleidl.h	Marshals a HACCEL into the RPC buffer
-HACCEL_UserMarshal64		ole32.dll	oleidl.h	Marshals a HACCEL object into the RPC buffer
+HACCEL_UserMarshal64		ole32.dll	oleidl.h	Marshals a HACCEL object into the RPC buffer	64
 HACCEL_UserSize		ole32.dll	oleidl.h	The HACCEL_UserSize function (oleidl.h) calculates the wire size of the HACCEL object and gets its handle and data
-HACCEL_UserSize64		ole32.dll	oleidl.h	The HACCEL_UserSize64 function (oaild.h) calculates the wire size of the HACCEL object and gets its handle and data
+HACCEL_UserSize64		ole32.dll	oleidl.h	The HACCEL_UserSize64 function (oaild.h) calculates the wire size of the HACCEL object and gets its handle and data	64
 HACCEL_UserUnmarshal		ole32.dll	oleidl.h	The HACCEL_UserUnmarshal function (oleidl.h) unmarshals a HACCEL object from the RPC buffer
-HACCEL_UserUnmarshal64		ole32.dll	oleidl.h	The HACCEL_UserUnmarshal64 function (oleidl.h) unmarshals a HACCEL object from the RPC buffer
+HACCEL_UserUnmarshal64		ole32.dll	oleidl.h	The HACCEL_UserUnmarshal64 function (oleidl.h) unmarshals a HACCEL object from the RPC buffer	64
 HBA_CloseAdapter		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h	
 HBA_FreeLibrary		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h	
 HBA_GetAdapterAttributes		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h	
@@ -4872,65 +4872,65 @@ HBA_LoadLibrary		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h
 HBA_OpenAdapter		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h	Opens a host bus adapter (HBA), and returns its handle
 HBA_RefreshAdapterConfiguration		ext-ms-win-storage-hbaapi-l1-1-1.dll	hbaapi.h	
 HBITMAP_UserFree		ole32.dll	objidl.h	Frees resources on the server side when called by RPC stub files
-HBITMAP_UserFree64		ole32.dll	objidl.h	Frees resources on the server side when called by RPC stub files
+HBITMAP_UserFree64		ole32.dll	objidl.h	Frees resources on the server side when called by RPC stub files	64
 HBITMAP_UserMarshal		ole32.dll	objidl.h	Marshals an HBITMAP object into the RPC buffer
-HBITMAP_UserMarshal64		ole32.dll	objidl.h	Marshals an HBITMAP object into the RPC buffer
+HBITMAP_UserMarshal64		ole32.dll	objidl.h	Marshals an HBITMAP object into the RPC buffer	64
 HBITMAP_UserSize		ole32.dll	objidl.h	Calculates the wire size of the HBITMAP object and gets its handle and data
-HBITMAP_UserSize64		ole32.dll	objidl.h	Calculates the wire size of the HBITMAP object and gets its handle and data
+HBITMAP_UserSize64		ole32.dll	objidl.h	Calculates the wire size of the HBITMAP object and gets its handle and data	64
 HBITMAP_UserUnmarshal		ole32.dll	objidl.h	Unmarshals an HBITMAP object from the RPC buffer
-HBITMAP_UserUnmarshal64		ole32.dll	objidl.h	Unmarshals an HBITMAP object from the RPC buffer
+HBITMAP_UserUnmarshal64		ole32.dll	objidl.h	Unmarshals an HBITMAP object from the RPC buffer	64
 HDC_UserFree		ole32.dll	oleidl.h	The HDC_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-HDC_UserFree64		ole32.dll	oleidl.h	The HDC_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+HDC_UserFree64		ole32.dll	oleidl.h	The HDC_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 HDC_UserMarshal		ole32.dll	oleidl.h	The HDC_UserMarshal function (oleidl.h) marshals a HDC object into the RPC buffer
-HDC_UserMarshal64		ole32.dll	oleidl.h	The HDC_UserMarshal64 function (oleidl.h) marshals a HDC object into the RPC buffer
+HDC_UserMarshal64		ole32.dll	oleidl.h	The HDC_UserMarshal64 function (oleidl.h) marshals a HDC object into the RPC buffer	64
 HDC_UserSize		ole32.dll	oleidl.h	The HDC_UserSize function (oleidl.h) calculates the wire size of the HDC object and gets its handle and data
-HDC_UserSize64		ole32.dll	oleidl.h	The HDC_UserSize64 function (oleidl.h) calculates the wire size of the HDC object and gets its handle and data
+HDC_UserSize64		ole32.dll	oleidl.h	The HDC_UserSize64 function (oleidl.h) calculates the wire size of the HDC object and gets its handle and data	64
 HDC_UserUnmarshal		ole32.dll	oleidl.h	The HDC_UserUnmarshal function (oleidl.h) unmarshals a HDC object from the RPC buffer
-HDC_UserUnmarshal64		ole32.dll	oleidl.h	The HDC_UserUnmarshal64 function (oleidl.h) unmarshals a HDC object from the RPC buffer
+HDC_UserUnmarshal64		ole32.dll	oleidl.h	The HDC_UserUnmarshal64 function (oleidl.h) unmarshals a HDC object from the RPC buffer	64
 HGLOBAL_UserFree		ole32.dll	oleidl.h	The HGLOBAL_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-HGLOBAL_UserFree64		ole32.dll	oleidl.h	The HGLOBAL_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+HGLOBAL_UserFree64		ole32.dll	oleidl.h	The HGLOBAL_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 HGLOBAL_UserMarshal		ole32.dll	oleidl.h	Marshals a HGLOBAL into the RPC buffer
-HGLOBAL_UserMarshal64		ole32.dll	oleidl.h	Marshals a HGLOBAL object into the RPC buffer
+HGLOBAL_UserMarshal64		ole32.dll	oleidl.h	Marshals a HGLOBAL object into the RPC buffer	64
 HGLOBAL_UserSize		ole32.dll	oleidl.h	The HGLOBAL_UserSize function (oleidl.h) calculates the wire size of the HGLOBAL object and gets its handle and data
-HGLOBAL_UserSize64		ole32.dll	oleidl.h	The HGLOBAL_UserSize64 function (oleidl.h) calculates the wire size of the HGLOBAL object and gets its handle and data
+HGLOBAL_UserSize64		ole32.dll	oleidl.h	The HGLOBAL_UserSize64 function (oleidl.h) calculates the wire size of the HGLOBAL object and gets its handle and data	64
 HGLOBAL_UserUnmarshal		ole32.dll	oleidl.h	The HGLOBAL_UserUnmarshal function (oleidl.h) unmarshals a HGLOBAL object from the RPC buffer
-HGLOBAL_UserUnmarshal64		ole32.dll	oleidl.h	The HGLOBAL_UserUnmarshal64 function (oleidl.h) unmarshals a HGLOBAL object from the RPC buffer
+HGLOBAL_UserUnmarshal64		ole32.dll	oleidl.h	The HGLOBAL_UserUnmarshal64 function (oleidl.h) unmarshals a HGLOBAL object from the RPC buffer	64
 HIMAGELIST_QueryInterface		comctl32.dll	commctrl.h	Retrieves a pointer to an IImageList or IImageList2 object that corresponds to the image list's HIMAGELIST handle
 HMENU_UserFree		ole32.dll	oleidl.h	The HMENU_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-HMENU_UserFree64		ole32.dll	oleidl.h	The HMENU_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+HMENU_UserFree64		ole32.dll	oleidl.h	The HMENU_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 HMENU_UserMarshal		ole32.dll	oleidl.h	The HMENU_UserMarshal function (oleidl.h) marshals a HMENU into the RPC buffer
-HMENU_UserMarshal64		ole32.dll	oleidl.h	The HMENU_UserMarshal64 function (oleidl.h) marshals a HMENU into the RPC buffer
+HMENU_UserMarshal64		ole32.dll	oleidl.h	The HMENU_UserMarshal64 function (oleidl.h) marshals a HMENU into the RPC buffer	64
 HMENU_UserSize		ole32.dll	oleidl.h	The HMENU_UserSize function (oleidl.h) calculates the wire size of the HMENU object and gets its handle and data
-HMENU_UserSize64		ole32.dll	oleidl.h	The HMENU_UserSize64 function (oleidl.h) calculates the wire size of the HMENU object and gets its handle and data
+HMENU_UserSize64		ole32.dll	oleidl.h	The HMENU_UserSize64 function (oleidl.h) calculates the wire size of the HMENU object and gets its handle and data	64
 HMENU_UserUnmarshal		ole32.dll	oleidl.h	The HMENU_UserUnmarshal function (oleidl.h) unmarshals a HMENU object from the RPC buffer
-HMENU_UserUnmarshal64		ole32.dll	oleidl.h	The HMENU_UserUnmarshal64 function (oleidl.h) unmarshals a HMENU object from the RPC buffer
+HMENU_UserUnmarshal64		ole32.dll	oleidl.h	The HMENU_UserUnmarshal64 function (oleidl.h) unmarshals a HMENU object from the RPC buffer	64
 HPALETTE_UserFree		ole32.dll	ocidl.h	Frees resources on the server side when called by RPC stub files (HPALETTE_UserFree)
-HPALETTE_UserFree64		ole32.dll	ocidl.h	Frees resources on the server side when called by RPC stub files
+HPALETTE_UserFree64		ole32.dll	ocidl.h	Frees resources on the server side when called by RPC stub files	64
 HPALETTE_UserMarshal		ole32.dll	ocidl.h	Marshals an HPALETTE object into the RPC buffer
-HPALETTE_UserMarshal64		ole32.dll	ocidl.h	Marshals an HPALETTE object into the RPC buffer
+HPALETTE_UserMarshal64		ole32.dll	ocidl.h	Marshals an HPALETTE object into the RPC buffer	64
 HPALETTE_UserSize		ole32.dll	ocidl.h	Calculates the wire size of the HPALETTE object and gets its handle and data
-HPALETTE_UserSize64		ole32.dll	ocidl.h	Calculates the wire size of the HPALETTE object and gets its handle and data
+HPALETTE_UserSize64		ole32.dll	ocidl.h	Calculates the wire size of the HPALETTE object and gets its handle and data	64
 HPALETTE_UserUnmarshal		ole32.dll	ocidl.h	Unmarshals an HPALETTE object from the RPC buffer
-HPALETTE_UserUnmarshal64		ole32.dll	ocidl.h	Unmarshals an HPALETTE object from the RPC buffer
+HPALETTE_UserUnmarshal64		ole32.dll	ocidl.h	Unmarshals an HPALETTE object from the RPC buffer	64
 HSTRING_UserFree	8	combase.dll	inspectable.h	The HSTRING_UserFree function (inspectable.h) frees resources on the server side when called by RPC stub files
-HSTRING_UserFree64	8	combase.dll	inspectable.h	The HSTRING_UserFree64 function (inspectable.h) frees resources on the server side when called by RPC stub files
+HSTRING_UserFree64	8	combase.dll	inspectable.h	The HSTRING_UserFree64 function (inspectable.h) frees resources on the server side when called by RPC stub files	64
 HSTRING_UserMarshal	8	combase.dll	inspectable.h	The HSTRING_UserMarshal function (inspectable.h) marshals an HSTRING object into the RPC buffer
-HSTRING_UserMarshal64	8	combase.dll	inspectable.h	The HSTRING_UserMarshal64 function (inspectable.h) marshals an HSTRING object into the RPC buffer
+HSTRING_UserMarshal64	8	combase.dll	inspectable.h	The HSTRING_UserMarshal64 function (inspectable.h) marshals an HSTRING object into the RPC buffer	64
 HSTRING_UserSize	8	combase.dll	inspectable.h	The HSTRING_UserSize function (inspectable.h) calculates the wire size of the HSTRING object, and gets its handle and data
-HSTRING_UserSize64	8	combase.dll	inspectable.h	The HSTRING_UserSize64 function (inspectable.h) calculates the wire size of the HSTRING object, and gets its handle and data
+HSTRING_UserSize64	8	combase.dll	inspectable.h	The HSTRING_UserSize64 function (inspectable.h) calculates the wire size of the HSTRING object, and gets its handle and data	64
 HSTRING_UserUnmarshal	8	combase.dll	inspectable.h	The HSTRING_UserUnmarshal function (inspectable.h) unmarshals an HSTRING object from the RPC buffer
-HSTRING_UserUnmarshal64	8	combase.dll	inspectable.h	The HSTRING_UserUnmarshal64 function (inspectable.h) unmarshals an HSTRING object from the RPC buffer
+HSTRING_UserUnmarshal64	8	combase.dll	inspectable.h	The HSTRING_UserUnmarshal64 function (inspectable.h) unmarshals an HSTRING object from the RPC buffer	64
 HT_ComputeRGBGammaTable		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The HT_ComputeRGBGammaTable function causes GDI to compute device red, green, and blue intensities based on gamma numbers
 HT_Get8BPPFormatPalette		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The HT_Get8BPPFormatPalette function returns a halftone palette for use on standard 8-bits per pixel device types
 HT_Get8BPPMaskPalette		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The HT_Get8BPPMaskPalette function returns a mask palette for an 8-bits-per-pixel device type
 HWND_UserFree		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
-HWND_UserFree64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
+HWND_UserFree64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h		64
 HWND_UserMarshal		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
-HWND_UserMarshal64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
+HWND_UserMarshal64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h		64
 HWND_UserSize		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
-HWND_UserSize64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
+HWND_UserSize64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h		64
 HWND_UserUnmarshal		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
-HWND_UserUnmarshal64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h	
+HWND_UserUnmarshal64		api-ms-win-core-marshal-l1-1-0.dll	corewindow.h		64
 HandleLogFull		clfsw32.dll	clfsmgmtw32.h	Called by a managed log client when an attempt to reserve or append to a log fails with a log full error message
 HasExpandedResources		gamemode.dll	expandedresources.h	Gets the current resource state (that is, whether the app is running in Game Mode or shared mode)
 HashData		shlwapi.dll,kernelbase.dll	shlwapi.h	Hashes an array of data
@@ -5381,13 +5381,13 @@ InstallLogPolicy		clfsw32.dll	clfsmgmtw32.h	Installs (sets) a policy for a log
 InstallPerfDllA		loadperf.dll	loadperf.h	Installs performance counter strings, as defined in an input .ini file, into the system registry
 InstallPerfDllW		loadperf.dll	loadperf.h	Installs performance counter strings, as defined in an input .ini file, into the system registry
 InstantiateComponentFromPackage	8.1	comppkgsup.dll	comppkgsup.h	Creates an instance of a class in an application package
-InterlockedCompareExchange		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic compare-and-exchange operation on the specified values
-InterlockedCompareExchange64		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic compare-and-exchange operation on the specified values
-InterlockedDecrement		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Decrements (decreases by one) the value of the specified 32-bit variable as an atomic operation
-InterlockedExchange		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Sets a 32-bit variable to the specified value as an atomic operation
-InterlockedExchangeAdd		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic addition of two 32-bit values
+InterlockedCompareExchange		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic compare-and-exchange operation on the specified values	32
+InterlockedCompareExchange64		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic compare-and-exchange operation on the specified values	32
+InterlockedDecrement		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Decrements (decreases by one) the value of the specified 32-bit variable as an atomic operation	32
+InterlockedExchange		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Sets a 32-bit variable to the specified value as an atomic operation	32
+InterlockedExchangeAdd		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Performs an atomic addition of two 32-bit values	32
 InterlockedFlushSList		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	interlockedapi.h	Removes all items from a singly linked list
-InterlockedIncrement		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Increments (increases by one) the value of the specified 32-bit variable as an atomic operation
+InterlockedIncrement		kernel32.dll,minkernelbase.dll,kernelbase.dll	winnt.h	Increments (increases by one) the value of the specified 32-bit variable as an atomic operation	32
 InterlockedPopEntrySList		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	interlockedapi.h	Removes an item from the front of a singly linked list
 InterlockedPushEntrySList		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	interlockedapi.h	Inserts an item at the front of a singly linked list
 InterlockedPushListSListEx	8	kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	interlockedapi.h	Inserts a singly-linked list at the front of another singly linked list
@@ -6036,7 +6036,7 @@ MakeSignature		secur32.dll	sspi.h	Generates a cryptographic checksum of the mess
 MakeSureDirectoryPathExists		dbghelp.dll,imagehlp.dll	dbghelp.h	Creates all the directories in the specified path, beginning with the root
 MakeWordList		inkobjcore.dll	recapis.h	Creates a word list
 MapAndLoad		imagehlp.dll	imagehlp.h	Maps an image and preloads data from the mapped file
-MapDebugInformation		dbghelp.dll	dbghelp.h	Obtains access to the debugging information for an image
+MapDebugInformation		dbghelp.dll	dbghelp.h	Obtains access to the debugging information for an image	32
 MapDialogRect		user32.dll	winuser.h	Converts the specified dialog box units to screen units (pixels)
 MapFileAndCheckSumA		imagehlp.dll	imagehlp.h	Computes the checksum of the specified file
 MapFileAndCheckSumW		imagehlp.dll	imagehlp.h	Computes the checksum of the specified file
@@ -6857,7 +6857,7 @@ NotifyUnicastIpAddressChange		iphlpapi.dll	netioapi.h	Registers to be notified f
 NotifyWinEvent		user32.dll,minuser.dll	winuser.h	Signals the system that a predefined event occurred
 NtClose		ntdll.dll	winternl.h	Deprecated
 NtCreateFile		ntdll.dll	winternl.h	Creates a new file or directory, or opens an existing file, device, directory, or volume
-NtCurrentTeb	7	ntdll.dll	winnt.h	The NtCurrentTeb routine returns a pointer to the Thread Environment Block (TEB) of the current thread
+NtCurrentTeb	7	ntdll.dll	winnt.h	The NtCurrentTeb routine returns a pointer to the Thread Environment Block (TEB) of the current thread	32
 NtDeviceIoControlFile		ntdll.dll	winternl.h	Deprecated
 NtNotifyChangeMultipleKeys		ntdll.dll	winternl.h	Requests notification when a registry key or any of its subkeys changes
 NtOpenFile		ntdll.dll	winternl.h	Opens an existing file, device, directory, or volume, and returns a handle for the file object
@@ -7968,7 +7968,7 @@ QueryThreadpoolStackInformation	7	kernel32.dll,minkernelbase.dll,kernelbase.dll	
 QueryTraceA		advapi32.dll	evntrace.h	The QueryTraceA (ANSI) function (evntrace.h) retrieves the property settings and session statistics for the specified event tracing session
 QueryTraceProcessingHandle	10.16299	advapi32.dll,sechost.dll	evntrace.h	
 QueryTraceW		advapi32.dll	evntrace.h	The QueryTraceW (Unicode) function (evntrace.h) retrieves the property settings and session statistics for the specified event tracing session
-QueryUmsThreadInformation	7	kernel32.dll	winbase.h	Retrieves information about the specified user-mode scheduling (UMS) worker thread
+QueryUmsThreadInformation	7	kernel32.dll	winbase.h	Retrieves information about the specified user-mode scheduling (UMS) worker thread	64
 QueryUnbiasedInterruptTime	8	kernel32.dll,minkernelbase.dll,kernelbase.dll	realtimeapiset.h	Gets the current unbiased interrupt-time count, in units of 100 nanoseconds
 QueryUnbiasedInterruptTimePrecise	10	kernel32.dll,minkernelbase.dll,kernelbase.dll	realtimeapiset.h	Gets the current unbiased interrupt-time count, in a more precise form than QueryUnbiasedInterruptTime does
 QueryUsersOnEncryptedFile		advapi32.dll	winefs.h	Retrieves a list of users for the specified file
@@ -8771,8 +8771,8 @@ RsopAccessCheckByType		userenv.dll	userenv.h	The RSoPAccessCheckByType function 
 RsopFileAccessCheck		userenv.dll	userenv.h	The RSoPFileAccessCheck function determines whether a file's security descriptor grants a specified set of file access rights to the client...
 RsopResetPolicySettingStatus		userenv.dll	userenv.h	The RSoPResetPolicySettingStatus function unlinks the RSOP_PolicySettingStatus instance from its RSOP_PolicySetting instance
 RsopSetPolicySettingStatus		userenv.dll	userenv.h	The RSoPSetPolicySettingStatus function creates an instance of RSOP_PolicySettingStatus and an instance of RSOP_PolicySettingLink
-RtlAddFunctionTable		kernel32.dll,ntdll.dll	winnt.h	Adds a dynamic function table to the dynamic function table list
-RtlAddGrowableFunctionTable	8	ntdll.dll	winnt.h	Informs the system of a dynamic function table representing a region of memory containing code
+RtlAddFunctionTable		kernel32.dll,ntdll.dll	winnt.h	Adds a dynamic function table to the dynamic function table list	64
+RtlAddGrowableFunctionTable	8	ntdll.dll	winnt.h	Informs the system of a dynamic function table representing a region of memory containing code	64
 RtlAnsiStringToUnicodeString		ntdll.dll	winternl.h	Converts the specified ANSI source string into a Unicode string
 RtlCaptureContext		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Retrieves a context record in the context of the caller
 RtlCaptureStackBackTrace		ntdll.dll	winnt.h	The RtlCaptureStackBackTrace routine captures a stack back trace by walking up the stack and recording the information for each frame
@@ -8780,8 +8780,8 @@ RtlCharToInteger		ntdll.dll	winternl.h	Converts a character string to an integer
 RtlConvertDeviceFamilyInfoToString	10.18362	ntdll.dll	winnt.h	Retrieves string representations of device family info
 RtlConvertSidToUnicodeString		ntdll.dll	winternl.h	Converts a security identifier (SID) to its Unicode character representation
 RtlDecryptMemory		advapi32.dll	ntsecapi.h	Decrypts memory contents previously encrypted by the RtlEncryptMemory function
-RtlDeleteFunctionTable		kernel32.dll,ntdll.dll	winnt.h	Removes a dynamic function table from the dynamic function table list
-RtlDeleteGrowableFunctionTable	8	ntdll.dll	winnt.h	Informs the system that a previously reported dynamic function table is no longer in use
+RtlDeleteFunctionTable		kernel32.dll,ntdll.dll	winnt.h	Removes a dynamic function table from the dynamic function table list	64
+RtlDeleteGrowableFunctionTable	8	ntdll.dll	winnt.h	Informs the system that a previously reported dynamic function table is no longer in use	64
 RtlEncryptMemory		advapi32.dll	ntsecapi.h	Encrypts memory contents
 RtlEthernetAddressToStringA	7	ntdll.dll	ip2string.h	Converts a binary Ethernet address to a string representation of the Ethernet MAC address
 RtlEthernetAddressToStringW	7	ntdll.dll	ip2string.h	Converts a binary Ethernet address to a string representation of the Ethernet MAC address
@@ -8792,11 +8792,11 @@ RtlFreeAnsiString		ntdll.dll	winternl.h	Frees the string buffer allocated by Rtl
 RtlFreeOemString		ntdll.dll	winternl.h	Frees the string buffer allocated by RtlUnicodeStringToOemString
 RtlFreeUnicodeString		ntdll.dll	winternl.h	Frees the string buffer allocated by RtlAnsiStringToUnicodeString or by RtlUpcaseUnicodeString
 RtlGenRandom		advapi32.dll	ntsecapi.h	Generates a pseudo-random number
-RtlGrowFunctionTable	8	ntdll.dll	winnt.h	Reports that a dynamic function table has increased in size
+RtlGrowFunctionTable	8	ntdll.dll	winnt.h	Reports that a dynamic function table has increased in size	64
 RtlInitString		ntdll.dll	winternl.h	Initializes a counted string
 RtlInitUnicodeString		ntdll.dll	winternl.h	Initializes a counted Unicode string
 RtlInitializeSListHead		ntdll.dll	winnt.h	Initializes the head of a singly linked list
-RtlInstallFunctionTableCallback		kernel32.dll,ntdll.dll	winnt.h	Adds a dynamic function table to the dynamic function table list
+RtlInstallFunctionTableCallback		kernel32.dll,ntdll.dll	winnt.h	Adds a dynamic function table to the dynamic function table list	64
 RtlInterlockedFlushSList		ntdll.dll	winnt.h	Removes all items from a singly linked list
 RtlInterlockedPopEntrySList		ntdll.dll	winnt.h	Removes an item from the front of a singly linked list
 RtlInterlockedPushEntrySList		ntdll.dll	winnt.h	Inserts an item at the front of a singly linked list
@@ -8819,12 +8819,12 @@ RtlIpv6StringToAddressW		ntdll.dll	ip2string.h	Converts a string representation 
 RtlIsEcCode		api-ms-win-core-rtlsupport-l1-2-2.dll	winnt.h	Returns a value indicating if the code pointed to by the supplied pointer is ARM emulation-compatible (ARM64EC)
 RtlIsNameLegalDOS8Dot3		ntdll.dll	winternl.h	Determines whether or not a specified name can be used to create a file on the FAT file system
 RtlLocalTimeToSystemTime		ntdll.dll	winternl.h	Converts the specified local time to system time
-RtlLookupFunctionEntry		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Searches the active function tables for an entry that corresponds to the specified PC value
+RtlLookupFunctionEntry		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Searches the active function tables for an entry that corresponds to the specified PC value	64
 RtlNtStatusToDosError		ntdll.dll	winternl.h	Converts the specified NTSTATUS code to its equivalent system error code
 RtlPcToFileHeader		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Retrieves the base address of the image that contains the specified PC value
 RtlQueryDepthSList		ntdll.dll	winnt.h	Retrieves the number of entries in the specified singly linked list
 RtlRaiseException		ntdll.dll	rtlsupportapi.h	Raises an exception
-RtlRestoreContext		kernel32.dll,ntdll.dll	winnt.h	Restores the context of the caller to the specified context record
+RtlRestoreContext		kernel32.dll,ntdll.dll	winnt.h	Restores the context of the caller to the specified context record	64
 RtlTimeToSecondsSince1970		ntdll.dll	winternl.h	Converts the specified 64-bit system time to the number of seconds since the beginning of January 1, 1970
 RtlUnicodeStringToAnsiString		ntdll.dll	winternl.h	Converts the specified Unicode source string into an ANSI string
 RtlUnicodeStringToOemString		ntdll.dll	winternl.h	Converts the specified Unicode source string into an OEM string
@@ -8832,8 +8832,8 @@ RtlUnicodeToMultiByteSize		ntdll.dll	winternl.h	Determines how many bytes are ne
 RtlUniform		ntdll.dll	winternl.h	Generates a uniform random number using D.H. Lehmer's 1948 algorithm
 RtlUnwind		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Initiates an unwind of procedure call frames
 RtlUnwind2		kernel32.dll	winnt.h	Initiates an unwind of procedure call frames
-RtlUnwindEx		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Initiates an unwind of procedure call frames
-RtlVirtualUnwind		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Retrieves the invocation context of the function that precedes the specified function context
+RtlUnwindEx		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Initiates an unwind of procedure call frames	64
+RtlVirtualUnwind		kernel32.dll,vertdll.dll,ntdll.dll	winnt.h	Retrieves the invocation context of the function that precedes the specified function context	64
 RtmAddNextHop		rtm.dll	rtmv2.h	The RtmAddNextHop function adds a new next-hop entry or updates an existing next-hop entry to a client's next-hop list
 RtmAddRouteToDest		rtm.dll	rtmv2.h	The RtmAddRouteToDest function adds a new route to the routing table or updates an existing route in the routing table
 RtmBlockMethods		rtm.dll	rtmv2.h	The RtmBlockMethods function blocks or unblocks the execution of methods for a specified destination, route, or next hop, or for all destinations,...
@@ -9306,13 +9306,13 @@ SRRemoveRestorePoint		srclient.dll	srrestoreptapi.h	Deletes the specified restor
 SRSetRestorePointA		srclient.dll,sfc.dll	srrestoreptapi.h	Specifies the beginning and the ending of a set of changes so that System Restore can create a restore point
 SRSetRestorePointW		srclient.dll,sfc.dll	srrestoreptapi.h	Specifies the beginning and the ending of a set of changes so that System Restore can create a restore point
 STGMEDIUM_UserFree		ole32.dll	oleidl.h	The STGMEDIUM_UserFree function (oleidl.h) frees resources on the server side when called by RPC stub files
-STGMEDIUM_UserFree64		ole32.dll	oleidl.h	The STGMEDIUM_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files
+STGMEDIUM_UserFree64		ole32.dll	oleidl.h	The STGMEDIUM_UserFree64 function (oleidl.h) frees resources on the server side when called by RPC stub files	64
 STGMEDIUM_UserMarshal		ole32.dll	oleidl.h	The STGMEDIUM_UserMarshal function (oleidl.h) marshals a STGMEDIUM object into the RPC buffer
-STGMEDIUM_UserMarshal64		ole32.dll	oleidl.h	The STGMEDIUM_UserMarshal64 function (oleidl.h) marshals a STGMEDIUM object into the RPC buffer
+STGMEDIUM_UserMarshal64		ole32.dll	oleidl.h	The STGMEDIUM_UserMarshal64 function (oleidl.h) marshals a STGMEDIUM object into the RPC buffer	64
 STGMEDIUM_UserSize		ole32.dll	oleidl.h	The STGMEDIUM_UserSize function (oleidl.h) calculates the wire size of the STGMEDIUM object and gets its handle and data
-STGMEDIUM_UserSize64		ole32.dll	oleidl.h	The STGMEDIUM_UserSize64 function (oleidl.h) calculates the wire size of the STGMEDIUM object and gets its handle and data
+STGMEDIUM_UserSize64		ole32.dll	oleidl.h	The STGMEDIUM_UserSize64 function (oleidl.h) calculates the wire size of the STGMEDIUM object and gets its handle and data	64
 STGMEDIUM_UserUnmarshal		ole32.dll	oleidl.h	The STGMEDIUM_UserUnmarshal function (oleidl.h) unmarshals a STGMEDIUM object from the RPC buffer
-STGMEDIUM_UserUnmarshal64		ole32.dll	oleidl.h	The STGMEDIUM_UserUnmarshal64 function (oleidl.h) unmarshals a STGMEDIUM object from the RPC buffer
+STGMEDIUM_UserUnmarshal64		ole32.dll	oleidl.h	The STGMEDIUM_UserUnmarshal64 function (oleidl.h) unmarshals a STGMEDIUM object from the RPC buffer	64
 STROBJ_bEnum		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The STROBJ_bEnum function enumerates glyph identities and positions
 STROBJ_bEnumPositionsOnly		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The STROBJ_bEnumPositionsOnly function enumerates glyph identities and positions for a specified text string, but does not create cached glyph bitmaps
 STROBJ_bGetAdvanceWidths		ext-ms-win-core-win32k-full-export-l1-1-0.dll	winddi.h	The STROBJ_bGetAdvanceWidths function retrieves an array of vectors specifying the probable widths of glyphs making up a specified string
@@ -9487,8 +9487,8 @@ SetCaretBlinkTime		user32.dll,ie_stubs.dll	winuser.h	Sets the caret blink time t
 SetCaretPos		user32.dll,ie_stubs.dll	winuser.h	Moves the caret to the specified coordinates
 SetCatalogState		ntquery.dll	ntquery.h	Sets the catalog state for backup or other purposes
 SetClassLongA		user32.dll	winuser.h	Replaces the specified 32-bit (long) value at the specified offset into the extra class memory or the WNDCLASSEX structure for the class to which...
-SetClassLongPtrA		user32.dll	winuser.h	Replaces the specified value at the specified offset in the extra class memory or the WNDCLASSEX structure for the class to which the specified...
-SetClassLongPtrW		user32.dll	winuser.h	Replaces the specified value at the specified offset in the extra class memory or the WNDCLASSEX structure for the class to which the specified...
+SetClassLongPtrA		user32.dll	winuser.h	Replaces the specified value at the specified offset in the extra class memory or the WNDCLASSEX structure for the class to which the specified...	64
+SetClassLongPtrW		user32.dll	winuser.h	Replaces the specified value at the specified offset in the extra class memory or the WNDCLASSEX structure for the class to which the specified...	64
 SetClassLongW		user32.dll	winuser.h	Replaces the specified 32-bit (long) value at the specified offset into the extra class memory or the WNDCLASSEX structure for the class to which...
 SetClassWord		user32.dll	winuser.h	Replaces the 16-bit (WORD) value at the specified offset into the extra class memory for the window class to which the specified window belongs
 SetClipboardData		user32.dll,minuser.dll,ie_stubs.dll	winuser.h	Places data on the clipboard in a specified clipboard format
@@ -9807,7 +9807,7 @@ SetTimer		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Creates a timer with the
 SetTokenInformation		advapi32.dll,minkernelbase.dll,kernelbase.dll	securitybaseapi.h	Sets various types of information for a specified access token
 SetTraceCallback		sechost.dll,advapi32.dll,kernelbase.dll	evntrace.h	
 SetTransactionInformation		ktmw32.dll	ktmw32.h	Sets the transaction information for the specified transaction
-SetUmsThreadInformation	7	kernel32.dll	winbase.h	Sets application-specific context information for the specified user-mode scheduling (UMS) worker thread
+SetUmsThreadInformation	7	kernel32.dll	winbase.h	Sets application-specific context information for the specified user-mode scheduling (UMS) worker thread	64
 SetUnhandledExceptionFilter		kernel32.dll,minkernelbase.dll,vertdll.dll,kernelbase.dll	errhandlingapi.h	Enables an application to supersede the top-level exception handler of each thread of a process
 SetUnicastIpAddressEntry		iphlpapi.dll	netioapi.h	Sets the properties of an existing unicast IP address entry on the local computer
 SetUrlCacheEntryGroupA		wininet.dll	wininet.h	The SetUrlCacheEntryGroup function (wininet.h) adds entries to or removes entries from a cache group
@@ -9840,8 +9840,8 @@ SetWindowDisplayAffinity	7	user32.dll	winuser.h	Stores the display affinity sett
 SetWindowExtEx		gdi32.dll,gdi32full.dll	wingdi.h	The SetWindowExtEx function sets the horizontal and vertical extents of the window for a device context by using the specified values
 SetWindowFeedbackSetting	8	user32.dll,minuser.dll	winuser.h	Sets the feedback configuration for a window
 SetWindowLongA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window
-SetWindowLongPtrA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window
-SetWindowLongPtrW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window
+SetWindowLongPtrA		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window	64
+SetWindowLongPtrW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window	64
 SetWindowLongW		user32.dll,ie_shims.dll,minuser.dll	winuser.h	Changes an attribute of the specified window
 SetWindowOrgEx		gdi32.dll,gdi32full.dll	wingdi.h	The SetWindowOrgEx function specifies which window point maps to the viewport origin (0,0)
 SetWindowPlacement		user32.dll	winuser.h	Sets the show state and the restored, minimized, and maximized positions of the specified window
@@ -10942,7 +10942,7 @@ UiaRemoveEvent		uiautomationcore.dll	uiautomationcoreapi.h	Removes a listener fo
 UiaReturnRawElementProvider		uiautomationcore.dll	uiautomationcoreapi.h	Gets an interface to the UI Automation provider for a window
 UiaSetFocus		uiautomationcore.dll	uiautomationcoreapi.h	Sets the input focus to the specified element in the UI
 UiaTextRangeRelease		uiautomationcore.dll	uiautomationcoreapi.h	Deletes an allocated text range object from memory
-UmsThreadYield	7	kernel32.dll	winbase.h	Yields control to the user-mode scheduling (UMS) scheduler thread on which the calling UMS worker thread is running
+UmsThreadYield	7	kernel32.dll	winbase.h	Yields control to the user-mode scheduling (UMS) scheduler thread on which the calling UMS worker thread is running	64
 UnDecorateSymbolName		dbghelp.dll	dbghelp.h	The UnDecorateSymbolName function (dbghelp.h) undecorates the specified decorated C++ symbol name
 UnDecorateSymbolNameW		dbghelp.dll	dbghelp.h	The UnDecorateSymbolName function (dbghelp.h) undecorates the specified decorated C++ symbol name
 UnMapAndLoad		imagehlp.dll	imagehlp.h	Deallocate all resources that are allocated by a previous call to the MapAndLoad function
@@ -10969,7 +10969,7 @@ UnlockServiceDatabase		advapi32.dll	winsvc.h	Unlocks a service control manager d
 UnlockUrlCacheEntryFileA		wininet.dll	wininet.h	The UnlockUrlCacheEntryFile function (wininet.h) unlocks the cache entry that was locked while the file was retrieved for use from the cache
 UnlockUrlCacheEntryFileW		wininet.dll	wininet.h	The UnlockUrlCacheEntryFile function (wininet.h) unlocks the cache entry that was locked while the file was retrieved for use from the cache
 UnlockUrlCacheEntryStream		wininet.dll	wininet.h	Closes the stream that has been retrieved using the RetrieveUrlCacheEntryStream function
-UnmapDebugInformation		dbghelp.dll	dbghelp.h	Deallocates the memory and resources allocated by a call to the MapDebugInformation function
+UnmapDebugInformation		dbghelp.dll	dbghelp.h	Deallocates the memory and resources allocated by a call to the MapDebugInformation function	32
 UnmapViewOfFile		kernel32.dll,minkernelbase.dll,kernelbase.dll	memoryapi.h	Unmaps a mapped view of a file from the calling process's address space
 UnmapViewOfFile2	10.15063	kernel32.dll,kernelbase.dll	memoryapi.h	Unmaps a previously mapped view of a file or a pagefile-backed section
 UnmapViewOfFileEx	8	kernel32.dll,minkernelbase.dll,kernelbase.dll	memoryapi.h	This is an extended version of UnmapViewOfFile that takes an additional flags parameter
@@ -11644,37 +11644,37 @@ WSAStringToAddressW	8.1	ws2_32.dll	winsock2.h	The WSAStringToAddress function co
 WSAUnadvertiseProvider		ws2_32.dll	ws2spi.h	Makes a specific namespace version-2 provider no longer available for clients
 WSAWaitForMultipleEvents	8.1	ws2_32.dll	winsock2.h	Returns when one or all of the specified event objects are in the signaled state, when the time-out interval expires, or when an I/O completion...
 WSCDeinstallProvider		ws2_32.dll	ws2spi.h	Removes the specified transport provider from the system configuration database
-WSCDeinstallProvider32		ws2_32.dll	ws2spi.h	Removes the specified 32-bit transport provider from the system configuration database
+WSCDeinstallProvider32		ws2_32.dll	ws2spi.h	Removes the specified 32-bit transport provider from the system configuration database	64
 WSCEnableNSProvider		ws2_32.dll	ws2spi.h	Changes the state of a given namespace provider
-WSCEnableNSProvider32		ws2_32.dll	ws2spi.h	Enables or disables a specified 32-bit namespace provider
-WSCEnumNameSpaceProviders32		ws2_32.dll	ws2spi.h	Returns information on available 32-bit namespace providers.Note This call is a strictly 32-bit version of WSAEnumNameSpaceProviders for use on...
-WSCEnumNameSpaceProvidersEx32		ws2_32.dll	ws2spi.h	Retrieves information on available 32-bit namespace providers
+WSCEnableNSProvider32		ws2_32.dll	ws2spi.h	Enables or disables a specified 32-bit namespace provider	64
+WSCEnumNameSpaceProviders32		ws2_32.dll	ws2spi.h	Returns information on available 32-bit namespace providers.Note This call is a strictly 32-bit version of WSAEnumNameSpaceProviders for use on...	64
+WSCEnumNameSpaceProvidersEx32		ws2_32.dll	ws2spi.h	Retrieves information on available 32-bit namespace providers	64
 WSCEnumProtocols		ws2_32.dll	ws2spi.h	The WSCEnumProtocols function retrieves information about available transport protocols
-WSCEnumProtocols32		ws2_32.dll	ws2spi.h	Retrieves information about available transport protocols.Note This call is a strictly 32-bit version of WSCEnumProtocols for use on 64-bit platforms
+WSCEnumProtocols32		ws2_32.dll	ws2spi.h	Retrieves information about available transport protocols.Note This call is a strictly 32-bit version of WSCEnumProtocols for use on 64-bit platforms	64
 WSCGetApplicationCategory		ws2_32.dll	ws2spi.h	Retrieves the layered service provider (LSP) categories associated with an application
 WSCGetProviderInfo		ws2_32.dll	ws2spi.h	Retrieves the data associated with an information class for a layered service provider (LSP)
-WSCGetProviderInfo32		ws2_32.dll	ws2spi.h	Retrieves the data associated with an information class for a 32-bit layered service provider (LSP).Note This call is a strictly 32-bit version of...
+WSCGetProviderInfo32		ws2_32.dll	ws2spi.h	Retrieves the data associated with an information class for a 32-bit layered service provider (LSP).Note This call is a strictly 32-bit version of...	64
 WSCGetProviderPath		ws2_32.dll	ws2spi.h	The WSCGetProviderPath function retrieves the DLL path for the specified provider
-WSCGetProviderPath32		ws2_32.dll	ws2spi.h	Retrieves the DLL path for the specified 32-bit provider.Note This call is a strictly 32-bit version of WSCGetProviderPath for use on 64-bit platforms
+WSCGetProviderPath32		ws2_32.dll	ws2spi.h	Retrieves the DLL path for the specified 32-bit provider.Note This call is a strictly 32-bit version of WSCGetProviderPath for use on 64-bit platforms	64
 WSCInstallNameSpace		ws2_32.dll	ws2spi.h	Installs a namespace provider
-WSCInstallNameSpace32		ws2_32.dll	ws2spi.h	Installs a specified 32-bit namespace provider
+WSCInstallNameSpace32		ws2_32.dll	ws2spi.h	Installs a specified 32-bit namespace provider	64
 WSCInstallNameSpaceEx		ws2_32.dll	ws2spi.h	Installs a namespace provider
-WSCInstallNameSpaceEx32		ws2_32.dll	ws2spi.h	Installs a specified 32-bit namespace provider
+WSCInstallNameSpaceEx32		ws2_32.dll	ws2spi.h	Installs a specified 32-bit namespace provider	64
 WSCInstallProvider		ws2_32.dll	ws2spi.h	Installs the specified transport provider into the system configuration database
-WSCInstallProvider64_32		ws2_32.dll	ws2spi.h	Installs the specified transport service provider into the 32-bit and 64-bit system configuration databases on a 64-bit computer
-WSCInstallProviderAndChains		ws2_32.dll	ws2spi.h	Installs the specified 32-bit transport provider as well as its specific protocol chains into the Winsock 2 system configuration database on a...
-WSCInstallProviderAndChains64_32		ws2_32.dll	ws2spi.h	Installs the specified transport provider and its specific protocol chains into both the 32-bit and 64-bit Winsock 2 system configuration...
+WSCInstallProvider64_32		ws2_32.dll	ws2spi.h	Installs the specified transport service provider into the 32-bit and 64-bit system configuration databases on a 64-bit computer	64
+WSCInstallProviderAndChains		ws2_32.dll	ws2spi.h	Installs the specified 32-bit transport provider as well as its specific protocol chains into the Winsock 2 system configuration database on a...	32
+WSCInstallProviderAndChains64_32		ws2_32.dll	ws2spi.h	Installs the specified transport provider and its specific protocol chains into both the 32-bit and 64-bit Winsock 2 system configuration...	64
 WSCSetApplicationCategory		ws2_32.dll	ws2spi.h	Sets the permitted layered service provider (LSP) categories associated with an application
 WSCSetProviderInfo		ws2_32.dll	ws2spi.h	Sets the data value for the specified information class for a layered service provider (LSP)
-WSCSetProviderInfo32		ws2_32.dll	ws2spi.h	Sets the data value for specified information class for a layered service provider (LSP)
+WSCSetProviderInfo32		ws2_32.dll	ws2spi.h	Sets the data value for specified information class for a layered service provider (LSP)	64
 WSCUnInstallNameSpace		ws2_32.dll	ws2spi.h	Uninstalls the indicated name-space provider
-WSCUnInstallNameSpace32		ws2_32.dll	ws2spi.h	Uninstalls a specific 32-bit namespace provider
+WSCUnInstallNameSpace32		ws2_32.dll	ws2spi.h	Uninstalls a specific 32-bit namespace provider	64
 WSCUpdateProvider		ws2_32.dll	ws2spi.h	Modifies the specified transport provider in the system configuration database
-WSCUpdateProvider32		ws2_32.dll	ws2spi.h	Modifies the specified 32-bit transport provider in the system configuration database.Note This call is a strictly 32-bit version of...
+WSCUpdateProvider32		ws2_32.dll	ws2spi.h	Modifies the specified 32-bit transport provider in the system configuration database.Note This call is a strictly 32-bit version of...	64
 WSCWriteNameSpaceOrder		ws2_32.dll	sporder.h	Changes the order of available Windows Sockets (Winsock) 2 namespace providers
-WSCWriteNameSpaceOrder32		ws2_32.dll	sporder.h	Changes the order of available Windows Sockets (Winsock) 2 namespace providers in a 32-bit catalog
+WSCWriteNameSpaceOrder32		ws2_32.dll	sporder.h	Changes the order of available Windows Sockets (Winsock) 2 namespace providers in a 32-bit catalog	64
 WSCWriteProviderOrder		ws2_32.dll	sporder.h	Used to reorder the available transport providers
-WSCWriteProviderOrder32		ws2_32.dll	sporder.h	Used to reorder the available 32-bit transport providers
+WSCWriteProviderOrder32		ws2_32.dll	sporder.h	Used to reorder the available 32-bit transport providers	64
 WSDAllocateLinkedMemory		wsdapi.dll	wsdutil.h	Allocates a linked memory block
 WSDAttachLinkedMemory		wsdapi.dll	wsdutil.h	Attaches a child memory block to a parent memory block
 WSDCreateDeviceHost		wsdapi.dll	wsdhost.h	Creates a device host and returns a pointer to the IWSDDeviceHost interface
@@ -13085,7 +13085,7 @@ timeEndPeriod		winmm.dll,kernel32.dll,kernel32legacy.dll	timeapi.h	The timeEndPe
 timeGetDevCaps		winmm.dll,kernel32.dll,kernel32legacy.dll	timeapi.h	The timeGetDevCaps function queries the timer device to determine its resolution
 timeGetSystemTime		winmm.dll,kernel32.dll,kernel32legacy.dll	timeapi.h	The timeGetSystemTime function retrieves the system time, in milliseconds
 timeGetTime		winmm.dll,kernel32.dll,kernel32legacy.dll	timeapi.h	The timeGetTime function retrieves the system time, in milliseconds
-uaw_wcslen		kernel32.dll	stralign.h	Retrieves the number of characters in a null-terminated Unicode string
+uaw_wcslen		kernel32.dll	stralign.h	Retrieves the number of characters in a null-terminated Unicode string	64
 waveInAddBuffer		winmm.dll,winmmbase.dll	mmeapi.h	The waveInAddBuffer function sends an input buffer to the given waveform-audio input device
 waveInClose		winmm.dll,winmmbase.dll	mmeapi.h	The waveInClose function closes the given waveform-audio input device
 waveInGetDevCapsA		winmm.dll	mmeapi.h	The waveInGetDevCapsA function retrieves the capabilities of a given waveform-audio input device
