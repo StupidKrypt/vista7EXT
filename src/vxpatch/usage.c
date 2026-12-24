@@ -75,7 +75,7 @@ static void beside(const WCHAR *out, WCHAR *csv)
 }
 
 /* ---- the functions of Windows (winapi.txt) ------------------------------------------ */
-typedef struct { const char *name, *since, *dll, *header, *text; } api;
+typedef struct { const char *name, *since, *dll, *header, *text, *more; } api;      /* more: other DLLs that have it, "b.dll,c.dll" or "" */
 static struct { char *mem; api *a; DWORD n; } g_api;
 
 static int cmp(const char *a, const char *b)
@@ -117,7 +117,14 @@ static void load_api(void)
         }
         if (p < end) *p++ = 0;
         if (skip || k < 5) continue;
-        vx_memcpy(&g_api.a[g_api.n++], field, sizeof(api));
+        {
+            api *a = &g_api.a[g_api.n++];
+            char *c = field[2];
+            a->name = field[0]; a->since = field[1]; a->dll = field[2]; a->header = field[3]; a->text = field[4];
+            while (*c && *c != ',') c++;
+            if (*c) *c++ = 0;
+            a->more = c;
+        }
     }
 }
 
@@ -319,16 +326,42 @@ static void tables(list *l, job *j, int file)
 static BOOL ident(BYTE c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 static BOOL upper(BYTE c) { return c >= 'A' && c <= 'Z'; }
 
-/* a documented function: who has it? The documentation may name kernelbase or an API set
- * for one that programs, and VistaExt, have in kernel32 */
+/* A documented function: who has it? Asked in every DLL the documentation names; then in the
+ * usual ones, because it often names an inner DLL (kernelbase, runtimeobject.lib's) for one
+ * that programs, and VistaExt, have elsewhere. */
 static int who_has(job *j, const api *a)
 {
-    int who = where_from(j, a->dll, a->name);
-    if (who >= FROM_RUNTIME && (is_apiset(a->dll) || !vx_stricmp(a->dll, "kernelbase.dll"))) {
-        int k = where_from(j, "kernel32.dll", a->name);
-        if (k < FROM_RUNTIME) return k;
+    static const char *const usual[] = { "kernel32.dll", "user32.dll", "advapi32.dll", "ntdll.dll", "ole32.dll", "combase.dll", "version.dll", "psapi.dll",
+        "api-ms-win-core-winrt-error-l1-1-0.dll", "api-ms-win-core-winrt-error-l1-1-1.dll", "secur32.dll", "shlwapi.dll", "shell32.dll", "gdi32.dll", "rpcrt4.dll" };
+    const char *m = a->more;
+    int who = where_from(j, a->dll, a->name), k;
+    unsigned i;
+    while (who >= FROM_RUNTIME && *m) {
+        char dll[64];
+        for (i = 0; *m && *m != ','; m++) if (i < 63) dll[i++] = *m;
+        dll[i] = 0;
+        if (*m) m++;
+        if ((k = where_from(j, dll, a->name)) < FROM_RUNTIME) who = k;
     }
+    for (i = 0; who >= FROM_RUNTIME && i < sizeof(usual) / sizeof(usual[0]); i++)
+        if ((k = where_from(j, usual[i], a->name)) < FROM_RUNTIME) who = k;
     return who;
+}
+
+/* the same for the other kind of program: Windows has some functions for 64-bit programs only
+ * (RtlVirtualUnwind), or for 32-bit ones only */
+static BOOL other_bits_only(const job *j, const api *a)
+{
+    logger lg = { NULL, NULL };
+    WCHAR dir[MAX_PATH];
+    pe p;
+    job o;
+    vx_memset(&p, 0, sizeof(p));
+    vx_memset(&o, 0, sizeof(o));
+    p.is64 = !j->p->is64;
+    sys_dir(p.is64, dir);
+    o.p = &p; o.log = &lg; o.sysdir = dir; o.appdir = L""; o.path = L"";
+    return who_has(&o, a) == FROM_WINDOWS;
 }
 
 /* is this Windows Runtime class there? */
@@ -385,12 +418,21 @@ static void names(list *l, job *j, int file)
             vx_memcpy(s, d + from, i - from);
             s[i - from] = 0;
             {
-                const char *dll = (a = find_api(s)) ? a->dll : i - from >= 8 ? known_function(j, s) : NULL;
-                word *w = dll ? keep(s, i - from, FALSE) : NULL;
+                int who = FROM_NOBODY;
+                const char *dll;
+                if (!(a = find_api(s)) && net && i - from < 62) {                /* (.NET adds the W itself) */
+                    char t[64];
+                    wsprintfA(t, "%sW", s);
+                    if ((a = find_api(t))) vx_memcpy(s, t, sizeof(s));
+                }
+                dll = a ? a->dll : i - from >= 8 ? known_function(j, s) : NULL;
+                word *w = dll ? keep(s, vx_strlen(s), FALSE) : NULL;
                 if (w && w->file != file + 1 && !(mine && mine->found && find(mine, s) >= 0)) {
                     w->file = file + 1;
                     w->a = a;
-                    put(l, keep(dll, vx_strlen(dll), TRUE), w, a, file, BY_NAME, a ? who_has(j, a) : where_from(j, dll, s));
+                    who = a ? who_has(j, a) : where_from(j, dll, s);
+                    if (who != FROM_NOBODY || !a || !other_bits_only(j, a))
+                        put(l, keep(dll, vx_strlen(dll), TRUE), w, a, file, BY_NAME, who);
                 }
             }
         }
@@ -613,6 +655,7 @@ static void mark_windows_dlls(void)
     DWORD i;
     word *w;
     for (i = 0; i < g_api.n; i++) if ((w = keep(g_api.a[i].dll, vx_strlen(g_api.a[i].dll), TRUE))) w->windows = 1;
+    /* (the other DLLs of a function are Windows' too, but each is the first of some other function) */
     for (i = 0; i < sizeof(more) / sizeof(more[0]); i++) if ((w = keep(more[i], vx_strlen(more[i]), TRUE))) w->windows = 1;
 }
 
@@ -760,7 +803,9 @@ int vxp_lacks_list(const WCHAR *out)
         BOOL lacks[2] = { FALSE, FALSE };
         char since[40];
         buf *x = &lines[!a->since[0]];
-        for (b = first; b < 2; b++) lacks[b] = who_has(&j[b], a) >= FROM_RUNTIME;
+        int who[2] = { FROM_NOBODY, FROM_NOBODY };
+        for (b = first; b < 2; b++) lacks[b] = (who[b] = who_has(&j[b], a)) >= FROM_RUNTIME;
+        if (who[0] == FROM_WINDOWS || who[1] == FROM_WINDOWS) continue;        /* (Windows has it for one kind of program only: as made) */
         if (!lacks[0] && !lacks[1]) continue;
         since_words(a, since);
         cell(&c, a->name, FALSE); cell(&c, a->dll, FALSE); cell(&c, since, FALSE); cell(&c, area_of(a->dll, a, a->name), FALSE);
