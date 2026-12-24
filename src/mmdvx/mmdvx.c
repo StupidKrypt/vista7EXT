@@ -17,6 +17,7 @@
 #include "../common/vx.h"
 #include <objbase.h>
 #include <mmdeviceapi.h>
+#include "../common/audioconv.h"
 
 /* (written out: the uuid library of the build has none of these) */
 static const GUID k_clsid_enum = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
@@ -125,6 +126,12 @@ static HRESULT activate(aa_op *o)
         void *out = NULL;
         hr = dev->lpVtbl->Activate(dev, &o->iid, CLSCTX_ALL, o->has_params ? &o->params : NULL, &out);
         if (SUCCEEDED(hr) && !out) hr = E_FAIL;
+#if VX_OS < 601
+        {   /* (IAudioClient: also for a rate of the program's own) */
+            static const GUID k_client = { 0x1cb9ad4c, 0xdbfa, 0x4c32, { 0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2 } };
+            if (SUCCEEDED(hr) && IsEqualGUID(&o->iid, &k_client)) out = vx_audio_client(dev, (IUnknown *)out);
+        }
+#endif
         if (SUCCEEDED(hr)) o->result = (IUnknown *)out;
     }
     if (dev) dev->lpVtbl->Release(dev);

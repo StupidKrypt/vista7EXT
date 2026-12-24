@@ -99,7 +99,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery; do
+    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery audioconv; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
