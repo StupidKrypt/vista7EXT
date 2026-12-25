@@ -130,7 +130,7 @@
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
-                       VX_FEW_SVX_ADDED, "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
+                       VX_FEW_SVX_ADDED, "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", "CertSelectCertificateChains", "CertFreeCertificateChainList", "CryptExportPublicKeyInfoFromBCryptKeyHandle", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(httpapi, httpvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
