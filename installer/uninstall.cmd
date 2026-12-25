@@ -137,8 +137,11 @@ reg query "%MSIKEY%" /ve 2>nul | find /i "msifix.exe" >nul && (
     set "MSICMD=!MSICMD:"=\"!"
     reg add "%MSIKEY%" /ve /t REG_EXPAND_SZ /d "!MSICMD!" /f >nul
 )
+for %%e in (msix msixbundle appx appxbundle) do (
+    reg query "HKLM\SOFTWARE\Classes\.%%e" /ve 2>nul | find "VistaExt.Package" >nul && reg delete "HKLM\SOFTWARE\Classes\.%%e" /ve /f >nul 2>&1
+)
 for %%k in ("exefile\shell\VistaExtRun" "exefile\shell\VistaExt" "exefile\shell\VistaExtUses" "Directory\shell\VistaExt" "Directory\shell\VistaExtUses"
-            "exefile\shellex\PropertySheetHandlers\VistaExt" "lnkfile\shellex\PropertySheetHandlers\VistaExt" "CLSID\{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}") do (
+            "exefile\shellex\PropertySheetHandlers\VistaExt" "lnkfile\shellex\PropertySheetHandlers\VistaExt" "CLSID\{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" "VistaExt.Package") do (
     reg delete "HKLM\SOFTWARE\Classes\%%~k" /f >nul 2>&1
 )
 reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved" /v "{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" /f >nul 2>&1

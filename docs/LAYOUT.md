@@ -56,7 +56,7 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 | `vxcenter` | VistaExt's window | `vxcenter.c` the command line · `window.c` · `jobs.c` what it does as administrator |
 | `vxprop` | its tab in a program's Properties (in Explorer: reads the settings, changes them with `vxcenter /job`) | `vxprop.c` · `vxprop.rc` the page |
 | `vxwatch` | the crash window | `vxwatch.c`, `dump.c` |
-| `msifix` | Windows Installer packages made for newer Windows | |
+| `msifix` | Windows Installer packages made for newer Windows; `msix.c`, `msixsign.c`, `zip.c`: Windows 10's packages (`.msix`, `.appx`, bundles) | |
 | `setup` | `VistaExtSetup.exe`, one 32-bit program for all builds | `vxsetup.c`, `wizard.c` |
 | `common` | one copy of everything shared, as `libvxcommon.a` | |
 

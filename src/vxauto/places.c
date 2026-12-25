@@ -134,7 +134,7 @@ BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
 static BOOL shared_folder(const WCHAR *name, SIZE_T n)
 {
     static const WCHAR *const names[] = { L"Program Files", L"Program Files (x86)", L"Common Files", L"ProgramData", L"Users",
-        L"AppData", L"Local", L"LocalLow", L"Roaming", L"Programs", L"Downloads", L"Desktop", L"Documents", L"Temp" };
+        L"AppData", L"Local", L"LocalLow", L"Roaming", L"Programs", L"Downloads", L"Desktop", L"Documents", L"Temp", L"VistaExt Apps" };
     unsigned i;
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (vx_wcslen(names[i]) == n && !vx_wcsnicmp(name, names[i], n)) return TRUE;
     return FALSE;

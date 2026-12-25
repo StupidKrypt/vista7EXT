@@ -15,6 +15,9 @@
  *   (Properties  a page "VistaExt" for programs and their shortcuts: src/vxprop)
  *   an .msi file  nothing: its own "Install" (and a double-click) goes through
  *                 msifix; a package that needs no change is installed as it is.
+ *   an .msix or .appx file (and bundles)  opened with msifix, which installs what Windows 10
+ *                 would; Windows before 10 does not know these files. One that another
+ *                 program opens already stays with that.
  * The .msi command found before is kept (MsiOpenCommand) and put back when the
  * entries are removed. Used by vxcenter (/register, /unregister) and by the
  * on/off switch (vxauto). */
@@ -108,9 +111,39 @@ static void property_page(BOOL on, const WCHAR *dir)
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);   /* (Microsoft Learn, "Registering Shell Extension Handlers") */
 }
 
+#define CLASSES L"SOFTWARE\\Classes\\"
+#define PACKAGE L"VistaExt.Package"
+
+/* Windows 10's packages (src/msifix/msix.c) */
+static void package_files(BOOL on, const WCHAR *dir)
+{
+    static const WCHAR *const types[] = { CLASSES L".msix", CLASSES L".msixbundle", CLASSES L".appx", CLASSES L".appxbundle" };
+    static const WCHAR *const keys[] = { CLASSES PACKAGE L"\\shell\\open\\command", CLASSES PACKAGE L"\\shell\\open", CLASSES PACKAGE L"\\shell",
+                                         CLASSES PACKAGE L"\\DefaultIcon", CLASSES PACKAGE };
+    WCHAR v[MAX_PATH * 2];
+    HKEY k;
+    unsigned i;
+    for (i = 0; i < sizeof(keys) / sizeof(keys[0]) && !on; i++) RegDeleteKeyW(HKEY_LOCAL_MACHINE, keys[i]);
+    if (on) {
+        set_sz(keys[4], NULL, L"Program package");
+        wsprintfW(v, L"\"%smsifix.exe\",0", dir);
+        set_sz(keys[3], NULL, v);
+        wsprintfW(v, L"\"%smsifix.exe\" /package \"%%1\"", dir);
+        set_sz(keys[0], NULL, v);
+    }
+    for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        BOOL theirs = get_sz(types[i], NULL, v, MAX_PATH) && v[0] && vx_wcsicmp(v, PACKAGE);
+        if (theirs) continue;
+        if (on) set_sz(types[i], NULL, PACKAGE);
+        else if (v[0] && !RegOpenKeyExW(HKEY_LOCAL_MACHINE, types[i], 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+            RegDeleteValueW(k, NULL);
+            RegCloseKey(k);
+        }
+    }
+}
+
 void vxp_shell_entries(BOOL on, const WCHAR *dir)
 {
-#define CLASSES L"SOFTWARE\\Classes\\"
     static const WCHAR *const keys[] = {
         CLASSES L"exefile\\shell\\VistaExtRun",
         CLASSES L"exefile\\shell\\VistaExt",
@@ -143,6 +176,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
     } else if (get_sz(VX_REG_ROOT, L"MsiOpenCommand", prev, MAX_PATH * 2) && prev[0] &&
                get_sz(MSI_OPEN, NULL, cmd, MAX_PATH * 2) && contains_i(cmd, L"msifix.exe"))
         set_sz(MSI_OPEN, NULL, prev);                   /* .msi double-click: its own command again */
+    package_files(on, dir);
     property_page(on, dir);
 }
 

@@ -84,6 +84,10 @@ Found while going through that PC's most common errors (2026-12-24), third local
 - Not possible: what needs a Windows 10 kernel, driver or service (enclaves, IoRing, cloud files). Windows 10's notification bubbles are left for later:
   browsers show their own where these are missing, and half of the real ones would be worse.
 
+- `.msix`, `.appx` and bundles (the user's request, 2026-12-24): signature checked, unpacked into `Program Files\VistaExt Apps`, Start menu,
+  links, file types, short names, removal. Claude's own package (304 MB) is accepted and unpacked in Wine, every file equal.
+  By the export lists Claude imports nothing by name that Vista, 7 or 8 lack with VistaExt. Not started on a real Windows yet.
+
 The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
 
 Fourth local build (807e079, installer sha256 3fe4fc02d3390b63...): Wine suite 442 checks, .msi suite, and the full

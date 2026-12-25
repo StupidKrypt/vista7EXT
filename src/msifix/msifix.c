@@ -14,6 +14,7 @@
 #include "../vxpatch/patchlib.h"
 #include "../common/console.h"
 #include "../common/diag.h"
+#include "msix.h"
 #include <msi.h>
 #include <msiquery.h>
 #include <shlobj.h>
@@ -52,7 +53,7 @@ static BOOL  g_look;      /* only count what needs fixing (the package is open r
 
 static BOOL  g_quiet;     /* /prepare: only the path of the copy is written */
 
-static void say(const WCHAR *fmt, ...)
+void say(const WCHAR *fmt, ...)
 {
     WCHAR buf[1100];
     va_list ap;
@@ -732,6 +733,10 @@ L"  /nobinaries  leave custom action DLLs unchanged\r\n"
 L"  /keepchainer keep an embedded chainer (extra installers run after this one)\r\n"
 L"  /with ...    with /install: the rest goes to Windows Installer (/qn PROP=1)\r\n"
 L"\r\n"
+L"  msifix /package <file.msix> [/quiet] [/unknownsigner]\r\n"
+L"  msifix /removepackage <name of the package> [/quiet]\r\n"
+L"               the same for Windows 10's packages (.msix, .appx, bundles)\r\n"
+L"\r\n"
 L"The original package is never changed. Without a second name the fixed\r\n"
 L"copy is saved next to it as <name>.fixed.msi.\r\n");
 }
@@ -795,6 +800,10 @@ int wmain(int argc, WCHAR **argv)
 
     HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE);
     BOOL console = (o && o != INVALID_HANDLE_VALUE) || AttachConsole(ATTACH_PARENT_PROCESS);
+    /* .msix and .appx: Windows 10's packages (msix.c). Also as the only argument */
+    for (i = 1; i < argc; i++)
+        if (!vx_wcsicmp(argv[i], L"/package") || !vx_wcsicmp(argv[i], L"/removepackage") || (i == 1 && is_package_name(argv[i])))
+            return package_main(argc, argv, console);
     for (i = 1; i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/install")) install = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/prepare")) prepare = g_quiet = TRUE;

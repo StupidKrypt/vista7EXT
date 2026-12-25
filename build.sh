@@ -288,8 +288,14 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/vxupd/vxupd.c -o "$OBJ/vxupd.o"
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxupd.exe" "$OBJ/vxupd.o" "$OBJ/vxupd.res.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwinhttp
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
-        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
+    local mso=()                           # Windows 10's packages (src/msifix/msix.h)
+    for f in msix msixsign zip; do
+        clang "${CFLAGS[@]}" -c src/msifix/$f.c -o "$OBJ/msifix_$f.o"
+        mso+=("$OBJ/msifix_$f.o")
+    done
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "${mso[@]}" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32 \
+        -lcrypt32 -lole32 -lxmllite -lversion -luuid
     local svc=()
     for f in log state places signer programs watch switch msiservice earlier pipe remove events reports reportfile; do
         clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"

@@ -43,7 +43,8 @@ Nothing has to be done per program. Download a setup or install a program as usu
 3. **If the setup says your Windows is too old**, close it. If the icon next to the clock then says **"Start it again"**, do that: VistaExt now tells the setup the newer Windows. If no such tip appears, right-click the setup and choose **Open with VistaExt**.
 4. **If the program does not start the first time** right after the setup, start it again. VistaExt sets up a new program a few seconds after its files are written; a start before that fails once.
 5. **For an `.msi` package**, double-click it. Do not run it with `msiexec` from a command prompt: then VistaExt does not see it.
-6. **If a program still fails**, look at the tip next to the clock and at the error report it names (in `%ProgramData%\VistaExt Diagnostics\errors`): it says in plain words what was missing and what to do. Then try **Open with VistaExt**, or another Windows version in the program's **Properties**, tab **VistaExt**. Windows 10, the default, works with more programs than Windows 11.
+6. **An `.msix`, `.appx`, `.msixbundle` or `.appxbundle` package** (Claude's offline installer, for example), double-click too. Windows before 10 does not know these files; VistaExt checks the signature, asks, and installs the program with its Start menu entry. Remove it in *Programs and Features*. Store apps in the narrow sense (not desktop programs) cannot run here, and VistaExt says so.
+7. **If a program still fails**, look at the tip next to the clock and at the error report it names (in `%ProgramData%\VistaExt Diagnostics\errors`): it says in plain words what was missing and what to do. Then try **Open with VistaExt**, or another Windows version in the program's **Properties**, tab **VistaExt**. Windows 10, the default, works with more programs than Windows 11.
 
 [KNOWN_RISKS.md](KNOWN_RISKS.md) §0 lists the install problems known so far and what to do about each; §7 and §11 list the programs that were tried. Every other program is untested.
 
@@ -61,7 +62,7 @@ Nothing has to be done per program. Download a setup or install a program as usu
 | **`vxrun.exe`** | Windows refuses to start a program whose header asks for a newer Windows. For such a program it starts `vxrun` (a `Debugger` entry), which starts the real one with everything it was given and ends with its exit code. Programs VistaExt runs start such programs themselves. |
 | **The told version** | The same everywhere: `GetVersionEx`, `RtlGetVersion`, `VerifyVersionInfo`, the registry, WMI, the file version of `kernel32`. For all programs together, or for one program or folder. |
 | **`secvx.dll`** | Vista has no TLS 1.2. Programs VistaExt runs get it from here (BearSSL); the server's certificate is still checked by Windows. |
-| **`msifix`** | Double-clicking an `.msi` goes through it. A package that refuses this Windows is installed from a corrected copy, kept in `ProgramData\VistaExt\Packages` because Windows Installer needs it for repairs. |
+| **`msifix`** | Double-clicking an `.msi` goes through it. A package that refuses this Windows is installed from a corrected copy, kept in `ProgramData\VistaExt\Packages` because Windows Installer needs it for repairs. It also installs Windows 10's packages (`.msix`, `.appx`) into `Program Files\VistaExt Apps`: only signed ones, unchanged since, by the publisher they name. |
 | **The crash window** `vxwatch.exe` | Says in plain words what happened and starts the program again, told another version if you like. |
 | **Driver safeguard** | A program told another version may not install a driver that Windows loads while starting. |
 | **WebView2** | `vx-webview2-setup.cmd` sets up an extracted *Fixed Version* runtime for programs that need one. |
