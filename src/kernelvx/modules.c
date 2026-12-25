@@ -443,6 +443,24 @@ static FARPROC dynamic_shim(HMODULE h, LPCSTR name)
     return NULL;
 }
 
+/* a function VistaExt adds to a DLL with only a few of them, where whoever asks by
+ * name is to find it as well (VX_ASK, companions.h) */
+static FARPROC asked(HMODULE h, LPCSTR name)
+{
+    const char *en = export_name(h, TRUE);
+    HMODULE c;
+    BYTE *p;
+    unsigned m;
+    for (m = 0; en && m < sizeof(g_map) / sizeof(g_map[0]); m++) {
+        if (!(g_map[m].numbers & VX_ASK) || ascii_wicmp(en, g_map[m].orig)) continue;
+        if (!(c = load_beside(g_map[m].comp)) || !(p = (BYTE *)(void *)GetProcAddress(c, name))) return NULL;
+        /* its own code: a forwarder ends in Windows' DLL, which has been asked */
+        return p >= (BYTE *)c && p < (BYTE *)c + ((IMAGE_NT_HEADERS *)((BYTE *)c + ((IMAGE_DOS_HEADER *)c)->e_lfanew))->OptionalHeader.SizeOfImage
+               ? (FARPROC)(void *)p : NULL;
+    }
+    return NULL;
+}
+
 /* GetProcAddress for a system DLL that has a VistaExt companion:
  *  - a function the DLL lacks comes from the companion;
  *  - a function the companion implements itself, although the DLL has it too
@@ -494,7 +512,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
         if (!p && err == ERROR_PROC_NOT_FOUND) {
-            if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name))) err = 0;
+            if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name)) || (p = asked(h, name))) err = 0;
             else note_missing(h, name);
         }
         SetLastError(err);

@@ -1,0 +1,25 @@
+# newdev.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+DeviceInternetSettingUiW win7-32,win7-64,win8-32,win8-64
+DiInstallDevice vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DiInstallDriverA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DiInstallDriverW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DiRollbackDriver vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DiShowUpdateDevice vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DiUninstallDevice win7-32,win7-64,win8-32,win8-64
+GetInternetPolicies win8-32,win8-64
+InstallNewDevice vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+InstallSelectedDriver vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+InstallWindowsUpdateDriver vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+InstallWindowsUpdateDriverEx win8-32,win8-64
+QueryWindowsUpdateDriverStatus win8-32,win8-64
+SetInternetPolicies win7-32,win7-64,win8-32,win8-64
+UpdateDriverForPlugAndPlayDevicesA vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+UpdateDriverForPlugAndPlayDevicesW vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+WindowsUpdateDriverSearchingPolicyUi vista-32,vista-64
+pDiDeviceInstallActionW vista-32,vista-64,win7-32,win7-64
+pDiDeviceInstallNotificationW vista-32,vista-64,win7-32,win7-64
+pDiDoDeviceInstallAsAdmin vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+pDiDoFinishInstallAsAdmin vista-32,vista-64,win7-32,win7-64
+pDiDoNullDriverInstall vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+pDiRunFinishInstallOperations win8-32,win8-64

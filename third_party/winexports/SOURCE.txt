@@ -28,3 +28,7 @@ mfplat.txt, mf.txt, uxtheme.txt and uxtheme.ords (2026-12-16): Vista SP2
 x86 and x64, with tools/addwinexports.py and tools/ordinals.py.
 cabinet.txt, cabinet.ords (2026-12-24): Vista SP2, 7 SP1 and Windows 8 RTM, x86 and x64;
 cabinet.ord: Windows 8, 8.1, 10 and 11.
+secur32.txt, credui.txt, propsys.txt, wtsapi32.txt, wsdapi.txt, newdev.txt,
+tdh.txt, sspicli.txt and sechost.txt (2026-12-24): Vista SP2, 7 SP1 and Windows
+8 RTM, x86 and x64, with tools/addwinexports.py. svx.dll stands in for them
+on Vista, which has no sspicli.dll and sechost.dll.

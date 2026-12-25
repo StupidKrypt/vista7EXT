@@ -10,6 +10,8 @@
  * only a few functions are added (VX_FEW_ADDED): a DLL is pointed at the
  * companion only if it imports one of them and the program brings no DLL of this
  * name itself (dbghelp); whoever asks with GetProcAddress gets Windows' answer.
+ * VX_FEW_ASK: the same, but GetProcAddress finds the added functions too (.NET looks
+ * up every function by name).
  * VX_OWN: a program with a dxgi.dll in its folder (DXVK, ReShade) gets that one, and
  * its d3d11.dll as well if both are there: DXVK's two work only with each other.
  * (A d3d11.dll alone, as ENB's, is called by the companion, which asks for the DLL by name.)
@@ -38,6 +40,8 @@
 #define VX_NUMBERS 1
 #define VX_ON_80 2
 #define VX_FEW 4
+#define VX_ASK 8
+#define VX_FEW_ASK 12      /* VX_FEW and VX_ASK */
 #define VX_OWN 16
 #define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
@@ -86,15 +90,41 @@
 #define VX_FEW_SHLW_ADDED "PathFileExistsAndAttributesW", "GUIDFromStringW", "SHRegGetBoolValueFromHKCUHKLM", \
                           "SHRegGetValueFromHKCUHKLM", "SHUnicodeToAnsiCP"
 #if VX_OS < 601
-#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
+/* svx (src/svx): Windows 7's functions of small DLLs, one companion for all of them.
+ * They have no name in common; what a program does not use is not loaded. */
+#define VX_FEW_SVX VX_COMPANION(secur32, svx, VX_FEW_ASK) VX_COMPANION(credui, svx, VX_FEW_ASK) VX_COMPANION(propsys, svx, VX_FEW_ASK) \
+                   VX_COMPANION(wtsapi32, svx, VX_FEW_ASK) VX_COMPANION(wsdapi, svx, VX_FEW_ASK) VX_COMPANION(newdev, svx, VX_FEW_ASK) \
+                   VX_COMPANION(tdh, svx, VX_FEW_ASK)
+#define VX_FEW_SVX_ADDED \
+    "DiUninstallDevice", "PSPropertyBag_Delete", "PSPropertyBag_ReadBOOL", "PSPropertyBag_ReadBSTR", \
+    "PSPropertyBag_ReadDWORD", "PSPropertyBag_ReadGUID", "PSPropertyBag_ReadInt", "PSPropertyBag_ReadLONG", \
+    "PSPropertyBag_ReadPOINTL", "PSPropertyBag_ReadPOINTS", "PSPropertyBag_ReadPropertyKey", "PSPropertyBag_ReadRECTL", \
+    "PSPropertyBag_ReadSHORT", "PSPropertyBag_ReadStr", "PSPropertyBag_ReadStrAlloc", "PSPropertyBag_ReadStream", \
+    "PSPropertyBag_ReadType", "PSPropertyBag_ReadULONGLONG", "PSPropertyBag_ReadUnknown", "PSPropertyBag_WriteBOOL", \
+    "PSPropertyBag_WriteBSTR", "PSPropertyBag_WriteDWORD", "PSPropertyBag_WriteGUID", "PSPropertyBag_WriteInt", \
+    "PSPropertyBag_WriteLONG", "PSPropertyBag_WritePOINTL", "PSPropertyBag_WritePOINTS", "PSPropertyBag_WritePropertyKey", \
+    "PSPropertyBag_WriteRECTL", "PSPropertyBag_WriteSHORT", "PSPropertyBag_WriteStr", "PSPropertyBag_WriteStream", \
+    "PSPropertyBag_WriteULONGLONG", "PSPropertyBag_WriteUnknown", "SspiCompareAuthIdentities", "SspiCopyAuthIdentity", \
+    "SspiDecryptAuthIdentity", "SspiDecryptAuthIdentityEx", "SspiEncodeAuthIdentityAsStrings", \
+    "SspiEncodeStringsAsAuthIdentity", "SspiEncryptAuthIdentity", "SspiEncryptAuthIdentityEx", "SspiExcludePackage", \
+    "SspiFreeAuthIdentity", "SspiGetTargetHostName", "SspiIsAuthIdentityEncrypted", "SspiIsPromptingNeeded", \
+    "SspiLocalFree", "SspiMarshalAuthIdentity", "SspiPrepareForCredRead", "SspiPrepareForCredWrite", \
+    "SspiPromptForCredentialsA", "SspiPromptForCredentialsW", "SspiUnmarshalAuthIdentity", "SspiValidateAuthIdentity", \
+    "SspiZeroAuthIdentity", "TdhFormatProperty", "WSDCreateDeviceHost2", "WSDCreateDeviceProxy2", \
+    "WSDCreateDiscoveryProvider2", "WSDCreateDiscoveryPublisher2", "WSDUriDecode", "WSDUriEncode", \
+    "WTSEnumerateListenersA", "WTSEnumerateListenersW", "WTSEnumerateProcessesExA", "WTSEnumerateProcessesExW", \
+    "WTSEnumerateSessionsExA", "WTSEnumerateSessionsExW", "WTSFreeMemoryExA", "WTSFreeMemoryExW", \
+    "WTSGetListenerSecurityA", "WTSGetListenerSecurityW", "WTSOpenServerExA", "WTSOpenServerExW", \
+    "WTSQueryListenerConfigA", "WTSQueryListenerConfigW"
+#define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
-                       "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
+                       VX_FEW_SVX_ADDED, "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
@@ -166,9 +196,10 @@
 /* (Vista has no kernelbase: kernelvx answers for it, also to LoadLibrary
  * and GetModuleHandle - Chromium looks functions up there by name. Nor
  * sspicli: Windows 7 moved secur32's functions there and left forwarders;
- * on Vista secur32 has them itself. Claude's Office 365 sign-in helper,
+ * on Vista secur32 has them itself, and svx passes them on. Claude's Office 365 sign-in helper,
  * msalruntime.dll, imports GetUserNameExW from sspicli, 2026-12-05.) */
-#define VX_NEWDLL_VISTA VX_NEWDLL(bcryptprimitives, bcryptprimvx) VX_NEWDLL(kernelbase, kernelvx) VX_NEWDLL(sspicli, secur32) \
+#define VX_NEWDLL_VISTA VX_NEWDLL(bcryptprimitives, bcryptprimvx) VX_NEWDLL(kernelbase, kernelvx) VX_NEWDLL(sspicli, svx) \
+    VX_NEWDLL(sechost, svx) /* Windows 7 moved advapi32's service functions there */ \
     VX_NEWDLL(mfplay, mx) /* Windows 7's player: Zoom imports it (src/mx/mx.c) */
 #else
 #define VX_NEWDLL_VISTA

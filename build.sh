@@ -28,6 +28,8 @@ delay_libs() {
         llvm-dlltool -m "$machine" -k -d "$to/$d.def" -l "$to/lib$d.a"
     done
 }
+# svx stands in for several DLLs: a program that needs one of them does not load the others
+SVX_DELAYED="secur32 credui propsys wtsapi32 wsdapi setupapi oleaut32"
 delay() { local d; echo "-L$DELAY_DIR"; for d; do echo "-Wl,--delayload=$d.dll"; done; }
 
 build_bearssl() {
@@ -126,7 +128,7 @@ build_arch() {
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
         "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
-        "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
+        "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"
         "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
@@ -168,6 +170,8 @@ build_arch() {
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
         comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
+        # Windows 7's functions of secur32, credui, propsys, wtsapi32, wsdapi, newdev, tdh and sechost
+        comps+=("svx:$(echo src/svx/*.c)::-lsecur32 -lcredui -lpropsys -lwtsapi32 -lwsdapi -lsetupapi -loleaut32 -lole32 -luuid -lntdll -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
@@ -182,7 +186,10 @@ build_arch() {
             objs+=("$o")
         done
         python3 -I tools/gen.py component --os $os --arch $arch --comp $name --out "$OBJ/$name.def" --outdir "$OUT" "${objs[@]}"
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
+        local late=()
+        [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
+        [ "$name" = dnsvx ] && late=($(delay ws2_32))
+        clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
     done
 
@@ -330,10 +337,9 @@ else
 fi
 build_bearssl i686
 build_bearssl x86_64
-if [ "$ONLY" != dlls ]; then
-    delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
-    delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
-fi
+DELAYED="advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version ws2_32 $SVX_DELAYED"
+delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 $DELAYED
+delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 $DELAYED
 pids=()
 for os in $OSES; do
     build_arch $os i686 i386 x86 & pids+=($!)
