@@ -128,9 +128,9 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore'}
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
     'vista': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx', 'dpapi': 'dpvx'},
+              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx', 'dpapi': 'dpvx', 'websocket': 'websockvx'},
     'win7': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx'},
+             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx', 'websocket': 'websockvx'},
     'win8': {'shcore': 'shcrvx', 'dcomp': 'dcvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
 _OS = None      # this run's Windows (set from --os)
