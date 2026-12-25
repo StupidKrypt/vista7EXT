@@ -12,7 +12,9 @@
  * side in an order made anew at each start, so there another DLL belongs. Up to 1.9 it
  * was there, and at some starts user32.dll was moved, which Windows calls at its usual
  * place. Vista and 7 deal the places out in two areas of 640 MB, so 1.25 GB up is
- * behind either; the spot after the DLL is the last resort. */
+ * behind either. Windows 8 and 8.1 begin somewhere below the end of memory and go down:
+ * where there is no 1.25 GB up, the end of memory is above them. So from there down;
+ * the spot after the DLL is the last resort. */
 #ifdef _WIN64
 #define PAST_THE_DLLS 0x50000000
 /* where programs' memory ends: 8 TB, on Windows 8.1 128 TB */
@@ -39,21 +41,22 @@ static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_belo
          * high-VA Win8/8.1 ntdll) may also allocate within 2 GB below base. */
         ULONG_PTR first = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
         ULONG_PTR far_up = ((ULONG_PTR)base + PAST_THE_DLLS) & ~(ULONG_PTR)0xFFFF;
-        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000, a = far_up > first ? far_up : first;
-        BOOL again = a != first;
-        for (;; a += 0x10000) {
-            if (a >= hi || a >= USER_END(base)) {
-                if (!again) break;
-                again = FALSE;
-                a = first;
-            }
-            void *q = (void *)a;
+        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000, a = far_up;
+        BOOL down = FALSE;
+        if (hi > USER_END(base)) hi = USER_END(base);
+        if (a < first) a = first;
+        for (;;) {
+            void *q;
             SIZE_T sz = 4096;
+            if (!down && a >= hi) { down = TRUE; a = hi; }
+            if (down && (a -= 0x10000) < first) break;
+            q = (void *)a;
             if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
                 pages[i] = q;
                 owner[i] = base;
                 break;
             }
+            if (!down) a += 0x10000;
         }
         if (!owner[i] && allow_below && (ULONG_PTR)base > 0x20000) {
             ULONG_PTR lo = (ULONG_PTR)base > 0x7FFF0000 ? (ULONG_PTR)base - 0x7FFF0000 : 0x10000;
