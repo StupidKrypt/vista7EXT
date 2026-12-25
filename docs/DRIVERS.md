@@ -22,7 +22,7 @@ Many modern applications and hardware utilities fail on Vista/7/8 not because a 
 
 ### Future Safe User-Mode Extensions (Possible Without Kernel Risk)
 - **UMDF (User-Mode Driver Framework) / WinUSB wrappers**: Apps talking to custom USB/HID devices via `winusb.dll` or `hid.dll` can be extended purely in user mode if newer `WinUsb_*` or `HidD_*` functions are needed.
-- **Direct3D 12 -> Vulkan / D3D11 translation**: `d3d12.dll` (`src/d3d12/d3d12.c`) already supports plugging in `vkd3d` (`VX_D3D12=path\to\vkd3d.dll`) for GPUs with Vulkan-capable drivers (NVIDIA Kepler+, AMD GCN+, Intel Skylake+ on Win7/8).
+- **Direct3D 12 -> Vulkan / D3D11 translation**: `d3d12.dll` (`src/d3d12/d3d12.c`) passes calls on to another `d3d12.dll` named in the variable `VX_D3D12_BACKEND` (vkd3d-proton's, for example; not tried on real hardware yet) for GPUs with Vulkan-capable drivers (NVIDIA Kepler+, AMD GCN+, Intel Skylake+ on Win7/8).
 - **WIA / Media Foundation / WASAPI audio**: Additional user-mode `mfplat.dll` (`mfpvx.dll`) MFT and WASAPI device-topology helpers can be added safely in user mode.
 
 ---

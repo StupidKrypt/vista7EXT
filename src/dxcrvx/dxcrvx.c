@@ -58,13 +58,40 @@ static INIT_ONCE g_dxgi_once = INIT_ONCE_STATIC_INIT;
 static HMODULE g_dxgi_mod;
 static pfn_create_dxgi_factory g_create_factory1;
 static pfn_create_dxgi_factory g_create_factory0;
+
+/* Direct3D 12 of others (VX_D3D12_BACKEND, src/d3d12/d3d12.c): there only if it can make a device on this PC. With
+ * no place for the device D3D12CreateDevice only says so (Microsoft Learn: S_FALSE). Asked once, when a program asks. */
+static INIT_ONCE g_d3d12_once = INIT_ONCE_STATIC_INIT;
 static BOOL g_has_d3d12;
+
+static BOOL CALLBACK ask_d3d12_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    static const GUID iid_device = { 0x189819f1, 0x1db6, 0x4b57, { 0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7 } };
+    HRESULT (WINAPI *make)(IUnknown *, int, REFIID, void **);
+    WCHAR path[MAX_PATH];
+    HMODULE m;
+    HRESULT r;
+    DWORD n = GetEnvironmentVariableW(L"VX_D3D12_BACKEND", path, MAX_PATH);
+    if (!n || n >= MAX_PATH || (n == 1 && path[0] == L'0')) return TRUE;
+    if (!(m = LoadLibraryW(path)) || !(make = (void *)GetProcAddress(m, "D3D12CreateDevice"))) {
+        VX_TRACE("VX_D3D12_BACKEND: no Direct3D 12 in that file");
+        return TRUE;
+    }
+    r = make(NULL, 0xb000 /* D3D_FEATURE_LEVEL_11_0 */, &iid_device, NULL);
+    g_has_d3d12 = SUCCEEDED(r);
+    if (!g_has_d3d12) VX_TRACE("VX_D3D12_BACKEND: it cannot use this PC's graphics card");
+    return TRUE;
+}
+
+static BOOL has_d3d12(void)
+{
+    InitOnceExecuteOnce(&g_d3d12_once, ask_d3d12_once, NULL, NULL);
+    return g_has_d3d12;
+}
 
 static BOOL CALLBACK load_dxgi_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     WCHAR path[MAX_PATH];
-    WCHAR env[MAX_PATH];
-    DWORD en;
     UINT n = GetSystemDirectoryW(path, MAX_PATH);
     if (n && n < MAX_PATH - 12) {
         vx_wcscatn(path, L"\\dxgi.dll", MAX_PATH);
@@ -74,9 +101,6 @@ static BOOL CALLBACK load_dxgi_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
             g_create_factory0 = (pfn_create_dxgi_factory)(void *)GetProcAddress(g_dxgi_mod, "CreateDXGIFactory");
         }
     }
-    env[0] = 0;
-    en = GetEnvironmentVariableW(L"VX_D3D12_BACKEND", env, MAX_PATH);
-    g_has_d3d12 = (en > 0 && !(en == 1 && env[0] == L'0'));
     return TRUE;
 }
 
@@ -282,7 +306,7 @@ static BOOL adapter_supports_attribute(const adapter_info *info, const GUID *att
     if (!attr) return FALSE;
     if (guid_eq(attr, &g_attr_d3d11_graphics)) return TRUE;
     if (guid_eq(attr, &g_attr_d3d12_graphics) || guid_eq(attr, &g_attr_d3d12_core_compute))
-        return g_has_d3d12 ? TRUE : FALSE;
+        return has_d3d12();
     return FALSE;
 }
 
