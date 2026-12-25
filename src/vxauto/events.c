@@ -9,6 +9,7 @@
  * one of VistaExt's files. The automatic error reports (reports.c) get the
  * ones about programs VistaExt runs. */
 #include "vxauto_int.h"
+#include "../common/steamsvc.h"
 #include "../common/crashcodes.h"
 #include "../common/companions.h"
 #include <tlhelp32.h>
@@ -203,6 +204,15 @@ static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const 
     HANDLE user = NULL;
     DWORD id = GetTickCount();
     if (!vxp_enabled()) return;
+    if (vx_steam_service(app)) {
+        /* never by itself: Valve's anti-cheat runs in it. The icon next to the clock asks the user. */
+        decided(L"%s: failed (%s); left alone, the user is asked (Valve's anti-cheat runs in it)", app, what);
+        if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+            RegSetValueExW(k, VX_STEAM_ID, 0, REG_DWORD, (const BYTE *)&id, sizeof(id));
+            RegCloseKey(k);
+        }
+        return;
+    }
     if (program_waits(app)) {
         /* just installed, and started before VistaExt had looked at it */
         decided(L"%s: started before VistaExt had looked at it (%s); looked at now", app, what);

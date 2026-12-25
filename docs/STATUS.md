@@ -161,6 +161,14 @@ Open:
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
 
+## In work: 1.9.2 ("Beta 1.9.2 test 1"), branch `steam-service`, not published
+
+Steam on 64-bit Vista, "Steam Client Service has stopped working": Steam's service of December 2026 imports
+`GetLogicalProcessorInformationEx`. VistaExt still leaves it alone by itself (Valve's anti-cheat runs in it); the icon next to
+the clock now asks the user, with the risk of a ban named. After yes the folder is registered, told the real Windows version
+(`src/common/steamsvc.h`, `vxtray.c` ask_steam). Seen in a VM with the real Steam: the service updates itself and runs, no
+new failure (`steam-service.cmd`). Not tried: signing in, playing. 32-bit Vista gets an older Steam that does not fail.
+
 ## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
 
 Wine 371 checks, MSI suite, the full suite on all eight VMs (3,080 checks, none failed).
