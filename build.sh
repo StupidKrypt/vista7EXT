@@ -313,8 +313,10 @@ build_arch() {
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
         clang "${CFLAGS[@]}" -c src/setup/wizard.c -o "$OBJ/vxsetup_wizard.o"
+        clang "${CFLAGS[@]}" -c src/setup/payload.c -o "$OBJ/vxsetup_payload.o"
+        clang "${CFLAGS[@]}" -c src/setup/defender.c -o "$OBJ/vxsetup_defender.o"
         # (uxtheme is no "known DLL": loaded by path once it runs, never from its folder, Downloads)
-        clang $(delay uxtheme) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup_wizard.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
+        clang $(delay uxtheme) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup_wizard.o" "$OBJ/vxsetup_payload.o" "$OBJ/vxsetup_defender.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
             -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 \
             -ladvapi32 -lkernel32
     fi

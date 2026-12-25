@@ -31,6 +31,8 @@ n=$(sed -n 's/^#define VX_VERSION_NAME  *"\(.*\)"/\1/p' src/common/thisversion.h
 sed -i "s|@VERSION@|$v ($n)|" "$D/install.cmd"
 # Windows batch files and text files need CRLF line endings
 for f in "$D"/*.cmd "$D"/webview2/*.cmd "$D"/[A-Z]*.txt "$D"/*.md; do [ -f "$f" ] && sed -i 's/\r*$/\r/' "$f"; done
+# what must be in the folder: install.cmd looks before it changes anything
+(cd "$D" && find . -type f ! -name files.txt -printf '%P\n' | LC_ALL=C sort | sed 's|/|\\|g; s/$/\r/' > "$OLDPWD/out/dist/files.txt" && mv "$OLDPWD/out/dist/files.txt" files.txt)
 (cd out/dist && rm -f VistaExt.zip && python3 -I -m zipfile -c VistaExt.zip VistaExt)
 # the one-file installer: the release folder packed onto the setup program
 [ -f out/obj/VistaExtSetup-stub.exe ] || { echo "error: out/obj/VistaExtSetup-stub.exe is missing (run full ./build.sh)" >&2; exit 1; }

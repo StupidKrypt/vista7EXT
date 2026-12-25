@@ -116,6 +116,27 @@ if not exist "!SRC!\%NATIVE%\kernelvx.dll" (
     if not defined QUIET pause
     exit /b 1
 )
+rem Every file of this build must be here (files.txt: package.sh): one that an antivirus
+rem program took would be left out, and the earlier version's copy of it removed.
+set "GONE="
+if exist "files.txt" for /f "usebackq delims=" %%f in ("files.txt") do if not exist "%%f" (
+    set "F=%%f"
+    set "THIS=1"
+    rem (another Windows' build does not matter, nor the 64-bit one on 32-bit Windows)
+    for %%b in (vista win7 win8) do if not "%%b"=="!OSB!" if not "!F:%%b\=!"=="!F!" set "THIS="
+    if "%NATIVE%"=="x86" if not "!F:\x64\=!"=="!F!" set "THIS="
+    if defined THIS (
+        echo   Missing or blocked: !F!
+        set "GONE=1"
+    )
+)
+if defined GONE (
+    echo Files of VistaExt are missing from this folder. Nothing was changed.
+    echo This is usually an antivirus program: look in its history. Then unpack
+    echo the whole VistaExt folder again and run install.cmd in it.
+    if not defined QUIET pause
+    exit /b 1
+)
 if not exist "%VX%" mkdir "%VX%"
 if not exist "%LIST%" type nul > "%LIST%"
 set ADDED=0
@@ -242,6 +263,17 @@ rem the tray icon starts with Windows for every user ("Show this icon
 rem when Windows starts" in its menu turns that off for one user)
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /d "\"%VX%\vxtray.exe\" /autostart" /f >nul
 
+rem is it all still there? (an antivirus program can take a file right after it was copied)
+for /f "usebackq delims=" %%f in ("%LIST%") do if not exist "%%f" if not exist "%%~dpfVistaExt.off\%%~nxf" (
+    echo   Missing or blocked: %%f
+    set /a FAILED+=1
+)
+for %%f in (vxcenter.exe vxctl.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe vxupd.exe) do if not exist "%VX%\%%f" (
+    echo   Missing or blocked: %VX%\%%f
+    set /a FAILED+=1
+)
+if defined NOAUTO echo   Installed without the service ^(new programs are not set up by themselves^).
+
 echo.
 echo   !ADDED! file(s) added or updated, !KEPT! already present on this Windows (left alone), !FAILED! failed.
 if not "!REMOVED!"=="0" echo   !REMOVED! file(s) of an earlier version removed ^(no longer part of VistaExt^).
@@ -251,7 +283,7 @@ if defined ISOFF echo   VistaExt is switched off, as it was before: turn it on i
 echo.
 if not "!FAILED!"=="0" (
     echo VistaExt is only partly installed: some files could not be replaced.
-    echo Restart Windows, check that the disk has free space, and run install.cmd again.
+    echo Look in the history of your antivirus program, restart Windows, check that the disk has free space, and run install.cmd again.
     if not defined QUIET pause
     exit /b 2
 )
@@ -361,7 +393,11 @@ goto :eof
 rem install_tool <source> <target>: one of VistaExt's own files in its folder
 :install_tool
 set "NAME=%~nx1"
-if not exist "%~1" goto :eof
+if not exist "%~1" (
+    echo   Missing or blocked: %~1
+    set /a FAILED+=1
+    goto :eof
+)
 call :put "%~1" "%~2"
 goto :eof
 

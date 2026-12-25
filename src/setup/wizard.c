@@ -96,6 +96,7 @@ static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 
 /* ---- the wizard ------------------------------------------------------------------- */
 static install_job g_job;
+static const WCHAR *g_defender;                   /* it was on, and the user was told to turn it off */
 static BOOL g_done, g_remove, g_remove_rp = TRUE, g_runtimes = TRUE;
 static WCHAR g_missing[PREREQ_CCH];               /* the Microsoft updates this Windows lacks */
 
@@ -149,6 +150,24 @@ static void fill_updates(HWND h, BOOL before)
     ShowWindow(GetDlgItem(h, IDC_UPDATES), n ? SW_SHOW : SW_HIDE);
 }
 
+/* Defender on: what it does to VistaExt, before anything is installed. FALSE: not now */
+static BOOL defender_told(HWND h)
+{
+    WCHAR point[120], t[1200];
+    const WCHAR *av = defender_on();
+    if (!av) return TRUE;
+    g_defender = av;
+    wsprintfW(point, L"Turn off real-time protection in %s first", av);
+    wsprintfW(t, L"%s is on. It can take VistaExt for malware and remove files while they are being installed. The name it shows, "
+                 L"\"Wacatac.H!ml\", is a guess by machine learning, not a known virus.\n\n"
+                 L"1. Go on only if this setup file came from github.com/StupidKrypt/vista7EXT.\n"
+                 L"2. Open %s and turn off real-time protection. Setup does not do this for you.\n"
+                 L"3. Come back here and choose Continue.\n"
+                 L"4. Turn it on again as soon as Setup has finished.\n\n"
+                 L"A later scan can still report VistaExt's files. You can allow them there.", av, av);
+    return ui_ask(GetParent(h), TD_WARNING_ICON, point, t, L"&Continue");
+}
+
 static void set_start_buttons(HWND page)
 {
     buttons(page, IsDlgButtonChecked(page, IDC_AGREE) == BST_CHECKED ? PSWIZB_NEXT : 0);
@@ -177,6 +196,7 @@ static INT_PTR CALLBACK start_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
             SendMessageW(GetParent(h), PSM_SETNEXTTEXTW, 0, (LPARAM)L"&Install");
             set_start_buttons(h);
         } else if (n->code == PSN_WIZNEXT) {
+            if (!defender_told(h)) return answer(h, -1);
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
             g_job.runtimes = IsDlgButtonChecked(h, IDC_RUNTIMES) == BST_CHECKED;
             return answer(h, IDD_PROGRESS);
@@ -220,6 +240,7 @@ static INT_PTR CALLBACK existing_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: fill_existing(h); fill_updates(h, TRUE); return TRUE;
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_UPDATE) {
+            if (!defender_told(h)) return TRUE;
             g_job.rp = IsDlgButtonChecked(h, IDC_RP) == BST_CHECKED;
             g_job.runtimes = IsDlgButtonChecked(h, IDC_RUNTIMES) == BST_CHECKED;
             go_to(h, IDD_PROGRESS);
@@ -283,8 +304,35 @@ static INT_PTR CALLBACK progress_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
+/* the files payload_check missed */
+static void missing_files(WCHAR *t, SIZE_T cch)
+{
+    WCHAR more[40];
+    vx_wcscatn(t, g_job.check.names, cch);
+    if (g_job.check.bad > 4) {
+        wsprintfW(more, L"and %d more\n", g_job.check.bad - 4);
+        vx_wcscatn(t, more, cch);
+    }
+}
+
 static const WCHAR *failed_text(WCHAR *t, SIZE_T cch)
 {
+    static const WCHAR av[] = L"\nThis is usually an antivirus program such as Windows Defender. Look in its history: it says what it did "
+                              L"and why. If you trust this setup file, restore and allow the files there. Then run this setup again.";
+    if (g_job.code == 6) {
+        vx_wcscpyn(t, g_existing ? L"Files were removed or blocked while Setup was unpacking them. Your earlier version was not changed.\n\n"
+                                 : L"Files were removed or blocked while Setup was unpacking them. Nothing was installed.\n\n", cch);
+        missing_files(t, cch);
+        vx_wcscatn(t, av, cch);
+        return g_existing ? L"VistaExt was not updated" : L"VistaExt was not installed";
+    }
+    if (install_changed(&g_job) && g_job.check.gone > 0) {
+        vx_wcscpyn(t, L"Setup checked the installed files. These are missing or blocked:\n\n", cch);
+        missing_files(t, cch);
+        vx_wcscatn(t, av, cch);
+        vx_wcscatn(t, L"\n\nUntil then, programs that use VistaExt may not start.", cch);
+        return L"VistaExt is not completely installed";
+    }
     if (install_changed(&g_job)) {
         vx_wcscpyn(t, L"Some files could not be replaced: a running program or a virus scanner holds them, or the disk is full. "
                       L"Until they are, VistaExt may not work correctly.\n\nRestart Windows and run this setup again.\n\n", cch);
@@ -324,9 +372,19 @@ static const WCHAR *installed_text(WCHAR *t, SIZE_T cch)
 
 static void fill_done(HWND h)
 {
-    static WCHAR t[1400];
+    static WCHAR t[2400];
     BOOL ok = !g_job.code;
-    title(h, ok ? installed_text(t, 1400) : failed_text(t, 1400));
+    if (!ok) {                                       /* (nothing else on the page: the text gets all of it) */
+        RECT r = { 0, 0, 290, 138 };
+        MapDialogRect(h, &r);
+        SetWindowPos(GetDlgItem(h, IDC_TEXT), NULL, 0, 0, r.right, r.bottom, SWP_NOMOVE | SWP_NOZORDER);
+    }
+    title(h, ok ? installed_text(t, 2400) : failed_text(t, 2400));
+    if (g_defender && !defender_on()) {
+        vx_wcscatn(t, L"\n\nNow turn real-time protection on again in ", 2400);
+        vx_wcscatn(t, g_defender, 2400);
+        vx_wcscatn(t, L".", 2400);
+    }
     SetDlgItemTextW(h, IDC_TEXT, t);
     if (ok) fill_updates(h, FALSE);
     else ShowWindow(GetDlgItem(h, IDC_UPDATES), SW_HIDE);

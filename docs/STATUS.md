@@ -14,6 +14,13 @@ Updated 2026-12-25. Keep this current: a new session starts here.
 
 ## In work: 1.9.1 ("Beta 1.9 test 1"), branch `sandbox2`, not published
 
+Reported 2026-12-25: Security Essentials on Windows 7 took a file ("Wacatac.H!ml") in the middle of an update, and Setup
+said that it was done. Setup now compares every file with the original before it changes anything and again afterwards
+(`src/setup/payload.c`; exit code 6: nothing changed, 2: not complete), warns first when Defender or Security Essentials
+is on (`defender.c`), and leaves them alone. Found on the way: a folder with `vxrun.exe` or `vxrunc.exe` in it (the test
+kit, `VistaExt.zip`) copied to the Desktop had Windows start `vxrunc` through `vxrunc` without end (error 122), and no
+newly arrived program started for some seconds. Open: Spotify does not play on Windows 7 (reported, not reproduced: needs an account).
+
 Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
 Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
 
