@@ -1,0 +1,14 @@
+# cabinet.dll (Windows 8, 8.1, 10 and 11, x86 and x64: the same number everywhere): the
+# Compression API. Vista's and 7's own end at 24.
+30 CreateCompressor
+31 SetCompressorInformation
+32 QueryCompressorInformation
+33 Compress
+34 ResetCompressor
+35 CloseCompressor
+40 CreateDecompressor
+41 SetDecompressorInformation
+42 QueryDecompressorInformation
+43 Decompress
+44 ResetDecompressor
+45 CloseDecompressor

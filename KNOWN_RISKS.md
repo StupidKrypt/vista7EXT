@@ -700,6 +700,19 @@ Windows 10 cookie and cache functions (Edge only); InteractionContext
 (`ninput.dll`), `bcp47langs.dll`, CoreMessaging and Windows 10's full
 `icu.dll` (whole components).
 
+### The Compression API on Vista and 7 (2026-12-24)
+
+`cabvx.dll` gives `cabinet.dll`'s 12 functions of Windows 8 (`CreateCompressor`, `Compress`, `Decompress`...) with
+MSZIP, Xpress, Xpress Huffman and LZMS, and ntdll's `RtlCompressBuffer` formats 3 and 4. **VistaExt's code has not run on
+real Vista or 7 yet.** Under Wine it unpacks what real Windows 8.1 packed (848 records, up to several MB, 64- and 32-bit),
+and Microsoft's own 8.1 DLLs, also under Wine, unpack what it packs.
+
+- What it packs is not the same bytes as Windows makes, only valid data of the same format. LZMS "delta" repeats (tables
+  of numbers) are read but never written, so such data gets less small.
+- A program that passes NULL for the data gets error 87; Windows 8 crashes there. Damaged MSZIP data is refused where
+  Windows 8 sometimes gives out wrong bytes without an error.
+- Programs that import these functions **by number only** are left as they are by `vxpatch /rewrite`: `GetProcAddress` by
+  number works.
 
 - Per-path IFEO filtering (`UseFilter`, Windows 7 and later) would stop the verifier being switched on for other programs of the same name. It wasn't used because Vista doesn't support it.
 
