@@ -300,6 +300,7 @@ HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);    
 HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);     /* uisettings.c */
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);  /* analytics.c */
+HRESULT nopackage_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);                 /* nopackage.c */
 
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
@@ -310,6 +311,7 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void *
     if (cls && uisettings_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     if (cls && analytics_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG)
         return *f ? S_OK : E_NOINTERFACE;
+    if (cls && nopackage_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     return json_factory(cls, riid, f);
 }
 

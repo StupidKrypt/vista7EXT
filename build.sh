@@ -169,7 +169,7 @@ build_arch() {
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
-    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/com8.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
+    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/com8.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c src/combase/nopackage.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
