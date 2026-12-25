@@ -170,7 +170,7 @@ build_arch() {
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
-        "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "cryvx:$(echo src/cryvx/*.c)::-lcrypt32 -lkernel32 -ladvapi32" \
         "cabvx:$(echo src/cabvx/*.c)::-lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
