@@ -205,7 +205,7 @@ BOOL name_has_runner(void)
     static const WCHAR ifeo[] = L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\";
     static const char *const marks[] = { "EasyAntiCheat", "BattlEye", "EasyAntiCheat_x64.dll", "EasyAntiCheat_x86.dll", "BEClient_x64.dll",
         "BEClient.dll", "EasyAntiCheat_EOS_Setup.exe", "start_protected_game.exe", ".egstore", "GameGuard", "XIGNCODE",
-        "EAAntiCheat.GameServiceLauncher.exe", "RobloxPlayerBeta.dll" };
+        "EAAntiCheat.GameServiceLauncher.exe", "RobloxPlayerBeta.dll", "netc.dll", "MTA\\netc.dll" };
     static const WCHAR steam[] = L"\\steamapps\\";
     static WCHAR key[sizeof(ifeo) / sizeof(WCHAR) + MAX_PATH];
     const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;

@@ -71,6 +71,6 @@ static const struct { const char *name, *kind; } g_kind[] = {
     { "xul.dll", "a Firefox-like program (Gecko)" }, { "qt6core.dll", "made with Qt 6" }, { "qt5core.dll", "made with Qt 5" }, { "unityplayer.dll", "a Unity game" }, { "gameassembly.dll", "a Unity game (IL2CPP)" },
     { "hostfxr.dll", ".NET (new)" }, { "coreclr.dll", ".NET (new)" }, { "mscoree.dll", ".NET Framework or .NET" }, { "jvm.dll", "Java" }, { "python3.dll", "Python" }, { "node.dll", "Node.js" }, { "flutter_windows.dll", "made with Flutter" },
     { "wxbase*", "made with wxWidgets" }, { "gtk-*", "made with GTK" }, { "sdl2.dll", "made with SDL 2" }, { "sdl3.dll", "made with SDL 3" }, { "steam_api*", "a Steam game" }, { "eossdk-*", "uses Epic Online Services" },
-    { "microsoft.ui.xaml.dll", "Windows App SDK (WinUI 3)" }, { "microsoft.windowsappruntime*", "Windows App SDK (WinUI 3)" }, { "easyanticheat*", "has an anti-cheat (Easy Anti-Cheat): VistaExt leaves it alone" }, { "beclient*", "has an anti-cheat (BattlEye): VistaExt leaves it alone" },
+    { "microsoft.ui.xaml.dll", "Windows App SDK (WinUI 3)" }, { "microsoft.windowsappruntime*", "Windows App SDK (WinUI 3)" }, { "easyanticheat*", "has an anti-cheat (Easy Anti-Cheat): VistaExt leaves it alone" }, { "netc.dll", "has an anti-cheat (Multi Theft Auto): VistaExt leaves it alone" }, { "beclient*", "has an anti-cheat (BattlEye): VistaExt leaves it alone" },
 };
 #endif

@@ -126,7 +126,8 @@ BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
         L"BEClient_x64.dll", L"BEClient.dll", L"EasyAntiCheat_EOS_Setup.exe", L"start_protected_game.exe",
         L".egstore" /* a game installed by Epic Games */, L"GameGuard", L"XIGNCODE",
         L"EAAntiCheat.GameServiceLauncher.exe" /* EA's own anti-cheat */,
-        L"RobloxPlayerBeta.exe", L"RobloxPlayerBeta.dll", L"RobloxStudioBeta.exe" };
+        L"RobloxPlayerBeta.exe", L"RobloxPlayerBeta.dll", L"RobloxStudioBeta.exe",
+        L"netc.dll", L"MTA\\netc.dll" /* Multi Theft Auto and games made from it: its anti-cheat; the starter lies above it */ };
     int i;
     for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) if (name && !vx_wcsicmp(name, names[i])) return TRUE;
     for (i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])); i++) if (exists_in(dir, marks[i])) return TRUE;

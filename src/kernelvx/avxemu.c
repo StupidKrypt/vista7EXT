@@ -1131,7 +1131,7 @@ enum { FINE = 256 };
 #define BUSY ((void *)2)
 static void *volatile g_fine[FINE];
 static volatile ULONG_PTR g_fine_end[FINE];
-static const WCHAR *const g_guards[] = { L"EasyAntiCheat", L"BEClient", L"BattlEye", L"GameGuard", L"npggNT", L"XIGNCODE", L"x3_x", L"EAAntiCheat", L"RobloxPlayerBeta" };
+static const WCHAR *const g_guards[] = { L"EasyAntiCheat", L"BEClient", L"BattlEye", L"GameGuard", L"npggNT", L"XIGNCODE", L"x3_x", L"EAAntiCheat", L"RobloxPlayerBeta", L"netc.dll" };
 
 static BOOL guard_name(const WCHAR *path)
 {
