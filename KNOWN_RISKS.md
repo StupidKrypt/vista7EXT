@@ -72,7 +72,7 @@ These were found by running real programs. They show the *kind* of failure to ex
 
 - **"Any modern program" is not achievable by this design.** VistaExt implements about 290 functions (Windows 10 has tens of thousands). A program that needs a function it lacks still fails, whether at start-up (missing import) or later (a stub says "not supported" and the program doesn't cope). Frameworks with known large gaps:
   - Qt 6
-  - .NET 8+
+  - .NET 8+ (since 1.9.1 a self-contained .NET 11 program, ShareX 22.5, installs, takes pictures of the screen and starts again on Vista, 7, 8 and 8.1 x64, in VMs only; its recording, uploads, text recognition and other languages than English were not tried; no other .NET 8+ program was)
   - WinUI / Windows App SDK
   - anything UWP or WinRT
   - DirectX 12

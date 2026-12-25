@@ -33,6 +33,15 @@ Reported from the owner's Vista PC (Beta 1.9, 2026-12-23), reproduced in VMs and
 | Counter-Strike 2 is silent, in the menu too | likely: its sound (SDL3) asks Windows to convert 44100 Hz, which Vista refuses. Seen with SDL3 in a VM, not with the game | VistaExt converts (`common/audioconv.c`); SDL3 plays in a VM. The laptop's test decides |
 | Roblox: "not supported" | RobloxPlayerBeta.exe ends itself after 1.4 s with 0xC00000BB. Its anti-tamper is in that program: left alone | will not be changed |
 
+Reported by a tester, and asked for by the owner (2026-12-25):
+
+| What | Cause | State |
+|---|---|---|
+| Multi Theft Auto (and "Province", made from it) crashes in `netc.dll`, whatever version it is told | `netc.dll` is its anti-cheat, protected; its makers allow Windows 10 and later, and have a build of their own for 7, 8 and 8.1 ("Maetro") | not worked around; VistaExt leaves such a game alone unless the user registers it |
+| ShareX 22.5 (.NET 11): its setup refuses this Windows | Inno Setup's `MinVersion`. The first start is refused, the tray icon reads the box, the second start installs (7, 8, 8.1; on Vista the first start did) | works (VM). A quiet install of VistaExt does not start the tray icon |
+| ShareX on 7: "The type initializer for SqliteConnection threw an exception" | `Windows.Storage.ApplicationData` was "not registered", not "no package identity" | fixed (`combase/nopackage.c`) |
+| ShareX on Vista: ended by .NET at its start | Vista does not know plain languages ("en") nor Windows 7's questions about them; .NET needs both | fixed (`kernelvx/locale7.c`); Windows 7's own functions pass the same checks |
+
 The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
 0xC0000139; twice the crash window's restart) do not happen in the VMs: to be looked at.
 
