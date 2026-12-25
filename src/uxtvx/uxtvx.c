@@ -51,3 +51,17 @@ VX_EXPORT BOOL WINAPI vx_BeginPanningFeedback(HWND hwnd) { (void)hwnd; return FA
 VX_EXPORT BOOL WINAPI vx_UpdatePanningFeedback(HWND hwnd, LONG x, LONG y, BOOL inertia) { (void)hwnd; (void)x; (void)y; (void)inertia; return FALSE; }
 VX_EXPORT BOOL WINAPI vx_EndPanningFeedback(HWND hwnd, BOOL animate) { (void)hwnd; (void)animate; return FALSE; }
 #endif
+
+#if VX_OS < 602
+/* Animations are part of a visual style since Windows 8. A style of Vista or 7 has none
+ * under any number: "not found". */
+static HRESULT no_animation(HTHEME theme, DWORD *size)
+{
+    if (!theme) return E_HANDLE;
+    if (size) *size = 0;
+    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+}
+VX_EXPORT HRESULT WINAPI vx_GetThemeAnimationProperty(HTHEME theme, int story, int target, int prop, void *out, DWORD cb, DWORD *size) { VX_TRACE("GetThemeAnimationProperty"); return no_animation(theme, size); }
+VX_EXPORT HRESULT WINAPI vx_GetThemeAnimationTransform(HTHEME theme, int story, int target, DWORD index, void *out, DWORD cb, DWORD *size) { VX_TRACE("GetThemeAnimationTransform"); return no_animation(theme, size); }
+VX_EXPORT HRESULT WINAPI vx_GetThemeTimingFunction(HTHEME theme, int which, void *out, DWORD cb, DWORD *size) { VX_TRACE("GetThemeTimingFunction"); return no_animation(theme, size); }
+#endif

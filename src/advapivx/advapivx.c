@@ -652,3 +652,56 @@ VX_EXPORT BOOL WINAPI vx_CheckTokenMembershipEx(HANDLE tok, PSID sid, DWORD flag
     return CheckTokenMembership(tok, sid, is_member);
 }
 #endif
+
+#if VX_OS < 602
+/* LsaLookupSids with options for accounts of Internet identity providers (Windows 8's
+ * Microsoft accounts): without such accounts every option gives the same names. */
+VX_EXPORT NTSTATUS WINAPI vx_LsaLookupSids2(PVOID policy, ULONG options, ULONG n, PSID *sids, PVOID *domains, PVOID *names)
+{
+    NTSTATUS (WINAPI *p)(PVOID, ULONG, PSID *, PVOID *, PVOID *) = (void *)vx_native(L"advapi32.dll", "LsaLookupSids");
+    VX_TRACE("LsaLookupSids2");
+    return p ? p(policy, n, sids, domains, names) : (NTSTATUS)0xC0000002;       /* STATUS_NOT_IMPLEMENTED */
+}
+
+/* Central access policies (Windows 8's Dynamic Access Control): none applies here */
+VX_EXPORT NTSTATUS WINAPI vx_LsaGetAppliedCAPIDs(PVOID system, PSID **ids, ULONG *n)
+{
+    VX_TRACE("LsaGetAppliedCAPIDs");
+    if (!ids || !n) return (NTSTATUS)0xC000000D;    /* STATUS_INVALID_PARAMETER */
+    *ids = NULL;
+    *n = 0;
+    if (system) return (NTSTATUS)0xC00000BB;        /* another PC might have some: STATUS_NOT_SUPPORTED */
+    return 0;
+}
+VX_EXPORT NTSTATUS WINAPI vx_LsaQueryCAPs(PSID *ids, ULONG n, PVOID *caps, ULONG *count)
+{
+    VX_TRACE("LsaQueryCAPs");
+    if (!caps || !count || (n && !ids)) return (NTSTATUS)0xC000000D;
+    *caps = NULL;
+    *count = 0;
+    return 0;
+}
+
+/* the next entry of an access list for app packages or a capability (S-1-15-2-...,
+ * S-1-15-3-...): a file made on a newer Windows may have one */
+VX_EXPORT BOOL WINAPI vx_GetAppContainerAce(PACL acl, DWORD from, PVOID *ace, DWORD *index)
+{
+    ACE_HEADER *h;
+    DWORD i;
+    VX_TRACE("GetAppContainerAce");
+    if (!acl || !ace || !IsValidAcl(acl)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *ace = NULL;
+    for (i = from; i < acl->AceCount && GetAce(acl, i, (void **)&h); i++) {
+        const BYTE *sid = (BYTE *)h + sizeof(ACE_HEADER) + sizeof(ACCESS_MASK);
+        if (h->AceType != ACCESS_ALLOWED_ACE_TYPE && h->AceType != ACCESS_DENIED_ACE_TYPE) continue;
+        if (h->AceSize < sizeof(ACE_HEADER) + sizeof(ACCESS_MASK) + 12 || !sid[1]) continue;
+        if (sid[2] || sid[3] || sid[4] || sid[5] || sid[6] || sid[7] != 15) continue;
+        if (*(const DWORD *)(sid + 8) != 2 && *(const DWORD *)(sid + 8) != 3) continue;
+        *ace = h;
+        if (index) *index = i;
+        return TRUE;
+    }
+    SetLastError(ERROR_NOT_FOUND);
+    return FALSE;
+}
+#endif

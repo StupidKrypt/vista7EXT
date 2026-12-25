@@ -92,3 +92,24 @@ VX_EXPORT DWORD WINAPI vx_PowerSetActiveOverlayScheme(GUID overlay)
     (void)overlay;
     return ERROR_SUCCESS;
 }
+
+#if VX_OS < 602
+/* A range has a smallest value, other settings have a list. (Microsoft Learn's page says
+ * "queries whether the setting represents a range", but gives the results the other way
+ * round: its first sentence and the name are followed.) */
+VX_EXPORT BOOLEAN WINAPI vx_PowerIsSettingRangeDefined(const GUID *group, const GUID *setting)
+{
+    DWORD (WINAPI *p)(HKEY, const GUID *, const GUID *, DWORD *) = (void *)vx_native(L"powrprof.dll", "PowerReadValueMin");
+    DWORD v;
+    VX_TRACE("PowerIsSettingRangeDefined");
+    return p && !p(NULL, group, setting, &v);
+}
+/* the access asked for (KEY_READ, KEY_WRITE) narrows the question; before Windows 8 there
+ * is only the whole one */
+VX_EXPORT DWORD WINAPI vx_PowerSettingAccessCheckEx(DWORD flags, const GUID *setting, REGSAM access)
+{
+    DWORD (WINAPI *p)(DWORD, const GUID *) = (void *)vx_native(L"powrprof.dll", "PowerSettingAccessCheck");
+    VX_TRACE("PowerSettingAccessCheckEx");
+    return p ? p(flags, setting) : ERROR_PROC_NOT_FOUND;
+}
+#endif

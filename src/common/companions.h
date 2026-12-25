@@ -93,6 +93,8 @@
 #define VX_FEW_DBG_ADDED "SymAddrIncludeInlineTrace", "SymQueryInlineTrace", "SymCompareInlineTrace", "SymFromInlineContext", \
                          "SymFromInlineContextW", "SymGetLineFromInlineContext", "SymGetLineFromInlineContextW", \
                          "SymSetScopeFromInlineContext", "StackWalkEx", "SymEnumSymbolsEx", "SymEnumSymbolsExW"
+/* the rest Windows 8 added on both */
+#define VX_FEW_WIN8_ADDED "PowerIsSettingRangeDefined", "PowerSettingAccessCheckEx", "HttpPrepareUrl"
 #if VX_OS < 601
 /* svx (src/svx): Windows 7's functions of small DLLs, one companion for all of them.
  * They have no name in common; what a program does not use is not loaded. */
@@ -120,20 +122,20 @@
     "WTSEnumerateSessionsExA", "WTSEnumerateSessionsExW", "WTSFreeMemoryExA", "WTSFreeMemoryExW", \
     "WTSGetListenerSecurityA", "WTSGetListenerSecurityW", "WTSOpenServerExA", "WTSOpenServerExW", \
     "WTSQueryListenerConfigA", "WTSQueryListenerConfigW"
-#define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
+#define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(httpapi, httpvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_WIN8_ADDED, "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
                        VX_FEW_SVX_ADDED, "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
-#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(httpapi, httpvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_SHLW_ADDED, \
+#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_WIN8_ADDED, VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
