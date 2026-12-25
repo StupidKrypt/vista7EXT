@@ -111,7 +111,7 @@ static BOOL by_tcp(const SOCKADDR *to, int nto, const BYTE *q, int nq, BYTE *a, 
     int n;
     BOOL ok = FALSE;
     if (s == INVALID_SOCKET) return FALSE;
-    a[0] = 0;
+    a[0] = (BYTE)(nq >> 8);                             /* (the longest name's question is 271 bytes) */
     a[1] = (BYTE)nq;
     vx_memcpy(a + 2, q, nq);
     if (!ioctlsocket(s, FIONBIO, &nb) && (!connect(s, to, nto) || WSAGetLastError() == WSAEWOULDBLOCK) && ready(s, TRUE, 5000) &&
