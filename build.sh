@@ -142,7 +142,7 @@ build_arch() {
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
         # Windows 10's Azure AD join query (no Windows before 10 has it)
-        "netvx:src/netvx/netvx.c::-lkernel32 -ladvapi32"
+        "netvx:$(echo src/netvx/*.c)::-liphlpapi -lsecur32 -lole32 -lkernel32 -ladvapi32"
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
@@ -184,7 +184,7 @@ build_arch() {
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
         comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
         # Windows 7's functions of secur32, credui, propsys, wtsapi32, wsdapi, newdev, tdh and sechost
-        comps+=("svx:$(echo src/svx/*.c)::-lsecur32 -lcredui -lpropsys -lwtsapi32 -lwsdapi -lsetupapi -loleaut32 -lole32 -luuid -lntdll -lkernel32 -ladvapi32")
+        comps+=("svx:$(echo src/svx/*.c) src/netvx/secctx.c::-lsecur32 -lcredui -lpropsys -lwtsapi32 -lwsdapi -lsetupapi -loleaut32 -lole32 -luuid -lntdll -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
@@ -202,6 +202,7 @@ build_arch() {
         local late=()
         [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
         [ "$name" = dnsvx ] && late=($(delay ws2_32))
+        [ "$name" = netvx ] && late=($(delay iphlpapi secur32 ole32))
         [ "$name" = winhtvx ] && late=($(delay ws2_32 secur32 crypt32))
         clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
@@ -351,7 +352,7 @@ else
 fi
 build_bearssl i686
 build_bearssl x86_64
-DELAYED="advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version ws2_32 $SVX_DELAYED"
+DELAYED="iphlpapi advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version ws2_32 $SVX_DELAYED"
 delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 $DELAYED
 delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 $DELAYED
 pids=()

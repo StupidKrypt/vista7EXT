@@ -72,7 +72,9 @@
 #else
 #define VX_COMPANION_COMBASE
 #endif
-/* netapi32 -> netvx (all three: Windows 10's Azure AD join query),
+/* netapi32 -> netvx (all three: Windows 10's Azure AD join query), and so are
+ * iphlpapi (Windows 10's hints on the connection) and secur32 (its
+ * QueryContextAttributesEx),
  * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
  * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
  * Vista and 7 powrprof -> powrvx and mmdevapi -> mmdvx (Windows 8's), and
@@ -81,9 +83,16 @@
  * VX_FEW_ADDED, or no program is sent to it (tools/fewcheck.py checks).
  * Chromium and Electron programs load these on demand (delay-load), and
  * whoever looks them up with GetProcAddress gets Windows' answer. */
-#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW)
+#if VX_OS < 601
+#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW) VX_COMPANION(iphlpapi, netvx, VX_FEW)
+#else           /* (Vista's secur32 goes to svx) */
+#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW) VX_COMPANION(iphlpapi, netvx, VX_FEW) VX_COMPANION(secur32, netvx, VX_FEW)
+#endif
 /* what the companions of all three add */
-#define VX_FEW_ALL_ADDED "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
+#define VX_FEW_ALL_ADDED "GetNetworkConnectivityHint", "GetNetworkConnectivityHintForInterface", "NotifyNetworkConnectivityHintChange", \
+                         "GetDefaultCompartmentId", "GetIfEntry2Ex", "GetTcpStatisticsEx2", "GetUdpStatisticsEx2", \
+                         "QueryContextAttributesExA", "QueryContextAttributesExW", \
+                         "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
                          "UiaRaiseTextEditTextChangedEvent", "UiaRaiseChangesEvent", "UiaRaiseActiveTextPositionChangedEvent", \
                          "PowerRegisterForEffectivePowerModeNotifications", "PowerUnregisterFromEffectivePowerModeNotifications", \
                          "PowerGetActualOverlayScheme", "PowerGetEffectiveOverlayScheme", "PowerSetActiveOverlayScheme"
