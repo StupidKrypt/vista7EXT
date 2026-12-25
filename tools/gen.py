@@ -362,8 +362,8 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof', 'mmdvx': 'mmdevapi',
         'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp',
         'd2vx': 'd2d1', 'cryvx': 'crypt32', 'cabvx': 'cabinet'}
-# companions of several DLLs (Vista's build; their names do not clash)
-MULTI = {'svx': ('secur32', 'credui', 'propsys', 'wtsapi32', 'wsdapi', 'newdev', 'tdh')}
+# companions of several DLLs (their names do not clash; svx: Vista's build only)
+MULTI = {'svx': ('secur32', 'credui', 'propsys', 'wtsapi32', 'wsdapi', 'newdev', 'tdh'), 'netvx': ('netapi32', 'iphlpapi', 'secur32')}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
 REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'httpvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx', 'cabvx'}
@@ -382,7 +382,7 @@ WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi', 'BCryptKey
            'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
                         'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
                         'CreateFileMappingFromApp', 'CreateProcessAsUserW'},
-           'versvx': {'GetFileVersionInfoExA'},
+           'versvx': {'GetFileVersionInfoExA'}, 'netvx': {'CancelMibChangeNotify2'},
            'uservx': {'SetWindowCompositionAttribute', 'GetWindowCompositionAttribute'}}
 
 
@@ -518,8 +518,8 @@ def forwards_all(comp, arch, outdir):
     simple = {'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32', 'olevx': 'ole32', 'versvx': 'version'}
     if comp in MULTI:
         tag = '%s-%s' % (_OS, '32' if arch == 'i686' else '64')
-        # it is sechost.dll too, whose functions lie in advapi32 on Vista
-        for n in real_exports('sechost', 'win7') & real_exports('advapi32', tag):
+        # svx is sechost.dll too, whose functions lie in advapi32 on Vista
+        for n in real_exports('sechost', 'win7') & real_exports('advapi32', tag) if comp == 'svx' else ():
             f[n] = 'advapivx.' + n
         for dll in MULTI[comp]:
             for n in real_exports(dll, tag):
