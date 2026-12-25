@@ -123,8 +123,9 @@ static HRESULT mmcss_task(const DWORD *queues, int n, PCWSTR cls, DWORD *task)
     return hr;
 }
 
+/* (not MFASYNC_CALLBACK_QUEUE_TIMER: Windows 7's takes the request and never answers) */
 static const DWORD platform[] = { MFASYNC_CALLBACK_QUEUE_STANDARD, MFASYNC_CALLBACK_QUEUE_RT, MFASYNC_CALLBACK_QUEUE_IO,
-                                  MFASYNC_CALLBACK_QUEUE_TIMER, MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION };
+                                  MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION };
 
 VX_EXPORT HRESULT WINAPI vx_MFRegisterPlatformWithMMCSS(PCWSTR cls, DWORD *task, LONG priority)
 {
