@@ -4,7 +4,11 @@
  * An import table names a DLL once for many functions, so the DLL's entry is divided: the functions before the
  * missing one, the missing one from vxno.dll, the functions after it. The addresses stay where the program looks
  * for them. The new table does not fit where the old one is; it lies behind the image and the image's header
- * names it, as Microsoft's Detours does it to add a DLL to a program. Nothing of the old table is changed.
+ * names it, as Microsoft's Detours does it to add a DLL to a program.
+ *
+ * The lists of names must stay inside the image: Windows ignores one outside it and reads the addresses' place
+ * instead, which has no end where the new entry ends. So a list is ended where it is, at the missing function, and
+ * only the missing ones get a list of their own: where the old table was, or in the empty rest of a section.
  *
  * Delay-loaded functions stay as they are: they are looked up when called, and a program that has some usually
  * looks first. */
@@ -59,17 +63,20 @@ static const char *name_of(const BYTE *base, DWORD img_sz, BOOL is64, ULONGLONG 
     return v && v + 3 <= img_sz ? (const char *)base + (SIZE_T)v + 2 : NULL;
 }
 
-/* memory whose distance from the image fits a table's 32 bits: behind it, less than 4 GB away. (In a 32-bit
- * process every address does: the sum wraps around.) */
-static BYTE *near_image(BYTE *base, DWORD img_sz, SIZE_T size)
+/* memory behind the image, less than 4 GB away: a table's 32 bits are its distance */
+static BYTE *behind_image(BYTE *base, DWORD img_sz, SIZE_T size)
 {
-    void *p = NULL;
-    SIZE_T sz = size;
+    ULONG_PTR a = ((ULONG_PTR)base + img_sz + 0xFFFF) & ~(ULONG_PTR)0xFFFF, end;
+    void *p;
+    SIZE_T sz;
 #ifdef _WIN64
-    ULONG_PTR a = ((ULONG_PTR)base + img_sz + 0xFFFF) & ~(ULONG_PTR)0xFFFF, end = (ULONG_PTR)base + 0xFFFF0000ULL - size;
+    end = (ULONG_PTR)base + 0xFFFF0000ULL - size;
+#else
+    end = 0x7FFE0000 - size;
+#endif
     while (a < end) {
         MEMORY_BASIC_INFORMATION mbi;
-        if (NtQueryVirtualMemory(NtCurrentProcess(), (void *)a, 0 /* MemoryBasicInformation */, &mbi, sizeof(mbi), NULL) < 0) return NULL;
+        if (NtQueryVirtualMemory(NtCurrentProcess(), (void *)a, 0 /* MemoryBasicInformation */, &mbi, sizeof(mbi), NULL) < 0) break;
         if (mbi.State == MEM_FREE && (ULONG_PTR)mbi.BaseAddress + mbi.RegionSize >= a + size) {
             p = (void *)a;
             sz = size;
@@ -80,93 +87,147 @@ static BYTE *near_image(BYTE *base, DWORD img_sz, SIZE_T size)
         a = ((ULONG_PTR)mbi.BaseAddress + mbi.RegionSize + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
     }
     return NULL;
-#else
-    (void)base; (void)img_sz;
-    return NtAllocateVirtualMemory(NtCurrentProcess(), &p, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) >= 0 ? p : NULL;
-#endif
 }
 
-/* One pass counts (mem NULL), the second writes. The names of the DLLs are the old table's, which imports.c has
- * changed before. */
+/* room inside the image: area 0 is the old import table, then the empty end of each section's last page (not of
+ * sections the program writes to) */
+typedef struct { const BYTE *base; DWORD img_sz, old, old_end, at, end, next; } room;
+
+static BOOL next_area(room *r)
+{
+    const IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)r->base);
+    const IMAGE_SECTION_HEADER *s = (const void *)((const BYTE *)&nh->OptionalHeader + nh->FileHeader.SizeOfOptionalHeader);
+    DWORD i, k;                                                     /* next: 0 the old table, then 1 + a section */
+    if (!r->next) { r->next = 1; r->at = (r->old + 7) & ~7U; r->end = r->old_end; return TRUE; }
+    while ((i = r->next++ - 1) < nh->FileHeader.NumberOfSections) {
+        DWORD n = s[i].Misc.VirtualSize;
+        if (!n || (s[i].Characteristics & IMAGE_SCN_MEM_WRITE) || !(s[i].Characteristics & IMAGE_SCN_MEM_READ) ||
+            s[i].VirtualAddress >= r->img_sz || n > r->img_sz - s[i].VirtualAddress) continue;
+        r->at = (s[i].VirtualAddress + n + 7) & ~7U;
+        r->end = (s[i].VirtualAddress + n + 0xFFF) & ~0xFFFU;
+        if (r->end > r->img_sz) r->end = r->img_sz;
+        for (k = r->at; k < r->end && !r->base[k]; k++) ;
+        if (r->at < r->end && k == r->end) return TRUE;
+    }
+    return FALSE;
+}
+
+static DWORD take(room *r, DWORD n)
+{
+    DWORD at;
+    while (r->at > r->end || n > r->end - r->at) if (!next_area(r)) return 0;
+    at = r->at;
+    r->at += n;
+    return at;
+}
+
+/* One pass counts (mem NULL), the second writes the new table, and beside it what has to be changed in the image;
+ * that is done last, because it is read until then. The names of the DLLs are the old table's, which imports.c
+ * has changed before. */
+typedef struct { DWORD to, n; } change;                             /* (behind it: n bytes, a multiple of 8) */
 typedef struct {
     BYTE *base;
-    DWORD img_sz, delta;                /* the new memory's distance from the image */
     BOOL is64;
-    IMAGE_IMPORT_DESCRIPTOR *id;        /* where the next entry goes */
-    BYTE *names;                        /* ... and the next list of names */
-    BYTE *mem;
-    DWORD nid, nthunk, no_name;
+    IMAGE_IMPORT_DESCRIPTOR *id;        /* where the next entry goes (NULL: count) */
+    BYTE *chg;                          /* ... and the next change */
+    room r;
+    DWORD nid, nchg, no_name;
+    BOOL full;                          /* no room */
 } table;
 
-static void entry(table *t, const IMAGE_IMPORT_DESCRIPTOR *from, const BYTE *in, DWORD first, DWORD n, BOOL no)
+static void change_image(table *t, DWORD to, const BYTE *from, DWORD n, DWORD zeros)
 {
-    DWORD step = t->is64 ? 8 : 4, i;
-    if (t->mem) {
-        t->id->OriginalFirstThunk = t->delta + (DWORD)(t->names - t->mem);
+    DWORD size = (n + zeros + 7) & ~7U, i;
+    if (t->chg) {
+        change *c = (change *)t->chg;
+        c->to = to;
+        c->n = n + zeros;
+        for (i = 0; i < n; i++) t->chg[sizeof(*c) + i] = from[i];    /* (the memory is all 0) */
+        t->chg += sizeof(*c) + size;
+    }
+    t->nchg += sizeof(change) + size;
+}
+
+/* functions first to first + n of an entry whose names are at <in> */
+static void entry(table *t, const IMAGE_IMPORT_DESCRIPTOR *from, DWORD in, DWORD first, DWORD n, BOOL no, BOOL last)
+{
+    DWORD step = t->is64 ? 8 : 4, names = in + first * step;
+    /* its own list: the missing ones (the list before them ends where theirs begins), and never a 0 where an address
+     * goes (Windows skips such an entry) */
+    if (no ? first || !last : !last && in == from->FirstThunk) {
+        if (!(names = take(&t->r, (n + 1) * step))) { t->full = TRUE; return; }
+        change_image(t, names, t->base + in + first * step, n * step, step);
+    } else if (!last) change_image(t, names + n * step, NULL, 0, step);
+    if (t->id) {
+        t->id->OriginalFirstThunk = names;
         t->id->TimeDateStamp = 0;
         t->id->ForwarderChain = 0;
         t->id->Name = no ? t->no_name : from->Name;
         t->id->FirstThunk = from->FirstThunk + first * step;
         t->id++;
-        for (i = 0; i < n * step; i++) t->names[i] = in[first * step + i];
-        t->names += (n + 1) * step;                                 /* (the memory is all 0: the end of the list) */
     }
     t->nid++;
-    t->nthunk += n + 1;
 }
 
 BOOL split_imports(BYTE *base, DWORD img_sz, BOOL is64, IMAGE_DATA_DIRECTORY *dir, void (*put)(void *dst, const void *src, SIZE_T n))
 {
     const IMAGE_IMPORT_DESCRIPTOR *old = (const void *)(base + dir->VirtualAddress), *id;
     IMAGE_DATA_DIRECTORY now;
-    table t = { base, img_sz, 0, is64 };
-    DWORD step = is64 ? 8 : 4, pass, i, first, nmiss = 0;
+    table t = { base, is64 };
+    BYTE *mem = NULL, *chg = NULL;
+    DWORD step = is64 ? 8 : 4, pass, i, first, nmiss = 0, delta = 0;
     SIZE_T size = 0;
+    void *p;
+    ULONG x;
+    for (id = old; (ULONG_PTR)((const BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) ;
+    if ((ULONG_PTR)((const BYTE *)(id + 1) - base) <= img_sz) id++;
+    t.r.base = base; t.r.img_sz = img_sz; t.r.old = dir->VirtualAddress; t.r.old_end = (DWORD)((const BYTE *)id - base);
     for (pass = 0; pass < 2; pass++) {
-        t.nid = t.nthunk = 0;
+        t.nid = t.nchg = t.r.at = t.r.end = t.r.next = 0;
         for (id = old; (ULONG_PTR)((const BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {
             DWORD in = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
             const char *dll = (const char *)base + id->Name;
-            BOOL any = FALSE;
+            BOOL was = FALSE, any = FALSE;
             if ((!id->OriginalFirstThunk && id->TimeDateStamp) || id->Name >= img_sz - 2 || in >= img_sz - step) {
                 /* (nothing to read: as it is) */
-                if (t.mem) *t.id++ = *id;
+                if (t.id) *t.id++ = *id;
                 t.nid++;
                 continue;
             }
             for (i = first = 0; in + (i + 1) * step <= img_sz && thunk(base + in + i * step, is64); i++) {
                 const char *name = name_of(base, img_sz, is64, thunk(base + in + i * step, is64));
-                if (!name || !lacks(dll, name)) continue;
-                any = TRUE;
-                if (!pass) { nmiss++; trace("import: nobody has it, it says \"not supported\"", dll, name); }
-                if (i > first) entry(&t, id, base + in, first, i - first, FALSE);
-                entry(&t, id, base + in, i, 1, TRUE);
-                first = i + 1;
+                BOOL no = name && lacks(dll, name);
+                if (no) {
+                    any = TRUE;
+                    if (!pass) { nmiss++; trace("import: nobody has it, it says \"not supported\"", dll, name); }
+                }
+                if (i > first && no != was) { entry(&t, id, in, first, i - first, was, FALSE); first = i; }
+                was = no;
             }
-            if (any) { if (i > first) entry(&t, id, base + in, first, i - first, FALSE); continue; }
-            if (t.mem) *t.id++ = *id;
+            if (any) { entry(&t, id, in, first, i - first, was, TRUE); continue; }
+            if (t.id) *t.id++ = *id;
             t.nid++;
         }
         if (!nmiss) return FALSE;
+        if (t.full) { trace("no room in the image for the changed import table", NULL, NULL); return FALSE; }
         if (pass) break;
-        size = (t.nid + 1) * sizeof(*id);
-        size = (size + 7) & ~(SIZE_T)7;
-        i = (DWORD)size;                                            /* the lists of names begin here */
-        size += (SIZE_T)t.nthunk * step + sizeof(g_no);
-        if (!(t.mem = near_image(base, img_sz, size))) { trace("no room for the changed import table", NULL, NULL); return FALSE; }
-        t.delta = (DWORD)((ULONG_PTR)t.mem - (ULONG_PTR)base);
-        t.id = (void *)t.mem;
-        t.names = t.mem + i;
-        t.no_name = t.delta + i + t.nthunk * step;
-        for (i = 0; i < sizeof(g_no); i++) t.mem[size - sizeof(g_no) + i] = g_no[i];
+        i = ((t.nid + 1) * sizeof(*id) + 7) & ~7U;                  /* the changes begin here */
+        size = i + (SIZE_T)t.nchg + sizeof(g_no);
+        if (!(mem = behind_image(base, img_sz, size))) { trace("no room for the changed import table", NULL, NULL); return FALSE; }
+        delta = (DWORD)((ULONG_PTR)mem - (ULONG_PTR)base);
+        t.id = (void *)mem;
+        t.chg = chg = mem + i;
+        t.no_name = delta + i + t.nchg;
+        for (i = 0; i < sizeof(g_no); i++) mem[size - sizeof(g_no) + i] = g_no[i];
     }
-    {
-        void *p = t.mem;
-        SIZE_T sz = size;
-        ULONG x;
-        NtProtectVirtualMemory(NtCurrentProcess(), &p, &sz, PAGE_READONLY, &x);
+    for (i = 0; i < t.nchg;) {
+        const change *c = (const change *)(chg + i);
+        put(base + c->to, c + 1, c->n);
+        i += sizeof(*c) + ((c->n + 7) & ~7U);
     }
-    now.VirtualAddress = t.delta;
+    p = mem;
+    NtProtectVirtualMemory(NtCurrentProcess(), &p, &size, PAGE_READONLY, &x);
+    now.VirtualAddress = delta;
     now.Size = (t.nid + 1) * sizeof(*id);
     put(dir, &now, sizeof(now));
     return TRUE;
