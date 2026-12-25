@@ -62,10 +62,16 @@ if not defined ADMIN (
     exit /b 1
 )
 
+rem Windows' own tools first: another find.exe or reg.exe in the PATH answers something else
+set "PATH=%windir%\System32;%windir%;%windir%\System32\Wbem;%PATH%"
 set "WINVER=unknown"
 for /f "tokens=3" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentVersion 2^>nul ^| find "CurrentVersion"') do set "WINVER=%%a"
 rem Windows 10 and 11 still say 6.3 there; they have CurrentMajorVersionNumber
 reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentMajorVersionNumber >nul 2>&1 && set "WINVER=10"
+rem (no reg.exe, forbidden on some PCs: "ver" is part of cmd.exe, "Microsoft Windows [Version 6.0.6002]")
+if "!WINVER!"=="unknown" for /f "tokens=2 delims=[]" %%a in ('ver') do for /f "tokens=1,2 delims=." %%b in ("%%a") do (
+    for %%d in (%%b) do set "WINVER=%%d.%%c"
+)
 set "KNOWN="
 for %%v in (6.0 6.1 6.2 6.3) do if "!WINVER!"=="%%v" set "KNOWN=1"
 if not defined KNOWN if not defined FORCE (
@@ -291,6 +297,9 @@ if exist "!DEST!" findstr /m /l /c:"VistaExt-owned-file" "!DEST!" >nul 2>&1 && s
 rem vxprop.dll: no Windows file has this name, and versions before Beta 1.8
 rem test 6 shipped it without the marker
 if /i "%~nx2"=="vxprop.dll" set "OURS=1"
+rem listed by an earlier install: VistaExt put it there, also if its content is lost now (a power
+rem cut soon after an install can leave a file of zeros, without the marker)
+if exist "%LIST%" findstr /i /x /c:"%~2" "%LIST%" >nul 2>&1 && set "OURS=1"
 rem an empty file of that name is no Windows file: what a broken install left
 if exist "!DEST!" for %%s in ("!DEST!") do if "%%~zs"=="0" set "OURS=1"
 if "!OURS!"=="0" (

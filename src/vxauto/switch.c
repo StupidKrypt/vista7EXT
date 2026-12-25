@@ -5,7 +5,7 @@
 /* VistaExt's files in System32/SysWOW64 (listed in installed.txt) move into
  * a subfolder "VistaExt.off" of the same folder (same disk, so a file a
  * running program has loaded can be moved too), and back. */
-BOOL has_marker(const WCHAR *path)
+BOOL has_marker(const WCHAR *path)          /* (only asked about files on that list, and *.vxoldN) */
 {
     static const char mark[] = "VistaExt-owned-file";
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL), m;
@@ -17,6 +17,11 @@ BOOL has_marker(const WCHAR *path)
     /* vxprop.dll: no Windows file has this name, and versions before Beta 1.8
      * test 6 shipped it without the marker */
     if (!vx_wcsicmp(base_name(path), L"vxprop.dll")) { CloseHandle(f); return TRUE; }
+    {   /* no program file at all: one whose content a power cut took. Windows' DLLs start with "MZ" */
+        BYTE b[2];
+        DWORD got = 0;
+        if (ReadFile(f, b, 2, &got, NULL) && (got < 2 || b[0] != 'M' || b[1] != 'Z')) { CloseHandle(f); return TRUE; }
+    }
     if (GetFileSizeEx(f, &fs) && !fs.HighPart && fs.LowPart > ml && (m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) {
         size = fs.LowPart;
         if ((d = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0))) {
