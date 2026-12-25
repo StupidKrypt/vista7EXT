@@ -682,3 +682,7 @@ VX_EXPORT HRESULT WINAPI vx_DXGIDeclareAdapterRemovalSupport(void)
     VX_NATIVE_UPDATE(DXGI_DLL, DXGIDeclareAdapterRemovalSupport, HRESULT, (void), ());
     return S_OK;
 }
+
+/* "Disables v-blank virtualization": before Windows 11's dynamic refresh rate every program
+ * sees the screen's own rate, which is what the caller wants. */
+VX_EXPORT HRESULT WINAPI vx_DXGIDisableVBlankVirtualization(void) { VX_TRACE("DXGIDisableVBlankVirtualization"); return S_OK; }

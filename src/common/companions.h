@@ -23,7 +23,7 @@
  * A companion's name is never longer than its DLL's (vxload renames imports
  * in place): dxgi -> dxvx, winhttp -> winhtvx, userenv ->
  * uenvvx, wintrust -> wintrvx, d3d11 -> d11vx, bcrypt -> bcryvx, dwrite -> dwrvx,
- * ncrypt -> ncryvx, gdi32 -> gdivx, tbs -> tbx (Windows 8's gdi32 and tbs lack
+ * ncrypt -> ncryvx, gdi32 -> gdivx, tbs -> tbx (Windows 8's gdi32 lacks
  * nothing VistaExt has). These keep no export numbers (no list of them is kept). */
 #ifndef VX_COMPANIONS_H
 #define VX_COMPANIONS_H
@@ -89,6 +89,10 @@
                          "PowerGetActualOverlayScheme", "PowerGetEffectiveOverlayScheme", "PowerSetActiveOverlayScheme"
 #define VX_FEW_SHLW_ADDED "PathFileExistsAndAttributesW", "GUIDFromStringW", "SHRegGetBoolValueFromHKCUHKLM", \
                           "SHRegGetValueFromHKCUHKLM", "SHUnicodeToAnsiCP"
+/* dbghelp's of Windows 8 for functions built into others, on Vista and 7 */
+#define VX_FEW_DBG_ADDED "SymAddrIncludeInlineTrace", "SymQueryInlineTrace", "SymCompareInlineTrace", "SymFromInlineContext", \
+                         "SymFromInlineContextW", "SymGetLineFromInlineContext", "SymGetLineFromInlineContextW", \
+                         "SymSetScopeFromInlineContext", "StackWalkEx", "SymEnumSymbolsEx", "SymEnumSymbolsExW"
 #if VX_OS < 601
 /* svx (src/svx): Windows 7's functions of small DLLs, one companion for all of them.
  * They have no name in common; what a program does not use is not loaded. */
@@ -119,23 +123,24 @@
 #define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerSettingRegisterNotification", "PowerSettingUnregisterNotification", "PowerDeterminePlatformRoleEx", \
                        VX_FEW_SVX_ADDED, "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #elif VX_OS == 601
-#define VX_COMPANIONS_FEW VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
+#define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { VX_FEW_SHLW_ADDED, \
+#define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #else
-#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET
-#define VX_FEW_ADDED { VX_FEW_ALL_ADDED }
+#define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
+                          VX_COMPANION(tbs, tbx, VX_FEW)
+#define VX_FEW_ADDED { "Tbsi_Get_TCG_Log_Ex", VX_FEW_ALL_ADDED }
 #endif
 /* Functions of a companion with few that programs also import by number: the
  * number newer Windows gives them, which means something else on this one

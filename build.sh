@@ -162,11 +162,11 @@ build_arch() {
         "rtworkq:src/rtwqvx/rtwqvx.c::-lkernel32 -ladvapi32"
         "mdmregistration:src/mdmvx/mdmvx.c::-lkernel32 -ladvapi32"
         "wldp:src/wlvx/wlvx.c::-lkernel32 -ladvapi32"
+        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
     [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
-        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
@@ -176,13 +176,13 @@ build_arch() {
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
         "websocket:src/websockvx/websockvx.c::-ladvapi32 -lkernel32" \
         "rometadata:src/romvx/romvx.c::-lkernel32 -ladvapi32" \
-        "ninput:src/ninvx/ninvx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32")
+        "ninput:src/ninvx/ninvx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32" \
+        "dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
-        comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
         # Windows 7's functions of secur32, credui, propsys, wtsapi32, wsdapi, newdev, tdh and sechost
         comps+=("svx:$(echo src/svx/*.c)::-lsecur32 -lcredui -lpropsys -lwtsapi32 -lwsdapi -lsetupapi -loleaut32 -lole32 -luuid -lntdll -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
