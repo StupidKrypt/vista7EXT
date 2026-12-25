@@ -19,7 +19,16 @@ said that it was done. Setup now compares every file with the original before it
 (`src/setup/payload.c`; exit code 6: nothing changed, 2: not complete), warns first when Defender or Security Essentials
 is on (`defender.c`), and leaves them alone. Found on the way: a folder with `vxrun.exe` or `vxrunc.exe` in it (the test
 kit, `VistaExt.zip`) copied to the Desktop had Windows start `vxrunc` through `vxrunc` without end (error 122), and no
-newly arrived program started for some seconds. Open: Spotify does not play on Windows 7 (reported, not reproduced: needs an account).
+newly arrived program started for some seconds. 
+Spotify "can't play this right now" (reported 2026-12-25, Windows 7): it asks Windows for `IAudioClient3` (Windows 10) and has no other
+way. VistaExt now gives `IAudioClient2` and `IAudioClient3` on Vista to 8.1 (`src/common/audioconv.c`); a test program that opens a
+stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing a song needs an account: to be confirmed by the owner.
+Told Windows 7 or 8.1, Spotify stops itself at start; the crash window no longer offers those to programs built for Windows 10.
+Multi Theft Auto: its setup for old Windows refused because it was told Windows 10; a program that says it is made for older Windows
+is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista.
+`IsProcessorFeaturePresent` answers for SSSE3 to AVX-512 (paint.net's setup: "SSE4.2 support is required"). paint.net 5.2.1 then stops
+at `DispatcherQueueController` (Windows 10, CoreMessaging): not there yet.
+Passwords and tokens on command lines are left out of error reports and crash logs.
 
 Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
 Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
