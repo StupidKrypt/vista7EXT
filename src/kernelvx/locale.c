@@ -1,17 +1,6 @@
 /* kernelvx - languages and time zones. */
 #include "kernelvx_int.h"
 
-#if VX_OS < 601
-/* CompareStringEx: SORT_DIGITSASNUMBERS ("a2" before "a10") is Windows 7's.
- * Vista refuses it, and a program that does not expect a failure sorts at
- * random; without the flag the order is the plain alphabetical one. */
-VX_EXPORT int WINAPI vx_CompareStringEx(LPCWSTR loc, DWORD flags, LPCWCH a, int al, LPCWCH b, int bl,
-                                        LPNLSVERSIONINFO v, LPVOID r, LPARAM p)
-{
-    return CompareStringEx(loc, flags & ~(DWORD)SORT_DIGITSASNUMBERS, a, al, b, bl, v, r, p);
-}
-#endif
-
 /* ---- locale ---------------------------------------------------------------- */
 #if VX_OS < 601   /* Windows 7 and later have it: their .def forwards there */
 /* ResolveLocaleName (Windows 7): the specific locale that best matches a
@@ -21,6 +10,7 @@ VX_EXPORT int WINAPI vx_CompareStringEx(LPCWSTR loc, DWORD flags, LPCWCH a, int 
  * is left and Vista doesn't know it alone, find the language among the
  * installed locales. Then ConvertDefaultLocale (Vista) turns a language into
  * its default locale ("de" -> "de-DE", "en" -> "en-US"), as Windows 7 does. */
+const WCHAR *usual_of_plain(const WCHAR *name);     /* locale7.c */
 typedef struct { const WCHAR *lang; SIZE_T n; LCID lcid; } lang_find;
 
 static BOOL CALLBACK find_lang(LPWSTR name, DWORD flags, LPARAM lp)
@@ -39,6 +29,7 @@ VX_EXPORT int WINAPI vx_ResolveLocaleName(LPCWSTR name, LPWSTR out, int cch)
     WCHAR tmp[LOCALE_NAME_MAX_LENGTH];
     LCID lcid = 0;
     SIZE_T n;
+    const WCHAR *plain;
     if (cch < 0 || (cch && !out)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     if (!name) {                                       /* the user's default locale */
         if (!GetUserDefaultLocaleName(tmp, LOCALE_NAME_MAX_LENGTH)) return 0;
@@ -51,6 +42,12 @@ VX_EXPORT int WINAPI vx_ResolveLocaleName(LPCWSTR name, LPWSTR out, int cch)
     }
     n = vx_wcslen(name);
     if (n >= LOCALE_NAME_MAX_LENGTH) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if ((plain = usual_of_plain(name))) {           /* "sr" is Serbian: by its number it would be Croatian */
+        SIZE_T k = vx_wcslen(plain) + 1;
+        if (cch && (SIZE_T)cch < k) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+        if (cch) vx_memcpy(out, plain, k * sizeof(WCHAR));
+        return (int)k;
+    }
     if (name != tmp) vx_wcscpyn(tmp, name, LOCALE_NAME_MAX_LENGTH);
     for (;;) {
         if ((lcid = LocaleNameToLCID(tmp, 0))) break;
@@ -73,24 +70,6 @@ VX_EXPORT int WINAPI vx_ResolveLocaleName(LPCWSTR name, LPWSTR out, int cch)
     if (SUBLANGID(LANGIDFROMLCID(lcid)) == SUBLANG_NEUTRAL)
         lcid = ConvertDefaultLocale(MAKELCID(MAKELANGID(PRIMARYLANGID(LANGIDFROMLCID(lcid)), SUBLANG_NEUTRAL), SORT_DEFAULT));
     return LCIDToLocaleName(lcid, out, cch, 0);
-}
-#endif
-
-#if VX_OS < 601
-/* Vista rejects LOCALE_ALLOW_NEUTRAL_NAMES (0x08000000, added in Win7),
- * breaking .NET, Python, Qt 6, and UCRT on Vista. Strip it on retry. */
-VX_EXPORT LCID WINAPI vx_LocaleNameToLCID(LPCWSTR name, DWORD flags)
-{
-    LCID r = LocaleNameToLCID(name, flags);
-    if (!r && (flags & 0x08000000u)) r = LocaleNameToLCID(name, flags & ~0x08000000u);
-    return r;
-}
-
-VX_EXPORT int WINAPI vx_LCIDToLocaleName(LCID lcid, LPWSTR name, int cch, DWORD flags)
-{
-    int r = LCIDToLocaleName(lcid, name, cch, flags);
-    if (!r && (flags & 0x08000000u)) r = LCIDToLocaleName(lcid, name, cch, flags & ~0x08000000u);
-    return r;
 }
 #endif
 
