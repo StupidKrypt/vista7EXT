@@ -12,7 +12,12 @@ Updated 2026-12-25. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-## In work: 1.9.1 ("Beta 1.9 test 1"), branch `sandbox2`, not published
+## Released: Beta 1.9.1 (1.9.1), 2026-12-25, on `main`
+
+Published at the owner's word before the eight VMs had run this exact build. The build before the last changes (126ddb5) passed
+all eight (3,144 checks); this one passed the Wine and `.msi` suites and the sound, Spotify and paint.net cases in VMs.
+
+Next: Steam's service on Vista ("has stopped working"), branch `steam-service`: the icon asks the user.
 
 Reported 2026-12-25: Security Essentials on Windows 7 took a file ("Wacatac.H!ml") in the middle of an update, and Setup
 said that it was done. Setup now compares every file with the original before it changes anything and again afterwards
