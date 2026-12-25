@@ -135,7 +135,7 @@ build_arch() {
         "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
         "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"
-        "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
+        "winhtvx:$(echo src/winhtvx/*.c)::-lwinhttp -lws2_32 -lsecur32 -lcrypt32 -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
         "ncryvx:src/ncryvx/ncryvx.c::-lkernel32 -ladvapi32"
@@ -202,6 +202,7 @@ build_arch() {
         local late=()
         [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
         [ "$name" = dnsvx ] && late=($(delay ws2_32))
+        [ "$name" = winhtvx ] && late=($(delay ws2_32 secur32 crypt32))
         clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
     done
