@@ -61,6 +61,7 @@ priv_name() {
         vista:dpapi|win7:dpapi)     echo dpvx ;;
         vista:websocket|win7:websocket) echo websockvx ;;
         *:icuuc)                    echo icuvx ;;
+        *:xaudio2_9)                echo xa2vx ;;
         vista:kernelbase)           echo kernelvx ;;
         *:atlthunk)                 echo atlvx ;;
         *:rtworkq)                  echo rtwqvx ;;
@@ -162,6 +163,8 @@ build_arch() {
         "rtworkq:src/rtwqvx/rtwqvx.c::-lkernel32 -ladvapi32"
         "mdmregistration:src/mdmvx/mdmvx.c::-lkernel32 -ladvapi32"
         "wldp:src/wlvx/wlvx.c::-lkernel32 -ladvapi32"
+        # XAudio2 2.8 (Windows 8) and 2.9 (10): games' sound, mixed by FAudio
+        "xaudio2_9:$(echo src/xa2vx/*.c third_party/faudio/src/*.c):-DFAUDIO_VISTAEXT -DFAUDIO_DISABLE_DEBUGCONFIGURATION -Ithird_party/faudio/include -Wno-unused-value -Wno-implicit-const-int-float-conversion:-lole32 -lmsvcrt -lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
@@ -202,6 +205,7 @@ build_arch() {
         local late=()
         [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
         [ "$name" = dnsvx ] && late=($(delay ws2_32))
+        [ "$name" = xaudio2_9 ] && late=("$OBJ/chkstk.o")      # FAudio's mixer has large local tables, and runs on a thread of our own
         clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
     done

@@ -154,7 +154,7 @@ PRIVATE = {
     'win8': {'shcore': 'shcrvx', 'dcomp': 'dcvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
 for _o in PRIVATE:      # Windows 8.1's
-    PRIVATE[_o].update({'atlthunk': 'atlvx', 'rtworkq': 'rtwqvx', 'mdmregistration': 'mdmvx', 'wldp': 'wlvx'})
+    PRIVATE[_o].update({'xaudio2_9': 'xa2vx', 'atlthunk': 'atlvx', 'rtworkq': 'rtwqvx', 'mdmregistration': 'mdmvx', 'wldp': 'wlvx'})
     if _o != 'win8':
         PRIVATE[_o].update({'rometadata': 'romvx', 'ninput': 'ninvx'})
 _OS = None      # this run's Windows (set from --os)

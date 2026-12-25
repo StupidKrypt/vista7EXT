@@ -207,7 +207,7 @@
 #if VX_OS < 602
 #define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcvx) VX_NEWDLL(xinput1_4, xinpvx) VX_NEWDLL(dpapi, dpvx) \
     VX_NEWDLL(websocket, websockvx) \
-    VX_NEWDLL(rometadata, romvx) VX_NEWDLL(ninput, ninvx)
+    VX_NEWDLL(rometadata, romvx) VX_NEWDLL(ninput, ninvx) VX_NEWDLL(xaudio2_8, xa2vx)
 #else
 #define VX_NEWDLL_COMBASE
 #endif
@@ -219,6 +219,7 @@
     VX_NEWDLL(dxcore, dxcrvx) \
     VX_NEWDLL(atlthunk, atlvx) VX_NEWDLL(rtworkq, rtwqvx) VX_NEWDLL(mdmregistration, mdmvx) VX_NEWDLL(wldp, wlvx) /* 8.1's */ \
     VX_NEWDLL(coremessaging, olevx) /* Windows 10's CreateDispatcherQueueController (src/olevx/olevx.c) */ \
+    VX_NEWDLL(xaudio2_9, xa2vx)     /* Windows 10's XAudio2: games' sound (src/xa2vx/xa2vx.c) */ \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

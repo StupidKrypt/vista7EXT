@@ -23,6 +23,7 @@ for doc in README.txt LICENSE.txt KNOWN_RISKS.md; do
 done
 cp third_party/winapi/winapi.txt "$D/"                                 # (its first lines name the source and licence)
 cp third_party/bearssl/LICENSE.txt "$D/LICENSE-BearSSL.txt"          # (its licence: the notice goes with every copy)
+cp third_party/faudio/LICENSE "$D/LICENSE-FAudio.txt"
 # the version, from the one place that has it
 v=$(sed -n 's/^#define VX_VERSION  *"\(.*\)"/\1/p' src/common/thisversion.h)
 n=$(sed -n 's/^#define VX_VERSION_NAME  *"\(.*\)"/\1/p' src/common/thisversion.h)

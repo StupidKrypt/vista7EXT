@@ -98,7 +98,7 @@ echo   - VistaExt's files
     echo.
     echo Files with a Windows name that carry VistaExt's marker ^(this version puts none there^):
     for %%d in ("%windir%\System32" "%windir%\SysWOW64") do if exist "%%~d" (
-        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\dxcore.dll" "%%~d\xinput1_4.dll" "%%~d\dpapi.dll" "%%~d\shlwapi.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
+        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\dxcore.dll" "%%~d\xinput1_4.dll" "%%~d\xaudio2_8.dll" "%%~d\xaudio2_9.dll" "%%~d\dpapi.dll" "%%~d\shlwapi.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
             findstr /m /l /c:"VistaExt-owned-file" "%%~f" >nul 2>&1 && echo   %%~f
         )
     )
