@@ -28,5 +28,6 @@ goto :eof
 :one
 >> "%R%\results.txt" echo ### %1 %2
 C:\bp\%1\bptest.exe %~3 %SEC% >> "%R%\results.txt" 2>&1
-if "!errorlevel!"=="0" (set /a OKN+=1) else (set /a BAD+=1& >> "%R%\results.txt" echo exit !errorlevel!)
+set E=!errorlevel!
+if "!E!"=="0" (set /a OKN+=1) else (set /a BAD+=1& >> "%R%\results.txt" echo exit !E!)
 goto :eof

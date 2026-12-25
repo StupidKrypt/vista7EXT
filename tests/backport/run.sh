@@ -12,7 +12,10 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD; T=$ROOT/out/backport
 export WINEPREFIX=${WINEPREFIX:-$ROOT/out/test/prefix} WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
 rc=0; { 
-mkdir -p "$T"
+mkdir -p "$T/cd"
+# packed data (t_cab.c): Windows 8.1's, and what VistaExt's cabvx.dll packs in this run, for the VMs
+cp tests/backport/cabdata/cab-win81.bin "$T/"; cp tests/backport/cabdata/cab-win81.bin "$T/cd/"
+rm -f "$T"/cab-vx*.bin "$T"/cd/cab-vx*.bin
 half() {     # one of x64 and x86: they share nothing and run side by side
     local rc=0 a=$1; shift
     IFS=: read arch winarch name <<<"$a"
@@ -32,7 +35,11 @@ half() {     # one of x64 and x86: they share nothing and run side by side
         llvm-dlltool -k -m $([ $arch = i686 ] && echo i386 || echo i386:x86-64) -d "$T/$name/obj/$dll.def" -l "$T/$name/obj/lib$dll.a" || return 1
     done
     clang "${LF[@]}" -o "$T/$name/bptest.exe" "${objs[@]}" "$T/$name/obj/chkstk.o" -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 \
-        -lkernel32 -lshell32 -luser32 -ladvapi32 -lntdll -lgdi32 -lws2_32 -lole32 "$T/$name/obj/libversion.a" "$T/$name/obj/libvxnone.a" -Wl,--delayload=version.dll -Wl,--delayload=vxnone.dll || return 1
+        -ladvapi32 -lkernel32 -lshell32 -luser32 -lntdll -lgdi32 -lws2_32 -ldnsapi -lole32 -loleaut32 -luuid "$T/$name/obj/libversion.a" "$T/$name/obj/libvxnone.a" -Wl,--delayload=version.dll -Wl,--delayload=vxnone.dll || return 1
+    # a small DLL with a PDB, to look types up in (t_vista_dbg.c)
+    clang --target=x86_64-pc-windows-msvc -g -gcodeview -O0 -ffreestanding -x c -c tests/backport/dbgmod.txt -o "$T/$name/obj/dbgmod.obj" &&
+    lld-link /dll /nodefaultlib /entry:start /noimplib /debug /pdb:"$T/$name/dbgmod.pdb" /pdbaltpath:dbgmod.pdb /out:"$T/$name/dbgmod.dll" "$T/$name/obj/dbgmod.obj" || return 1
+    mkdir -p "$T/cd/$name"; cp "$T/$name"/dbgmod.{dll,pdb} "$T/cd/$name/"
     entry=DllMainCRTStartup; [ $arch = i686 ] && entry=DllMainCRTStartup@12
     for os in vista win7 win8; do
         d=$T/$name/$os; rm -rf "$d"; mkdir -p "$d"
@@ -46,6 +53,7 @@ half() {     # one of x64 and x86: they share nothing and run side by side
             -Wl,--entry=$entry -lkernel32 -ladvapi32 -lntdll || return 1
     done
     [ "${1:-}" = build-only ] && return 0
+    [ -f out/vista-$name/svx.dll ] || { echo '  FAIL    the Vista build has no svx.dll'; rc=1; }
     for d in own vista-old win7-old win8; do
         echo "== $name $d"
         if [ $d = own ]; then timeout 120 wine "$T/$name/bptest.exe" own "$@"
@@ -67,5 +75,6 @@ half x86_64:x86_64:x64 "$@" > "$T/x64.log" 2>&1 & one=$!
 half i686:i386:x86 "$@" > "$T/x86.log" 2>&1 & two=$!
 wait $one || rc=1; wait $two || rc=1
 cat "$T/x64.log" "$T/x86.log"
+cp "$T"/cab-vx*.bin "$T/cd/" 2>/dev/null
 exit $rc; } 2>&1 | tr -d "\r"
 exit ${PIPESTATUS[0]}

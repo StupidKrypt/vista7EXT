@@ -2,7 +2,9 @@
  * would (the same user, with the token UAC gives one), from a process that has
  * that token itself. Exit code: the program's; 251-254: it did not start.
  * The test VMs sign in as the built-in Administrator, who always has full
- * rights: what only goes wrong without them shows nowhere else. */
+ * rights: what only goes wrong without them shows nowhere else.
+ * Only an imitation: Chromium 109's sandbox gets no fonts with it on Windows 7, also
+ * without VistaExt. To judge a browser, sign in for real (cases/steam-user.cmd). */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
 

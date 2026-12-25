@@ -43,6 +43,21 @@ wine "$AUTO" /prepare 'C:\fold\bin\obs64.exe' >/dev/null 2>&1
 check "so does the one for its folder" [ -z "$(layer 'C:\fold\bin\obs64.exe')" ]
 wine "$AUTO" /refused 'C:\obs\bin\obs64.exe' 'This program requires Windows 10 or later.' >/dev/null 2>&1
 check "it refuses this Windows after all: told a newer one" [ "$(layer 'C:\obs\bin\obs64.exe')" = WIN10 ]
+
+# "Chromium GPU default" on: VistaExt's copy of Microsoft's shader compiler is as good as Windows' own
+S=$C/windows/system32; mkdir -p "$C/chr1" "$C/chr2" "$C/chr3"
+for d in chr1 chr2 chr3; do cp "$C/obs/bin/obs64.exe" "$C/$d/chrome.exe"; : > "$C/$d/chrome_elf.dll"; done
+wine reg add 'HKLM\SOFTWARE\VistaExt' /v EnableGpu /t REG_DWORD /d 1 /f /reg:64 >/dev/null 2>&1
+args() { "$WINEBIN" reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$1" /reg:64 2>/dev/null | tr -d '\r' | grep REG_SZ; }
+rm -f "$S/d3dcompiler_47.dll" "$S/d3dcvx.dll"
+wine "$AUTO" /prepare 'C:\chr1\chrome.exe' >/dev/null 2>&1
+check "graphics card wanted, no shader compiler: the processor draws" grep -q -- '--disable-gpu' <<<"$(args 'C:\chr1\chrome.exe'; args 'C:\chr1\')"
+: > "$S/d3dcvx.dll"
+wine "$AUTO" /prepare 'C:\chr2\chrome.exe' >/dev/null 2>&1
+check "with VistaExt's copy of it: the graphics card" grep -q -- '--vistaext-gpu' <<<"$(args 'C:\chr2\chrome.exe'; args 'C:\chr2\')"
+rm "$S/d3dcvx.dll"; : > "$S/d3dcompiler_47.dll"
+wine "$AUTO" /prepare 'C:\chr3\chrome.exe' >/dev/null 2>&1
+check "with Windows' own: the graphics card" grep -q -- '--vistaext-gpu' <<<"$(args 'C:\chr3\chrome.exe'; args 'C:\chr3\')"
 wineserver -k 2>/dev/null
 
 echo

@@ -20,7 +20,8 @@ void mainCRTStartup(void)
         line[n] = 0;
         if (!CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) ExitProcess(GetLastError());
         WaitForSingleObject(pi.hProcess, 30000);
-        ExitProcess(0);
+        GetExitCodeProcess(pi.hProcess, &n);
+        ExitProcess(n);
     }
     f = CreateFileW(L"C:\\ran.txt", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     WriteFile(f, p, len * sizeof(WCHAR), &n, NULL);

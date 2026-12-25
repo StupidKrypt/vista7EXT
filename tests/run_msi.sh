@@ -69,5 +69,6 @@ check "/all: install-step condition lowered" "[InstallFiles] [VersionNT >= 600]"
 
 echo; check "original package untouched" "schema=500" <(wine "$T/msi/msitest.exe" dump "$(wp "$T/msi/modern.msi")" "$(wp "$T/msi/caorig.exe")")
 echo
+tests/msiargs/run.sh || fails=$((fails+1))
 [ $fails = 0 ] && echo "ALL MSI TESTS PASSED" || echo "$fails MSI TEST(S) FAILED"
 exit $fails

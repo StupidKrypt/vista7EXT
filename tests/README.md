@@ -70,6 +70,20 @@ passes, break the code on purpose once (a "mutation") and make sure the test
 catches it; a test whose program fails to compile must FAIL, never run an old
 binary.
 
+Some parts have a script of their own, called by `run_wine.sh` and quick to run alone:
+
+| Script | Checks |
+|---|---|
+| `tests/msix/run.sh` | `.msix`/`.appx` packages and bundles, good, damaged and hostile (made by `make.py`); `VX_MSIX=<file>` adds a real one; `mutate.sh`: deliberate faults |
+| `tests/xaudio2/run.sh` | XAudio2 on a sound device in the test's own memory (nothing is heard) |
+| `tests/backport/run.sh [section...]` | the functions added from newer Windows; `bpmain.c` lists the sections |
+| `tests/lacking/run.sh` | a program that imports a function nobody has starts, and is told "not supported" |
+| `tests/d3d12/run.sh`, `tests/owndx/run.sh` | Direct3D 12 is not claimed without one that works; a game's own graphics DLLs are used |
+| `tests/runtimes/prereq.sh` | the "Missing updates" list |
+| `tests/avx/run.sh` | AVX in software |
+
+Under `gamescope --backend headless --` none of them shows a window.
+
 ## 2. The VM suite
 
 `tests/vm/vm.sh` installs Windows from your own discs into QEMU/KVM once per
@@ -96,6 +110,26 @@ programs it runs are `tests/vm/*.c` (built by `vm.sh`).
 
 Before a VM run: `./build.sh`, `./package.sh`, then the Wine suite (vm.sh
 takes `vxtest.exe` from it and refuses a stale one).
+
+### Real programs and special cases, before a release
+
+Each file in `tests/vm/cases/` says at its top what it checks and how to start it (`vm.sh run <vm> <case> [files]`).
+Besides the full suite on all eight, a release needs these:
+
+| Case | VMs | Checks |
+|---|---|---|
+| `regress.cmd` | vista64, win7x64 | real Brave and Spotify: windows there, no web process crashed |
+| `steam-user.cmd` | vista64, win7x64, win81x64 | real Steam in a real account (`limited.exe` only imitates one: Steam's Chromium 109 fails with that on 7 even without VistaExt) |
+| `startup.cmd` | vista64 | a browser started in the first minute after sign-in |
+| `dllplace.cmd` | the 64-bit ones | Windows' own DLLs stay at their places (six restarts: `VX_VM_TIMEOUT=1800`) |
+| `shutdown.cmd` | vista64 | Windows shuts down with web processes open |
+| `sandbox.cmd` | all | Chromium's sandbox is on and holds |
+| `mfwait.cmd` | vista64, win7x64, win81x64 | waiting work items, as Windows 8.1's own |
+| `sharex.cmd` | the 64-bit ones | ShareX: its setup, three pictures of the screen, a second start (`VX_VM_NET=1 VX_VM_MEM=6144`) |
+| `msix.cmd` | the 64-bit ones, vista32 | Windows 10 packages, good and forged; Claude's own |
+| `lacking.cmd` | all | a program that imports a function nobody has starts |
+| `tlslocal.cmd` | 64-bit, win81x86 | long TLS transfers with VistaExt's TLS |
+| `ws.cmd` | vista32, win7x86 | WebSockets |
 
 ## 3. The hardware kit: hours of testing on a real PC
 

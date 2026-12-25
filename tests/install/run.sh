@@ -52,25 +52,43 @@ open(sys.argv[2], 'wb').write(d)
 PY
 }
 
+# a DLL of somebody else's with the name of one of VistaExt's: stays (VistaExt never put it there)
+cp /usr/lib/wine/x86_64-windows/version.dll "$S64/mx.dll"; cp "$S64/mx.dll" "$T/foreign.dll"
+# another find.exe first in the PATH (a Unix tool): the Windows version is found all the same
+mkdir -p "$WINEPREFIX/drive_c/tools"; cp /usr/lib/wine/x86_64-windows/hostname.exe "$WINEPREFIX/drive_c/tools/find.exe"
+export WINEPATH='C:\tools'
 install first
+unset WINEPATH
+grep -q "for Windows 6.0 (build: vista" "$T/first.txt"; expect "another find.exe in the PATH: still the build for this Windows" 0 $?
+cmp -s "$T/foreign.dll" "$S64/mx.dll"; expect "somebody else's mx.dll stays" 0 $?
+rm "$S64/mx.dll"
 grep -q 'Done\.' "$T/first.txt"; expect "first install: done" 0 $?
 old "$K/vista/x64/vxprop.dll" "$S64/vxprop.dll"
 old "$K/vista/x86/vxprop.dll" "$S32/vxprop.dll"
 
+# after a power cut: one file of zeros, one cut off
+z=$(stat -c %s "$S64/dnsvx.dll"); head -c $z /dev/zero > "$S64/dnsvx.dll"; head -c 700 "$K/vista/x86/uservx.dll" > "$S32/uservx.dll"
 install update
+cmp -s "$K/vista/x64/dnsvx.dll" "$S64/dnsvx.dll"; expect "update puts back a DLL that is all zeros" 0 $?
+cmp -s "$K/vista/x86/uservx.dll" "$S32/uservx.dll"; expect "... and one that was cut off" 0 $?
+grep -qix 'C:\\windows\\System32\\dnsvx.dll' <(tr -d '\r' < "$LIST"); expect "... and still lists them" 0 $?
 cmp -s "$K/vista/x64/vxprop.dll" "$S64/vxprop.dll"; expect "update replaces an unmarked 64-bit vxprop.dll" 0 $?
 cmp -s "$K/vista/x86/vxprop.dll" "$S32/vxprop.dll"; expect "update replaces an unmarked 32-bit vxprop.dll" 0 $?
-tr -d '\r' < "$LIST" | grep -qix 'C:\\windows\\System32\\vxprop.dll'; expect "... and installed.txt still lists it (64-bit)" 0 $?
-tr -d '\r' < "$LIST" | grep -qix 'C:\\windows\\SysWOW64\\vxprop.dll'; expect "... and installed.txt still lists it (32-bit)" 0 $?
+grep -qix 'C:\\windows\\System32\\vxprop.dll' <(tr -d '\r' < "$LIST"); expect "... and installed.txt still lists it (64-bit)" 0 $?
+grep -qix 'C:\\windows\\SysWOW64\\vxprop.dll' <(tr -d '\r' < "$LIST"); expect "... and installed.txt still lists it (32-bit)" 0 $?
 grep -q ' 0 already present on this Windows' "$T/update.txt"; expect "update leaves no file of VistaExt's alone" 0 $?
 
 # uninstalling a PC that never got the fix: the unmarked file goes too
 old "$K/vista/x64/vxprop.dll" "$S64/vxprop.dll"
 old "$K/vista/x86/vxprop.dll" "$S32/vxprop.dll"
+head -c 9000 /dev/zero > "$S64/olevx.dll"
 (cd "$WINEPREFIX/drive_c/Program Files/VistaExt" && timeout 300 wine cmd /c uninstall.cmd /quiet) 2>&1 | tr -d '\r' | grep -v 'pci id\|MESA' > "$T/uninstall.txt"
 [ -e "$S64/vxprop.dll" ]; expect "uninstall removes an unmarked 64-bit vxprop.dll" 1 $?
 [ -e "$S32/vxprop.dll" ]; expect "uninstall removes an unmarked 32-bit vxprop.dll" 1 $?
 [ -e "$S64/kernelvx.dll" ]; expect "uninstall removes VistaExt's other files (kernelvx.dll)" 1 $?
+[ -e "$S64/olevx.dll" ]; expect "... also one that is all zeros" 1 $?
+left=$(ls -A "$WINEPREFIX/drive_c/Program Files/VistaExt" 2>/dev/null | tr '\n' ' ')
+expect "uninstall leaves nothing in VistaExt's folder" "" "$left"
 
 wineserver -k 2>/dev/null
 echo "$fail failure(s)"

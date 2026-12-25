@@ -194,6 +194,19 @@ reg query "HKLM\SOFTWARE\Classes\Msi.Package\shell\VistaExtInstall" >nul 2>&1
 call :expect "right-click a package: no entry of VistaExt's (its own 'Install' goes through msifix)" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExtRun" /ve 2>nul | find "Open with VistaExt" >nul
 call :expect "right-click a program: 'Open with VistaExt'" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\Directory\shell\VistaExtUses\command" /ve 2>nul | find "/uses" >nul
+call :expect "right-click a folder: 'What does it use? (VistaExt)'" 0 !errorlevel!
+"%ProgramFiles%\VistaExt\vxctl.exe" lacks "%SystemDrive%\vxlacks.txt"
+call :expect "the list of what VistaExt lacks on this Windows" 0 !errorlevel!
+find "CfRegisterSyncRoot" "%SystemDrive%\vxlacks.csv" >nul 2>&1
+call :expect "... has a function of Windows 10 nobody added" 0 !errorlevel!
+find "GetTickCount" "%SystemDrive%\vxlacks.csv" | find "kernel32.dll" >nul 2>&1
+call :expect "... and none that this Windows has" 1 !errorlevel!
+findstr /b /l /c:"\"CreateFile\"" /c:"\"VerQueryValueW\"" /c:"\"RtlVirtualUnwind\"" /c:"\"RoOriginateError\"" /c:"\"Ellipse\"" /c:"\"GetModuleInformation\"" "%SystemDrive%\vxlacks.csv"
+call :expect "... no macro, no C++ helper, none from another DLL than the documentation says" 1 !errorlevel!
+"%ProgramFiles%\VistaExt\vxctl.exe" uses "%ProgramFiles%\VistaExt\vxctl.exe" "%SystemDrive%\vxuses.txt" >nul
+find "Files looked at:" "%SystemDrive%\vxuses.txt" >nul 2>&1
+call :expect "the list of what a program uses" 0 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "right-click a shortcut: nothing registered (Windows shows the program's entry there)" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shellex\PropertySheetHandlers\VistaExt" /ve 2>nul | find "{F8A888D0-2EAB-4191-83F4-40D4C8D4C1DE}" >nul
@@ -272,8 +285,13 @@ mkdir "%FC%" 2>nul
 copy /y "%B%\vxtest.exe" "%FC%\app.exe" >nul
 copy /y "%B%\memdll.dll" "%FC%\chrome_elf.dll" >nul
 call :run 120 "%VX%\vxpatch.exe" /auto /q "%FC%"
-reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
+reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "ARGS:--disable-gpu --disable-gpu-compositing" >nul
 call :expect "... the saved setting has the options, intact" 0 !errorlevel!
+rem saved by 1.8.6 and older, which switched the sandbox off: gone once the setting is changed
+reg add "%LAYERS%" /v "%FC%\\" /d "WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing --mine" /f >nul
+call :run 120 "%VX%\vxctl.exe" config "%FC%" --webview2
+reg query "%LAYERS%" /v "%FC%\\" 2>nul | find "WEBVIEW2 ARGS:--disable-gpu --disable-gpu-compositing --mine" >nul
+call :expect "... an old setting that is changed is saved without --no-sandbox" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FC%"
 reg delete "%LAYERS%" /v "%FC%\\" /f >nul 2>&1
 rem a renamed Chromium (Edge: msedge_elf.dll): only V8's and ICU's data
@@ -285,7 +303,7 @@ copy /y "%B%\memdll.dll" "%FE%\1.0.0.0\browser_elf.dll" >nul
 > "%FE%\1.0.0.0\icudtl.dat" echo x
 > "%FE%\1.0.0.0\v8_context_snapshot.bin" echo x
 call :run 120 "%VX%\vxpatch.exe" /auto /q "%FE%"
-reg query "%LAYERS%" /v "%FE%\\" 2>nul | find "ARGS:--no-sandbox=1 --disable-gpu" >nul
+reg query "%LAYERS%" /v "%FE%\\" 2>nul | find "ARGS:--disable-gpu --disable-gpu-compositing" >nul
 call :expect "... a renamed Chromium (only V8/ICU data files) is recognized too" 0 !errorlevel!
 call :run 120 "%VX%\vxpatch.exe" /undo /q "%FE%"
 reg delete "%LAYERS%" /v "%FE%\\" /f >nul 2>&1
@@ -403,6 +421,8 @@ reg query "HKLM\SOFTWARE\VistaExt" >nul 2>&1
 call :expect "VistaExt settings removed" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shell\VistaExt" >nul 2>&1
 call :expect "Explorer entries removed" 1 !errorlevel!
+reg query "HKLM\SOFTWARE\Classes\Directory\shell\VistaExtUses" >nul 2>&1
+call :expect "... none on folders" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\lnkfile\shell\VistaExtRun" >nul 2>&1
 call :expect "... none on shortcuts" 1 !errorlevel!
 reg query "HKLM\SOFTWARE\Classes\exefile\shellex\PropertySheetHandlers\VistaExt" >nul 2>&1
@@ -733,15 +753,18 @@ rem and ends at once: told this Windows' own version here, also on a PC whose
 rem VistaExt tells every program Windows 10 (a real PC, the hardware kit)
 reg add "HKCU\SOFTWARE\VistaExt\Layers" /v "%W%\crashtest.exe" /d REAL /f >nul 2>&1
 del "%W%\restarted-as-10.txt" 2>nul
-rem the crash windows already open (every windowed program VistaExt runs has
-rem one waiting) are noted first: only a new one is crashtest's, and only new
-rem ones are closed
-call :watch_mark
 start "" "%W%\crashtest.exe"
-ping -n 12 127.0.0.1 >nul
+call :watch_mark
+ping -n 10 127.0.0.1 >nul
 call :new_watchers
 set "HW=1"
 if !NEWW! GTR 0 set "HW=0"
+if !HW!==1 (
+    rem no window now: did it end, and how? (crash-details.log, "window:")
+    >>"%LOG%" echo   the test's processes, and what the crash window noted:
+    type "%T%\testpids.txt" >> "%LOG%"
+    findstr /c:"window:" "%LOCALAPPDATA%\VistaExt\crash-details.log" >> "%LOG%" 2>&1
+)
 call :expect "%A% crash window appears after the program crashed" 0 !HW!
 tasklist /fi "imagename eq crashtest.exe" 2>nul | find /i "crashtest.exe" >nul
 call :expect "%A% ... and the program itself is gone (no Windows error box holding it)" 1 !errorlevel!
@@ -750,9 +773,9 @@ ping -n 6 127.0.0.1 >nul
 call :new_watchers kill
 rem a helper process (started by the program itself) that crashes gets no
 rem window of its own: the main process is the one users see
-call :watch_mark
 start "" "%W%\crashtest.exe" /helper
-ping -n 6 127.0.0.1 >nul
+call :watch_mark
+ping -n 4 127.0.0.1 >nul
 rem the program waits for its crashed helper (Windows Error Reporting may hold
 rem it for a while); its own watcher runs, silently, until it ends: so wait for
 rem the program to end before looking for a crash window
@@ -787,21 +810,23 @@ reg query "%IFEO%\memhost.exe" >nul 2>&1
 call :expect "%A% memory: /undo removes the Image File Execution Options entry" 1 !errorlevel!
 goto :eof
 
-rem watch_mark: notes the crash windows (vxwatch.exe) running now
+rem watch_mark: notes the test's own processes (crashtest.exe, its helper too), just started
 :watch_mark
-type nul > "%T%\watchers.txt"
-for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq vxwatch.exe" /fo csv /nh 2^>nul') do >>"%T%\watchers.txt" echo %%~p
+type nul > "%T%\testpids.txt"
+for /l %%w in (1,1,2) do (
+    ping -n 2 127.0.0.1 >nul
+    for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq crashtest.exe" /fo csv /nh 2^>nul') do >>"%T%\testpids.txt" echo p%%~pp
+)
 goto :eof
 
-rem new_watchers [kill]: NEWW = how many run now that watch_mark did not note;
-rem with "kill" those are closed (and no other: they belong to the user's
-rem programs on a real PC)
+rem new_watchers [kill]: NEWW = how many crash windows (vxwatch.exe) of those run now: the program itself starts
+rem its own. Others belong to programs the user started meanwhile (a real PC). With "kill" they are closed.
 :new_watchers
 set "NEWW=0"
-for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq vxwatch.exe" /fo csv /nh 2^>nul') do (
-    findstr /x /c:"%%~p" "%T%\watchers.txt" >nul 2>&1 || (
+for /f "tokens=2,3 delims=," %%p in ('wmic process where "name='vxwatch.exe'" get ParentProcessId^,ProcessId /format:csv 2^>nul ^| find ","') do (
+    for /f "delims=" %%q in ("%%q") do findstr /x /c:"p%%pp" "%T%\testpids.txt" >nul 2>&1 && (
         set /a NEWW+=1
-        if /i "%~1"=="kill" taskkill /f /pid %%~p >nul 2>&1
+        if /i "%~1"=="kill" taskkill /f /pid %%q >nul 2>&1
     )
 )
 goto :eof
@@ -824,7 +849,7 @@ rem the menus as Explorer has them: one entry each, and the shortcut's is chosen
 cscript //nologo "%T%\menu.vbs" "%LR%\vxlnk.exe" >>"%LOG%" 2>&1
 call :expect "a program's right-click menu has one VistaExt entry" 1 !errorlevel!
 cscript //nologo "%T%\menu.vbs" "%LR%" >>"%LOG%" 2>&1
-call :expect "a folder's right-click menu has one VistaExt entry" 1 !errorlevel!
+call :expect "a folder's right-click menu has two VistaExt entries (the second: What does it use?)" 2 !errorlevel!
 cscript //nologo "%T%\menu.vbs" "%LR%\VxLnk.lnk" "Open with VistaExt" >>"%LOG%" 2>&1
 call :expect "a shortcut's right-click menu has one VistaExt entry" 1 !errorlevel!
 set "LUP="

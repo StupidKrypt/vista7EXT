@@ -11,7 +11,7 @@ WINEBIN=$(command -v wine)
 wine() { timeout 300 "$WINEBIN" "$@"; }
 fail=0
 check() { local n=$1; shift; if "$@"; then echo "PASS: $n"; else echo "FAIL: $n"; fail=$((fail+1)); fi; }
-has() { tr -d '\r' <"$1" | grep -q -- "$2"; }
+has() { grep -q -- "$2" <(tr -d '\r' <"$1"); }      # (not "tr | grep -q": grep stops at the first hit, and with pipefail tr's SIGPIPE is a failure now and then)
 mkdir -p "$T"; rm -rf "$WINEPREFIX"; wineboot -i >/dev/null 2>&1
 wine winecfg -v vista >/dev/null 2>&1; wineserver -w
 

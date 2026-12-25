@@ -6,6 +6,7 @@
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
 #include "../../src/common/refusal.h"
+#include "../../src/common/secrets.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -40,6 +41,36 @@ int wmain(int argc, WCHAR **argv)
         { L"said something (the box decides)",                    TRUE,  TRUE,  TRUE,  FALSE, S(1),  1,          FALSE },
         { L"started another program (a launcher)",               TRUE,  TRUE,  FALSE, TRUE,  S(1),  1,          FALSE },
     };
+    /* vx_refusal_older: it is made for older Windows than it was told */
+    static const struct { const WCHAR *t; BOOL want; } olds[] = {
+        { L"The version of MTA:SA you've downloaded is designed for old versions of Windows.  Please download an alternative version from www.multitheftauto.com.", TRUE },
+        { L"This package is only for older versions of Windows.", TRUE },
+        { L"This installer is intended for Windows 7 and earlier versions of Windows.", TRUE },
+        { L"The version of MTA:SA you've downloaded does not support Windows 7, 8 or 8.1.", FALSE },
+        { L"Older versions of Windows are not supported.", FALSE },
+        { L"This program does not run on older versions of Windows.", FALSE },
+        { L"This app is designed for Windows 10. It does not support older versions of Windows.", FALSE },
+        { L"This program requires Windows 7 or later.", FALSE },
+        { L"Remove older versions of the program first?", FALSE },
+    };
+    /* vx_next_version: what the crash window proposes (VISTA 7 8 8.1 10 11) */
+    static const struct { int now; BOOL ten; int want; } picks[] = {
+        { 4, FALSE, 3 }, { 5, FALSE, 4 }, { 1, FALSE, 0 }, { 0, FALSE, 4 }, { -1, FALSE, 4 },
+        { 4, TRUE, 5 }, { 5, TRUE, 4 }, { 3, TRUE, 4 }, { 1, TRUE, 4 }, { -1, TRUE, 4 },
+    };
+    /* vx_mask_secrets: reports are sent to others */
+    static const struct { const WCHAR *t, *want; } masks[] = {
+        { L"\"C:\\g.exe\" -AUTH_LOGIN=unused -AUTH_PASSWORD=75ed9cda79bf -AUTH_TYPE=exchangecode", L"\"C:\\g.exe\" -AUTH_LOGIN=unused -AUTH_PASSWORD=*** -AUTH_TYPE=exchangecode" },
+        { L"a.exe --access-token abc.def /x", L"a.exe --access-token *** /x" },
+        { L"a.exe --token=\"a b c\" -y", L"a.exe --token=*** -y" },
+        { L"a.exe /password:geheim", L"a.exe /password:***" },
+        { L"a.exe \"--api_key=12 34\" z", L"a.exe \"--api_key=***\" z" },
+        { L"a.exe https://x.org/cb?code=1&access_token=abc&state=2", L"a.exe https://x.org/cb?code=1&access_token=***&state=2" },
+        { L"C:\\password manager\\tokenizer.exe --tokenizer --no-password -x", L"C:\\password manager\\tokenizer.exe --tokenizer --no-password -x" },
+        { L"chrome.exe --type=gpu-process --lang=en-US", L"chrome.exe --type=gpu-process --lang=en-US" },
+        { L"a.exe --token", L"a.exe --token" },
+        { L"a.exe --token=", L"a.exe --token=" },
+    };
     unsigned i;
     int bad = 0;
     (void)argc; (void)argv;
@@ -52,6 +83,25 @@ int wmain(int argc, WCHAR **argv)
         BOOL got = vx_closed_over_version(quits[i].gui, quits[i].read, quits[i].said, quits[i].other, quits[i].ran, quits[i].code);
         con_print(L"%s closed over the version: %d (want %d): %s\r\n", !got == !quits[i].want ? L"ok  " : L"BAD ", got, quits[i].want, quits[i].what);
         bad += !got != !quits[i].want;
+    }
+    for (i = 0; i < sizeof(olds) / sizeof(olds[0]); i++) {
+        BOOL got = vx_refusal_older(olds[i].t);
+        con_print(L"%s for older Windows: %d (want %d): %s\r\n", !got == !olds[i].want ? L"ok  " : L"BAD ", got, olds[i].want, olds[i].t);
+        bad += !got != !olds[i].want;
+    }
+    for (i = 0; i < sizeof(picks) / sizeof(picks[0]); i++) {
+        int got = vx_next_version(picks[i].now, 6, 4, picks[i].ten);
+        con_print(L"%s crash window proposes %d (want %d): told %d%s\r\n", got == picks[i].want ? L"ok  " : L"BAD ", got, picks[i].want, picks[i].now, picks[i].ten ? L", made for Windows 10" : L"");
+        bad += got != picks[i].want;
+    }
+    for (i = 0; i < sizeof(masks) / sizeof(masks[0]); i++) {
+        WCHAR b[400];
+        BOOL ok;
+        vx_wcscpyn(b, masks[i].t, 400);
+        vx_mask_secrets(b);
+        ok = !lstrcmpW(b, masks[i].want);
+        con_print(L"%s masked: %s\r\n", ok ? L"ok  " : L"BAD ", b);
+        bad += !ok;
     }
     return bad ? 1 : 0;
 }

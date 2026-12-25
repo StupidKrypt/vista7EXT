@@ -10,6 +10,8 @@
  *     the first few of each process
  *   - the program's debug output (OutputDebugString), shortened
  *   - with VXDBG_LOADS=1: each DLL a process loads
+ *   - with VXDBG_GOON=1: a program that stops itself for a debugger (Steam's
+ *     assertions do) goes on after it
  *   - with VXDBG_AT=<hex>,<hex>,... (64-bit build only): the result register
  *     and the thread's last error each time the first program comes to these
  *     offsets in its own file, the places behind its calls (the first few
@@ -73,6 +75,18 @@ static void add_mod(DWORD pid, ULONG_PTR base, HANDLE proc, HANDLE file)
     m->base = base;
     m->size = image_size(proc, base);
     base_name(file, m->name, 64);
+    if (m->name[0] == '?') {                                       /* (attached: Windows gives no file) */
+        typedef DWORD (WINAPI *mfn)(HANDLE, LPVOID, LPWSTR, DWORD);
+        static mfn f;
+        WCHAR path[MAX_PATH], *b;
+        DWORD n;
+        if (!f) f = (mfn)GetProcAddress(LoadLibraryW(L"psapi.dll"), "GetMappedFileNameW");
+        if (f && (n = f(proc, (void *)base, path, MAX_PATH - 1)) != 0) {
+            path[n] = 0;
+            for (b = path + n; b > path && b[-1] != '\\'; b--) ;
+            vx_wcscpyn(m->name, b, 64);
+        }
+    }
 }
 
 static void where(DWORD pid, ULONG_PTR addr, WCHAR *out)
@@ -112,10 +126,21 @@ static void debug_string(proc *p, const OUTPUT_DEBUG_STRING_INFO *o)
 }
 
 /* A crude stack trace: values on the thread's stack that point into a
- * module (return addresses, mostly), innermost first. 64-bit processes. */
+ * module (return addresses, mostly), innermost first. A program of this tool's
+ * own bitness. */
+#ifdef _WIN64
+#define REG_SP Rsp
+#define REG_IP Rip
+#define TEB_ERROR 0x68
+#define TEB_STATUS 0x1250
+#else
+#define REG_SP Esp
+#define REG_IP Eip
+#define TEB_ERROR 0x34
+#define TEB_STATUS 0xBF4
+#endif
 static void stack_scan(proc *p, DWORD tid)
 {
-#ifdef _WIN64
     CONTEXT c;
     static ULONG_PTR st[512];
     SIZE_T got = 0;
@@ -137,16 +162,16 @@ static void stack_scan(proc *p, DWORD tid)
         DWORD le = 0, ls = 0;
         if (!qit) qit = (qit_fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
         if (qit && !qit(th, 0 /* ThreadBasicInformation */, &tbi, sizeof(tbi), NULL) && tbi.teb &&
-            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x68, &le, sizeof(le), &got) &&
-            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x1250, &ls, sizeof(ls), &got))
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + TEB_ERROR, &le, sizeof(le), &got) &&
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + TEB_STATUS, &ls, sizeof(ls), &got))
             con_print(L"    thread's last error: %u, last status: 0x%08X\r\n", le, ls);
         got = 0;
     }
-    ReadProcessMemory(p->h, (void *)c.Rsp, st, sizeof(st), &got);
+    ReadProcessMemory(p->h, (void *)c.REG_SP, st, sizeof(st), &got);
     con_print(L"    stack (rip, then values that point into modules):\r\n");
     {
         WCHAR w[120];
-        where(p->pid, c.Rip, w);
+        where(p->pid, c.REG_IP, w);
         con_print(L"      %s\r\n", w);
     }
     for (i = 0; i < (int)(got / sizeof(ULONG_PTR)) && n < 40; i++) {
@@ -165,7 +190,7 @@ static void stack_scan(proc *p, DWORD tid)
         static char sb[16384];
         SIZE_T sg = 0;
         int run = 0, shown = 0;
-        ReadProcessMemory(p->h, (void *)c.Rsp, sb, sizeof(sb), &sg);
+        ReadProcessMemory(p->h, (void *)c.REG_SP, sb, sizeof(sb), &sg);
         for (i = 0; i <= (int)sg && shown < 10; i++) {
             char ch = i < (int)sg ? sb[i] : 0;
             if (ch >= 0x20 && ch < 0x7f) { run++; continue; }
@@ -180,7 +205,6 @@ static void stack_scan(proc *p, DWORD tid)
             run = 0;
         }
     }
-#endif
 }
 
 /* A C++ exception (code 0xE06D7363, parameters: magic, object, throw info,
@@ -269,8 +293,8 @@ static BOOL at_place(proc *p, const DEBUG_EVENT *ev)
         SIZE_T got;
         WCHAR w[120];
         if (qit && !qit(th, 0, &tbi, sizeof(tbi), NULL)) {
-            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x68, &le, sizeof(le), &got);
-            ReadProcessMemory(p->h, (BYTE *)tbi.teb + 0x1250, &ls, sizeof(ls), &got);
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + TEB_ERROR, &le, sizeof(le), &got);
+            ReadProcessMemory(p->h, (BYTE *)tbi.teb + TEB_STATUS, &ls, sizeof(ls), &got);
         }
         where(p->pid, g_at[i].addr, w);
         con_print(L"  [%u %s] at %s: result 0x%p, last error %u, last status 0x%08X (time %d, %u ms)\r\n", p->pid, p->name, w,
@@ -391,6 +415,7 @@ int wmain(int argc, WCHAR **argv)
             if (at_place(p, &ev)) break;
             if (r->ExceptionCode == 0x406D1388) break;                         /* thread naming */
             cont = DBG_EXCEPTION_NOT_HANDLED;
+            if (bp && GetEnvironmentVariableW(L"VXDBG_GOON", NULL, 0)) cont = DBG_CONTINUE;
             if (r->ExceptionCode == 0xE06D7363 && ev.u.Exception.dwFirstChance) {
                 if (p && cpp_exception(p, r)) stack_scan(p, ev.dwThreadId);
                 break;

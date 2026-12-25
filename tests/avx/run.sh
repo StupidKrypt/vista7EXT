@@ -20,6 +20,6 @@ for a in x86_64:x86_64 i686:i386; do
         clang --target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -shared -I"$T" -Wa,-I"$T" $( [ $arch = i686 ] && echo -Wa,-defsym,X86=1 ) tests/avx/$( [ $n = enc ] && echo enc.s || echo plain.s ) -o "$T/dlls/$n-$winarch.dll"
     done
     echo "AVX in software, $arch:"
-    timeout 300 wine "$T/avxtest-$winarch.exe" "$@" || rc=1
+    (cd "$T" && timeout 300 wine "./avxtest-$winarch.exe" "$@") || rc=1
 done
 exit $rc

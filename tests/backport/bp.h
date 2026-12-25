@@ -29,6 +29,7 @@ DWORD bp_os(void);                                 /* 600, 601, 602, 603: the re
 #define k32 L"kernel32.dll"
 void t_file(void);
 void t_mf(void);
+void t_transcode(void);
 void t_memory(void);
 void t_thread(void);
 void t_system(void);
@@ -36,4 +37,42 @@ void t_user(void);
 void t_gdi(void);
 void t_nt(void);
 void t_kern(void);
+void t_locale(void);
+void t_sys(void);
+void t_crypt(void);
+void t_sock(void);
+void t_cab(void);
+void t_ws(void);
+/* what Windows 7 has and Vista lacks (t_vista*.c) */
+BOOL bp_builtin(const WCHAR *dll);      /* this loaded DLL is Wine's own */
+BOOL bp_vista_only(void);       /* FALSE: this build of VistaExt leaves them to Windows */
+void t_sspi(void);
+void t_bags(void);
+void t_wts(void);
+void t_wsd(void);
+void t_tdh(void);
+void t_vista(void);
+void t_net(void);
+void t_dbg(void);
+void t_cert(void);
+void t_cm(void);
+void t_shell(void);
+void t_msi(void);
+void t_thunk(void);
+void t_ring(void);
+void t_rtwq(void);
+void t_policy(void);
+void t_mf8(void);
+void t_files11(void);
+void t_new11(void);
+void t_package(void);
+void t_input(void);
+void t_mdns(void);
+void t_iph(void);
+void t_wex(void);
+void t_inline(void);
+void t_few(void);
+void t_com8(void);
+void t_win8(void);
+void t_multi(void);
 #endif

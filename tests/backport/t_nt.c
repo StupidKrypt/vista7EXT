@@ -69,6 +69,9 @@ static void t_packets(void)
     EQ(ST(pNtCancelWaitCompletionPacket(p, TRUE)), 0xC0000120);             /* completed */
     EQ(pNtAssociateWaitCompletionPacket(p, port, ev, (PVOID)12, NULL, 0, 0, NULL), 0);
     EQ(pNtCancelWaitCompletionPacket(p, FALSE), 0);
+    /* (Wine's own UnregisterWaitEx returns before its thread has let go of the event, which now and then swallows the
+     * next signal: 2 of 20000. Windows 7 and 8: 0 of 200000 and more, out/probe/cancelwait.c) */
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) Sleep(50);
     SetEvent(ev);
     OK(!GetQueuedCompletionStatus(port, &n, &key, &ov, 50));            /* cancelled: nothing comes */
     EQ(pNtAssociateWaitCompletionPacket(p, port, ev, (PVOID)13, NULL, 0, 0, &sig), 0); EQ(sig, TRUE);

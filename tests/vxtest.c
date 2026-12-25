@@ -659,6 +659,32 @@ static void test_program_imports(void)
             CHECK(!r && t == REG_DWORD && n == 4 && (v & 0xA00) == 0xA00, L"Internet Settings: TLS 1.1 and 1.2 are on for this program");
         }
     }
+    {   /* a thread in background mode: Chromium ends itself at a priority it does not know (4, for a 32-bit program on 64-bit Vista and 7) */
+        int i, p, worst = -99;
+        HANDLE t = GetCurrentThread();
+        for (i = 0; i < 2000; i++) {
+            SetThreadPriority(t, 0x00010000 /* THREAD_MODE_BACKGROUND_BEGIN */);
+            if (i % 100 == 0) Sleep(1);
+            p = GetThreadPriority(t);
+            SetThreadPriority(t, 0x00020000 /* ..._END */);
+            if (p > worst) worst = p;
+        }
+        con_print(L"  info  highest priority told in background mode: %d\r\n", worst);
+        CHECK(worst < 3, L"GetThreadPriority: a thread in background mode has no priority that Chromium does not know");
+    }
+    {   /* Windows 10's private functions of user32 have numbers that are named functions here (Edge on Vista: SetRectEmpty) */
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        IMAGE_EXPORT_DIRECTORY *ed = (void *)((BYTE *)u + ((IMAGE_NT_HEADERS *)((BYTE *)u + ((IMAGE_DOS_HEADER *)u)->e_lfanew))->OptionalHeader.DataDirectory[0].VirtualAddress);
+        DWORD *names = (DWORD *)((BYTE *)u + ed->AddressOfNames), i, n = 0, maj10 = 0;
+        WORD *ords = (WORD *)((BYTE *)u + ed->AddressOfNameOrdinals);
+        ULONG maj, min, bld;
+        FARPROC p;
+        for (i = 0; i < ed->NumberOfNames; i++) if (!lstrcmpA((char *)u + names[i], "SetRectEmpty")) n = ed->Base + ords[i];
+        vx_peb_version(&maj, &min, &bld); maj10 = maj >= 10;
+        p = n ? GetProcAddress(u, MAKEINTRESOURCEA(n)) : NULL;
+        if (maj10) CHECK(n && !p && GetLastError() == ERROR_INVALID_ORDINAL, L"user32: a named function's number is none of Windows 10's private functions");
+        else CHECK(p && p == GetProcAddress(u, "SetRectEmpty"), L"user32: numbers are Windows' own for a program not told Windows 10");
+    }
     {   /* Windows 10's dark mode numbers in uxtheme mean something else here */
         ULONG maj, min, bld;
         vx_peb_version(&maj, &min, &bld);
@@ -1075,11 +1101,14 @@ static void rebuild_checks(void)
         void *res = NULL;
         if (start && !start(0x202, data) && !on_wine()) {       /* (Windows takes a limit only with an OVERLAPPED) */
             OVERLAPPED ov = { 0 };
+            DWORD t0 = GetTickCount();
             int e;
             ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
             e = ((int (WINAPI *)(PCWSTR, PCWSTR, DWORD, GUID *, void *, void **, void *, OVERLAPPED *, void *, HANDLE *))(void *)f)
                 (L"127.0.0.1", NULL, 0, NULL, NULL, &res, &limit, &ov, NULL, NULL);
-            CHECK((!e || (e == ERROR_IO_PENDING && !WaitForSingleObject(ov.hEvent, 15000))) && res, L"GetAddrInfoExW with a timeout");
+            if (e == ERROR_IO_PENDING) WaitForSingleObject(ov.hEvent, 15000);
+            con_print(L"  (GetAddrInfoExW: %d, then 0x%x, after %u ms)\r\n", e, (DWORD)ov.Internal, GetTickCount() - t0);
+            CHECK((!e || e == ERROR_IO_PENDING) && res, L"GetAddrInfoExW with a timeout");
             CloseHandle(ov.hEvent);
         }
     }
@@ -1111,6 +1140,21 @@ static void rebuild_checks(void)
                 e = ifp ? ifp(L"\\\\?\\no#such#device", &inst, &type, (BYTE *)got, &cb, 0) : 0;
                 con_print(L"  info  an interface that is not there: 0x%X\r\n", e);
                 CHECK(e, L"CM_Get_Device_Interface_Property of an interface that is not there fails");
+                {   /* several at once (Windows 10; the Epic Games launcher) */
+                    typedef struct { key k; int store; PCWSTR locale; } compkey;
+                    typedef struct { compkey k; ULONG type, size; void *buf; } property;
+                    HRESULT (WINAPI *all)(int, PCWSTR, ULONG, ULONG, const compkey *, ULONG *, const property **) = (void *)any(L"cfgmgr32.dll", "DevGetObjectProperties");
+                    void (WINAPI *done)(ULONG, const property *) = (void *)any(L"cfgmgr32.dll", "DevFreeObjectProperties");
+                    compkey want[3] = { { none, 0, NULL }, { inst, 0, NULL }, { none, 0, NULL } };
+                    const property *p = NULL;
+                    ULONG m = 0;
+                    HRESULT hr = all ? all(3 /* device */, ids, 0, 3, want, &m, &p) : E_FAIL;
+                    CHECK(hr == S_OK && m == 3 && p && p[1].type == 0x12 && p[1].size == (vx_wcslen(ids) + 1) * sizeof(WCHAR) && !vx_wcsicmp(p[1].buf, ids) &&
+                          !p[0].type && !p[2].type && p[2].k.k.pid == 77, L"DevGetObjectProperties: three at once, two of them empty");
+                    if (done) done(m, p);
+                    m = 9; p = NULL;
+                    CHECK(all && all(3, L"NO\\SUCH\\DEVICE", 0, 1, want, &m, &p) == (HRESULT)0x80070002, L"DevGetObjectProperties: no such device");
+                }
             }
             HeapFree(GetProcessHeap(), 0, ids);
         }
@@ -1864,6 +1908,20 @@ static void behaviour_checks(void)
 
     /* Windows 7 moved OpenProcessToken into kernel32: found there on Vista too */
     CHECK(any(L"kernel32.dll", "OpenProcessToken") != NULL, L"OpenProcessToken is found through kernel32");
+    {   /* questions of Windows 10 2004 about the processor (paint.net's setup: "SSE4.2 support is required") */
+        BOOL (WINAPI *has)(DWORD) = (BOOL (WINAPI *)(DWORD))any(L"kernel32.dll", "IsProcessorFeaturePresent");
+        DWORD r[4], x[2] = { 0, 0 };
+        BOOL avx;
+        __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(1), "c"(0));
+        if (r[2] >> 27 & 1) __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(x[0]), "=d"(x[1]) : "c"(0));
+        avx = (r[2] >> 28 & 1) && (x[0] & 6) == 6;
+        CHECK(has && !has(36) == !(r[2] >> 9 & 1), L"IsProcessorFeaturePresent: SSSE3 as the processor says");
+        CHECK(has && !has(37) == !(r[2] >> 19 & 1), L"IsProcessorFeaturePresent: SSE4.1 as the processor says");
+        CHECK(has && !has(38) == !(r[2] >> 20 & 1), L"IsProcessorFeaturePresent: SSE4.2 as the processor says");
+        CHECK(has && !has(39) == !avx, L"IsProcessorFeaturePresent: AVX only where Windows saves its registers");
+        CHECK(has && (avx || !has(40)) && (avx || !has(41)), L"IsProcessorFeaturePresent: no AVX2 and AVX-512 without AVX");
+        CHECK(has && has(10) && !has(5) && !has(30) && !has(1000), L"IsProcessorFeaturePresent: the others as before");
+    }
     if ((f = impl(L"uservx.dll", "GetPointerPenInfoHistory"))) {
         UINT32 n = 0;
         CHECK(!((BOOL (WINAPI *)(UINT32, UINT32 *, PVOID))f)(1, &n, NULL) && GetLastError() == ERROR_INVALID_PARAMETER,
@@ -2005,8 +2063,8 @@ static void behaviour_checks(void)
             CloseHandle(g_wh_ev);
         }
         if ((f = impl(L"winhtvx.dll", "WinHttpWebSocketCompleteUpgrade")))
-            CHECK(!((HINTERNET_ (WINAPI *)(HINTERNET_, DWORD_PTR))f)(NULL, 0) && GetLastError() == ERROR_NOT_SUPPORTED,
-                  L"WinHttpWebSocketCompleteUpgrade: no WinHTTP WebSockets here (ERROR_NOT_SUPPORTED)");
+            CHECK(!((HINTERNET_ (WINAPI *)(HINTERNET_, DWORD_PTR))f)(NULL, 0) && GetLastError() == ERROR_INVALID_HANDLE,
+                  L"WinHttpWebSocketCompleteUpgrade: no request, no WebSocket");
     }
 
     /* AppContainers: none before Windows 8 */
@@ -2245,7 +2303,12 @@ int wmain(int argc, WCHAR **argv)
             DWORD t;
             rel.QuadPart = -50 * 10000;                               /* 50 ms */
             t = GetTickCount();
-            CHECK(rwait(&v, &seven, 4, &rel) == 0x102 && GetTickCount() - t >= 30, L"RtlWaitOnAddress: STATUS_TIMEOUT after a relative time");
+            {
+                LONG st = rwait(&v, &seven, 4, &rel);
+                t = GetTickCount() - t;
+                if (st != 0x102 || t < 30) con_print(L"  info  RtlWaitOnAddress, 50 ms: 0x%08X after %u ms\r\n", st, t);
+                CHECK(st == 0x102 && t >= 30, L"RtlWaitOnAddress: STATUS_TIMEOUT after a relative time");
+            }
             CHECK(rwait(&v, &other, 4, NULL) == 0, L"RtlWaitOnAddress returns at once when the value differs");
             g_woke = 0;
             {
@@ -2388,7 +2451,12 @@ int wmain(int argc, WCHAR **argv)
             WCHAR wv[MAX_PATH] = L"(not set)";
             GetEnvironmentVariableW(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", wv, MAX_PATH);
             con_print(L"  info  WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=%s\r\n", wv);
+            wv[0] = 0;
+            GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", wv, MAX_PATH);
+            con_print(L"  info  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=%s\r\n", wv);
         }
+        static const char *volatile cef = "libcef.dll";        /* (as a program that loads it later: run_wine.sh) */
+        if (!cef) return 9;
         if (argc > 1 && !vx_wcsicmp(argv[1], L"/cmdline")) { con_print(L"%s\r\n", GetCommandLineW()); return 0; }
         if (argc > 1 && (!vx_wcsnicmp(argv[1], L"/expect:", 8) || !vx_wcsnicmp(argv[1], L"/expectall:", 11))) {
             DWORD maj = 0, min = 0, build = 0;

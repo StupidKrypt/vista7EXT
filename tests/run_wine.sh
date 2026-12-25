@@ -38,6 +38,9 @@ expect() {   # expect <name> <expected rc> <actual rc>
 for B in vista:x86_64:x86_64:x64 vista:i686:i386:x86 win7:x86_64:x86_64:x64 win7:i686:i386:x86; do
     IFS=: read os arch winarch archname <<<"$B"
     out=$os-$archname
+    # VX_PART=vista-x64 (one build), rest-a or rest-b (what comes after the four): parts share nothing and can
+    # run side by side, each with its own TESTDIR; tests/run_wine_parts.sh does
+    [ -z "${VX_PART:-}" ] || [ "$VX_PART" = "$out" ] || continue
     O=$ROOT/out/$out; W=$T/$out; LIB=/usr/lib/wine/$winarch-windows
     rm -rf "$W"; mkdir -p "$W/app" "$W/fakesys" "$W/obj"
     CF=(--target=$arch-w64-windows-gnu -O2 -ffreestanding -fno-builtin -mno-stack-arg-probe
@@ -135,18 +138,34 @@ PY
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN7' /f /reg:64 >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /expect:6.1.7601 | grep -E 'info|chosen|FAIL'; expect "$out reports Windows 7" 0 ${PIPESTATUS[0]}
     note "$out: Chromium's switches only for a program that is Chromium"
-    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
     rm -f "$W/app/libcef.dll"
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox'; expect "$out a helper in a Chromium folder gets no switches" 1 $?
+    got=$(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); grep -q 'disable-gpu' <<<"$got"; rc=$?
+    # (failed once on 2026-12-24 and in no repeat: say what was there)
+    [ $rc = 1 ] || { echo "  seen: $got"; ls -la "$W/app" | grep -i 'cef\|vxtest'; wine reg query 'HKLM\SOFTWARE\VistaExt\Layers' /reg:64; }
+    expect "$out a helper in a Chromium folder gets no switches" 1 $rc
     : > "$W/app/libcef.dll"
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q 'no-sandbox=1 --disable-gpu'; expect "$out a program with libcef.dll beside it gets them" 0 $?
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--disable-direct-composition'; expect "$out nothing about DirectComposition while it draws without the GPU" 1 $?
-    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--no-sandbox=1' /f /reg:64 >/dev/null 2>&1
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--no-sandbox=1 --disable-direct-composition'; expect "$out Chromium with the GPU on draws without DirectComposition" 0 $?
+    grep -q -- '--disable-gpu --disable-gpu-compositing' <(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); expect "$out a program that names libcef.dll, beside it, gets them" 0 $?
+    # Spotify's command line helpers lie beside it, too, and know nothing of it
+    python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); assert b"libcef.dll" in d; open(sys.argv[2], "wb").write(d.replace(b"libcef.dll", b"nothing.at"))' "$W/app/vxtest.exe" "$W/app/vxhelper.exe"
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "${APP%vxtest.exe}vxhelper.exe" /d 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
+    got=$(wine "$W/app/vxhelper.exe" /cmdline | tr -d '\r'); [ -n "$got" ] && ! grep -q 'disable-gpu' <<<"$got"; expect "$out a command line helper beside it that does not, gets none ($got)" 0 $?
+    rm -f "$W/app/vxhelper.exe"
+    # settings of 1.8.6 and older switched the sandbox off; read as today's, and a user's own switch is the user's
+    seen() { wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d "$1" /f /reg:64 >/dev/null 2>&1
+             got=$(wine "$W/app/vxtest.exe" /cmdline ${3:-} 2>/dev/null | tr -d '\r' | grep -o ' --.*' | tail -1); [ "$got" = "$2" ]; expect "$out setting \"$1\": the program sees \"$2\" ($got)" 0 $?; }
+    seen 'WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing' ' --disable-gpu --disable-gpu-compositing --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--no-sandbox --disable-gpu --disable-gpu-compositing --mine' ' --disable-gpu --disable-gpu-compositing --mine --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--no-sandbox=1' ' --disable-direct-composition --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--no-sandbox=1 --mine' ' --mine --disable-direct-composition --disable-features=RendererAppContainer'
+    # the program's own list of features stays (the last list counts), and an address that Windows hands over stays whole
+    seen 'WIN10 ARGS:--vistaext-gpu' ' --disable-features=A,B --disable-direct-composition --disable-features=A,B,RendererAppContainer' --disable-features=A,B
+    seen 'WIN10 ARGS:--vistaext-gpu --mine' ' --mine --disable-direct-composition --disable-features=RendererAppContainer --single-argument http://x/' '--single-argument http://x/'
+    seen 'WIN10 ARGS:--no-sandbox --mine' ' --no-sandbox --mine'
     rm -f "$W/app/libcef.dll"
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--my-own' /f /reg:64 >/dev/null 2>&1
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--my-own'; expect "$out arguments a user wrote reach any program" 0 $?
-    wine "$W/app/vxtest.exe" /cmdline | tr -d '\r' | grep -q -- '--disable-direct-composition'; expect "$out and nothing is added to them" 1 $?
+    grep -q -- '--my-own' <(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); expect "$out arguments a user wrote reach any program" 0 $?
+    grep -q -- '--disable-direct-composition' <(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); expect "$out and nothing is added to them" 1 $?
     note "$out: folder setting applies to programs inside it"
     FOLDER=$(winepath -w "$W/app" 2>/dev/null)
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /f /reg:64 >/dev/null 2>&1
@@ -159,10 +178,22 @@ PY
     wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$FOLDER\\" /f /reg:64 >/dev/null 2>&1
 
     note "$out: WebView2 runtime registration reaches patched programs"
-    mkdir -p "$W/wv2rt"; cp "$W/app/vxtest.exe" "$W/wv2rt/msedgewebview2.exe"
+    mkdir -p "$W/wv2rt"; cp "$W/app/vxtest.exe" "$W/wv2rt/msedgewebview2.exe"; : > "$W/wv2rt/msedge_elf.dll"
     wine "$O/vxpatch.exe" /rewrite /q /wv2runtime:$archname "$(winepath -w "$W/wv2rt" 2>/dev/null)" | grep -E 'registered|rewritten|error'
     wine "$W/app/vxtest.exe" | grep WEBVIEW2 | tee "$W/wv2.txt"
     grep -qi 'wv2rt' "$W/wv2.txt"; expect "$out patched program gets the WebView2 runtime folder" 0 $?
+    # the runtime gets its switches itself, as every Chromium does: it drops those of the environment
+    # when an administrator runs the program (7, 2026-12-23: no --disable-gpu, "GPU process isn't usable")
+    RT=$(winepath -w "$W/wv2rt" 2>/dev/null)
+    grep -q 'ARGS:--disable-gpu --disable-gpu-compositing$' <(wine reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$RT\\" /reg:64 2>/dev/null | tr -d '\r')
+    expect "$out the WebView2 runtime's folder has Chromium's setting" 0 $?
+    grep -q 'no-sandbox' "$W/wv2.txt"; expect "$out nothing switches the WebView2 runtime's sandbox off" 1 $?
+    wv2args() { wine reg add 'HKLM\SOFTWARE\VistaExt\WebView2' /v BrowserArguments /d "$1" /f /reg:64 >/dev/null 2>&1
+                wine "$W/app/vxtest.exe" | tr -d '\r' | grep 'WEBVIEW2_ADDITIONAL' | grep -q -- "$2"; expect "$out WebView2 switches \"$1\" are read as \"$2\"" 0 $?; }
+    wv2args '--no-sandbox --disable-gpu --disable-features=RendererCodeIntegrity' '=--disable-gpu --disable-features=RendererCodeIntegrity'
+    wine "$W/app/vxtest.exe" | grep 'WEBVIEW2_ADDITIONAL' | grep -q 'no-sandbox'; expect "$out ... without 1.9's --no-sandbox" 1 $?
+    wv2args '--no-sandbox --mine' '--no-sandbox --mine'
+    wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$RT\\" /f /reg:64 >/dev/null 2>&1
     wine reg delete 'HKLM\SOFTWARE\VistaExt\WebView2' /f /reg:64 >/dev/null 2>&1
 
     note "$out: vxpatch /undo (a file that an earlier version changed)"
@@ -171,6 +202,13 @@ PY
     unset VX_SYSDIR
     wineserver -k 2>/dev/null; sleep 1
 done
+part_done() {
+    wineserver -k 2>/dev/null
+    [ $total_fail = 0 ] && echo "PART $VX_PART PASSED" || echo "PART $VX_PART: $total_fail FAILED"
+    exit $total_fail
+}
+case ${VX_PART:-} in ""|rest-a|rest-b) ;; *) part_done;; esac
+if [ "${VX_PART:-}" != rest-b ]; then
 
 note "GetAddrInfoExW without waiting"
 tests/lookup/run.sh; expect "GetAddrInfoExW without waiting" 0 $?
@@ -200,21 +238,47 @@ tests/userfolder/run.sh; expect "User-registered folders override VistaExt's own
 tests/refusal/run.sh; expect "Programs that say this Windows is too old are told a newer one" 0 $?
 note "vxrun: which program a name alone starts"
 tests/vxrun/run.sh; expect "vxrun never starts another folder's program of the same name" 0 $?
+note "Windows 8: a child whose ntdll a browser's sandbox has changed gets VistaExt too"
+tests/sandbox/run.sh; expect "Sandboxed children get their imports" 0 $?
 note "the clean-up after removed programs"
 tests/forget/run.sh; expect "Only VistaExt's own backups are deleted" 0 $?
 tests/hw/run.sh; expect "The hardware test kit's helper (vxhwcheck.exe) works" 0 $?
 
+[ -z "${VX_PART:-}" ] || part_done
+fi                                                 # (rest-a; from here rest-b)
+
 note "Microsoft's newest runtimes for Vista (vxctl runtimes, and how programs get them)"
 tests/runtimes/run.sh; expect "Microsoft's runtimes for Vista" 0 $?
+tests/runtimes/prereq.sh; expect "The missing-updates list offers them" 0 $?
+note "Visual C++ setups that refuse Vista"
+tests/vxrun/redist.sh; expect "A setup that brings one along gets the runtime from VistaExt" 0 $?
 note "Programs that work better told the real Windows (known.h)"
 tests/known/run.sh; expect "Programs of the known list get their setting" 0 $?
+note "What a program uses, and what VistaExt lacks (the lists to save)"
+tests/uses/run.sh; expect "The lists of what a program uses and what VistaExt lacks" 0 $?
+
+note "Windows 10's packages (.msix, .appx, bundles)"
+tests/msix/run.sh; expect "Packages are installed, updated, removed; bad ones refused" 0 $?
 
 note "Every file for the system folders carries VistaExt's marker"
 tests/package/run.sh; expect "Files for System32/SysWOW64 carry the ownership marker" 0 $?
 
+note "The scripts' results, and Setup's folder"
+tests/install/result.sh; expect "The scripts' results, and Setup's folder" 0 $?
 note "install.cmd over an install whose vxprop.dll had no marker; uninstall"
 tests/install/run.sh; expect "Updating replaces (and uninstalling removes) an unmarked vxprop.dll" 0 $?
+tests/install/verify.sh; expect "Setup notices files that were taken away while it installed" 0 $?
 
+note "What programs need at start: Go, .NET and Java brought along"
+tests/needs/run.sh; expect "Programs that say little about what they need" 0 $?
+note "Functions VistaExt lacks answer 'not supported'"
+tests/lacking/run.sh; expect "Not supported, and the program starts" 0 $?
+note "Direct3D 12 of others is reported only if it works"
+tests/d3d12/run.sh; expect "Direct3D 12 is not claimed without one that works" 0 $?
+note "XAudio2 2.8 and 2.9 (on a sound device in memory: nothing is heard)"
+tests/xaudio2/run.sh; expect "XAudio2 plays, mixes and survives a lost device" 0 $?
+note "Games with graphics DLLs of their own (DXVK, ReShade)"
+tests/owndx/run.sh; expect "A game's own dxgi.dll and d3d11.dll are used" 0 $?
 note "Direct2D without a 3D driver, its newer functions, WIC's class of Windows 8"
 tests/d2d/run.sh; expect "Direct2D and WIC answer as on Windows 8 and later" 0 $?
 tests/avx/run.sh; expect "AVX in software gives the processor's results" 0 $?
@@ -227,5 +291,6 @@ tests/dwrite/run.sh vista-x64 vista-x86 win7-x64 win7-x86 win7pu-x64 win7pu-x86;
 wineserver -k 2>/dev/null
 
 echo
+[ -z "${VX_PART:-}" ] || part_done
 [ $total_fail = 0 ] && echo "ALL WINE TESTS PASSED" || echo "$total_fail WINE TEST(S) FAILED"
 exit $total_fail

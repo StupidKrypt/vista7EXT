@@ -30,3 +30,88 @@ void t_mf(void)
         OK(to[0] == 0 && to[4] == 4 && to[5] == 0xEE && to[16] == 8 && to[20] == 12 && to[21] == 0xEE);
     }
 }
+
+/* mf: Windows 7's transcode profile (Zoom's mfAdapter.dll does not load without it) */
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfobjects.h>
+typedef struct prof prof;
+typedef struct {
+    HRESULT (WINAPI *QueryInterface)(prof *, REFIID, void **);
+    ULONG (WINAPI *AddRef)(prof *);
+    ULONG (WINAPI *Release)(prof *);
+    HRESULT (WINAPI *Set0)(prof *, IMFAttributes *); HRESULT (WINAPI *Get0)(prof *, IMFAttributes **);
+    HRESULT (WINAPI *Set1)(prof *, IMFAttributes *); HRESULT (WINAPI *Get1)(prof *, IMFAttributes **);
+    HRESULT (WINAPI *Set2)(prof *, IMFAttributes *); HRESULT (WINAPI *Get2)(prof *, IMFAttributes **);
+} prof_vtbl;
+struct prof { const prof_vtbl *v; };
+
+void t_transcode(void)
+{
+    static const GUID iid = { 0x4adfdba3, 0x7ab0, 0x4953, { 0xa6, 0x2b, 0x46, 0x1e, 0x7f, 0xf3, 0xda, 0x1e } };
+    static const GUID unknown = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, key = { 1, 2, 3, { 4 } };
+    static const GUID wma9 = { 0x162, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } }, wma8 = { 0x161, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } },
+                      aac = { 0x1610, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } }, none = { 0x7777, 0, 0x10, { 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71 } };
+    static const struct { const GUID *g; const WCHAR *name; } kinds[] = { { &wma8, L"WMA 8" }, { &wma9, L"WMA 9 Pro" }, { &aac, L"AAC" }, { &none, L"none" } };
+    HRESULT (WINAPI *attrs)(IMFAttributes **, UINT32) = (void *)GetProcAddress(LoadLibraryW(mf), "MFCreateAttributes");
+    HRESULT (WINAPI *start)(ULONG, DWORD) = (void *)GetProcAddress(LoadLibraryW(mf), "MFStartup");
+    FN(L"mf.dll", MFCreateTranscodeProfile, HRESULT, (prof **));
+    FN(L"mf.dll", MFTranscodeGetAudioOutputAvailableTypes, HRESULT, (const GUID *, DWORD, IMFAttributes *, IMFCollection **));
+    FN(L"mf.dll", MFCreateTranscodeTopology, HRESULT, (PVOID, PCWSTR, prof *, PVOID *));
+    FN(L"mf.dll", MFCreateAggregateSource, HRESULT, (PVOID, PVOID *));
+    FN(L"mfplay.dll", MFPCreateMediaPlayer, HRESULT, (PCWSTR, BOOL, DWORD, PVOID, HWND, PVOID *));
+    IMFAttributes *a = NULL, *b;
+    IMFCollection *c;
+    PVOID x;
+    prof *p = NULL;
+    UINT32 v;
+    DWORD n;
+    HRESULT hr;
+    unsigned i;
+    if (!attrs || !start || !pMFCreateTranscodeProfile || bp_wine) return;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    EQ(start(bp_os() == 600 ? 0x10070 : 0x20070, 0), 0);
+    EQ(pMFCreateTranscodeProfile(&p), 0);
+    EQ(p->v->QueryInterface(p, &iid, &x), 0); EQ(x, p); p->v->Release(p);
+    EQ(p->v->QueryInterface(p, &unknown, &x), 0); ((IUnknown *)x)->lpVtbl->Release(x);
+    b = (IMFAttributes *)5;
+    hr = p->v->Get0(p, &b);
+    INFO(L"  nothing set: %x %p\r\n", hr, b);
+    EQ(hr, 0); EQ(b, 0);
+    attrs(&a, 1);
+    a->lpVtbl->SetUINT32(a, &key, 7);
+    EQ(p->v->Set0(p, a), 0); EQ(p->v->Set1(p, a), 0); EQ(p->v->Set2(p, a), 0);
+    a->lpVtbl->SetUINT32(a, &key, 8);
+    for (i = 0; i < 3; i++) {
+        b = NULL; v = 0;
+        EQ((i == 0 ? p->v->Get0 : i == 1 ? p->v->Get1 : p->v->Get2)(p, &b), 0);
+        if (b) { b->lpVtbl->GetUINT32(b, &key, &v); INFO(L"  changed after it was set: %u, same object %d\r\n", v, b == a); b->lpVtbl->Release(b); }
+    }
+    hr = p->v->Set0(p, NULL);
+    INFO(L"  set to nothing: %x\r\n", hr);
+    b = NULL; hr = p->v->Get0(p, &b); INFO(L"  then: %x %p\r\n", hr, b); if (b) b->lpVtbl->Release(b);
+    INFO(L"  get into nothing: %x\r\n", p->v->Get0(p, NULL));
+    if (pMFTranscodeGetAudioOutputAvailableTypes) for (i = 0; i < 4; i++) {
+        c = NULL; n = 0;
+        hr = pMFTranscodeGetAudioOutputAvailableTypes(kinds[i].g, 0x3F /* all, also async and hardware */, NULL, &c);
+        if (c) { c->lpVtbl->GetElementCount(c, &n); }
+        INFO(L"  %s: %x, %u types\r\n", kinds[i].name, hr, n);
+        if (i < 2) { EQ(hr, 0); OK(n > 5); }
+        if (i == 3) EQ((DWORD)hr, 0xC00D36D5);
+        if (n) {
+            IMFMediaType *t = NULL;
+            GUID g;
+            static const GUID sub = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
+            c->lpVtbl->GetElement(c, 0, (IUnknown **)&t);
+            t->lpVtbl->GetGUID(t, &sub, &g);
+            EQ(g.Data1, kinds[i].g->Data1);
+            t->lpVtbl->Release(t);
+        }
+        if (c) c->lpVtbl->Release(c);
+    }
+    if (pMFCreateTranscodeTopology && bp_os() == 600) { x = &x; OK(pMFCreateTranscodeTopology(p, L"C:\\x.mp4", p, &x) < 0); EQ(x, 0); }
+    if (pMFCreateAggregateSource && bp_os() == 600) { x = &x; OK(pMFCreateAggregateSource(p, &x) < 0); EQ(x, 0); }
+    if (pMFPCreateMediaPlayer && bp_os() == 600) { x = &x; OK(pMFPCreateMediaPlayer(NULL, FALSE, 0, NULL, NULL, &x) < 0); EQ(x, 0); }
+    a->lpVtbl->Release(a);
+    EQ(p->v->Release(p), 0);
+}

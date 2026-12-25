@@ -27,3 +27,36 @@ static BOOL WINAPI old_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_
     return ((BOOL (WINAPI *)(HANDLE, FILE_INFO_BY_HANDLE_CLASS, LPVOID, DWORD))real("SetFileInformationByHandle"))(h, c, b, n);
 }
 void *const imp2 IMP(SetFileInformationByHandle, 16) = (void *)old_SetFileInformationByHandle;
+
+#if VX_OS < 601
+/* Vista's languages: no plain ones ("en"), none of Windows 7's questions (measured: tests/backport/t_locale.c) */
+static BOOL plain_name(LPCWSTR n) { int i, k = 0; if (!n || !n[0]) return FALSE; for (i = 0; n[i]; i++) if (n[i] == '-') k = i + 1; return !k || lstrlenW(n + k) == 4; }
+static int WINAPI old_GetLocaleInfoEx(LPCWSTR n, DWORD t, LPWSTR b, int c)
+{
+    if (plain_name(n)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if ((t & 0xFFFF) >= 0x70 && (t & 0xFFFF) < 0x80) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+    return ((int (WINAPI *)(LPCWSTR, DWORD, LPWSTR, int))real("GetLocaleInfoEx"))(n, t, b, c);
+}
+void *const impl1 IMP(GetLocaleInfoEx, 16) = (void *)old_GetLocaleInfoEx;
+static int WINAPI old_GetCalendarInfoEx(LPCWSTR n, CALID a, LPCWSTR r, CALTYPE t, LPWSTR b, int c, LPDWORD v)
+{
+    if (plain_name(n)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if ((t & 0xFFFF) >= 0x38) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+    return ((int (WINAPI *)(LPCWSTR, CALID, LPCWSTR, CALTYPE, LPWSTR, int, LPDWORD))real("GetCalendarInfoEx"))(n, a, r, t, b, c, v);
+}
+void *const impl2 IMP(GetCalendarInfoEx, 28) = (void *)old_GetCalendarInfoEx;
+static BOOL WINAPI old_IsValidLocaleName(LPCWSTR n) { return !plain_name(n) && ((BOOL (WINAPI *)(LPCWSTR))real("IsValidLocaleName"))(n); }
+void *const impl3 IMP(IsValidLocaleName, 4) = (void *)old_IsValidLocaleName;
+static LCID WINAPI old_LocaleNameToLCID(LPCWSTR n, DWORD f)
+{
+    if (f || plain_name(n)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return ((LCID (WINAPI *)(LPCWSTR, DWORD))real("LocaleNameToLCID"))(n, f);
+}
+void *const impl4 IMP(LocaleNameToLCID, 8) = (void *)old_LocaleNameToLCID;
+static BOOL WINAPI old_EnumSystemLocalesEx(LOCALE_ENUMPROCEX p, DWORD f, LPARAM l, LPVOID r)
+{
+    if (f & 0x30) { SetLastError(ERROR_INVALID_FLAGS); return FALSE; }
+    return ((BOOL (WINAPI *)(LOCALE_ENUMPROCEX, DWORD, LPARAM, LPVOID))real("EnumSystemLocalesEx"))(p, 0x20, l, r);
+}
+void *const impl5 IMP(EnumSystemLocalesEx, 16) = (void *)old_EnumSystemLocalesEx;
+#endif

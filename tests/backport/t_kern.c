@@ -112,6 +112,24 @@ static void t_delay(void)
     HMODULE me = GetModuleHandleW(NULL);
     LONG r;
     if (bp_never) { GetFileVersionInfoSizeW(NULL, NULL); vxnone_function(1); }
+    FN(L"ntdll.dll", LdrResolveDelayLoadsFromDll, LONG, (PVOID, LPCSTR, DWORD));
+    FN(L"ntdll.dll", LdrResolveDelayLoadedAPI, PVOID, (PVOID, const void *, PVOID, PVOID, PVOID *, ULONG));
+    if (pLdrResolveDelayLoadedAPI && !bp_wine) {        /* one function, as Firefox and the newer linkers ask */
+        IMAGE_NT_HEADERS *h = (IMAGE_NT_HEADERS *)((BYTE *)me + ((IMAGE_DOS_HEADER *)me)->e_lfanew);
+        DWORD *d = (DWORD *)((BYTE *)me + h->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress);
+        while (d[1] && lstrcmpiA((char *)me + d[1], "version.dll")) d += 8;
+        OK(d[1] != 0);
+        if (d[1]) {
+            PVOID *thunk = (PVOID *)((BYTE *)me + d[3]);
+            PVOID fn = pLdrResolveDelayLoadedAPI(me, d, NULL, NULL, thunk, 0);
+            OK(fn != NULL); EQ(fn, *thunk);
+            if (fn) EQ(((DWORD (WINAPI *)(PCWSTR, DWORD *))fn)(L"Z:\\no\\such.dll", NULL), 0);
+        }
+    }
+    if (pLdrResolveDelayLoadsFromDll && !bp_wine) {
+        EQ((DWORD)pLdrResolveDelayLoadsFromDll(me, "vxnone.dll", 0), 0xC0000412);
+        EQ((DWORD)pLdrResolveDelayLoadsFromDll(me, "notimported.dll", 0), 0xC0000135);
+    }
     if (!pResolveDelayLoadsFromDll || bp_wine) return;      /* (Wine's does nothing) */
     r = pResolveDelayLoadsFromDll(me, "version.dll", 0);
     INFO(L"  info    ResolveDelayLoadsFromDll: there 0x%x\r\n", r);

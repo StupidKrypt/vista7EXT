@@ -1,0 +1,7 @@
+struct vx_apple { int a; struct vx_pear *next; };
+struct vx_pear { char c[7]; struct vx_apple x; };
+enum vx_plum { P1, P2 };
+typedef struct vx_pear vx_pear_t;
+volatile struct vx_apple g_apple; volatile vx_pear_t g_pear; volatile enum vx_plum g_plum;
+__declspec(dllexport) int vx_use(void) { return g_apple.a + g_pear.c[0] + g_plum; }
+int __stdcall start(void *h, unsigned r, void *x) { return 1; }

@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VXWEB running</title>
+<!-- What a sandboxed browser must be able to do, for any engine (tests/vm/cases/sandbox-web.cmd).
+     Served by serve.py; each check says ok or what went wrong; the sum goes into the title
+     (vmui reads it) and to /report. "info" lines are not counted: not every VM has the device. -->
+<style>
+@font-face { font-family: vxweb; src: url(font.ttf); }
+body { font: 15px "Segoe UI", sans-serif; background: #fff; color: #000; margin: 8px; }
+.ok { color: #060 } .bad { color: #c00; font-weight: bold } .info { color: #666 }
+#list { column-count: 2; min-height: 200px } video { width: 200px; height: 112px; background: #000 } canvas { border: 1px solid #888 }
+</style>
+<b id="head">no script</b>
+<div id="list"></div>
+<div id="things"></div>
+<p style="font-family: vxweb; font-size: 22px" id="web">Webfont &Auml;&szlig; 123</p>
+<p>Text: <b>bold</b> <i>italic</i> &#x65E5;&#x672C;&#x8A9E; &#x41F;&#x440;&#x438;&#x432;&#x435;&#x442; &#x1F600;</p>
+<div style="width: 300px; height: 24px; background: linear-gradient(90deg, red, yellow, lime, cyan, blue)"></div>
+<script>
+'use strict';
+const results = [], $ = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms));
+function say(name, state, text) {
+    results.push({ name, state, text: String(text === undefined ? '' : text).slice(0, 300) });
+    const d = document.createElement('div');
+    d.className = state; d.textContent = (state === 'ok' ? 'ok ' : state === 'bad' ? 'BAD ' : 'info ') + name + (text === undefined ? '' : ': ' + text);
+    $('list').append(d);
+}
+async function check(name, f, info) {
+    let t = performance.now();
+    try {
+        const r = await Promise.race([f(), sleep(25000).then(() => { throw new Error('no answer in 25 s'); })]);
+        say(name, info ? 'info' : 'ok', (r === undefined ? '' : r + ', ') + Math.round(performance.now() - t) + ' ms');
+    } catch (e) { say(name, info ? 'info' : 'bad', (info ? 'no: ' : '') + e); }
+}
+const need = (v, what) => { if (!v) throw new Error(what); return v; };
+function pixel(src, w, h) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const x = c.getContext('2d'); x.drawImage(src, 0, 0, w, h);
+    return x.getImageData(w >> 1, h >> 1, 1, 1).data;
+}
+async function image(file) {
+    const i = new Image(); i.src = file; await i.decode();
+    const p = pixel(i, 16, 16);
+    need(p[0] > 200 && p[1] < 60 && p[2] < 60, 'not red: ' + p); $('things').append(i); i.width = 24;
+}
+async function video(file) {
+    const v = document.createElement('video'); v.muted = true; v.loop = true; v.src = file; v.playsInline = true; $('things').append(v);
+    const ended = new Promise((r, j) => v.onerror = () => j(new Error('error ' + v.error.code + ' ' + v.error.message)));
+    await Promise.race([v.play(), ended]);
+    const from = v.currentTime, t = performance.now();
+    while (performance.now() - t < 3000) await Promise.race([sleep(200), ended]);
+    const q = v.getVideoPlaybackQuality(), went = v.currentTime - from;
+    need(q.totalVideoFrames > 20, 'only ' + q.totalVideoFrames + ' frames in 3 s');
+    const p = pixel(v, 32, 18); need(p[0] + p[1] + p[2] > 30, 'black picture');
+    return q.totalVideoFrames + ' frames, ' + q.droppedVideoFrames + ' dropped, moved ' + went.toFixed(1) + ' s';
+}
+async function run() {
+    $('head').textContent = navigator.userAgent;
+    await check('script', async () => need(6 * 7 === 42, 'sum'));
+    await check('compiled script', async () => { let s = 0; for (let i = 0; i < 3e7; i++) s = (s * 31 + i) | 0; return s; });
+    await check('webassembly', async () => {
+        const b = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);
+        const m = await WebAssembly.instantiate(b); need(m.instance.exports.add(40, 2) === 42, 'sum');
+    });
+    await check('worker', () => new Promise((r, j) => { const w = new Worker('worker.js'); w.onmessage = e => e.data === 42 ? r() : j(e.data); w.onerror = j; w.postMessage(6); }));
+    await check('canvas', async () => { const c = document.createElement('canvas'); const x = c.getContext('2d'); x.fillStyle = '#123456'; x.fillRect(0, 0, 50, 50); x.font = '20px Arial'; x.fillText('Text', 5, 40); const p = x.getImageData(2, 2, 1, 1).data; /* Brave changes a canvas by a little, on purpose (against fingerprints) */ need(Math.abs(p[0] - 0x12) < 4 && Math.abs(p[1] - 0x34) < 4 && Math.abs(p[2] - 0x56) < 4, p); $('things').append(c); c.width = c.width; });
+    for (const f of ['red.png', 'red.jpg', 'red.webp', 'red.avif']) await check('picture ' + f, () => image(f));
+    await check('fonts', async () => {
+        const w = f => { const x = document.createElement('canvas').getContext('2d'); x.font = '40px ' + f; return x.measureText('mmmiiiWWW').width; };
+        need(w('"Arial"') !== w('"Courier New"') && w('"Times New Roman"') !== w('"Courier New"'), 'all the same width');
+        await document.fonts.load('22px vxweb'); need(document.fonts.check('22px vxweb'), 'web font missing');
+    });
+    await check('fetch', async () => { const r = await fetch('data.json?x=' + Math.random()); need((await r.json()).answer === 42, 'answer'); });
+    await check('big fetch', async () => { const b = await (await fetch('big.bin')).arrayBuffer(); need(b.byteLength === 20000000, b.byteLength); });
+    await check('localStorage', async () => { localStorage.vx = 'a'; need(localStorage.vx === 'a', 'lost'); });
+    await check('indexedDB', () => new Promise((r, j) => { const o = indexedDB.open('vx' + Math.random()); o.onerror = () => j(o.error); o.onupgradeneeded = () => o.result.createObjectStore('s'); o.onsuccess = () => { const t = o.result.transaction('s', 'readwrite'); t.objectStore('s').put('v', 'k'); t.oncomplete = () => r(); t.onerror = () => j(t.error); }; }));
+    await check('page of another site', () => new Promise(r => { addEventListener('message', e => { if (e.data === 'frame 42') r(); }); const f = document.createElement('iframe'); f.width = 200; f.height = 60; f.src = 'http://a.vxtest:' + location.port + location.pathname.replace(/[^/]*$/, 'frame.html'); $('things').append(f); }));
+    await check('video vp9', () => video('vp9.webm'));
+    await check('video av1', () => video('av1.webm'));
+    await check('video h264', () => video('h264.mp4'));
+    await check('audio decoding', async () => { const a = new OfflineAudioContext(2, 48000, 48000); const b = await a.decodeAudioData(await (await fetch('tone.opus')).arrayBuffer()); let m = 0; for (const v of b.getChannelData(0)) m = Math.max(m, Math.abs(v)); need(m > .05, 'silent'); return b.duration.toFixed(2) + ' s'; });
+    await check('audio output', async () => { const a = new AudioContext(); const o = a.createOscillator(), g = a.createGain(); g.gain.value = .01; o.connect(g).connect(a.destination); o.start(); await a.resume(); const t = a.currentTime; await sleep(1500); need(a.currentTime - t > .7, 'clock moved ' + (a.currentTime - t)); return 'clock moved ' + (a.currentTime - t).toFixed(2) + ' s, latency ' + a.baseLatency; });
+    await check('webgl', async () => { const c = document.createElement('canvas'), g = need(c.getContext('webgl2') || c.getContext('webgl'), 'none'); g.clearColor(0, 1, 0, 1); g.clear(g.COLOR_BUFFER_BIT); const p = new Uint8Array(4); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p); need(p[1] === 255, 'not green: ' + p); const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'yes'; }, true);
+    const bad = results.filter(r => r.state === 'bad');
+    document.title = 'VXWEB ' + (bad.length ? 'BAD ' + bad.map(r => r.name).join(', ') : 'ALLOK') + ' (' + results.filter(r => r.state === 'ok').length + ' ok)';
+    await fetch('report', { method: 'POST', body: JSON.stringify({ agent: navigator.userAgent, title: document.title, results }) });
+    if (location.hash === '#soak') soak();
+}
+/* half an hour of ordinary work: videos go on, pictures, frames and memory come and go */
+async function soak() {
+    const c = document.createElement('canvas'); c.width = 400; c.height = 80; $('things').append(c);
+    const x = c.getContext('2d'); let n = 0, drawn = 0, wrong = [];
+    (function paint() { x.fillStyle = `hsl(${n % 360},90%,50%)`; x.fillRect(n % 400, 0, 20, 80); n++; drawn++; requestAnimationFrame(paint); })();
+    for (let round = 1; ; round++) {
+        try {
+            const f = document.createElement('iframe'); f.width = 60; f.height = 30;
+            const there = new Promise((r, j) => { addEventListener('message', function h(e) { if (e.data === 'frame 42' && e.source === f.contentWindow) { removeEventListener('message', h); r(); } }); setTimeout(() => j(new Error('frame of another site: no answer')), 20000); });
+            f.src = 'http://' + (round % 2 ? 'a' : 'b') + '.vxtest:' + location.port + location.pathname.replace(/[^/]*$/, 'frame.html'); $('things').append(f); await there; f.remove();
+            const b = await (await fetch('big.bin')).arrayBuffer(); if (b.byteLength !== 20000000) throw new Error('big.bin ' + b.byteLength);
+            await new Promise((r, j) => { const w = new Worker('worker.js'); w.onmessage = () => { w.terminate(); r(); }; w.onerror = j; w.postMessage(6); });
+        } catch (e) { wrong.push(round + ': ' + e); }
+        await sleep(10000);
+        if (round % 3 === 0) {
+            const v = [...document.querySelectorAll('video')].map(v => { const q = v.getVideoPlaybackQuality(); return [Math.round(v.currentTime * 10) / 10, q.totalVideoFrames, q.droppedVideoFrames, v.paused, v.error && v.error.message]; });
+            document.title = 'VXWEB SOAK round ' + round + ' wrong ' + wrong.length;
+            fetch('report', { method: 'POST', body: JSON.stringify({ title: document.title, round, drawn, wrong, videos: v, heap: performance.memory && performance.memory.usedJSHeapSize }) }).catch(() => {});
+        }
+    }
+}
+run();
+</script>

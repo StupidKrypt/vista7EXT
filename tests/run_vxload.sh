@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 T=${TESTDIR:-$ROOT/out/test}/vxload
 export WINEPREFIX=${VX_TEST_PREFIX:-$ROOT/out/test/prefix} WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"
-export VX_NO_CHILDHOOK=1 VX_NO_REGHOOK=1 VX_NO_MAPHOOK=1
+export VX_ANY_WINDOWS=1 VX_NO_CHILDHOOK=1 VX_NO_REGHOOK=1 VX_NO_MAPHOOK=1
 mkdir -p "$T"
 [ -d "$WINEPREFIX/drive_c" ] || wineboot -i >/dev/null 2>&1
 command wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null 2>&1
@@ -36,6 +36,10 @@ for b in vista-x86 vista-x64 win7-x86 win7-x64 win8-x86 win8-x64; do
         got=$(cd "$D" && timeout 60 wine "$exe" 2>/dev/null | tr -d '\r' | tail -1)
         if [ "$got" = "$want" ]; then echo "ok   $b: $1"; else echo "FAIL $b: $1: got [$got] want [$want]"; FAILS=$((FAILS + 1)); fi
     }
+    # the build for another Windows (after an upgrade of Windows): nothing
+    unset VX_ANY_WINDOWS
+    one "a build for another Windows: nothing"        1 1 -                             "(unset)"
+    export VX_ANY_WINDOWS=1
     long=windows:$(printf 'a%.0s' $(seq 1 300))
     one "not registered: nothing"                    0 1 -                             "(unset)"
     one "no Qt6Gui.dll: nothing"                     1 0 -                             "(unset)"

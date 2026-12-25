@@ -291,7 +291,7 @@ static void in_a_program(void)
     ok_(r == EXCEPTION_CONTINUE_SEARCH && e.ExceptionCode == 0xC000001D, L"UD2 stays an illegal instruction", e.ExceptionCode);
 }
 
-#define DLLS L"out\\test\\avx\\dlls\\"
+#define DLLS L"dlls\\"          /* (run.sh starts it in its folder) */
 #ifdef _WIN64
 #define ARCH L"-x86_64.dll"
 #else

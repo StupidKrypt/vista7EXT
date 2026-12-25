@@ -7,6 +7,57 @@
  * (0xC0000139 = entry point not found, 0xC0000135 = DLL not found). */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
+#include <tlhelp32.h>
+
+/* a program that hangs: where each of its threads is (module + offset): the place itself,
+ * then what looks like return addresses on its stack */
+static void where_it_hangs(DWORD pid, HANDLE proc)
+{
+    static MODULEENTRY32W m[300];
+    static ULONG_PTR stack[700];
+    THREADENTRY32 t;
+    int n = 0, i, k, shown;
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+    if (s != INVALID_HANDLE_VALUE) {
+        m[0].dwSize = sizeof(m[0]);
+        if (Module32FirstW(s, &m[0])) for (n = 1; n < 300; n++) { m[n].dwSize = sizeof(m[0]); if (!Module32NextW(s, &m[n])) break; }
+        CloseHandle(s);
+    }
+    s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (s == INVALID_HANDLE_VALUE) return;
+    t.dwSize = sizeof(t);
+    if (Thread32First(s, &t)) do {
+        CONTEXT c;
+        HANDLE h;
+        SIZE_T got = 0;
+        ULONG_PTR ip, sp;
+        if (t.th32OwnerProcessID != pid || !(h = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, t.th32ThreadID))) continue;
+        SuspendThread(h);
+        vx_memset(&c, 0, sizeof(c));
+        c.ContextFlags = CONTEXT_CONTROL;
+        if (GetThreadContext(h, &c)) {
+#ifdef _WIN64
+            ip = c.Rip; sp = c.Rsp;
+#else
+            ip = c.Eip; sp = c.Esp;
+#endif
+            for (k = sizeof(stack) / sizeof(stack[0]); k > 1 && !ReadProcessMemory(proc, (void *)sp, stack + 1, (k - 1) * sizeof(stack[0]), &got); k /= 2) ;
+            stack[0] = ip;
+            con_print(L"  thread %u:", t.th32ThreadID);
+            for (i = shown = 0; i <= (int)(got / sizeof(stack[0])) && shown < 24; i++)
+                for (k = 0; k < n; k++)
+                    if (stack[i] - (ULONG_PTR)m[k].modBaseAddr < m[k].modBaseSize && stack[i] - (ULONG_PTR)m[k].modBaseAddr >= 0x1000) {
+                        con_print(L" %s+%x", m[k].szModule, (DWORD)(stack[i] - (ULONG_PTR)m[k].modBaseAddr));
+                        shown++;
+                        break;
+                    }
+            con_print(L"\r\n");
+        }
+        ResumeThread(h);
+        CloseHandle(h);
+    } while (Thread32Next(s, &t));
+    CloseHandle(s);
+}
 
 /* skip one command-line argument (quoted or not) and the spaces after it */
 static WCHAR *skip_arg(WCHAR *p)
@@ -49,6 +100,7 @@ int wmain(int argc, WCHAR **argv)
     }
     CloseHandle(pi.hThread);
     if (WaitForSingleObject(pi.hProcess, secs ? secs * 1000 : INFINITE) == WAIT_TIMEOUT) {
+        where_it_hangs(pi.dwProcessId, pi.hProcess);
         TerminateProcess(pi.hProcess, WAIT_TIMEOUT);
         WaitForSingleObject(pi.hProcess, 5000);
         con_print(L"[nofault: still running after %u s, stopped]\r\n", secs);

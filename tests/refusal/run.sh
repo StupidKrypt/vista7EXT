@@ -55,6 +55,10 @@ check "not a refusal: left alone" [ -z "$(layer 'C:\apps\old\fine.exe')" ]
 wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\app.exe' /t REG_SZ /d REAL /f /reg:64 >/dev/null 2>&1
 wine "$AUTO" /refused 'C:\apps\old\app.exe' 'Windows Vista is not supported.' >/dev/null 2>&1
 check "the user chose the real version for it: kept" [ "$(layer 'C:\apps\old\app.exe')" = REAL ]
+cp "$A/app.exe" "$A/maetro.exe"
+wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\maetro.exe' /t REG_SZ /d 'WIN10 WV2' /f /reg:64 >/dev/null 2>&1
+wine "$AUTO" /refused 'C:\apps\old\maetro.exe' 'This version is designed for old versions of Windows.' >/dev/null 2>&1
+check "made for older Windows: told the real version from now on" bash -c "'$WINEBIN' reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\maetro.exe' /reg:64 | grep -q 'REG_SZ *REAL'"
 wine reg delete 'HKLM\SOFTWARE\VistaExt' /v Version /f /reg:64 >/dev/null 2>&1
 wine "$AUTO" /refused 'C:\apps\old\app10.exe' 'x' >/dev/null 2>&1
 mkdir -p "$WINEPREFIX/drive_c/apps/b"; cp "$A/app.exe" "$WINEPREFIX/drive_c/apps/b/b.exe"

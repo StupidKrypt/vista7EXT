@@ -81,6 +81,8 @@ shot() {   # shot <vm dir> <out.png>
 # "SHOT <name>" from the VM on COM1 saves a screenshot as shots/<name>.png;
 # "KEYS <key>..." presses keys and "TYPE <text>" types text on the VM's
 # keyboard (QEMU key names, see qmp.py), for tests that drive a program.
+# "USB IN a" / "USB OUT a" plugs a USB stick in (a new one, FAT, volume name
+# VXSTICKA) or pulls it out; so do b, c...
 run_qemu() {
     local D=$1 limit=$2; shift 2
     local arch mem=3072 n vnc=0 pid t=0 off=0 nic="-nic none" lines l smp=${VX_VM_SMP:-2}
@@ -116,6 +118,8 @@ run_qemu() {
             case $l in
                 "SHOT "*) mkdir -p "$D/shots"; shot "$D" "$D/shots/${l#SHOT }.png" ;;
                 "KEYS "*) qmp "$(sock "$D")" keys ${l#KEYS } >/dev/null 2>&1 ;;
+                "USB IN "*) qmp "$(sock "$D")" usbin "${l#USB IN }" "$D/stick-${l#USB IN }.img" || echo "usb in failed" ;;
+                "USB OUT "*) qmp "$(sock "$D")" usbout "${l#USB OUT }" || echo "usb out failed" ;;
                 "TYPE "*) qmp "$(sock "$D")" type "${l#TYPE }" >/dev/null 2>&1 ;;
             esac
         done <<<"$lines"
@@ -208,12 +212,12 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
-        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c tests/vm/dbwin.c tests/d2d/real.c tests/avx/prog.c; do
+        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c tests/vm/dbwin.c tests/vm/dllplace.c tests/vm/asuser.c tests/vm/mfwait.c tests/d2d/real.c tests/avx/prog.c; do
             clang "${CF[@]}" -c "$c" -o "$O/obj/$(basename "${c%.c}").o" || return 1
         done
-        for t in nofault vmui guishot msitest vxdbg probe mitigtest dbwin real prog; do
+        for t in nofault vmui guishot msitest vxdbg probe mitigtest dbwin dllplace asuser mfwait real prog; do
             clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" \
-                -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luuid || return 1
+                -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luuid -lnetapi32 || return 1
         done
         # apitest imports through API-set DLL names: import libraries for them
         # (SetThreadDescription is Windows 10's, through a contract Vista, 7 and
@@ -411,7 +415,7 @@ make_kit() {
     printf '%s (%s), %s\r\n' "$(sed -n 's/#define VX_VERSION_NAME *"\(.*\)"/\1/p' src/common/thisversion.h)" \
         "$(git rev-parse --short HEAD 2>/dev/null || echo ?)" "$(date -u +%Y-%m-%d)" > "$K/VERSION.txt"
     # VistaExt's files as this build has them: RUN-TESTS.cmd compares the installed ones
-    ( cd "${VX_DIST:-out/dist}/VistaExt" && find . -type f | sort | while read -r f; do
+    ( cd "${VX_DIST:-out/dist}/VistaExt" && find . -type f ! -name files.txt | sort | while read -r f; do
         printf '%s %s %s\r\n' "$(sha256sum < "$f" | cut -c1-64)" "$(stat -c%s "$f")" "$(echo "${f#./}" | tr / '\\')"
       done ) > "$K/manifest.txt"
     rm -f out/dist/VistaExtTestKit.zip

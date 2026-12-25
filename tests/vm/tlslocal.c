@@ -108,6 +108,24 @@ static BOOL send_text(side *a, side *b, DWORD n, BOOL old_way)
     b->n += i;
     while (b->n) {
         BOOL part = !g && b->n == 5u + (b->in[3] << 8 | b->in[4]);       /* one record: first without its last byte */
+        /* the first bytes of a record only: how much more there must be (WinINet reads on by that:
+         * without it, long downloads broke off wherever a block ended inside a record's header) */
+        if (part) {
+            static const DWORD have[] = { 1, 2, 4, 5, 6 };
+            DWORD k, want, says;
+            for (k = 0; k < sizeof(have) / sizeof(have[0]); k++) {
+                x[0].BufferType = SECBUFFER_DATA; x[0].pvBuffer = b->in; x[0].cbBuffer = have[k];
+                for (i = 1; i < 4; i++) { x[i].BufferType = SECBUFFER_EMPTY; x[i].pvBuffer = NULL; x[i].cbBuffer = 0; }
+                d.cBuffers = 4;
+                st = DecryptMessage(&b->ctx, &d, 0, NULL);
+                want = b->n - have[k];                     /* (Windows 7 names less: up to the 21 bytes a record has at least) */
+                for (says = 0, i = 0; i < 4; i++) if (x[i].BufferType == SECBUFFER_MISSING) says = x[i].cbBuffer;
+                if (n == 1 && !old_way) con_print(L"  info: %u bytes of a record of %u: %u missing\r\n", have[k], b->n, says);
+                if (st == SEC_E_INCOMPLETE_MESSAGE && says && says <= want) continue;
+                con_print(L"  %u bytes of a record: 0x%08X, %u missing (it is %u)\r\n", have[k], st, says, want);
+                return FALSE;
+            }
+        }
         for (;;) {
             x[0].BufferType = SECBUFFER_DATA; x[0].pvBuffer = b->in; x[0].cbBuffer = b->n - part;
             for (i = 1; i < 4; i++) { x[i].BufferType = SECBUFFER_EMPTY; x[i].pvBuffer = NULL; x[i].cbBuffer = 0; }
