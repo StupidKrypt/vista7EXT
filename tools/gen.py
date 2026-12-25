@@ -337,10 +337,10 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof', 'mmdvx': 'mmdevapi',
         'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp',
-        'd2vx': 'd2d1', 'cryvx': 'crypt32'}
+        'd2vx': 'd2d1', 'cryvx': 'crypt32', 'cabvx': 'cabinet'}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx', 'cabvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -543,7 +543,7 @@ def fixed_ordinals(dll):
 # both kernel32 and kernelbase, whose numbers differ; ws2vx has its own list)
 ORDINAL_DLL = {'uservx': 'user32', 'shellvx': 'shell32', 'advapivx': 'advapi32', 'olevx': 'ole32',
                'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll',
-               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme', 'd2vx': 'd2d1'}
+               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme', 'd2vx': 'd2d1', 'cabvx': 'cabinet'}
 
 
 def system_ordinals(dll, arch, os_=None):

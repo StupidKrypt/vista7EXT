@@ -99,7 +99,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery audioconv; do
+    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery audioconv huffman xpress; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -157,6 +157,7 @@ build_arch() {
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
         "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "cabvx:$(echo src/cabvx/*.c)::-lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then

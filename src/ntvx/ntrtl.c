@@ -4,7 +4,7 @@
  * app container names. Expected answers: measured on Windows 7, 8 and 8.1
  * (tests/backport/t_sys.c). */
 #include "ntvx_int.h"
-#include "xpress.h"
+#include "../common/xpress.h"
 
 /* ---- extended contexts ------------------------------------------------------------
  * A CONTEXT with a table behind it that says where its parts are. Windows 7 brought
@@ -214,6 +214,41 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlDecompressBufferEx(USHORT format, BYTE *out, ULON
     case 4: return xpress_huff_unpack(out, nout, in, nin, got);
     }
     return (NTSTATUS)0xC000025FL;                               /* STATUS_UNSUPPORTED_COMPRESSION */
+}
+
+/* Vista's and 7's know LZNT1 (2) and answer "unsupported" to Xpress (3) and Xpress with
+ * Huffman codes (4), which Windows 8 added. Everything else stays with Windows. */
+#define ENGINE_MAX 0x100
+static BOOL xpress_format(USHORT format) { return (format & 0xFF) == 3 || (format & 0xFF) == 4; }
+static BOOL xpress_engine(USHORT format) { return (format & 0xFF00) == 0 || (format & 0xFF00) == ENGINE_MAX; }
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlGetCompressionWorkSpaceSize(USHORT format, ULONG *pack, ULONG *unpack)
+{
+    VX_TRACE("RtlGetCompressionWorkSpaceSize");
+    if (!xpress_format(format)) return RtlGetCompressionWorkSpaceSize(format, pack, unpack);
+    if (!xpress_engine(format)) return ST_NOT_SUPPORTED;
+    *pack = ((format & 0xFF) == 3 ? XPRESS_WORK : XPRESS_HUFF_WORK) + 3;        /* (3: the program's memory may lie anywhere) */
+    *unpack = (format & 0xFF) == 3 ? 0 : 5161;                                  /* what 8 says; not used here */
+    return 0;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlCompressBuffer(USHORT format, BYTE *in, ULONG nin, BYTE *out, ULONG nout, ULONG chunk, ULONG *got, PVOID work)
+{
+    void *w = (void *)(((ULONG_PTR)work + 3) & ~(ULONG_PTR)3);
+    VX_TRACE("RtlCompressBuffer");
+    if (!xpress_format(format)) return RtlCompressBuffer(format, in, nin, out, nout, chunk, got, work);
+    if (!xpress_engine(format)) return ST_NOT_SUPPORTED;
+    if ((format & 0xFF) == 4) return xpress_huff_pack(out, nout, in, nin, got, format & ENGINE_MAX, w);
+    if (!nin) return XP_SMALL;                                                  /* (as 8 answers) */
+    return xpress_pack(out, nout, in, nin, got, format & ENGINE_MAX, w);
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_RtlDecompressBuffer(USHORT format, BYTE *out, ULONG nout, BYTE *in, ULONG nin, ULONG *got)
+{
+    VX_TRACE("RtlDecompressBuffer");
+    if ((format & 0xFF) == 3) return xpress_unpack(out, nout, in, nin, got);
+    if ((format & 0xFF) == 4) return (NTSTATUS)0xC00000E8L;                     /* STATUS_INVALID_USER_BUFFER: it needs RtlDecompressBufferEx */
+    return RtlDecompressBuffer(format, out, nout, in, nin, got);
 }
 
 /* CRC-32C (Castagnoli) and CRC-64/NVME: that is what Windows 8's two are, measured */

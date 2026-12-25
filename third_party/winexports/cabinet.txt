@@ -1,0 +1,28 @@
+# cabinet.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+CloseCompressor win8-32,win8-64
+CloseDecompressor win8-32,win8-64
+Compress win8-32,win8-64
+CreateCompressor win8-32,win8-64
+CreateDecompressor win8-32,win8-64
+Decompress win8-32,win8-64
+DeleteExtractedFiles vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+DllGetVersion vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+Extract vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FCIAddFile vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FCICreate vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FCIDestroy vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FCIFlushCabinet vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FCIFlushFolder vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FDICopy vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FDICreate vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FDIDestroy vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FDIIsCabinet vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+FDITruncateCabinet vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+GetDllVersion vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+QueryCompressorInformation win8-32,win8-64
+QueryDecompressorInformation win8-32,win8-64
+ResetCompressor win8-32,win8-64
+ResetDecompressor win8-32,win8-64
+SetCompressorInformation win8-32,win8-64
+SetDecompressorInformation win8-32,win8-64

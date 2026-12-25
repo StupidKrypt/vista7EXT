@@ -52,9 +52,12 @@
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0) VX_COMPANION(tbs, tbx, 0)
 /* Windows 8 always has a Direct3D adapter, if only a software one (d2vx.c) */
 #define VX_COMPANION_D2D VX_COMPANION(d2d1, d2vx, VX_NUMBERS)
+/* Windows 8's Compression API (src/cabvx) */
+#define VX_COMPANION_CABINET VX_COMPANION(cabinet, cabvx, VX_NUMBERS)
 #else
 #define VX_COMPANION_GDI VX_COMPANION(gdi32, gdivx, 0)
 #define VX_COMPANION_D2D
+#define VX_COMPANION_CABINET
 #endif
 
 /* Windows 8 moved most of ole32 into combase.dll, which programs also reach
@@ -107,9 +110,15 @@
 /* Functions of a companion with few that programs also import by number: the
  * number newer Windows gives them, which means something else on this one
  * (mmdevapi's #17 is MMDeviceGetPolicyConfig on Vista, DllGetClassObject on 7).
- * No program made for them imports those by number. */
+ * No program made for them imports those by number. The Compression API's are here for
+ * programs that load cabinet.dll on demand and ask by number. */
 #if VX_OS < 602
-#define VX_FEW_NUMBERS { { "mmdevapi.dll", 17, "ActivateAudioInterfaceAsync", L"mmdvx.dll" } }
+#define VX_CAB_NUMBER(n, name) { "cabinet.dll", n, name, L"cabvx.dll" }        /* free on Vista and 7: theirs end at 24 */
+#define VX_FEW_NUMBERS { { "mmdevapi.dll", 17, "ActivateAudioInterfaceAsync", L"mmdvx.dll" }, \
+    VX_CAB_NUMBER(30, "CreateCompressor"), VX_CAB_NUMBER(31, "SetCompressorInformation"), VX_CAB_NUMBER(32, "QueryCompressorInformation"), \
+    VX_CAB_NUMBER(33, "Compress"), VX_CAB_NUMBER(34, "ResetCompressor"), VX_CAB_NUMBER(35, "CloseCompressor"), \
+    VX_CAB_NUMBER(40, "CreateDecompressor"), VX_CAB_NUMBER(41, "SetDecompressorInformation"), VX_CAB_NUMBER(42, "QueryDecompressorInformation"), \
+    VX_CAB_NUMBER(43, "Decompress"), VX_CAB_NUMBER(44, "ResetDecompressor"), VX_CAB_NUMBER(45, "CloseDecompressor") }
 #endif
 #define VX_COMPANIONS \
     VX_COMPANIONS_FEW \
@@ -133,6 +142,7 @@
     VX_COMPANION(bcrypt,     bcryvx,   0) \
     VX_COMPANION(dwrite,     dwrvx,    0) \
     VX_COMPANION_D2D \
+    VX_COMPANION_CABINET \
     VX_COMPANION_GDI \
     VX_COMPANION(dnsapi,     dnsvx,    0) \
     VX_COMPANION(winhttp,    winhtvx,  0) \
