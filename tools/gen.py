@@ -422,6 +422,18 @@ MOVED = {
         'MFCreateVideoMediaTypeFromSubtype', 'MFCreateVideoMediaTypeFromVideoInfoHeader',
         'MFCreateVideoMediaTypeFromVideoInfoHeader2', 'MFGetPlaneSize', 'MFGetStrideForBitmapInfoHeader',
         'MFGetUncompressedVideoFormat', 'MFInitVideoFormat', 'MFInitVideoFormat_RGB')},
+    # Vista's setupapi.dll has these functions of Windows 7's cfgmgr32.dll
+    'cfgmgrvx': {n: 'setupapi' for n in (
+        'CMP_GetBlockedDriverInfo', 'CMP_GetServerSideDeviceInstallFlags', 'CM_Apply_PowerScheme',
+        'CM_Delete_Device_Interface_KeyA', 'CM_Delete_Device_Interface_KeyW', 'CM_Delete_Device_Interface_Key_ExA',
+        'CM_Delete_Device_Interface_Key_ExW', 'CM_Delete_PowerScheme', 'CM_Duplicate_PowerScheme',
+        'CM_Get_DevNode_Custom_PropertyA', 'CM_Get_DevNode_Custom_PropertyW', 'CM_Get_DevNode_Custom_Property_ExA',
+        'CM_Get_DevNode_Custom_Property_ExW', 'CM_Import_PowerScheme', 'CM_Install_DevNodeW',
+        'CM_Install_DevNode_ExW', 'CM_Is_Version_Available', 'CM_Is_Version_Available_Ex',
+        'CM_Open_Device_Interface_KeyA', 'CM_Open_Device_Interface_KeyW', 'CM_Open_Device_Interface_Key_ExA',
+        'CM_Open_Device_Interface_Key_ExW', 'CM_Request_Device_EjectA', 'CM_Request_Device_EjectW',
+        'CM_Request_Device_Eject_ExA', 'CM_Request_Device_Eject_ExW', 'CM_RestoreAll_DefaultPowerSchemes',
+        'CM_Restore_DefaultPowerScheme', 'CM_Set_ActiveScheme', 'CM_Write_UserPowerKey')},
 }
 
 
