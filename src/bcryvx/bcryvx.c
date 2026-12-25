@@ -7,7 +7,8 @@
  *     BCryptDeriveKeyPBKDF2 + BCryptDeriveKeyCapi
  *   - Vista/7: BCRYPT_HASH_REUSABLE_FLAG (0x20) emulation
  *   - Vista/7/8: L"CHACHA20_POLY1305" AEAD (RFC 8439), L"HKDF", and
- *     BCryptKeyDerivation (HKDF / HASH / HMAC / SP800_56A_CONCAT / TLS_PRF / TRUNCATE) */
+ *     BCryptKeyDerivation (HKDF / HASH / HMAC / SP800_56A_CONCAT / TLS_PRF / TRUNCATE)
+ *   - Vista/7/8.0: BCryptCreateMultiHash, BCryptProcessMultiOperations (one after another) */
 #include "../common/vx.h"
 #include <bcrypt.h>
 
@@ -36,7 +37,8 @@ enum {
     SYN_HASH_REUSABLE,
     SYN_ALG_REUSABLE,
     SYN_ALG_PBKDF2,
-    SYN_KEY_PBKDF2
+    SYN_KEY_PBKDF2,
+    SYN_HASH_MULTI
 };
 
 typedef struct syn_obj {
@@ -54,6 +56,9 @@ typedef struct syn_obj {
     /* Reusable hash / reusable alg wrapper (Vista/7) */
     BCRYPT_ALG_HANDLE real_alg;
     BCRYPT_HASH_HANDLE cur, init_copy;
+    /* multi-hash: each a reusable hash */
+    BCRYPT_HASH_HANDLE *hashes;
+    ULONG nhashes;
 } syn_obj;
 
 static syn_obj *g_syn;
@@ -103,6 +108,26 @@ static void syn_free(syn_obj *o)
     if (o->ikm) { SecureZeroMemory(o->ikm, o->ikm_len); HeapFree(GetProcessHeap(), 0, o->ikm); }
     SecureZeroMemory(o, sizeof(*o));
     HeapFree(GetProcessHeap(), 0, o);
+}
+
+/* A row of hashes takes no place in the caller's buffer, but the size asked for has to be
+ * one a program can multiply and allocate. */
+#ifndef BCRYPT_MULTI_FLAG
+#define BCRYPT_MULTI_FLAG 0x40
+#endif
+#define MULTI_OBJECT  64
+#define MULTI_ELEMENT 64
+
+/* Windows' own (8.1), which 8.0 lacks: the two go together */
+static BOOL native_multi(void)
+{
+#if VX_OS >= 602
+    static volatile LONG st;            /* 1: has it, 2: has not */
+    if (!st) st = vx_native(L"bcrypt.dll", "BCryptCreateMultiHash") ? 1 : 2;
+    return st == 1;
+#else
+    return FALSE;
+#endif
 }
 
 /* forward decls needed for pseudo-handles */
@@ -471,7 +496,9 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptOpenAlgorithmProvider(BCRYPT_ALG_HANDLE *out,
     }
 #endif
     {
-        NTSTATUS st = BCryptOpenAlgorithmProvider(out, alg, impl, flags);
+        NTSTATUS st;
+        if (!native_multi()) flags &= ~(ULONG)BCRYPT_MULTI_FLAG;        /* (unknown there; every algorithm can be used in a row) */
+        st = BCryptOpenAlgorithmProvider(out, alg, impl, flags);
 #if VX_OS < 602
         if (st == ST_INVALID_PARAMETER && (flags & BCRYPT_HASH_REUSABLE_FLAG)) {
             BCRYPT_ALG_HANDLE ra = NULL;
@@ -566,6 +593,17 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptGetProperty(BCRYPT_HANDLE h, LPCWSTR name, PU
         }
         if (o->kind == SYN_HASH_REUSABLE) h = o->cur;
         else if (o->kind == SYN_ALG_REUSABLE) h = o->real_alg;
+        else if (o->kind == SYN_HASH_MULTI) return vx_BCryptGetProperty(o->hashes[0], name, out, size, got, flags);
+    }
+    if (!native_multi() && !vx_wcscmp(name, L"MultiObjectLength")) {
+        ULONG s[2] = { MULTI_OBJECT, MULTI_ELEMENT }, len, n;
+        NTSTATUS st = BCryptGetProperty(h, BCRYPT_HASH_LENGTH, (PUCHAR)&len, sizeof(len), &n, 0);
+        if (st < 0) return st;                      /* not a hash */
+        *got = sizeof(s);
+        if (!out) return 0;
+        if (size < sizeof(s)) return ST_BUFFER_TOO_SMALL;
+        vx_memcpy(out, s, sizeof(s));
+        return 0;
     }
     return BCryptGetProperty(h, name, out, size, got, flags);
 }
@@ -825,6 +863,17 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptFinishHash(BCRYPT_HASH_HANDLE h, PUCHAR out, 
     return BCryptFinishHash(h, out, nout, flags);
 }
 
+static syn_obj *multi_alloc(ULONG n)
+{
+    BCRYPT_HASH_HANDLE *a;
+    syn_obj *o;
+    if (n > 0x7FFFFFFF / sizeof(*a) || !(a = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n * sizeof(*a)))) return NULL;
+    if (!(o = syn_alloc(SYN_HASH_MULTI))) { HeapFree(GetProcessHeap(), 0, a); return NULL; }
+    o->hashes = a;
+    o->nhashes = n;
+    return o;
+}
+
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDuplicateHash(BCRYPT_HASH_HANDLE h, BCRYPT_HASH_HANDLE *out, PUCHAR obj, ULONG size, ULONG flags)
 {
     syn_obj *o = syn_find(h);
@@ -844,12 +893,31 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDuplicateHash(BCRYPT_HASH_HANDLE h, BCRYPT_HA
         *out = (BCRYPT_HASH_HANDLE)dup;
         return 0;
     }
+    if (o && o->kind == SYN_HASH_MULTI) {
+        syn_obj *dup;
+        ULONG i;
+        if (!out) return ST_INVALID_PARAMETER;
+        if (!(dup = multi_alloc(o->nhashes))) return ST_NO_MEMORY;
+        for (i = 0; i < o->nhashes; i++) {
+            NTSTATUS st = vx_BCryptDuplicateHash(o->hashes[i], &dup->hashes[i], NULL, 0, 0);
+            if (st < 0) { vx_BCryptDestroyHash((BCRYPT_HASH_HANDLE)dup); return st; }
+        }
+        *out = (BCRYPT_HASH_HANDLE)dup;
+        return 0;
+    }
     return raw_dup_hash(h, out, obj, size, flags);
 }
 
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyHash(BCRYPT_HASH_HANDLE h)
 {
     syn_obj *o = syn_take(h);
+    if (o && o->kind == SYN_HASH_MULTI) {
+        ULONG i;
+        for (i = 0; i < o->nhashes; i++) if (o->hashes[i]) vx_BCryptDestroyHash(o->hashes[i]);
+        HeapFree(GetProcessHeap(), 0, o->hashes);
+        syn_free(o);
+        return 0;
+    }
     if (o && o->kind == SYN_HASH_REUSABLE) {
         if (o->cur) raw_destroy_hash(o->cur);
         if (o->init_copy) raw_destroy_hash(o->init_copy);
@@ -857,6 +925,58 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyHash(BCRYPT_HASH_HANDLE h)
         return 0;
     }
     return raw_destroy_hash(h);
+}
+
+/* ---- hashes in a row (Windows 8.1) -----------------------------------------------------
+ * Microsoft Learn: "equivalent to performing, for each element in the multi-object state,
+ * the computations specified in the operations array for that element, one at a time, in
+ * order": done just so. Windows computes several at once for SHA-256, -384 and -512; only
+ * that speed is missing. */
+typedef struct { ULONG hash; int op; PUCHAR buf; ULONG n; } multi_op;      /* BCRYPT_MULTI_HASH_OPERATION */
+
+VX_EXPORT NTSTATUS WINAPI vx_BCryptCreateMultiHash(BCRYPT_ALG_HANDLE a, BCRYPT_HASH_HANDLE *out, ULONG n, PUCHAR obj, ULONG size,
+                                                   PUCHAR secret, ULONG nsecret, ULONG flags)
+{
+    syn_obj *o;
+    ULONG i;
+#if VX_OS >= 602
+    /* (a pseudo-handle is Windows 10's: 8.1's own would not know it) */
+    if (!is_pseudo(a)) VX_NATIVE_UPDATE(L"bcrypt.dll", BCryptCreateMultiHash, NTSTATUS, (BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE *, ULONG, PUCHAR, ULONG, PUCHAR, ULONG, ULONG),
+                                        (a, out, n, obj, size, secret, nsecret, flags));
+#endif
+    VX_TRACE("BCryptCreateMultiHash");
+    if (!out || !n || (flags & ~(ULONG)BCRYPT_HASH_REUSABLE_FLAG)) return ST_INVALID_PARAMETER;
+    if (!obj && size) return ST_INVALID_PARAMETER;
+    if (obj && (ULONGLONG)size < MULTI_OBJECT + (ULONGLONG)n * MULTI_ELEMENT) return ST_BUFFER_TOO_SMALL;
+    if (!(o = multi_alloc(n))) return ST_NO_MEMORY;
+    for (i = 0; i < n; i++) {
+        NTSTATUS st = vx_BCryptCreateHash(a, &o->hashes[i], NULL, 0, secret, nsecret, BCRYPT_HASH_REUSABLE_FLAG);
+        if (st < 0) { o->hashes[i] = NULL; vx_BCryptDestroyHash((BCRYPT_HASH_HANDLE)o); return st; }
+    }
+    *out = (BCRYPT_HASH_HANDLE)o;
+    return 0;
+}
+
+VX_EXPORT NTSTATUS WINAPI vx_BCryptProcessMultiOperations(BCRYPT_HANDLE h, int type, PVOID ops, ULONG size, ULONG flags)
+{
+    syn_obj *o = syn_find(h);
+    const multi_op *p = ops;
+    ULONG i, n = size / sizeof(*p);
+    if (!o || o->kind != SYN_HASH_MULTI) {
+#if VX_OS >= 602
+        VX_NATIVE_UPDATE(L"bcrypt.dll", BCryptProcessMultiOperations, NTSTATUS, (BCRYPT_HANDLE, int, PVOID, ULONG, ULONG), (h, type, ops, size, flags));
+#endif
+        return ST_INVALID_HANDLE;
+    }
+    VX_TRACE("BCryptProcessMultiOperations");
+    if (type != 1 || flags || size % sizeof(*p) || (n && !p)) return ST_INVALID_PARAMETER;      /* BCRYPT_OPERATION_TYPE_HASH */
+    for (i = 0; i < n; i++) if (p[i].hash >= o->nhashes || (p[i].op != 1 && p[i].op != 2)) return ST_INVALID_PARAMETER;
+    for (i = 0; i < n; i++) {
+        BCRYPT_HASH_HANDLE one = o->hashes[p[i].hash];
+        NTSTATUS st = p[i].op == 1 ? vx_BCryptHashData(one, p[i].buf, p[i].n, 0) : vx_BCryptFinishHash(one, p[i].buf, p[i].n, 0);
+        if (st < 0) return st;
+    }
+    return 0;
 }
 
 /* ---- key & cipher APIs ----------------------------------------------------- */
