@@ -420,7 +420,8 @@ static void tree_text(const proc *top, const proc *mark, int depth, text *t)
     t_add(t, L"\r\n");
     for (i = 0; i < depth; i++) t_add(t, L"    ");
     t_add(t, L"               ");
-    t_add(t, top->cmd[0] ? top->cmd : top->exe);
+    if (top->cmd[0]) t_command(t, top->cmd);
+    else t_add(t, top->exe);
     t_add(t, L"\r\n");
     for (q = g_procs; q; q = q->next) if (q->parent == top) tree_text(q, mark, depth + 1, t);
 }
@@ -608,7 +609,7 @@ static void judge(proc *p)
     text tree = { NULL, 0, 0 }, ev = { NULL, 0, 0 };
     WCHAR sentence[400] = L"", line[400], first[MAX_PATH];
     const proc *child = NULL, *q;
-    BOOL helper, probe, setup_done = IS_SETUP(p), main_one, quiet_quit = FALSE;
+    BOOL helper, probe, setup_done = IS_SETUP(p), main_one, quiet_quit = FALSE, older;
     int why, need;
     EnterCriticalSection(&g_rcs);
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
@@ -620,7 +621,9 @@ static void judge(proc *p)
      * (tell_newer), also when VistaExt runs it already, told an older one. */
     need = (p->kind == 'm' || p->kind == 's' || p->kind == 'w') && p->said[0] && p->ended_at - p->started < 6000000000ULL ?
            asks_for(p->said) : 0;
-    for (q = g_procs; q && need; q = q->next) if (q->parent == p && !opens_page(q)) need = 0;
+    older = (p->kind == 'm' || p->kind == 's') && p->said[0] && p->ended_at - p->started < 6000000000ULL && vx_refusal_older(p->said);
+    for (q = g_procs; q && (need || older); q = q->next) if (q->parent == p && !opens_page(q)) need = 0, older = FALSE;
+    if (older) need = 0;
     /* Without a word: told the real Windows, it read the version and closed
      * at once (refusal.h, vx_closed_over_version). Told a newer one, too. */
     if (!need && p->kind == 'm' && p->ended && p->block) {
@@ -655,8 +658,11 @@ static void judge(proc *p)
         if (imp) RevertToSelf();
     }
     if (setup_done) folders_due_now();            /* the user starts what it installed next */
-    if (need && p->kind != 'w' && main_one && reports_on() && tell_newer(first, p->token, need, IS_SETUP(p))) {
-        if (quiet_quit)
+    if (p->kind != 'w' && main_one && reports_on() &&
+        ((older && tell_real(first, p->token)) || (need && tell_newer(first, p->token, need, IS_SETUP(p))))) {
+        if (older)
+            wsprintfW(sentence, L"%.60s is made for older Windows. VistaExt tells it this PC's own version now: start it again.", base_name(first));
+        else if (quiet_quit)
             wsprintfW(sentence, L"%.60s closed right after asking which Windows this is. VistaExt tells it a newer one now: start it again.",
                       base_name(first));
         else if (need == VX_ASKS_NEWER)
@@ -904,7 +910,9 @@ static void refused_by_windows(const WCHAR *path, DWORD session)
 BOOL said_too_old(const WCHAR *exe, const WCHAR *text, HANDLE user)
 {
     int need = vx_refusal_asks(text);
-    if (!need || !vxp_is_program(exe) || vx_in_windows(exe, vx_wcslen(exe))) return FALSE;
+    BOOL older = vx_refusal_older(text);
+    if ((!need && !older) || !vxp_is_program(exe) || vx_in_windows(exe, vx_wcslen(exe))) return FALSE;
+    if (older) return tell_real(exe, user);
     return tell_newer(exe, user, need, FALSE);
 }
 

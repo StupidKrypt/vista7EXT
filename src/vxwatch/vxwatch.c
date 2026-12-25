@@ -20,6 +20,8 @@
 #include "../common/crashcodes.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
+#include "../common/refusal.h"
+#include "../common/secrets.h"
 #include <shellapi.h>
 
 static vx_watch *g_w;
@@ -132,6 +134,32 @@ static void open_report(void)
 }
 
 /* ---- the dialog --------------------------------------------------------------- */
+/* the command line, without the passwords on it */
+static const WCHAR *command(void)
+{
+    static WCHAR c[4096];
+    vx_wcscpyn(c, g_w->cmdline, 4096);
+    vx_mask_secrets(c);
+    return c;
+}
+
+/* its header asks for Windows 10: Chromium built that way stops itself when
+ * told an older one (Spotify), so none is offered */
+static BOOL made_for_10(void)
+{
+    BYTE b[1024];
+    DWORD got = 0, at;
+    WORD maj = 0;
+    HANDLE f = CreateFileW(g_w->exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    if (ReadFile(f, b, sizeof(b), &got, NULL) && got >= 64 && b[0] == 'M' && b[1] == 'Z') {
+        at = *(const DWORD *)(b + 60);
+        if (at < sizeof(b) && got >= at + 24 + 50) maj = *(const WORD *)(b + at + 24 + 48);      /* MajorSubsystemVersion, 32- and 64-bit */
+    }
+    CloseHandle(f);
+    return maj >= 10;
+}
+
 /* what happened, in a few lines */
 static void crash_text(WCHAR *body, SIZE_T cch)
 {
@@ -157,7 +185,7 @@ static void make_details(const WCHAR *body, const WCHAR *version)
     vx_wcscatn(g_details, L" has stopped working\r\nProgram: ", 3000);
     vx_wcscatn(g_details, g_w->exe, 3000);
     vx_wcscatn(g_details, L"\r\nCommand line: ", 3000);
-    vx_wcscatn(g_details, g_w->cmdline, 2000);
+    vx_wcscatn(g_details, command(), 2000);
     vx_wcscatn(g_details, L"\r\n", 3000);
     for (; *body && d < crlf + 2390; body++) {
         if (*body == '\n') *d++ = '\r';
@@ -190,19 +218,23 @@ static void version_page(HWND dlg)
     static WCHAR names[16][80];
     const vx_osver *now;
     vx_layer l;
-    int i, n = 0, pick = vx_osver_count - 2;                 /* Windows 10 */
+    int i, n = 0, at = -1, win10 = vx_osver_count - 2, pick;
+    BOOL ten = made_for_10();
     vx_effective_layer(g_w->exe, &l);
     now = l.ver;
-    for (i = 1; i < vx_osver_count; i++) if (now == &vx_osvers[i]) pick = i - 1;    /* the one before what it was told */
+    for (i = 0; i < vx_osver_count; i++) if (now == &vx_osvers[i]) at = i;
+    pick = vx_next_version(at, vx_osver_count, win10, ten);
     g_choice = ID_VER + VER_PRESETS + pick;
-    for (i = vx_osver_count - 1; i >= 0; i--) {
+    for (i = vx_osver_count - 1; i >= (ten ? win10 : 0); i--) {
         vx_wcscpyn(names[i], vx_osvers[i].label, 60);
         if (now == &vx_osvers[i]) vx_wcscatn(names[i], L" (now)", 80);
         radio[n].nButtonID = ID_VER + VER_PRESETS + i;
         radio[n++].pszButtonText = names[i];
     }
-    radio[n].nButtonID = ID_VER + VER_REAL;
-    radio[n++].pszButtonText = L"This PC's own version";
+    if (!ten) {
+        radio[n].nButtonID = ID_VER + VER_REAL;
+        radio[n++].pszButtonText = L"This PC's own version";
+    }
     ui_task_init(&c, NULL, NULL, L"Which version of Windows should the program be told?",
                  L"Some programs take a way that works on this PC only if they believe it runs another Windows. "
                  L"The choice is kept for this program.");
@@ -239,6 +271,19 @@ static HRESULT CALLBACK crash_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp, LONG_
     return S_OK;
 }
 
+/* how this window ended, into crash-details.log: one nobody saw can be told
+ * from one that was closed at once */
+static void note_window(int r, DWORD ms)
+{
+    WCHAR path[MAX_PATH + 40], t[200];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
+    if (!n || n >= MAX_PATH || g_w->magic != VX_WATCH_MAGIC) return;             /* (/demo) */
+    vx_wcscatn(path, L"\\VistaExt\\crash-details.log", MAX_PATH + 40);
+    wsprintfW(t, L"  window:   %s %s after %u.%u s\r\n\r\n", exe_name(), !g_wnd ? L"could not be shown, gave up" : r == ID_RESTART ? L"restarted" :
+              r == ID_AGAIN ? L"restarted with another version" : L"closed", ms / 1000, ms % 1000 / 100);
+    vx_append_utf8(path, t);
+}
+
 static void show_window(void)
 {
     static WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60], other[400], why[200], vw[40];
@@ -247,6 +292,7 @@ static void show_window(void)
     const WCHAR *version;
     vx_layer l;
     BOOL checked = FALSE;
+    DWORD t0;
     int r;
     vx_effective_layer(g_w->exe, &l);       /* the program's own version, or the global one */
     version = version_words(&l, vw);
@@ -274,7 +320,9 @@ static void show_window(void)
     c.pszFooter = g_followed ? L"<a href=\"copy\">Copy the details</a>      <a href=\"report\">Open the error report</a>"
                              : L"<a href=\"copy\">Copy the details</a>";
     c.pfCallback = crash_proc;
+    t0 = GetTickCount();
     r = ui_task(&c, &checked);
+    note_window(r, GetTickCount() - t0);
     if (checked) save_quiet();
     if (r == ID_AGAIN) save_choice();
     if (r == ID_RESTART || r == ID_AGAIN) restart();
@@ -349,7 +397,7 @@ static void diag_crash(void)
     vx_wcscatn(e, version_words(&l, vw), 7000);
     wsprintfW(t, L")\r\n  Windows:  %u.%u\r\n  command:  ", maj, min);
     vx_wcscatn(e, t, 7000);
-    vx_wcscatn(e, g_w->cmdline, 6900);
+    vx_wcscatn(e, command(), 6900);
     vx_wcscatn(e, L"\r\n\r\n", 7000);
     vx_append_utf8(path, e);
 }

@@ -43,6 +43,7 @@ HANDLE starting_token(const proc *p);       /* one a helper program can start wi
 /* a text that grows */
 typedef struct { WCHAR *p; SIZE_T n, cap; } text;
 void t_add(text *t, const WCHAR *s);
+void t_command(text *t, const WCHAR *cmd);
 void t_f(text *t, const WCHAR *fmt, ...);   /* (1000 characters at most) */
 void t_free(text *t);
 

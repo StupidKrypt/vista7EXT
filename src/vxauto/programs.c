@@ -693,6 +693,26 @@ BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
     return TRUE;
 }
 
+/* It said it is made for older Windows than the one it was told (refusal.h,
+ * vx_refusal_older): told the real one from now on. Its other settings stay. */
+BOOL tell_real(const WCHAR *path, HANDLE user)
+{
+    WCHAR own[600], layer[600];
+    vx_layer l, o;
+    BOOL has;
+    if (!user || !vxp_enabled() || by_microsoft(path) || !ImpersonateLoggedOnUser(user)) return FALSE;
+    vx_effective_layer(path, &l);
+    has = vx_lookup_layer(path, own, 600);
+    RevertToSelf();
+    if (l.off || l.real || !l.ver) return FALSE;                     /* (it is told the real one already) */
+    vx_parse_layer(has ? own : L"", &o);
+    vx_make_layer(layer, 600, &vx_osver_real, o.webview2, o.args[0] ? o.args : NULL);
+    if (vx_choose_layer(path, layer)) return FALSE;
+    vxp_cache_flush();
+    decided(L"%s: said it is made for older Windows; told this Windows' own version from now on", path);
+    return TRUE;
+}
+
 /* A program VistaExt did not know, and Windows could not start (events.c).
  * TRUE: it is set up now. */
 BOOL set_up_failed(const WCHAR *path, HANDLE user)

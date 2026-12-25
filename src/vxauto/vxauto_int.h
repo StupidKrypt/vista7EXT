@@ -126,6 +126,7 @@ BOOL nsis_uninstaller(const WCHAR *path);
 int open_with(HANDLE pipe, const WCHAR *given);
 BOOL set_up_by_loader(const WCHAR *path, HANDLE user);       /* one whose own DLL Windows could not load */
 BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused);       /* a watched setup that needs VistaExt */
+BOOL tell_real(const WCHAR *path, HANDLE user);     /* it said it is made for older Windows than it was told */
 BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup);     /* it said it needs Windows 10 or 11 (1: a newer one) */
 BOOL said_too_old(const WCHAR *exe, const WCHAR *text, HANDLE user);       /* reports.c: its words refuse this Windows */
 BOOL set_up_failed(const WCHAR *path, HANDLE user);           /* a program that could not start: looked at, as its user */
