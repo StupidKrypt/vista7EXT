@@ -112,7 +112,7 @@
 #define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
                           VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
-#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
+#define VX_FEW_ADDED { "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
