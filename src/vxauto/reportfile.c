@@ -619,7 +619,7 @@ static void this_pc(text *t)
     OSVERSIONINFOEXW v;
     MEMORYSTATUSEX m;
     BOOL has[VX_CPU_N], off[VX_CPU_N], any = FALSE;
-    WCHAR name[60], ver[64] = L"", me[MAX_PATH], miss[6000];
+    WCHAR name[60], ver[64] = L"", me[MAX_PATH], *miss;
     if (nums) nums(&maj, &min, &build);
     vx_memset(&v, 0, sizeof(v));
     v.dwOSVersionInfoSize = sizeof(v);
@@ -646,10 +646,12 @@ static void this_pc(text *t)
     version_of(me, name);
     vx_global_version(ver, 64);
     t_f(t, L"  VistaExt      %s, programs are told %s\r\n", name[0] ? name : L"?", ver[0] ? ver : L"this Windows' own version");
-    if (prereq_missing(miss, 6000)) {
+    if (!(miss = HeapAlloc(GetProcessHeap(), 0, PREREQ_CCH * sizeof(WCHAR)))) return;
+    if (prereq_missing(miss, PREREQ_CCH)) {
         title(t, L"Updates this Windows lacks and programs often need");
         lines(t, miss);
     }
+    HeapFree(GetProcessHeap(), 0, miss);
 }
 
 /* the last lines of VistaExt.log that name the program, by its full path (by

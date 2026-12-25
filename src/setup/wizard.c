@@ -97,7 +97,7 @@ static BOOL rp_failed(HWND wnd, const WCHAR *why, BOOL uninstall)
 /* ---- the wizard ------------------------------------------------------------------- */
 static install_job g_job;
 static BOOL g_done, g_remove, g_remove_rp = TRUE, g_runtimes = TRUE;
-static WCHAR g_missing[6000];               /* the Microsoft updates this Windows lacks */
+static WCHAR g_missing[PREREQ_CCH];               /* the Microsoft updates this Windows lacks */
 
 static void buttons(HWND page, DWORD which) { SendMessageW(GetParent(page), PSM_SETWIZBUTTONS, 0, (LPARAM)which); }
 static void show_buttons(HWND page, DWORD which, DWORD of) { PostMessageW(GetParent(page), PSM_SHOWWIZBUTTONS, which, (LPARAM)of); }
@@ -134,7 +134,7 @@ static void show_missing(HWND wnd)
 static void fill_updates(HWND h, BOOL before)
 {
     WCHAR t[300];
-    int n = prereq_list(g_missing, 6000, TRUE);
+    int n = prereq_list(g_missing, PREREQ_CCH, TRUE);
     if (n) {
         if (before)
             wsprintfW(t, n == 1 ? L"This PC lacks something from Microsoft that many programs need. It is best set right first. "

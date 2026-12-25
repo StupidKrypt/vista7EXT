@@ -15,6 +15,9 @@
  *                         Visual C++ runtime, for the programs VistaExt runs
  *                         (runtimes.h): offered once VistaExt is installed, by a
  *                         link of its own (PREREQ_RUNTIMES, ui_link_cb)
+ *   Visual C++ runtime    vcruntime140.dll and msvcp140.dll (64-bit: vcruntime140_1.dll), for 64-bit
+ *                         and for 32-bit programs, at least 14.40 (not on Vista: 14.16 is its last)
+ *   DirectX, June 2010    d3dx9_43.dll, xinput1_3.dll, xaudio2_7.dll, for both kinds
  *   DLL search update     kernel32 has SetDefaultDllDirectories. KB2533623, Vista and 7
  *                         Microsoft Learn, SetDefaultDllDirectories, "Remarks"
  *   .NET Framework 4.5    NDP\v4\Full "Release" >= 378389; the newest for Vista is
@@ -59,6 +62,9 @@
 #include "vx.h"
 #include "toolpath.h"
 
+#define PREREQ_V(a, b, c, d) (((ULONGLONG)(a) << 48) | ((ULONGLONG)(b) << 32) | ((ULONGLONG)(c) << 16) | (ULONGLONG)(d))
+#define PREREQ_CCH 8000                      /* room for the whole list */
+
 static BOOL prereq_wow(void)                 /* a 32-bit program on 64-bit Windows */
 {
     BOOL wow = FALSE;
@@ -66,15 +72,21 @@ static BOOL prereq_wow(void)                 /* a 32-bit program on 64-bit Windo
     return wow;
 }
 
-/* a file in the real System32 */
-static BOOL prereq_file(const WCHAR *dll)
+/* a file in the real System32, or (wow) in 64-bit Windows' folder for 32-bit programs */
+static BOOL prereq_path(WCHAR *p, const WCHAR *file, BOOL wow)
+{
+    if (!GetWindowsDirectoryW(p, MAX_PATH - 60)) return FALSE;
+    vx_wcscatn(p, wow ? L"\\SysWOW64\\" : prereq_wow() ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
+    vx_wcscatn(p, file, MAX_PATH);
+    return TRUE;
+}
+
+static BOOL prereq_file_in(const WCHAR *dll, BOOL wow)
 {
     WCHAR p[MAX_PATH];
-    if (!GetWindowsDirectoryW(p, MAX_PATH - 40)) return TRUE;
-    vx_wcscatn(p, prereq_wow() ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
-    vx_wcscatn(p, dll, MAX_PATH);
-    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+    return !prereq_path(p, dll, wow) || GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
 }
+static BOOL prereq_file(const WCHAR *dll) { return prereq_file_in(dll, FALSE); }
 
 /* a font file in %windir%\Fonts */
 static BOOL prereq_font(const WCHAR *font)
@@ -139,8 +151,8 @@ static BOOL prereq_package(const WCHAR *kb)
     return found || i < 20;                 /* (hardly any packages: not a normal Windows, not judged) */
 }
 
-/* the file version of a file in the real System32 (0: none) */
-static ULONGLONG prereq_version(const WCHAR *file)
+/* the file version of such a file (0: none) */
+static ULONGLONG prereq_version_in(const WCHAR *file, BOOL wow)
 {
     static DWORD (WINAPI * volatile size_fn)(LPCWSTR, LPDWORD);
     static BOOL (WINAPI * volatile info_fn)(LPCWSTR, DWORD, DWORD, LPVOID);
@@ -168,9 +180,7 @@ static ULONGLONG prereq_version(const WCHAR *file)
         size_fn = (DWORD (WINAPI *)(LPCWSTR, LPDWORD))(void *)GetProcAddress(v, "GetFileVersionInfoSizeW");
         if (!size_fn || !info_fn || !query_fn) { size_fn = NULL; return 0; }
     }
-    if (!GetWindowsDirectoryW(p, MAX_PATH - 60)) return 0;
-    vx_wcscatn(p, prereq_wow() ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
-    vx_wcscatn(p, file, MAX_PATH);
+    if (!prereq_path(p, file, wow)) return 0;
     need = size_fn(p, &h);
     if (!need) return 0;
     if (need > sizeof(stack_buf)) {
@@ -182,7 +192,22 @@ static ULONGLONG prereq_version(const WCHAR *file)
     if (buf != stack_buf) HeapFree(GetProcessHeap(), 0, buf);
     return ver;
 }
-#define PREREQ_V(a, b, c, d) (((ULONGLONG)(a) << 48) | ((ULONGLONG)(b) << 32) | ((ULONGLONG)(c) << 16) | (ULONGLONG)(d))
+static ULONGLONG prereq_version(const WCHAR *file) { return prereq_version_in(file, FALSE); }
+
+/* Microsoft's Visual C++ runtime for programs of one kind: 0 there, 1 older than programs built with
+ * Visual C++ 14.40 and later expect (they can crash on it, runtimes.h), 2 missing */
+static int prereq_vcrt(BOOL wow, BOOL is64, BOOL any_age)
+{
+    if (!prereq_file_in(L"vcruntime140.dll", wow) || !prereq_file_in(L"msvcp140.dll", wow) ||
+        (is64 && !any_age && !prereq_file_in(L"vcruntime140_1.dll", wow))) return 2;
+    return !any_age && prereq_version_in(L"msvcp140.dll", wow) < PREREQ_V(14, 40, 0, 0) ? 1 : 0;
+}
+
+/* DirectX' additions of June 2010 (no Windows has them): what games ask for most */
+static BOOL prereq_dx2010(BOOL wow)
+{
+    return prereq_file_in(L"d3dx9_43.dll", wow) && prereq_file_in(L"xinput1_3.dll", wow) && prereq_file_in(L"xaudio2_7.dll", wow);
+}
 
 /* MS17-010 (the SMB flaw WannaCry spread by): installed if srv.sys is at least
  * the version Microsoft names, support.microsoft.com KB4023262 "How to verify
@@ -439,9 +464,9 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                         L"Their setups do not install on Vista. OBS and many other current programs cannot start without them.",
                         L"Get them now from Microsoft (about 45 MB)", PREREQ_RUNTIMES, NULL, NULL);
     }
-    if (min == 0 && !prereq_file(L"d3dcompiler_47.dll") && !prereq_file(L"d3dcvx.dll") && !prereq_file(L"d3dcompiler_43.dll"))
-        ADD(L"Shader compiler (DirectX End-User Runtimes, June 2010)\n"
-            L"Some games' and programs' windows stay black without it.",
+    if (!prereq_dx2010(FALSE) || (x64 && !prereq_dx2010(TRUE)))
+        ADD(L"DirectX End-User Runtimes (June 2010)\nMany games need its sound, controller and graphics parts; no Windows brings them along. "
+            L"It unpacks to a folder: start DXSETUP.exe there.",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
             DLC L"8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe");
     if ((min == 1 || min == 2) && !prereq_file(L"d3dcompiler_47.dll")) {
@@ -459,20 +484,21 @@ static int prereq_list(WCHAR *out, SIZE_T cch, BOOL links)
                 CAT L"d/msdownload/update/software/secu/2015/05/windows6.0-kb3063858-x86_d3bcf0d0f731d27d139614b52839ec1241b19c52.msu",
                 CAT L"d/msdownload/update/software/secu/2015/05/windows6.0-kb3063858-x64_d9cab644e28d5f34549112aabffd057f2f143f3f.msu");
         else
-            ADD(L"DLL search update (KB2533623)\nSome setup programs, Discord's among them, stop without it.",
-                L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623",
-                L"https://www.catalog.update.microsoft.com/Search.aspx?q=KB2533623");
+            ADD(L"DLL search update (KB3063858, which contains KB2533623)\nSome setup programs, Discord's among them, stop without it.",
+                L"https://www.microsoft.com/download/details.aspx?id=47409",
+                L"https://www.microsoft.com/download/details.aspx?id=47442");
     }
-    if (min == 0) {
-        /* VS 2022 14.4x refuses Vista; check vcruntime140.dll and link VS 2017 (last Vista-compatible VC++ redist). */
-        if (!prereq_file(L"vcruntime140.dll"))
-            ADD(L"Microsoft Visual C++ 2015-2017 Redistributable (last version supporting Vista)\nMost modern applications require vcruntime140.dll and msvcp140.dll.",
-                L"https://aka.ms/vs/15/release/vc_redist.x86.exe",
-                L"https://aka.ms/vs/15/release/vc_redist.x64.exe");
-    } else if (!prereq_file(L"vcruntime140.dll") || (x64 && !prereq_file(L"vcruntime140_1.dll"))) {
-        ADD(L"Microsoft Visual C++ 2015-2022 Redistributable\nMost modern applications require vcruntime140.dll and msvcp140.dll.",
-            L"https://aka.ms/vs/17/release/vc_redist.x86.exe",
-            L"https://aka.ms/vs/17/release/vc_redist.x64.exe");
+    {   /* 32-bit programs (most launchers and games) need the x86 one on 64-bit Windows too. Vista's last is
+         * Visual Studio 2017's: any age will do there (the newest come with "vxctl runtimes") */
+        int a = x64 ? prereq_vcrt(FALSE, TRUE, min == 0) : 0, b = prereq_vcrt(x64, FALSE, min == 0);
+        const WCHAR *u64 = min == 0 ? L"https://aka.ms/vs/15/release/vc_redist.x64.exe" : L"https://aka.ms/vs/17/release/vc_redist.x64.exe";
+        const WCHAR *u86 = min == 0 ? L"https://aka.ms/vs/15/release/vc_redist.x86.exe" : L"https://aka.ms/vs/17/release/vc_redist.x86.exe";
+        const WCHAR *t = min == 0 ? L"Microsoft Visual C++ 2015-2017 Redistributable (the last for Vista)\nMost current programs need it."
+                       : a == 1 || b == 1 ? L"Microsoft Visual C++ 2015-2022 Redistributable\nThe one installed is older than current programs expect: they can crash with it."
+                                          : L"Microsoft Visual C++ 2015-2022 Redistributable\nMost current programs need it.";
+        if (a && b) prereq_add2(out, cch, &n, links, t, L"For 64-bit programs", u64, L"For 32-bit programs", u86);
+        else if (a) prereq_add2(out, cch, &n, links, t, L"For 64-bit programs", u64, NULL, NULL);
+        else if (b) prereq_add2(out, cch, &n, links, t, x64 ? L"For 32-bit programs" : NULL, u86, NULL, NULL);
     }
     if (prereq_dword(L"SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full", L"Release", VX_REG_VIEW) < 378389) {
         static const WCHAR ndp46[] = DLC L"6/F/9/6F9673B1-87D1-46C4-BF04-95F24C3EB9DA/enu_netfx/NDP46-KB3045557-x86-x64-AllOS-ENU_exe/"

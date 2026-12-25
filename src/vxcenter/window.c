@@ -898,13 +898,13 @@ static void load_selected_log(void)
 /* ---- help --------------------------------------------------------------------- */
 static void show_updates(void)
 {
-    static WCHAR list[6000];
-    int n = prereq_list(list, 6000, TRUE);
+    static WCHAR list[PREREQ_CCH];
+    int n = prereq_list(list, PREREQ_CCH, TRUE);
     if (!n) {
         ui_tell(g_wnd, TD_INFORMATION_ICON, L"No updates are missing", L"This PC has the Microsoft updates VistaExt looks for.");
         return;
     }
-    vx_wcscatn(list, L"\n\n" PREREQ_WHERE, 6000);
+    vx_wcscatn(list, L"\n\n" PREREQ_WHERE, PREREQ_CCH);
     ui_tell_links(g_wnd, TD_INFORMATION_ICON, n == 1 ? L"This PC lacks an update that many programs need"
                                                : L"This PC lacks updates that many programs need", list);
 }
@@ -1476,9 +1476,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 static void first_status(void)
 {
-    static WCHAR list[6000];
+    static WCHAR list[PREREQ_CCH];
     WCHAR m[160];
-    int n = is_on() ? prereq_missing(list, 6000) : 0;
+    int n = is_on() ? prereq_missing(list, PREREQ_CCH) : 0;
     if (n) {
         wsprintfW(m, n == 1 ? L"This PC lacks an update that many programs need. Click Logs & diagnostics -> Missing updates."
                             : L"This PC lacks %d updates that many programs need. Click Logs & diagnostics -> Missing updates.", n);
