@@ -122,7 +122,7 @@ build_arch() {
         "kernelvx:$(echo src/kernelvx/*.c)::-lkernel32 -ladvapi32 -lntdll"
         "uservx:$(echo src/uservx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
-        "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
+        "shellvx:$(echo src/shellvx/*.c)::-lshell32 -luuid -lole32 -luser32 -lkernel32 -ladvapi32"
         "shcore:src/shcore/shcore.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
