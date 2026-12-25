@@ -555,14 +555,14 @@ static BOOL ask_on_top(const WCHAR *point, const WCHAR *text, const WCHAR *yes)
 
 static void ask_steam(void)
 {
-    static BOOL asking;
-    static DWORD yes;                          /* when it was allowed */
+    static BOOL asking, yes;
+    static DWORD at;                           /* when it was allowed */
     WCHAR dir[MAX_PATH], probe[MAX_PATH + 20], layer[600], exe[MAX_PATH], args[MAX_PATH + 40];
     DWORD no = 0, cb = sizeof(no), type;
     HKEY k;
     if (asking || !steam_folder(dir)) return;
     /* a failure from while the question was open: the answer is being saved */
-    if (yes && GetTickCount() - yes < 30000) return;
+    if (yes && GetTickCount() - at < 30000) return;
     vx_wcscpyn(probe, dir, MAX_PATH);
     vx_wcscatn(probe, L"\\SteamService.exe", MAX_PATH + 20);
     if (vx_lookup_layer(probe, layer, 600)) return;                    /* VistaExt runs it already */
@@ -583,7 +583,8 @@ static void ask_steam(void)
         vx_tool_path(L"vxctl.exe", exe);
         wsprintfW(args, L"add \"%s\" --ver REAL", dir);
         if ((INT_PTR)ShellExecuteW(g_wnd, L"runas", exe, args, NULL, SW_HIDE) > 32) {
-            yes = GetTickCount() | 1;
+            yes = TRUE;
+            at = GetTickCount();
             balloon(L"Steam's service", L"VistaExt runs it from now on. Close Steam (Steam menu, Exit) and start it again.", NIIF_INFO);
         }
     } else if (!RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_TRAY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
