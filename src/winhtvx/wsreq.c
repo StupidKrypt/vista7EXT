@@ -10,6 +10,7 @@
  * the server's 401 or the proxy's 407), and cookies that WinHTTP kept from
  * earlier answers (it does not give them out; those the program sets go along). */
 #include "ws_int.h"
+#include "exhead.h"
 #if VX_OS < 602
 
 #define HEAD_MOST 0x10000               /* as WinHTTP's own limit */
@@ -919,17 +920,6 @@ static BOOL data(HINTERNET h, int what, void *buf, DWORD room, DWORD *got, BOOL 
 BOOL req_available(HINTERNET h, LPDWORD n, BOOL *ret) { return data(h, WORK_AVAILABLE, NULL, 0, n, ret); }
 BOOL req_read(HINTERNET h, LPVOID buf, DWORD n, LPDWORD got, BOOL *ret) { return data(h, WORK_READ, buf, n, got, ret); }
 
-/* WINHTTP_QUERY_... by number; NULL: made up from the head, or not known */
-static const char *const names[] = {
-    "MIME-Version", "Content-Type", "Content-Transfer-Encoding", "Content-ID", "Content-Description", "Content-Length", "Content-Language", "Allow",
-    "Public", "Date", "Expires", "Last-Modified", "Message-ID", "URI", "Derived-From", "Cost", "Link", "Pragma",
-    NULL, NULL, NULL, NULL, NULL,       /* 18 version, 19 status, 20 its text, 21 all, 22 all with line ends */
-    "Connection", "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Authorization", "Content-Encoding", "Forwarded", "From", "If-Modified-Since",
-    "Location", "Orig-URI", "Referer", "Retry-After", "Server", "Title", "User-Agent", "WWW-Authenticate", "Proxy-Authenticate", "Accept-Ranges",
-    "Set-Cookie", "Cookie", NULL /* 45 the method */, "Refresh", "Content-Disposition", "Age", "Cache-Control", "Content-Base", "Content-Location", "Content-MD5",
-    "Content-Range", "ETag", "Host", "If-Match", "If-None-Match", "If-Range", "If-Unmodified-Since", "Max-Forwards", "Proxy-Authorization", "Range",
-    "Transfer-Encoding", "Upgrade", "Vary", "Via", "Warning", "Expect", "Proxy-Connection", "Unless-Modified-Since", NULL, NULL, NULL, NULL, NULL, "Passport-URLs", "Passport-Config" };
-
 BOOL req_query(HINTERNET h, DWORD what, LPCWSTR name, LPVOID buf, LPDWORD len, LPDWORD index, BOOL *ret)
 {
     req *r;
@@ -960,7 +950,7 @@ BOOL req_query(HINTERNET h, DWORD what, LPCWSTR name, LPVOID buf, LPDWORD len, L
             e = 0;
         }
     } else {
-        const char *look = id < sizeof(names) / sizeof(names[0]) ? names[id] : NULL;
+        const char *look = header_name(id);
         if (id == WINHTTP_QUERY_CUSTOM && name) look = own = narrow(name, vx_wcslen(name));
         if (look && *look && find(r->head, r->head_n, look, index ? *index : 0, &v, &n)) e = 0;
         ws_free(own);
