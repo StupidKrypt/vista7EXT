@@ -117,10 +117,14 @@ static BOOL runner_exe(BOOL console, WCHAR *exe /* MAX_PATH + 40 */)
     return file_exists(exe);
 }
 
-/* the entry "Debugger" that has vxrun start a program of this name */
+/* the entry "Debugger" that has vxrun start a program of this name. Never for vxrun's own: Windows
+ * would start vxrun through vxrun without end, until the command line is too long
+ * (ERROR_INSUFFICIENT_BUFFER), and no program that needs vxrun starts any more. (A release folder of
+ * VistaExt unpacked onto the Desktop: vxrun.exe is a program arriving there.) */
 static BOOL runner_line(BOOL console, const WCHAR *name, WCHAR *out, SIZE_T cch)
 {
     WCHAR exe[MAX_PATH + 40];
+    if (!vx_wcsicmp(name, L"vxrun.exe") || !vx_wcsicmp(name, L"vxrunc.exe")) return FALSE;
     if (!runner_exe(console, exe)) return FALSE;
     vx_wcscpyn(out, L"\"", cch);
     vx_wcscatn(out, exe, cch);
