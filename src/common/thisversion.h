@@ -5,5 +5,5 @@
 #define VX_THISVERSION_H
 #define VX_VERSION      "1.9.1"
 #define VX_VERSION_NUMS 1,9,1,0
-#define VX_VERSION_NAME "Beta 1.9 test 1"
+#define VX_VERSION_NAME "Beta 1.9.1"
 #endif

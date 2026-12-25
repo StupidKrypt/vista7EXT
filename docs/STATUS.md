@@ -25,7 +25,9 @@ way. VistaExt now gives `IAudioClient2` and `IAudioClient3` on Vista to 8.1 (`sr
 stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing a song needs an account: to be confirmed by the owner.
 Told Windows 7 or 8.1, Spotify stops itself at start; the crash window no longer offers those to programs built for Windows 10.
 Multi Theft Auto: its setup for old Windows refused because it was told Windows 10; a program that says it is made for older Windows
-is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista.
+is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista. Tried on Vista
+(both, VMs) with its build for Windows 7 and 8, registered by hand and told the real version: the setup opens when told Windows 7, the
+game starts without a crash and then refuses by itself: "a required system check failed" (CL59). Its own protection: it stops there.
 `IsProcessorFeaturePresent` answers for SSSE3 to AVX-512 (paint.net's setup: "SSE4.2 support is required"). paint.net 5.2.1 then stops
 at `DispatcherQueueController` (Windows 10, CoreMessaging): not there yet.
 Passwords and tokens on command lines are left out of error reports and crash logs.
