@@ -1,4 +1,14 @@
-/* audioconv.c - Windows Vista: sound streams that Windows converts.
+/* audioconv.c - IAudioClient2 and 3 for Windows before 10; Windows Vista:
+ * sound streams that Windows converts.
+ *
+ * IAudioClient3 (Windows 10): a program that asks a device for it and has no
+ * other way is silent without it (Spotify: "can't play this right now"). It is
+ * an IAudioClient with the engine's period told and chosen in frames. Before
+ * Windows 10 the engine has one period only, the device's; Windows 10 says the
+ * same of a driver that has no other: default, shortest and longest are that
+ * one, in steps of itself. IAudioClient2 (Windows 8): stream properties and
+ * offloading to the hardware, which Vista and 7 do not have; from Windows 8 on
+ * those calls go to Windows.
  *
  * AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM lets a program give IAudioClient::
  * Initialize its own sample rate and format in shared mode. Vista knows only
@@ -15,7 +25,6 @@
  *
  * Microsoft Learn: IAudioClient, IAudioRenderClient, AUDCLNT_STREAMFLAGS_XXX. */
 #include "vx.h"
-#if VX_OS < 601
 #include <objbase.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -29,6 +38,8 @@
 #define UNSUPPORTED ((HRESULT)0x88890008)
 #define BAD_SIZE ((HRESULT)0x88890009)
 #define SILENT 2u
+#define OPEN_ALREADY ((HRESULT)0x88890002)                   /* AUDCLNT_E_ALREADY_INITIALIZED */
+#define BAD_PERIOD ((HRESULT)0x88890020)                     /* AUDCLNT_E_INVALID_DEVICE_PERIOD */
 
 #define IID(n, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) static const GUID n = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
 IID(k_unknown, 0x00000000, 0x0000, 0x0000, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
@@ -37,6 +48,8 @@ IID(k_collection, 0x0bd7a1be, 0x7a1a, 0x44db, 0x83, 0x97, 0xcc, 0x53, 0x92, 0x38
 IID(k_device, 0xd666063f, 0x1587, 0x4e43, 0x81, 0xf1, 0xb9, 0x48, 0xe8, 0x07, 0x36, 0x3f);
 IID(k_endpoint, 0x1be09788, 0x6894, 0x4089, 0x85, 0x86, 0x9a, 0x2a, 0x6c, 0x26, 0x5a, 0xc5);
 IID(k_client, 0x1cb9ad4c, 0xdbfa, 0x4c32, 0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2);
+IID(k_client2, 0x726778cd, 0xf60a, 0x4eda, 0x82, 0xde, 0xe4, 0x76, 0x10, 0xcd, 0x78, 0xaa);
+IID(k_client3, 0x7ed4ee07, 0x8e67, 0x4cd4, 0x8c, 0x1a, 0x2b, 0x7a, 0x59, 0x87, 0xad, 0x42);
 IID(k_render, 0xf294acfc, 0x3146, 0x4483, 0xa7, 0xbf, 0xad, 0xdc, 0xa7, 0xc2, 0x60, 0xe2);
 
 static void *get(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n); }
@@ -158,9 +171,10 @@ static DWORD conv_run(conv *c, const BYTE *in, DWORD n, float *out)
 
 /* ---- the stream ---- */
 typedef struct {
-    IAudioClient iface;
+    IAudioClient3 iface;                                     /* (begins as IAudioClient and IAudioClient2 do) */
     LONG ref;
     IAudioClient *real;
+    IAudioClient2 *real2;                                    /* Windows 8 and later */
     BOOL playback;
     conv *c;                                                 /* set: this stream is converted */
     UINT32 real_size, size;                                  /* the buffer, in Windows' and in the program's frames */
@@ -174,7 +188,7 @@ typedef struct {
     UINT32 lent;
 } render;
 
-static IAudioClientVtbl client_vtbl;
+static IAudioClient3Vtbl client_vtbl;
 static IAudioRenderClientVtbl render_vtbl;
 
 static void conv_free(conv *c) { if (c) { put(c->filter); put(c->past); put(c); } }
@@ -202,23 +216,23 @@ static BOOL read_format(const WAVEFORMATEX *f, int *kind)
            f->nBlockAlign == f->nChannels * f->wBitsPerSample / 8;
 }
 
-static HRESULT STDMETHODCALLTYPE cl_qi(IAudioClient *t, REFIID iid, void **out)
+static HRESULT STDMETHODCALLTYPE cl_qi(IAudioClient3 *t, REFIID iid, void **out)
 {
     client *o = (client *)t;
     if (!out) return E_POINTER;
-    if (IsEqualGUID(iid, &k_unknown) || IsEqualGUID(iid, &k_client)) { InterlockedIncrement(&o->ref); *out = t; return S_OK; }
+    if (IsEqualGUID(iid, &k_unknown) || IsEqualGUID(iid, &k_client) || IsEqualGUID(iid, &k_client2) || IsEqualGUID(iid, &k_client3)) { InterlockedIncrement(&o->ref); *out = t; return S_OK; }
     return o->real->lpVtbl->QueryInterface(o->real, iid, out);
 }
-static ULONG STDMETHODCALLTYPE cl_addref(IAudioClient *t) { return (ULONG)InterlockedIncrement(&((client *)t)->ref); }
-static ULONG STDMETHODCALLTYPE cl_release(IAudioClient *t)
+static ULONG STDMETHODCALLTYPE cl_addref(IAudioClient3 *t) { return (ULONG)InterlockedIncrement(&((client *)t)->ref); }
+static ULONG STDMETHODCALLTYPE cl_release(IAudioClient3 *t)
 {
     client *o = (client *)t;
     LONG r = InterlockedDecrement(&o->ref);
-    if (!r) { o->real->lpVtbl->Release(o->real); conv_free(o->c); put(o); }
+    if (!r) { if (o->real2) o->real2->lpVtbl->Release(o->real2); o->real->lpVtbl->Release(o->real); conv_free(o->c); put(o); }
     return (ULONG)r;
 }
 
-static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME length, REFERENCE_TIME period,
+static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient3 *t, AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME length, REFERENCE_TIME period,
                                          const WAVEFORMATEX *f, const GUID *session)
 {
     client *o = (client *)t;
@@ -251,35 +265,35 @@ static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode
     o->c = c;
     return hr;
 }
-static HRESULT STDMETHODCALLTYPE cl_size(IAudioClient *t, UINT32 *n)
+static HRESULT STDMETHODCALLTYPE cl_size(IAudioClient3 *t, UINT32 *n)
 {
     client *o = (client *)t;
     HRESULT hr = o->real->lpVtbl->GetBufferSize(o->real, n);
     if (SUCCEEDED(hr) && o->c) *n = o->size;
     return hr;
 }
-static HRESULT STDMETHODCALLTYPE cl_latency(IAudioClient *t, REFERENCE_TIME *l) { client *o = (client *)t; return o->real->lpVtbl->GetStreamLatency(o->real, l); }
-static HRESULT STDMETHODCALLTYPE cl_padding(IAudioClient *t, UINT32 *n)
+static HRESULT STDMETHODCALLTYPE cl_latency(IAudioClient3 *t, REFERENCE_TIME *l) { client *o = (client *)t; return o->real->lpVtbl->GetStreamLatency(o->real, l); }
+static HRESULT STDMETHODCALLTYPE cl_padding(IAudioClient3 *t, UINT32 *n)
 {
     client *o = (client *)t;
     HRESULT hr = o->real->lpVtbl->GetCurrentPadding(o->real, n);
     if (SUCCEEDED(hr) && o->c) { *n = frames(o->c, *n, TRUE); if (*n > o->size) *n = o->size; }
     return hr;
 }
-static HRESULT STDMETHODCALLTYPE cl_supported(IAudioClient *t, AUDCLNT_SHAREMODE m, const WAVEFORMATEX *f, WAVEFORMATEX **like) { client *o = (client *)t; return o->real->lpVtbl->IsFormatSupported(o->real, m, f, like); }
-static HRESULT STDMETHODCALLTYPE cl_mix(IAudioClient *t, WAVEFORMATEX **f) { client *o = (client *)t; return o->real->lpVtbl->GetMixFormat(o->real, f); }
-static HRESULT STDMETHODCALLTYPE cl_period(IAudioClient *t, REFERENCE_TIME *a, REFERENCE_TIME *b) { client *o = (client *)t; return o->real->lpVtbl->GetDevicePeriod(o->real, a, b); }
-static HRESULT STDMETHODCALLTYPE cl_start(IAudioClient *t) { client *o = (client *)t; return o->real->lpVtbl->Start(o->real); }
-static HRESULT STDMETHODCALLTYPE cl_stop(IAudioClient *t) { client *o = (client *)t; return o->real->lpVtbl->Stop(o->real); }
-static HRESULT STDMETHODCALLTYPE cl_reset(IAudioClient *t)
+static HRESULT STDMETHODCALLTYPE cl_supported(IAudioClient3 *t, AUDCLNT_SHAREMODE m, const WAVEFORMATEX *f, WAVEFORMATEX **like) { client *o = (client *)t; return o->real->lpVtbl->IsFormatSupported(o->real, m, f, like); }
+static HRESULT STDMETHODCALLTYPE cl_mix(IAudioClient3 *t, WAVEFORMATEX **f) { client *o = (client *)t; return o->real->lpVtbl->GetMixFormat(o->real, f); }
+static HRESULT STDMETHODCALLTYPE cl_period(IAudioClient3 *t, REFERENCE_TIME *a, REFERENCE_TIME *b) { client *o = (client *)t; return o->real->lpVtbl->GetDevicePeriod(o->real, a, b); }
+static HRESULT STDMETHODCALLTYPE cl_start(IAudioClient3 *t) { client *o = (client *)t; return o->real->lpVtbl->Start(o->real); }
+static HRESULT STDMETHODCALLTYPE cl_stop(IAudioClient3 *t) { client *o = (client *)t; return o->real->lpVtbl->Stop(o->real); }
+static HRESULT STDMETHODCALLTYPE cl_reset(IAudioClient3 *t)
 {
     client *o = (client *)t;
     HRESULT hr = o->real->lpVtbl->Reset(o->real);
     if (hr == S_OK && o->c) conv_reset(o->c);
     return hr;
 }
-static HRESULT STDMETHODCALLTYPE cl_event(IAudioClient *t, HANDLE h) { client *o = (client *)t; return o->real->lpVtbl->SetEventHandle(o->real, h); }
-static HRESULT STDMETHODCALLTYPE cl_service(IAudioClient *t, REFIID iid, void **out)
+static HRESULT STDMETHODCALLTYPE cl_event(IAudioClient3 *t, HANDLE h) { client *o = (client *)t; return o->real->lpVtbl->SetEventHandle(o->real, h); }
+static HRESULT STDMETHODCALLTYPE cl_service(IAudioClient3 *t, REFIID iid, void **out)
 {
     client *o = (client *)t;
     render *r;
@@ -293,8 +307,82 @@ static HRESULT STDMETHODCALLTYPE cl_service(IAudioClient *t, REFIID iid, void **
     *out = &r->iface;
     return hr;
 }
-static IAudioClientVtbl client_vtbl = { cl_qi, cl_addref, cl_release, cl_init, cl_size, cl_latency, cl_padding, cl_supported, cl_mix, cl_period,
-                                        cl_start, cl_stop, cl_reset, cl_event, cl_service };
+/* IAudioClient2 */
+static HRESULT STDMETHODCALLTYPE cl_offload(IAudioClient3 *t, AUDIO_STREAM_CATEGORY cat, BOOL *can)
+{
+    client *o = (client *)t;
+    if (o->real2) return o->real2->lpVtbl->IsOffloadCapable(o->real2, cat, can);
+    if (!can) return E_POINTER;
+    *can = FALSE;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE cl_properties(IAudioClient3 *t, const AudioClientProperties *p)
+{
+    client *o = (client *)t;
+    if (!p) return E_POINTER;
+    if (o->real2) {
+        AudioClientProperties mine = { 0 };                  /* (Windows 8's ends before Options, and knows fewer categories) */
+        HRESULT hr = o->real2->lpVtbl->SetClientProperties(o->real2, p);
+        if (SUCCEEDED(hr) || p->cbSize < 12) return hr;
+        mine.cbSize = 12; mine.bIsOffload = p->bIsOffload;
+        mine.eCategory = (int)p->eCategory > AudioCategory_GameChat ? AudioCategory_Other : p->eCategory;
+        return o->real2->lpVtbl->SetClientProperties(o->real2, &mine);
+    }
+    if (p->cbSize < 12) return E_INVALIDARG;
+    return p->bIsOffload ? AUDCLNT_E_ENDPOINT_OFFLOAD_NOT_CAPABLE : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE cl_limits(IAudioClient3 *t, const WAVEFORMATEX *f, BOOL event, REFERENCE_TIME *least, REFERENCE_TIME *most)
+{
+    client *o = (client *)t;
+    if (o->real2) return o->real2->lpVtbl->GetBufferSizeLimits(o->real2, f, event, least, most);
+    return f && least && most ? AUDCLNT_E_OFFLOAD_MODE_ONLY : E_POINTER;
+}
+
+/* IAudioClient3: the engine's one period, in frames of a rate */
+static HRESULT period(client *o, DWORD rate, UINT32 *n)
+{
+    REFERENCE_TIME usual, least;
+    HRESULT hr = o->real->lpVtbl->GetDevicePeriod(o->real, &usual, &least);
+    if (SUCCEEDED(hr)) *n = (UINT32)MulDiv((int)usual, (int)rate, 10000000);
+    return SUCCEEDED(hr) && !*n ? E_FAIL : hr;
+}
+static HRESULT STDMETHODCALLTYPE cl_periods(IAudioClient3 *t, const WAVEFORMATEX *f, UINT32 *usual, UINT32 *step, UINT32 *least, UINT32 *most)
+{
+    client *o = (client *)t;
+    WAVEFORMATEX *like = NULL;
+    UINT32 n = 0;
+    HRESULT hr;
+    if (!f || !usual || !step || !least || !most) return E_POINTER;
+    hr = o->real->lpVtbl->IsFormatSupported(o->real, AUDCLNT_SHAREMODE_SHARED, f, &like);
+    if (like) CoTaskMemFree(like);
+    if (hr != S_OK) return FAILED(hr) ? hr : UNSUPPORTED;
+    if (SUCCEEDED(hr = period(o, f->nSamplesPerSec, &n))) *usual = *step = *least = *most = n;
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE cl_now(IAudioClient3 *t, WAVEFORMATEX **f, UINT32 *n)
+{
+    client *o = (client *)t;
+    HRESULT hr;
+    if (!f || !n) return E_POINTER;
+    *f = NULL;
+    if (FAILED(hr = o->real->lpVtbl->GetMixFormat(o->real, f))) return hr;
+    if (FAILED(hr = period(o, (*f)->nSamplesPerSec, n))) { CoTaskMemFree(*f); *f = NULL; }
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE cl_shared(IAudioClient3 *t, DWORD flags, UINT32 frames_each, const WAVEFORMATEX *f, const GUID *session)
+{
+    client *o = (client *)t;
+    UINT32 n = 0;
+    HRESULT hr;
+    if (!f) return E_POINTER;
+    if (SUCCEEDED(o->real->lpVtbl->GetBufferSize(o->real, &n))) return OPEN_ALREADY;
+    if (FAILED(hr = period(o, f->nSamplesPerSec, &n))) return hr;
+    if (frames_each != n) return BAD_PERIOD;
+    return cl_init(t, AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, f, session);        /* (0: the shortest buffer this period can have) */
+}
+static IAudioClient3Vtbl client_vtbl = { cl_qi, cl_addref, cl_release, cl_init, cl_size, cl_latency, cl_padding, cl_supported, cl_mix, cl_period,
+                                         cl_start, cl_stop, cl_reset, cl_event, cl_service, cl_offload, cl_properties, cl_limits,
+                                         cl_periods, cl_now, cl_shared };
 
 static ULONG STDMETHODCALLTYPE re_addref(IAudioRenderClient *t) { return (ULONG)InterlockedIncrement(&((render *)t)->ref); }
 static HRESULT STDMETHODCALLTYPE re_qi(IAudioRenderClient *t, REFIID iid, void **out)
@@ -356,7 +444,36 @@ IUnknown *vx_audio_client(IMMDevice *d, IUnknown *real)
     if (!o) return real;
     if (SUCCEEDED(d->lpVtbl->QueryInterface(d, &k_endpoint, (void **)&e))) { e->lpVtbl->GetDataFlow(e, &flow); e->lpVtbl->Release(e); }
     o->iface.lpVtbl = &client_vtbl; o->ref = 1; o->real = (IAudioClient *)real; o->playback = flow == eRender;
+#if VX_OS >= 602
+    if (FAILED(real->lpVtbl->QueryInterface(real, &k_client2, (void **)&o->real2))) o->real2 = NULL;
+#endif
     return (IUnknown *)&o->iface;
+}
+
+/* IMMDevice::Activate, with the clients this Windows lacks */
+HRESULT vx_audio_activate(IMMDevice *d, REFIID iid, DWORD ctx, PROPVARIANT *p, void **out)
+{
+    HRESULT hr = d->lpVtbl->Activate(d, iid, ctx, p, out), h;
+    BOOL newer = iid && (IsEqualGUID(iid, &k_client2) || IsEqualGUID(iid, &k_client3));
+    if (!out || !iid) return hr;
+    if (hr == E_NOINTERFACE && newer) {
+        VX_TRACE("IMMDevice: an IAudioClient2 or 3");
+        *out = NULL;
+        if (FAILED(h = d->lpVtbl->Activate(d, &k_client, ctx, p, out)) || !*out) return hr;
+        *out = vx_audio_client(d, *out);
+        if (((IAudioClient3 *)*out)->lpVtbl == &client_vtbl) return h;
+        ((IUnknown *)*out)->lpVtbl->Release((IUnknown *)*out);                   /* (no memory for ours) */
+        *out = NULL;
+        return E_OUTOFMEMORY;
+    }
+#if VX_OS < 601
+    if (SUCCEEDED(hr) && *out && IsEqualGUID(iid, &k_client)) *out = vx_audio_client(d, *out);
+#endif
+#if VX_OS >= 602
+    /* (Windows 8's own knows no properties made for 8.1 and later: cl_properties) */
+    if (SUCCEEDED(hr) && *out && IsEqualGUID(iid, &k_client2)) *out = vx_audio_client(d, *out);
+#endif
+    return hr;
 }
 
 /* ---- the way there: enumerator, collection, device ---- */
@@ -392,9 +509,7 @@ static ULONG STDMETHODCALLTYPE w_release(void *t)
 static HRESULT STDMETHODCALLTYPE d_activate(IMMDevice *t, REFIID iid, DWORD ctx, PROPVARIANT *p, void **out)
 {
     REAL(IMMDevice);
-    HRESULT hr = r->lpVtbl->Activate(r, iid, ctx, p, out);
-    if (SUCCEEDED(hr) && out && *out && iid && IsEqualGUID(iid, &k_client)) *out = vx_audio_client(r, *out);
-    return hr;
+    return vx_audio_activate(r, iid, ctx, p, out);
 }
 static HRESULT STDMETHODCALLTYPE d_props(IMMDevice *t, DWORD a, IPropertyStore **s) { REAL(IMMDevice); return r->lpVtbl->OpenPropertyStore(r, a, s); }
 static HRESULT STDMETHODCALLTYPE d_id(IMMDevice *t, LPWSTR *s) { REAL(IMMDevice); return r->lpVtbl->GetId(r, s); }
@@ -428,4 +543,3 @@ void vx_audio_made(REFCLSID clsid, REFIID iid, void **out)
     static const GUID k_class = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
     if (IsEqualGUID(clsid, &k_class) && iid && IsEqualGUID(iid, &k_enumerator)) *out = wrap(*out, &enumerator_vtbl, &k_enumerator);
 }
-#endif

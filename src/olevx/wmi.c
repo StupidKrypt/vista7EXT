@@ -461,9 +461,9 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
     else if (SUCCEEDED(hr) && out && *out && clsid) {
         link_made(clsid, *out);
         options_made(clsid, *out);
-        vx_audio_made(clsid, iid, out);                      /* sound at a rate of its own (common/audioconv.c) */
     }
 #endif
+    if (SUCCEEDED(hr) && out && *out && clsid) vx_audio_made(clsid, iid, out);   /* sound (common/audioconv.c) */
     return hr;
 }
 
@@ -496,10 +496,10 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, 
             for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) {
                 link_made(clsid, mqi[i].pItf);
                 options_made(clsid, mqi[i].pItf);
-                vx_audio_made(clsid, mqi[i].pIID, (void **)&mqi[i].pItf);
             }
         }
 #endif
+        for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) vx_audio_made(clsid, mqi[i].pIID, (void **)&mqi[i].pItf);
     }
     return hr;
 }
