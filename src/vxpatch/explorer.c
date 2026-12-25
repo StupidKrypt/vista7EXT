@@ -138,7 +138,7 @@ void vxp_shell_entries(BOOL on, const WCHAR *dir)
         add_entry(keys[4], L"What does it use? (VistaExt)", dir, L"vxcenter.exe", L"/uses \"%1\"", FALSE, TRUE);
         if (get_sz(MSI_OPEN, NULL, prev, MAX_PATH * 2) && !contains_i(prev, L"msifix.exe"))
             set_sz(VX_REG_ROOT, L"MsiOpenCommand", prev);
-        wsprintfW(cmd, L"\"%smsifix.exe\" /install \"%%1\"", dir);
+        wsprintfW(cmd, L"\"%smsifix.exe\" /install \"%%1\" /with %%*", dir);     /* (msiexec's own: /i "%1" %*) */
         set_sz(MSI_OPEN, NULL, cmd);
     } else if (get_sz(VX_REG_ROOT, L"MsiOpenCommand", prev, MAX_PATH * 2) && prev[0] &&
                get_sz(MSI_OPEN, NULL, cmd, MAX_PATH * 2) && contains_i(cmd, L"msifix.exe"))
