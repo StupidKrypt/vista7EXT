@@ -161,7 +161,7 @@
 #endif
 #if VX_OS < 602
 #define VX_NEWDLL_COMBASE VX_NEWDLL(combase, combvx) VX_NEWDLL(dcomp, dcvx) VX_NEWDLL(xinput1_4, xinpvx) VX_NEWDLL(dpapi, dpvx) \
-    VX_NEWDLL(rometadata, romvx)
+    VX_NEWDLL(rometadata, romvx) VX_NEWDLL(ninput, ninvx)
 #else
 #define VX_NEWDLL_COMBASE
 #endif

@@ -156,7 +156,7 @@ PRIVATE = {
 for _o in PRIVATE:      # Windows 8.1's
     PRIVATE[_o].update({'atlthunk': 'atlvx', 'rtworkq': 'rtwqvx', 'mdmregistration': 'mdmvx', 'wldp': 'wlvx'})
     if _o != 'win8':
-        PRIVATE[_o]['rometadata'] = 'romvx'
+        PRIVATE[_o].update({'rometadata': 'romvx', 'ninput': 'ninvx'})
 _OS = None      # this run's Windows (set from --os)
 
 

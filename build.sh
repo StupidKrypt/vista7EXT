@@ -64,6 +64,7 @@ priv_name() {
         *:mdmregistration)          echo mdmvx ;;
         *:wldp)                     echo wlvx ;;
         *:rometadata)               echo romvx ;;
+        *:ninput)                   echo ninvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
         *)                          echo "$2" ;;
     esac
@@ -169,7 +170,8 @@ build_arch() {
         "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
-        "rometadata:src/romvx/romvx.c::-lkernel32 -ladvapi32")
+        "rometadata:src/romvx/romvx.c::-lkernel32 -ladvapi32" \
+        "ninput:src/ninvx/ninvx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
