@@ -826,6 +826,17 @@ static BOOL list_program(const package *p, const WCHAR *entry, const WCHAR *dir,
     return TRUE;
 }
 
+/* a virus scanner or an indexer may have a new file open for a moment */
+static BOOL put_in_place(const WCHAR *from, const WCHAR *to)
+{
+    int i;
+    for (i = 0; !MoveFileExW(from, to, 0); i++) {
+        if (i == 60 || (GetLastError() != ERROR_ACCESS_DENIED && GetLastError() != ERROR_SHARING_VIOLATION)) return FALSE;
+        Sleep(500);
+    }
+    return TRUE;
+}
+
 static int install(package *p)
 {
     static WCHAR exe[MAX_PATH + 420], signer[1000];
@@ -855,8 +866,8 @@ static int install(package *p)
         delete_folder(fresh);
         return refuse(L"The program is running. Close it (also its icon next to the clock), and open the package again.");
     }
-    if (!MoveFileExW(fresh, dir, 0)) {
-        if (had) MoveFileExW(old, dir, 0);
+    if (!put_in_place(fresh, dir)) {
+        if (had) put_in_place(old, dir);
         delete_folder(fresh);
         return refuse(L"The program's folder could not be put in its place. A virus scanner may be checking it: try again in a minute.");
     }

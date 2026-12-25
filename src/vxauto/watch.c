@@ -79,8 +79,8 @@ static void queue(const WCHAR *dir) { queue_at(dir, GetTickCount(), 0); }
 /* ---- folders that changed a lot at once ------------------------------------- */
 static ULONGLONG ft_number(const FILETIME *t) { return ((ULONGLONG)t->dwHighDateTime << 32) | t->dwLowDateTime; }
 
-/* Calls fn for each program folder of a root: <root>\<name>, and under
- * AppData\Local those of its "Programs" folder. Ends when the service stops. */
+/* Calls fn for each program folder of a root: <root>\<name>, and those in
+ * AppData\Local\Programs and Program Files\VistaExt Apps. Ends when the service stops. */
 typedef void (*folder_fn)(const WCHAR *app, const WIN32_FIND_DATAW *fd, void *ctx);
 static void each_program_folder(const root *r, const WCHAR *sub, folder_fn fn, void *ctx)
 {
@@ -96,6 +96,7 @@ static void each_program_folder(const root *r, const WCHAR *sub, folder_fn fn, v
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.' ||
             (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         if (!*sub && r->local && !vx_wcsicmp(fd.cFileName, L"Programs")) each_program_folder(r, L"Programs\\", fn, ctx);
+        else if (!*sub && !r->local && !vx_wcsicmp(fd.cFileName, PACKAGES)) each_program_folder(r, PACKAGES L"\\", fn, ctx);
         else if (probe_rel(rel, sub, fd.cFileName) && app_folder(r, rel, app)) fn(app, &fd, ctx);
     } while (!stopping() && FindNextFileW(h, &fd));
     FindClose(h);

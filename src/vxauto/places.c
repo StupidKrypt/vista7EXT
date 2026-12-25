@@ -41,8 +41,8 @@ static BOOL skip_local_microsoft(const WCHAR *sub)
     return FALSE;
 }
 
-/* the program folder for a changed file: <root>\<name>, or under
- * AppData\Local\Programs or AppData\Local\Microsoft: <root>\<grp>\<name>. FALSE if skipped. */
+/* the program folder for a changed file: <root>\<name>, or under AppData\Local\Programs,
+ * AppData\Local\Microsoft or Program Files\VistaExt Apps: <root>\<grp>\<name>. FALSE if skipped. */
 BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
 {
     WCHAR first[MAX_PATH];
@@ -52,15 +52,19 @@ BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
     if (rel[i] != '\\' || skip_name(first, r->local)) return FALSE;          /* a file in the root itself */
     vx_wcscpyn(out, r->path, MAX_PATH);
     vx_wcscatn(out, L"\\", MAX_PATH);
-    if (r->local && (!vx_wcsicmp(first, L"Programs") || !vx_wcsicmp(first, L"Microsoft"))) {
-        BOOL is_ms = !vx_wcsicmp(first, L"Microsoft");
+    if (r->local ? !vx_wcsicmp(first, L"Programs") || !vx_wcsicmp(first, L"Microsoft") : !vx_wcsicmp(first, PACKAGES)) {
+        BOOL is_ms = r->local && !vx_wcsicmp(first, L"Microsoft");
         const WCHAR *s = rel + i + 1;
         n = 0;
         while (s[n] && s[n] != '\\' && n + 1 < MAX_PATH) n++;
         if (s[n] != '\\') return FALSE;
-        vx_wcscatn(out, is_ms ? L"Microsoft\\" : L"Programs\\", MAX_PATH);
+        vx_wcscatn(out, first, MAX_PATH);
+        vx_wcscatn(out, L"\\", MAX_PATH);
         vx_wcscpyn(first, s, n + 1 < MAX_PATH ? n + 1 : MAX_PATH);
         if (is_ms && skip_local_microsoft(first)) return FALSE;
+        /* a package being unpacked, or the one it replaces: msifix renames the folder when it is whole, which an open file would prevent */
+        n = vx_wcslen(first);
+        if (!r->local && n > 4 && (!vx_wcsicmp(first + n - 4, L".new") || !vx_wcsicmp(first + n - 4, L".old"))) return FALSE;
     }
     vx_wcscatn(out, first, MAX_PATH);
     return TRUE;

@@ -82,6 +82,7 @@ BOOL memory_data(const WCHAR *path, WCHAR *data, DWORD cch);
 BOOL is_setup_registration(const WCHAR *path);
 
 /* ---- places.c ---- */
+#define PACKAGES L"VistaExt Apps"            /* in Program Files: what msifix made of .msix packages (msix.c) */
 #define MAXROOTS 4096
 extern root *g_roots[MAXROOTS];
 extern volatile LONG g_nroots;
