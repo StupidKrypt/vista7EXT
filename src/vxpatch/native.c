@@ -377,6 +377,90 @@ static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T c
     return ok;
 }
 
+/* A runtime the program brings along, two steps away: the .exe loads the first DLL (its name is in it),
+ * and that one the engine, by a path it puts together itself. Without what the engine needs nothing runs. */
+static BOOL runtime_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
+{
+    static const struct { const char *first; const char *engine; } rt[] = {
+        { "hostfxr.dll", "coreclr.dll" },               /* .NET, self-contained (hostpolicy.dll in between) */
+        { "jli.dll", "server\\jvm.dll" },                /* Java */
+        { "jli.dll", "client\\jvm.dll" },
+    };
+    static WCHAR names[NAMED_MAX][64];
+    WCHAR engine[MAX_PATH], w[400], first[64];
+    unsigned i;
+    int n = -1, k;
+    for (i = 0; i < sizeof(rt) / sizeof(rt[0]); i++) {
+        join(engine, nc->appdir, rt[i].first);
+        if (!file_exists(engine)) continue;
+        join(engine, nc->appdir, rt[i].engine);
+        if (!file_exists(engine)) continue;
+        if (n < 0) {
+            DWORD size;
+            BYTE *d = read_file(exe, &size);
+            if (!d) return TRUE;
+            n = named_in(d, size, names);
+            release_file(d);
+        }
+        wsprintfW(first, L"%hs", rt[i].first);
+        for (k = 0; k < n && vx_wcsicmp(names[k], first); k++) ;
+        if (k == n) continue;                            /* another program in that folder */
+        if (native_image(engine, FALSE, nc, w, 400)) continue;
+        say_why(why, cch, L"%s starts %s, which cannot load on this Windows (%.200s)", file_part(exe), file_part(engine), w);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL has_bytes(const BYTE *d, DWORD size, const char *what, DWORD len)
+{
+    DWORD i, k;
+    for (i = 0; i + len <= size; i++) {
+        if (d[i] != (BYTE)what[0]) continue;
+        for (k = 1; k < len && d[i + k] == (BYTE)what[k]; k++) ;
+        if (k == len) return TRUE;
+    }
+    return FALSE;
+}
+
+/* A program in Go: its runtime looks up bcryptprimitives.dll!ProcessPrng before anything else (since Go 1.22,
+ * runtime/os_windows.go loadOptionalSyscalls) and ends the program when it is not there. Vista has no such DLL,
+ * Windows 7's lacks the function. Go marks its programs at the start of the data section (debug/buildinfo:
+ * within its first 64 KB, at a multiple of 16), so other programs cost one look there. */
+static BOOL go_native(const WCHAR *exe, WCHAR *why, SIZE_T cch)
+{
+    static const char mark[] = "\xff Go buildinf:", need[] = "ProcessPrng";
+    WCHAR sysdir[MAX_PATH], dll[MAX_PATH];
+    DWORD size, i, o, end;
+    BOOL go = FALSE, ok = TRUE;
+    expset *e;
+    pe p;
+    BYTE *d = read_file(exe, &size);
+    if (!d) return TRUE;
+    if (pe_open(&p, d, size)) {
+        for (i = 0; i < p.nsec && !go; i++) {
+            const IMAGE_SECTION_HEADER *s = &p.sec[i];
+            if (!(s->Characteristics & IMAGE_SCN_MEM_WRITE) || (s->Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+            o = s->PointerToRawData;
+            if (o >= size) continue;
+            end = s->SizeOfRawData < size - o ? o + s->SizeOfRawData : size;
+            if (end - o > 0x10000) end = o + 0x10000;
+            for (; o + 16 <= end && !go; o += 16) go = has_bytes(d + o, sizeof(mark) - 1, mark, sizeof(mark) - 1);
+        }
+        if (go && has_bytes(d, size, need, sizeof(need) - 1)) {
+            sys_dir(p.is64, sysdir);
+            join(dll, sysdir, "bcryptprimitives.dll");
+            e = file_exists(dll) ? get_exports(dll) : NULL;
+            if (!e || !e->found || lookup(e, need) < 0) {
+                say_why(why, cch, L"%s, written in Go, asks for bcryptprimitives.dll!ProcessPrng when it starts", file_part(exe));
+                ok = FALSE;
+            }
+        }
+    }
+    release_file(d);
+    return ok;
+}
+
 BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
 {
     BOOL r;
@@ -402,6 +486,8 @@ static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
     nc.appdir[n ? n - 1 : 0] = 0;
     r = native_image(exe, TRUE, &nc, why, cch);
     if (r) r = named_dlls_native(exe, &nc, why, cch);
+    if (r) r = runtime_native(exe, &nc, why, cch);
+    if (r) r = go_native(exe, why, cch);
     xfree(nc.seen);
     return r;
 }
