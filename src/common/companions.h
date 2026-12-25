@@ -38,7 +38,7 @@
 #define VX_NUMBERS 1
 #define VX_ON_80 2
 #define VX_FEW 4
-#define VX_OWN 8
+#define VX_OWN 16
 #define vx_companion_here(numbers) (!((numbers) & VX_ON_80) || VX_KUSER_NT_MINOR == 2)
 #if VX_OS == 602
 #define VX_COMPANION_SHCORE VX_COMPANION(shcore, shcrvx, VX_ON_80) VX_COMPANION(dcomp, dcvx, 0)
