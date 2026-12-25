@@ -104,11 +104,31 @@ static void complete(lookup *l, INT err, PADDRINFOEXW answer)
     else if (ev) SetEvent(ev);
 }
 
+/* "127.0.0.1", "::1": written out in numbers? */
+static BOOL numbers(PCWSTR s)
+{
+    BOOL colon = FALSE, other = FALSE;
+    if (!s || !*s) return FALSE;
+    for (; *s; s++) {
+        if (*s == ':') colon = TRUE;
+        else if (!((*s >= '0' && *s <= '9') || *s == '.')) other = TRUE;
+    }
+    return colon || !other;
+}
+
 static DWORD WINAPI lookup_proc(LPVOID p)
 {
     lookup *l = p;
     PADDRINFOEXW answer = NULL;
-    INT err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, l->has_hints ? &l->hints : NULL,
+    INT err = WSAHOST_NOT_FOUND;
+    /* An address in numbers needs no name service, whose first use in a program can take many
+     * seconds (17 on a real Windows 7 PC, more than the caller's limit) */
+    if (numbers(l->name)) {
+        ADDRINFOEXW h = l->hints;
+        h.ai_flags |= AI_NUMERICHOST;
+        err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, &h, &answer, NULL, NULL, NULL, NULL);
+    }
+    if (err) err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, l->has_hints ? &l->hints : NULL,
                              &answer, NULL, NULL, NULL, NULL);
     if (take(l, 0)) {
         complete(l, err, err ? NULL : answer);
