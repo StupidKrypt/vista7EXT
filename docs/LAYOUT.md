@@ -62,6 +62,8 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 
 Every function a DLL adds is called `vx_<Name>` in the source; `gen.py` exports it as `<Name>`. Helpers must not be called that (the build stops).
 
+(One that is called `__cdecl`, as X3DAudio's and ICU's are: `vxc_<Name>`.)
+
 ## Different per Windows
 
 | | Vista | 7 | 8, 8.1 |

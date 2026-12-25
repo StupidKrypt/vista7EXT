@@ -73,6 +73,17 @@ Found while going through that PC's most common errors (2026-12-24), third local
 
 `MFPutWaitingWorkItem` (Zoom, Vista and 7) is written: 15 checks, the same behaviour as 8.1's own (VMs).
 
+**Added after the fourth local build (2026-12-24), checked under Wine only, not in a VM yet:**
+
+- About 350 functions and eleven DLLs of newer Windows, in four parts (`docs/LAYOUT.md` has the DLLs). Among them XAudio2 2.8/2.9 (games' sound),
+  the Compression API, WebSocket, Interaction Context, ATL thunks and work queues.
+- A program that imports a function nobody has now starts and gets "not supported" from it (`src/vxno`), instead of Windows' error box.
+- A game's own `dxgi.dll`/`d3d11.dll` (DXVK, ReShade) is used. Direct3D 12 is reported only if it can be used.
+- Setup puts damaged files right, picks the right build on every PC, and an old build stays out of programs after an upgrade of Windows.
+- "Missing updates" knows the 32-bit Visual C++ runtime, one that is too old, and DirectX June 2010.
+- Not possible: what needs a Windows 10 kernel, driver or service (enclaves, IoRing, cloud files). Windows 10's notification bubbles are left for later:
+  browsers show their own where these are missing, and half of the real ones would be worse.
+
 The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
 
 Fourth local build (807e079, installer sha256 3fe4fc02d3390b63...): Wine suite 442 checks, .msi suite, and the full
