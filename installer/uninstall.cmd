@@ -8,8 +8,10 @@ rem Result: 0 removed (or the rest goes after a restart); 1 nothing removed;
 rem         anything else: the removal did not finish.
 setlocal enableextensions disabledelayedexpansion
 if defined PROCESSOR_ARCHITEW6432 (
-    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
-    exit /b %errorlevel%
+    rem (%errorlevel% in here would be the one from before this block, and this file is gone when the line below
+    rem ends: so 0 or 1, without reading on)
+    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*" && exit /b 0
+    exit /b 1
 )
 setlocal enabledelayedexpansion
 set "QUIET="

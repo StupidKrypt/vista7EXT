@@ -249,20 +249,23 @@ static void remove_tree(const WCHAR *dir)
     RemoveDirectoryW(dir);
 }
 
-/* A new folder in <base> only SYSTEM and Administrators can change (owner
- * Administrators, nothing inherited from Temp): what the setup unpacks and
- * then runs as administrator cannot be swapped by a program running without
- * those rights in the meantime. A name that exists already is never used.
+/* A new folder in Windows' own Temp that only SYSTEM and Administrators can change
+ * (owner Administrators, nothing inherited): what the setup unpacks there it then
+ * runs as administrator. A name that exists already is never used.
  * FALSE: none could be made. */
-static BOOL private_dir(const WCHAR *base, const WCHAR *prefix, WCHAR *out)
+static BOOL private_dir(const WCHAR *prefix, WCHAR *out)
 {
+    WCHAR base[MAX_PATH];
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
     BOOL ok = FALSE;
     int i;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL)) return FALSE;
+    if (!GetSystemWindowsDirectoryW(base, MAX_PATH - 80)) base[0] = 0;
+    vx_wcscatn(base, L"\\Temp", MAX_PATH);
+    CreateDirectoryW(base, NULL);                         /* (somebody may have cleaned it away) */
     for (i = 0; i < 16 && !ok; i++) {
-        wsprintfW(out, L"%s%s.%u.%u", base, prefix, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
+        wsprintfW(out, L"%s\\%s.%u.%u", base, prefix, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
         ok = CreateDirectoryW(out, &sa);
     }
     LocalFree(sa.lpSecurityDescriptor);
@@ -646,11 +649,10 @@ BOOL install_changed(const install_job *j) { return j->code != 1 && j->code != 4
 
 static void unpack_and_install(install_job *j)
 {
-    WCHAR tmp[MAX_PATH], dir[MAX_PATH], script[MAX_PATH + 32], self[MAX_PATH], to[MAX_PATH + 32], l[300];
+    WCHAR dir[MAX_PATH], script[MAX_PATH + 32], self[MAX_PATH], to[MAX_PATH + 32], l[300];
     setup_log_path();
     j->code = 5;
-    GetTempPathW(MAX_PATH, tmp);
-    if (!private_dir(tmp, L"VistaExtSetup", dir)) return;
+    if (!private_dir(L"VistaExtSetup", dir)) return;
     if (!extract(dir)) { remove_tree(dir); return; }
     /* a copy of this setup goes with it, for uninstalling from Programs and Features */
     GetModuleFileNameW(NULL, self, MAX_PATH);
@@ -899,7 +901,7 @@ void uninstall_run(uninstall_job *j, const ui_calls *ui)
  * DLLs from its own folder first. */
 static BOOL continue_from_temp(const WCHAR *vx, BOOL rp)
 {
-    WCHAR self[MAX_PATH], tmp[MAX_PATH], dir[MAX_PATH + 40], copy[MAX_PATH + 80], c[MAX_PATH + 160];
+    WCHAR self[MAX_PATH], dir[MAX_PATH + 40], copy[MAX_PATH + 80], c[MAX_PATH + 160];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     GetModuleFileNameW(NULL, self, MAX_PATH);
@@ -907,8 +909,7 @@ static BOOL continue_from_temp(const WCHAR *vx, BOOL rp)
         SIZE_T n = vx_wcslen(vx);
         if (vx_wcsnicmp(self, vx, n) || (self[n] != '\\' && self[n] != 0)) return FALSE;
     }
-    GetTempPathW(MAX_PATH, tmp);
-    if (!private_dir(tmp, L"VistaExtUninstall", dir)) return FALSE;
+    if (!private_dir(L"VistaExtUninstall", dir)) return FALSE;
     wsprintfW(copy, L"%s\\VistaExtSetup.exe", dir);
     if (!CopyFileW(self, copy, FALSE)) { RemoveDirectoryW(dir); return FALSE; }
     wsprintfW(c, L"\"%s\" /uninstall /fromtemp%s%s", copy, g_quiet ? L" /quiet" : L"",
