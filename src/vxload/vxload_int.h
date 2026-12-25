@@ -3,6 +3,7 @@
  *   util.c                     small helpers
  *   registered.c               which programs VistaExt runs
  *   imports.c, apisets.c       the import names, changed in memory; what vxapi.dll has
+ *   lacking.c                  imports of functions nobody has go to vxno.dll
  *   verifier.c                 Windows' own verifier, kept out of the way
  *   redirect.c                 a function of Windows goes to VistaExt's
  *   version.c                  the told version in the registry
@@ -13,6 +14,7 @@
  * and only in some builds (build.sh):
  *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest
  *   os_vista_loadlib.c         Vista: LoadLibraryEx after SetDefaultDllDirectories
+ *   os_vista_openkeyex.c       Vista: NtOpenKeyEx in ntdll's export table
  *   os_vista_win7_token.c      Vista, 7: token questions from Windows 8
  *   os_win7_win8_apisetmap.c   7, 8: VistaExt's API sets in the process's API-set map
  *   os_win8_maphook.c          8: imports rewritten as soon as a DLL is mapped */
@@ -53,6 +55,7 @@ LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name);   /* (lower case) */
 IMAGE_DATA_DIRECTORY *directories(BYTE *base);          /* of a loaded image; NULL: it is none */
 BOOL env_set(const WCHAR *name);
 BOOL in_program_dir(const char *name);       /* imports.c: is <name> in the .exe's folder? */
+BOOL planted(const char *name);              /* imports.c: is there a file there with the name of a DLL of VistaExt's? */
 BOOL is_rt_copy(const UNICODE_STRING *full);  /* imports.c: one of the runtime copies (runtimes.h)? */
 void *own_function(const WCHAR *dll, const char *name);
 void poke(void *dst, const void *src, SIZE_T n);
@@ -65,11 +68,31 @@ extern BOOL g_watch;                      /* registered to watch only ("watch"):
 extern BOOL g_setup;                      /* a setup ("setup" or "watch"): so are its helpers */
 BOOL registered(void);
 BOOL child_registered(const WCHAR *path, SIZE_T n, BOOL ask);
+BOOL name_has_runner(void);
+extern BOOL g_bystander;                     /* start.c: not a program VistaExt runs; its helpers only pass by vxrun */
+
+/* lacking.c: functions that only vxno.dll has, to say "not supported" */
+BOOL lacks(const char *dll, const char *name);                 /* nobody has <name>: neither this Windows' <dll> nor VistaExt */
+BOOL split_imports(BYTE *base, DWORD img_sz, BOOL is64, IMAGE_DATA_DIRECTORY *dir, void (*put)(void *dst, const void *src, SIZE_T n));
 
 /* imports.c */
+BOOL is_apiset(const char *dll);
 void rewrite(BYTE *base);                 /* a DLL that is not in the Windows folder, or the program */
 
-/* apisets.c: what System32's vxapi.dll has */
+/* apisets.c: the exported names of a DLL file in System32; begins as all 0 */
+typedef struct {
+    BOOL tried;
+    const BYTE *d;                        /* the file; NULL: not there, or damaged */
+    SIZE_T size;
+    const IMAGE_SECTION_HEADER *sec;
+    WORD nsec;
+    const DWORD *names;                   /* the names' addresses, sorted by name */
+    ULONG n;
+} xfile;
+BOOL xfile_open(xfile *x, const char *dll);                    /* (the first time only; FALSE: it is not there) */
+BOOL xfile_has(const xfile *x, const char *name);
+void xfile_close(xfile *x);
+/* what System32's vxapi.dll has */
 BOOL api_open(void);                      /* first: FALSE if it is not there */
 BOOL api_has(const char *name);           /* a function, or an API set's name (lower case, no ".dll") */
 const char *api_set(const char *prefix, ULONG i);
@@ -102,6 +125,7 @@ void reports_begin(void);                 /* "this program runs", to the service
 /* the per-Windows parts */
 void correct_load_from(void);             /* os_vista_actctx.c */
 void kernel32_loaded(BYTE *base, const UNICODE_STRING *full);  /* os_vista_loadlib.c */
+void list_open_key_ex(void);              /* os_vista_openkeyex.c */
 void token_hook(void);                    /* os_vista_win7_token.c */
 void extend_apiset_map(void);             /* os_win7_win8_apisetmap.c */
 void map_hook(void);                      /* os_win8_maphook.c */

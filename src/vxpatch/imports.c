@@ -8,6 +8,7 @@
  * companion's name is never longer than the original's, so that the file's
  * layout stays the same. */
 #include "patch_int.h"
+#include "../common/byname.h"
 #include "../common/companions.h"
 #include "../common/runtimes.h"
 
@@ -21,6 +22,7 @@ static const struct { const char *orig, *comp; int ordinals; } g_map[] = {
 #undef VX_COMPANION
 };
 #define NMAP (sizeof(g_map) / sizeof(g_map[0]))
+_Static_assert(NMAP <= 64, "one bit for each in job.need");
 
 /* DLLs Windows lacks, VistaExt's under names of its own (companions.h) */
 static const struct { const char *orig, *priv; } g_new[] = {
@@ -414,6 +416,122 @@ BOOL resolves(job *j, const char *dll, const char *name, int depth)
     return resolves(j, buf, dot + 1, depth + 1);
 }
 
+static BOOL has_ordinal(expset *e, DWORD o);
+
+static BOOL starts_wi(const WCHAR *s, const WCHAR *pre) { return !vx_wcsnicmp(s, pre, vx_wcslen(pre)); }
+
+/* does this Windows know the API set at all? */
+static BOOL windows_has_set(const WCHAR *sysdir, const char *dll)
+{
+    char host[128];
+    DWORD maj = 0, min = 0;
+    vx_real_version(&maj, &min);
+    return !(maj == 6 && min == 0) && apiset_host_from_schema(sysdir, dll, host, sizeof(host));
+}
+
+/* does this DLL file have the function (or the number)? */
+static BOOL file_has(expset *e, const char *name)
+{
+    DWORD o = 0;
+    if (!e || !e->found) return FALSE;
+    if (!name) return TRUE;
+    if (name[0] != '#') return find(e, name) >= 0;
+    for (name++; *name; name++) o = o * 10 + (DWORD)(*name - '0');
+    return has_ordinal(e, o);
+}
+
+/* A function without documentation, by its name alone: whose DLL has it? (A companion
+ * exports all that Windows' DLL has, and what VistaExt adds.) */
+const char *known_function(job *j, const char *name)
+{
+    static const char *const dlls[] = { "kernel32.dll", "ntdll.dll", "user32.dll", "advapi32.dll", "ole32.dll", "gdi32.dll" };
+    WCHAR path[MAX_PATH];
+    unsigned i, k;
+    for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++)
+        for (k = 0; k < NMAP; k++) {
+            if (vx_stricmp(dlls[i], g_map[k].orig) || !vx_companion_here(g_map[k].ordinals)) continue;
+            join(path, j->sysdir, g_map[k].comp);
+            if (file_has(get_exports(path), name)) return dlls[i];
+        }
+    return NULL;
+}
+
+int where_from(job *j, const char *dll, const char *name)
+{
+    static const char *const vc[] = { "vcruntime", "msvcp1", "msvcr1", "concrt", "vccorlib", "ucrtbase", "vcomp", "mfc1", "api-ms-win-crt-" };
+    WCHAR path[MAX_PATH];
+    const char *comp = NULL;
+    expset *e;
+    unsigned k;
+    BOOL set = is_apiset(dll), here;
+    /* the program's own copy */
+    if (j->appdir[0] && !set && !is_known(dll)) {
+        join(path, j->appdir, dll);
+        if (!in_windows_dir(path) && file_exists(path)) return file_has(get_exports(path), name) ? FROM_ITSELF : FROM_NOBODY;
+    }
+    /* Windows as it is */
+    j->windows_only = TRUE;
+    e = locate(j, dll);
+    here = e ? file_has(e, name) || (set && name && name[0] != '#' && resolves(j, dll, name, 0))
+             : set && (name ? name[0] != '#' && windows_apiset_has(j->sysdir, dll, name) > 0 : windows_has_set(j->sysdir, dll));
+    j->windows_only = FALSE;
+    if (here) return e && !in_windows_dir(e->path) && !starts_wi(e->path, j->sysdir) ? FROM_ITSELF : FROM_WINDOWS;
+    /* VistaExt */
+    for (k = 0; k < NMAP; k++) if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) comp = g_map[k].comp;
+    for (k = 0; !comp && k < NNEW; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
+    if (!comp && set) comp = "vxapi.dll";
+    if (comp && !(set && !name)) {
+        join(path, j->sysdir, comp);
+        e = get_exports(path);
+        if (file_has(e, name) && (!name || name[0] == '#' || resolves(j, comp, name, 0))) return FROM_VISTAEXT;
+    }
+    for (k = 0; k < NRT; k++) {
+        if (vx_stricmp(dll, g_rt[k].orig)) continue;
+        join(path, j->sysdir, g_rt[k].priv);
+        if (file_has(get_exports(path), name)) return FROM_VISTAEXT;
+    }
+    /* Windows' store of side-by-side DLLs, the program's own assemblies */
+    if (!vx_stricmp(dll, "comctl32.dll") && file_has(controls6(j), name)) return FROM_WINDOWS;
+    if (!set && side_by_side(j, dll, path) && file_has(get_exports(path), name)) return in_windows_dir(path) ? FROM_WINDOWS : FROM_ITSELF;
+    for (k = 0; k < sizeof(vc) / sizeof(vc[0]); k++) if (starts_i(dll, vc[k])) return FROM_RUNTIME;
+    return FROM_NOBODY;
+}
+
+/* An imported function nobody has, for which vxload takes vxno.dll's "not supported"
+ * (vxload/lacking.c). Not for one looked up later (delay-loaded), and not for a file that is
+ * rewritten: vxload does it in memory. */
+BOOL says_no(job *j, const char *name)
+{
+    WCHAR path[MAX_PATH];
+    if (!name || name[0] == '#' || j->windows_only || (j->flags & VXP_REWRITE)) return FALSE;
+    join(path, j->sysdir, "vxno.dll");
+    return file_has(get_exports(path), name);
+}
+
+/* where_from for many questions: only the DLL in Windows' folder and VistaExt's for it (no
+ * store of side-by-side DLLs, which is searched on disk each time). "" : VistaExt's API sets */
+int where_quick(job *j, const char *dll, const char *name)
+{
+    WCHAR path[MAX_PATH];
+    const char *comp = dll[0] ? NULL : "vxapi.dll";
+    unsigned k;
+    if (dll[0]) {
+        join(path, j->sysdir, dll);
+        if (file_has(get_exports(path), name)) return FROM_WINDOWS;
+    }
+    for (k = 0; k < NMAP && !comp; k++) if (!vx_stricmp(dll, g_map[k].orig) && vx_companion_here(g_map[k].ordinals)) comp = g_map[k].comp;
+    for (k = 0; k < NNEW && !comp; k++) if (!vx_stricmp(dll, g_new[k].orig)) comp = g_new[k].priv;
+    if (!comp) {
+#define X(d, fn) if (!vx_stricmp(dll, d) && !vx_strcmp(name, #fn)) return FROM_VISTAEXT;
+        VX_BY_NAME(X)
+#undef X
+        return FROM_NOBODY;
+    }
+    join(path, j->sysdir, comp);
+    /* (it passes most names on to Windows' DLL, which may lack one that came with an update) */
+    return file_has(get_exports(path), name) && resolves(j, comp, name, 0) ? FROM_VISTAEXT : FROM_NOBODY;
+}
+
 static void header(job *j)
 {
     if (!j->header_done) { vxlog(j->log, L"%s", j->path); j->header_done = TRUE; }
@@ -461,6 +579,21 @@ static void list_names(job *j, const WCHAR *prefix, const char **names, DWORD n)
     vxlog(j->log, L"%s", line);
 }
 
+/* the functions among names that say "not supported": told, and taken out. How many are left */
+static DWORD take_no(job *j, BOOL delay, const char **names, DWORD n, const WCHAR *wdll)
+{
+    static const char *no[MAXNAMES];
+    DWORD i, w = 0, k = 0;
+    if (delay) return n;
+    for (i = 0; i < n; i++) if (says_no(j, names[i])) no[k++] = names[i]; else names[w++] = names[i];
+    if (!k) return n;
+    list_names(j, L"  ", no, k);
+    vxlog(j->log, L"    ^ %d of %s: neither this Windows nor VistaExt can do this. The program starts, and is told \"not supported\" when it calls one",
+          (int)k, wdll);
+    j->changed = TRUE;
+    return w;
+}
+
 /* API-set imports ("api-ms-win-core-synch-l1-2-0.dll"). On Vista they are
  * files (VistaExt's, or the Universal C Runtime update's); Windows 7 has the
  * older ones built in and finds newer ones as files. When this Windows
@@ -491,7 +624,8 @@ static void do_apiset(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay, const
         j->changed = TRUE;
         return;
     }
-    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0)) g_names[w++] = g_names[i];
+    for (i = 0; i < n; i++) if (!resolves(j, dll, g_names[i], 0) && !resolves(j, host, g_names[i], 0)) g_names[w++] = g_names[i];
+    if (!ord && w && !(w = take_no(j, delay, g_names, w, wdll))) return;
     list_names(j, L"  ", g_names, w);
     vxlog(j->log, L"    ^ %d missing from %s%s", (int)w, wdll,
           ord ? L" (it also imports by number, so it is left unchanged)" : L", no VistaExt replacement");
@@ -537,6 +671,13 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
     if (m >= 0 && (g_map[m].ordinals & VX_FEW)) {
         join(path, j->appdir, dll);
         if (file_exists(path)) m = -1;                       /* ships with the program */
+    }
+    if (m >= 0 && (g_map[m].ordinals & VX_OWN)) {
+        join(path, j->appdir, "dxgi.dll");
+        if (file_exists(path)) {
+            join(path, j->appdir, dll);
+            if (file_exists(path)) m = -1;
+        }
     }
     for (i = 0; dll[i] && i < 63; i++) wdll[i] = (unsigned char)dll[i];
     wdll[i] = 0;
@@ -623,6 +764,8 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
         }
         if (m < 0) {
             header(j);
+            n = thunk_names(p, thunk_rva, g_names, MAXNAMES, &ord);
+            if (n && !ord && !take_no(j, delay, g_names, n, wdll)) return;
             vxlog(j->log, L"  %s: DLL not found on this system%s", wdll, delay ? L" (loaded on demand)" : L"");
             j->unsupported++;
             return;
@@ -642,6 +785,7 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             DWORD w = 0;
             for (i = 0; i < n; i++) if (lookup(real, g_names[i]) < 0) miss[w++] = g_names[i];
             header(j);
+            if (!(w = take_no(j, delay, miss, w, wdll))) return;
             list_names(j, L"  ", miss, w);
             vxlog(j->log, L"    ^ %d missing from %s, no VistaExt replacement", (int)w, wdll);
             j->unsupported += (int)w;
@@ -679,7 +823,11 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
             const char **bad = g_names;
             DWORD w = 0;
             for (i = 0; i < n; i++) if (g_names[i]) bad[w++] = g_names[i];
-            list_names(j, L"  still missing: ", bad, w);
+            i = w - take_no(j, delay, bad, w, wdll);
+            uncovered -= i;
+            missing -= i;
+            notexp -= i < notexp ? i : notexp;
+            if (w -= i) list_names(j, L"  still missing: ", bad, w);
             j->unsupported += (int)uncovered;
         }
         if (ord && !((g_map[m].ordinals & VX_NUMBERS) && ordinals_ok(j, thunk_rva, real, comp))) {

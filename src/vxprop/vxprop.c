@@ -104,7 +104,7 @@ static void load(HWND d, page *p)
     /* 0: what all programs are told, 1: the real version, then each one */
     if (vx_global_version(global, 64)) { vx_parse_layer(global, &gl); g = gl.ver; }
 #if VX_OS < 602
-    if (g && g->major == 10 && g->build >= 22000 && !vx_wcsnicmp(l.args, VXP_CHROMIUM_ARGS, vx_wcslen(VXP_CHROMIUM_ARGS)))
+    if (g && g->major == 10 && g->build >= 22000 && vx_chromium_part(l.args))
         vx_wcscpyn(first, L"The same as all programs (Windows 10 for Chromium programs)", 120);      /* (common.c) */
     else
 #endif
@@ -128,11 +128,9 @@ static void load(HWND d, page *p)
     CheckDlgButton(d, IDC_WV2, l.webview2 ? BST_CHECKED : BST_UNCHECKED);
     {   /* the Chromium preset shows as its checkbox (src/vxcenter/window.c) */
         WCHAR *a = l.args;
-        SIZE_T n = vx_wcslen(VXP_CHROMIUM_ARGS);
-        SIZE_T g = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        BOOL chromium = FALSE;
-        if (!vx_wcsnicmp(a, VXP_CHROMIUM_ARGS, n) && (a[n] == 0 || a[n] == ' ')) { chromium = TRUE; a += n; }
-        else if (!vx_wcsnicmp(a, VX_CHROMIUM_GPU_ARGS, g) && (a[g] == 0 || a[g] == ' ')) { chromium = TRUE; a += g; }
+        SIZE_T n = vx_chromium_part(a);
+        BOOL chromium = n != 0;
+        a += n;
         CheckDlgButton(d, IDC_CHROMIUM, chromium ? BST_CHECKED : BST_UNCHECKED);
         if (chromium) while (*a == ' ') a++;
         SetDlgItemTextW(d, IDC_ARGS, a);

@@ -53,12 +53,17 @@ BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
 BOOL vxp_omaha_setup(const WCHAR *exe);      /* Omaha's online setup (Brave's): its server goes by the version */
 
+/* ---- lists to save (usage.c) ------------------------------------------------------- */
+/* Everything that a program, or each program and DLL in a folder and below, uses of
+ * Windows: how, what for, and who has it: Windows, VistaExt, nobody. As text in
+ * <out>, and as a table beside it (.csv). Only reads. step: told each file's name. */
+typedef struct { int files, uses, windows, vistaext, missing, at_start; } vxp_uses;
+BOOL vxp_uses_list(const WCHAR *path, const WCHAR *out, vxp_log_fn step, void *ctx, vxp_uses *u);
+/* every documented function of Windows that this Windows lacks with VistaExt, too: how many, or -1 */
+int  vxp_lacks_list(const WCHAR *out);
+
 /* ---- the settings a program needs (recommend.c) ---------------------------------- */
-/* Chromium and Electron programs are given these arguments.
- * "=1": Chromium only looks whether the switch is there. Electron's
- * app.enableSandbox(), which Slack and others call, takes the plain form away
- * again (RemoveNoSandboxSwitch, electron_api_app.cc) when Chromium has already
- * started without the sandbox's desktop, and the program crashes; this one stays. */
+/* Chromium and Electron programs are given these arguments (no graphics card). */
 #define VXP_CHROMIUM_ARGS VX_CHROMIUM_ARGS                  /* (vx.h) */
 /* The setting (layer string) for a program or a folder; "": none needed.
  * TRUE: it is a Chromium or Electron program. */
@@ -91,6 +96,7 @@ BOOL vxp_renew_start(const WCHAR *path);
 void vxp_arrive(const WCHAR *path, BOOL on);
 BOOL vxp_arriving(const WCHAR *path);
 void vxp_arrivals_end(void);
+void vxp_redists(BOOL on);                      /* Vista: vxrun answers for Microsoft's newest Visual C++ setups */
 BOOL vxp_is_runner(const WCHAR *image);          /* VistaExt's vxrun.exe or vxrunc.exe */
 /* what Windows is told about every registered program, on or off */
 int  vxp_memory_switch(BOOL on, vxp_log_fn log, void *ctx);

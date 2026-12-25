@@ -68,6 +68,36 @@ static int vx_refusal_asks(const WCHAR *t)
     return VX_ASKS_NEWER;
 }
 
+/* The other way round: it says it is made for older Windows than the one it
+ * was told (Multi Theft Auto's setup for Windows 7: "... is designed for old
+ * versions of Windows. Please download an alternative version"). It should be
+ * told the real one. Not "older versions of Windows are not supported". */
+static BOOL vx_refusal_older(const WCHAR *t)
+{
+    static const WCHAR *const olds[] = { L"old versions of Windows", L"older versions of Windows", L"earlier versions of Windows",
+                                         L"previous versions of Windows" };
+    static const WCHAR *const made[] = { L"designed for ", L"made for ", L"intended for ", L"meant for ", L"only for ", L"built for " };
+    const WCHAR *c;
+    UINT i, k;
+    for (c = t; *c; c++)
+        for (i = 0; i < sizeof(made) / sizeof(made[0]); i++) {
+            const WCHAR *e;
+            if (vx_wcsnicmp(c, made[i], vx_wcslen(made[i]))) continue;
+            for (e = c; *e && *e != '.' && *e != '\n'; e++)                         /* (in the same sentence) */
+                for (k = 0; k < sizeof(olds) / sizeof(olds[0]); k++) if (!vx_wcsnicmp(e, olds[k], vx_wcslen(olds[k]))) return TRUE;
+        }
+    return FALSE;
+}
+
+/* The version the crash window proposes: now, count and win10 are places in
+ * vx_osvers (now -1: none of those). A program made for Windows 10 is offered
+ * nothing older: Chromium stops itself there (Spotify). */
+static int vx_next_version(int now, int count, int win10, BOOL made_for_10)
+{
+    if (made_for_10) return now == win10 && win10 + 1 < count ? win10 + 1 : win10;
+    return now > 0 ? now - 1 : win10;
+}
+
 /* A program VistaExt runs, told the real Windows version, read it (kernelvx
  * notes that: vx_watch.version_read) and closed: did it close because of it?
  * Only a windowed program that ended within ten seconds, with an error code

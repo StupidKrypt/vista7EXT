@@ -6,7 +6,7 @@
 #define CENTER_INT_H
 #include "../vxpatch/patchlib.h"
 
-enum { OP_CHECK, OP_APPLY, OP_UNDO };
+enum { OP_CHECK, OP_APPLY, OP_UNDO, OP_USES, OP_LACKS };      /* (the last two: a list to save, usage.c) */
 
 typedef struct {
     int op;
@@ -14,6 +14,9 @@ typedef struct {
     WCHAR path[MAX_PATH], key[MAX_PATH], layer[600];
     vxp_stats st;
     int restored, failed;
+    WCHAR out[MAX_PATH];    /* OP_USES, OP_LACKS: the list */
+    vxp_uses uses;
+    int lacks;              /* (-1: the list could not be made) */
     BOOL cancelled;         /* the user said no to the administrator question */
 } job;
 
@@ -22,7 +25,7 @@ void job_as_admin(job *j, HWND wnd);                    /* by this program, run 
 BOOL job_message(const COPYDATASTRUCT *cd, vxp_log_fn log, void *ctx);     /* what that one sends */
 int  job_child(void);                                   /* "vxcenter /job ..." */
 
-int  center_window(const WCHAR *path, int show);
+int  center_window(const WCHAR *path, BOOL uses, int show);      /* uses: ask at once where to save what path uses */
 BOOL read_shortcut(const WCHAR *lnk, WCHAR *target, WCHAR *args, int cargs, WCHAR *dir);
 BOOL ends_with_i(const WCHAR *s, const WCHAR *end);
 #endif

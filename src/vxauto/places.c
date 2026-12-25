@@ -41,8 +41,8 @@ static BOOL skip_local_microsoft(const WCHAR *sub)
     return FALSE;
 }
 
-/* the program folder for a changed file: <root>\<name>, or under
- * AppData\Local\Programs or AppData\Local\Microsoft: <root>\<grp>\<name>. FALSE if skipped. */
+/* the program folder for a changed file: <root>\<name>, or under AppData\Local\Programs,
+ * AppData\Local\Microsoft or Program Files\VistaExt Apps: <root>\<grp>\<name>. FALSE if skipped. */
 BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
 {
     WCHAR first[MAX_PATH];
@@ -52,15 +52,19 @@ BOOL app_folder(const root *r, const WCHAR *rel, WCHAR *out)
     if (rel[i] != '\\' || skip_name(first, r->local)) return FALSE;          /* a file in the root itself */
     vx_wcscpyn(out, r->path, MAX_PATH);
     vx_wcscatn(out, L"\\", MAX_PATH);
-    if (r->local && (!vx_wcsicmp(first, L"Programs") || !vx_wcsicmp(first, L"Microsoft"))) {
-        BOOL is_ms = !vx_wcsicmp(first, L"Microsoft");
+    if (r->local ? !vx_wcsicmp(first, L"Programs") || !vx_wcsicmp(first, L"Microsoft") : !vx_wcsicmp(first, PACKAGES)) {
+        BOOL is_ms = r->local && !vx_wcsicmp(first, L"Microsoft");
         const WCHAR *s = rel + i + 1;
         n = 0;
         while (s[n] && s[n] != '\\' && n + 1 < MAX_PATH) n++;
         if (s[n] != '\\') return FALSE;
-        vx_wcscatn(out, is_ms ? L"Microsoft\\" : L"Programs\\", MAX_PATH);
+        vx_wcscatn(out, first, MAX_PATH);
+        vx_wcscatn(out, L"\\", MAX_PATH);
         vx_wcscpyn(first, s, n + 1 < MAX_PATH ? n + 1 : MAX_PATH);
         if (is_ms && skip_local_microsoft(first)) return FALSE;
+        /* a package being unpacked, or the one it replaces: msifix renames the folder when it is whole, which an open file would prevent */
+        n = vx_wcslen(first);
+        if (!r->local && n > 4 && (!vx_wcsicmp(first + n - 4, L".new") || !vx_wcsicmp(first + n - 4, L".old"))) return FALSE;
     }
     vx_wcscatn(out, first, MAX_PATH);
     return TRUE;
@@ -122,10 +126,43 @@ BOOL is_game_dir(const WCHAR *dir, const WCHAR *name)
         L"BEClient_x64.dll", L"BEClient.dll", L"EasyAntiCheat_EOS_Setup.exe", L"start_protected_game.exe",
         L".egstore" /* a game installed by Epic Games */, L"GameGuard", L"XIGNCODE",
         L"EAAntiCheat.GameServiceLauncher.exe" /* EA's own anti-cheat */,
-        L"RobloxPlayerBeta.exe", L"RobloxPlayerBeta.dll", L"RobloxStudioBeta.exe" };
+        L"RobloxPlayerBeta.exe", L"RobloxPlayerBeta.dll", L"RobloxStudioBeta.exe",
+        L"netc.dll", L"MTA\\netc.dll" /* Multi Theft Auto and games made from it: its anti-cheat; the starter lies above it */ };
     int i;
     for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) if (name && !vx_wcsicmp(name, names[i])) return TRUE;
     for (i = 0; i < (int)(sizeof(marks) / sizeof(marks[0])); i++) if (exists_in(dir, marks[i])) return TRUE;
+    return FALSE;
+}
+
+/* a folder that holds programs of all kinds: an anti-cheat's own folder in it (Easy
+ * Anti-Cheat installs into "Program Files (x86)") says nothing about the others */
+static BOOL shared_folder(const WCHAR *name, SIZE_T n)
+{
+    static const WCHAR *const names[] = { L"Program Files", L"Program Files (x86)", L"Common Files", L"ProgramData", L"Users",
+        L"AppData", L"Local", L"LocalLow", L"Roaming", L"Programs", L"Downloads", L"Desktop", L"Documents", L"Temp", L"VistaExt Apps" };
+    unsigned i;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (vx_wcslen(names[i]) == n && !vx_wcsnicmp(name, names[i], n)) return TRUE;
+    return FALSE;
+}
+
+/* The same for a folder anywhere below a game's: the anti-cheat's files lie in the game's
+ * own folder, its programs often in one below (Binaries\Win64). */
+BOOL in_game_dir(const WCHAR *dir)
+{
+    WCHAR p[MAX_PATH], name[MAX_PATH];
+    SIZE_T n, e;
+    BOOL first = TRUE;
+    vx_wcscpyn(p, dir, MAX_PATH);
+    n = vx_wcslen(p);
+    while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+    while (n > 3) {                                          /* (not the drive itself) */
+        for (e = n; n > 0 && p[n - 1] != '\\'; n--) ;
+        if (!first && shared_folder(p + n, e - n)) return FALSE;
+        vx_wcscpyn(name, p + n, MAX_PATH);
+        if (is_game_dir(p, name)) return TRUE;
+        first = FALSE;
+        if (n) p[--n] = 0;
+    }
     return FALSE;
 }
 

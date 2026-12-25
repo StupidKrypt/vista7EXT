@@ -145,6 +145,67 @@ VX_EXPORT HRESULT WINAPI vx_WindowsSubstring(HSTR s, UINT32 start, HSTR *out)
     return vx_WindowsSubstringWithSpecifiedLength(s, start, sl - start, out);
 }
 
+/* every "what" in it becomes "with" */
+static BOOL here(HSTR s, UINT32 at, HSTR what)
+{
+    UINT32 i;
+    if (what->len > s->len - at) return FALSE;
+    for (i = 0; i < what->len; i++) if (s->buf[at + i] != what->buf[i]) return FALSE;
+    return TRUE;
+}
+VX_EXPORT HRESULT WINAPI vx_WindowsReplaceString(HSTR s, HSTR what, HSTR with, HSTR *out)
+{
+    UINT32 i, j, n = 0, len = s ? s->len : 0, lr = with ? with->len : 0;
+    ULONGLONG total;
+    WCHAR *d;
+    if (!out) return E_INVALIDARG;
+    *out = NULL;
+    if (!what || !what->len) return E_INVALIDARG;
+    for (i = 0; i < len; ) if (here(s, i, what)) { n++; i += what->len; } else i++;
+    if (!n) return vx_WindowsDuplicateString(s, out);
+    total = len - (ULONGLONG)n * what->len + (ULONGLONG)n * lr;
+    if (total > HS_MAX) return E_OUTOFMEMORY;
+    if (!total) return S_OK;
+    if (!(*out = alloc_str((UINT32)total, &d))) return E_OUTOFMEMORY;
+    for (i = 0; i < len; )
+        if (here(s, i, what)) { for (j = 0; j < lr; j++) *d++ = with->buf[j]; i += what->len; }
+        else *d++ = s->buf[i++];
+    return S_OK;
+}
+
+/* For debuggers: where another process's string lies. "read" gets that process's memory. */
+typedef HRESULT (WINAPI *inspect_cb)(void *ctx, UINT_PTR at, UINT32 n, BYTE *to);
+typedef HRESULT (WINAPI *inspect_cb2)(void *ctx, ULONG64 at, UINT32 n, BYTE *to);
+static HRESULT inspect(ULONG64 at, USHORT machine, inspect_cb read, inspect_cb2 read2, void *ctx, UINT32 *len, ULONG64 *text)
+{
+    UINT32 h[6];                                    /* the start of vx_hstr: flags, length, two unused, the address */
+    UINT32 n = machine == IMAGE_FILE_MACHINE_AMD64 ? 24 : 20;
+    HRESULT hr;
+    *len = 0;
+    *text = 0;
+    if (!at) return S_OK;                           /* the empty string */
+    h[5] = 0;
+    if (FAILED(hr = read2 ? read2(ctx, at, n, (BYTE *)h) : read(ctx, (UINT_PTR)at, n, (BYTE *)h))) return hr;
+    if (h[0] & ~(UINT32)HS_REF) return E_INVALIDARG;
+    *len = h[1];
+    *text = h[4] | (ULONG64)h[5] << 32;
+    return S_OK;
+}
+VX_EXPORT HRESULT WINAPI vx_WindowsInspectString(UINT_PTR s, USHORT machine, inspect_cb read, void *ctx, UINT32 *len, UINT_PTR *text)
+{
+    ULONG64 t;
+    HRESULT hr;
+    if (!len || !text || !read || (machine != IMAGE_FILE_MACHINE_I386 && (machine != IMAGE_FILE_MACHINE_AMD64 || sizeof(void *) == 4))) return E_INVALIDARG;
+    hr = inspect(s, machine, read, NULL, ctx, len, &t);
+    *text = (UINT_PTR)t;
+    return hr;
+}
+VX_EXPORT HRESULT WINAPI vx_WindowsInspectString2(ULONG64 s, USHORT machine, inspect_cb2 read, void *ctx, UINT32 *len, ULONG64 *text)
+{
+    if (!len || !text || !read || (machine != IMAGE_FILE_MACHINE_I386 && machine != IMAGE_FILE_MACHINE_AMD64)) return E_INVALIDARG;
+    return inspect(s, machine, NULL, read, ctx, len, text);
+}
+
 VX_EXPORT HRESULT WINAPI vx_WindowsPreallocateStringBuffer(UINT32 len, WCHAR **buf, HSTR *handle)
 {
     WCHAR *d;
@@ -239,6 +300,7 @@ HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);    
 HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);     /* uisettings.c */
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);  /* analytics.c */
+HRESULT nopackage_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);                 /* nopackage.c */
 
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
@@ -249,6 +311,7 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void *
     if (cls && uisettings_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     if (cls && analytics_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG)
         return *f ? S_OK : E_NOINTERFACE;
+    if (cls && nopackage_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
     return json_factory(cls, riid, f);
 }
 

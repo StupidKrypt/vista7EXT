@@ -24,7 +24,7 @@
 enum {
     IDC_PATH = 100, IDC_BROWSE, IDC_FOLDER, IDC_VER, IDC_WV2, IDC_CHROMIUM, IDC_ARGS,
     IDC_CHECK, IDC_APPLY, IDC_UNDO, IDC_RUN, IDC_CLOSE, IDC_LOG, IDC_STATUS,
-    IDC_ONOFF, IDC_ONTITLE, IDC_ONTEXT, IDC_MORE, IDC_LINKS, IDC_HEADING,
+    IDC_ONOFF, IDC_ONTITLE, IDC_ONTEXT, IDC_MORE, IDC_LINKS, IDC_LISTS, IDC_HEADING,
     /* Global controls */
     IDC_AUTO, IDC_GLOBAL_GPU, IDC_GLOBAL_VER, IDC_RESET,
     /* Registered apps & folders list */
@@ -162,16 +162,9 @@ static void load_settings(void)
         CheckDlgButton(g_wnd, g_shim_boxes[k].id, (l.shims & g_shim_boxes[k].bit) ? BST_CHECKED : BST_UNCHECKED);
     {   /* Split off either Chromium preset (software or HW-GPU) so it shows as the checkbox. */
         WCHAR *a = l.args;
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS);
-        SIZE_T gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        BOOL chromium = FALSE;
-        if (!vx_wcsnicmp(a, VXP_CHROMIUM_ARGS, cl) && (a[cl] == 0 || a[cl] == ' ')) {
-            chromium = TRUE;
-            a += cl;
-        } else if (!vx_wcsnicmp(a, VX_CHROMIUM_GPU_ARGS, gl) && (a[gl] == 0 || a[gl] == ' ')) {
-            chromium = TRUE;
-            a += gl;
-        }
+        SIZE_T n = vx_chromium_part(a);
+        BOOL chromium = n != 0;
+        a += n;
         CheckDlgButton(g_wnd, IDC_CHROMIUM, chromium ? BST_CHECKED : BST_UNCHECKED);
         if (chromium) while (*a == ' ') a++;
         SetWindowTextW(item(IDC_ARGS), a);
@@ -262,9 +255,7 @@ static void format_opts(const vx_layer *l, WCHAR *out, SIZE_T cch)
     if (sh[0]) vx_wcscatn(out, sh, cch);
     if (l->webview2) { if (out[0]) vx_wcscatn(out, L" ", cch); vx_wcscatn(out, L"WV2", cch); }
     if (l->args[0]) {
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS), gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        if ((!vx_wcsnicmp(l->args, VXP_CHROMIUM_ARGS, cl) && (l->args[cl] == 0 || l->args[cl] == ' ')) ||
-            (!vx_wcsnicmp(l->args, VX_CHROMIUM_GPU_ARGS, gl) && (l->args[gl] == 0 || l->args[gl] == ' '))) {
+        if (vx_chromium_part(l->args)) {
             if (out[0]) vx_wcscatn(out, L" ", cch);
             vx_wcscatn(out, L"Chromium", cch);
         } else {
@@ -460,7 +451,7 @@ static void refresh_list(void)
 static DWORD WINAPI worker(LPVOID p)
 {
     job *j = p;
-    if (j->op == OP_CHECK || g_admin) job_do(j, log_line, NULL);
+    if (j->op == OP_CHECK || j->op == OP_USES || j->op == OP_LACKS || g_admin) job_do(j, log_line, NULL);
     else job_as_admin(j, g_wnd);
     if (!PostMessageW(g_wnd, WM_VX_DONE, 0, (LPARAM)j)) HeapFree(GetProcessHeap(), 0, j);
     return 0;
@@ -532,6 +523,74 @@ static void start_job(int op)
     if (!start_thread(worker, j)) HeapFree(GetProcessHeap(), 0, j);
 }
 
+/* ---- lists to save: what a program uses, what VistaExt lacks (vxpatch/usage.c) ---- */
+static BOOL ask_where(const WCHAR *name, WCHAR *out)
+{
+    static const COMDLG_FILTERSPEC types[] = { { L"Text, with a table (.csv) beside it", L"*.txt" } };
+    IFileSaveDialog *d;
+    IShellItem *it;
+    WCHAR *p;
+    DWORD opt;
+    BOOL ok = FALSE;
+    if (FAILED(CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&d))) return FALSE;
+    d->lpVtbl->GetOptions(d, &opt);
+    d->lpVtbl->SetOptions(d, opt | FOS_FORCEFILESYSTEM);
+    d->lpVtbl->SetTitle(d, L"Save the list");
+    d->lpVtbl->SetFileTypes(d, 1, types);
+    d->lpVtbl->SetDefaultExtension(d, L"txt");
+    d->lpVtbl->SetFileName(d, name);
+    if (SUCCEEDED(d->lpVtbl->Show(d, g_wnd)) && SUCCEEDED(d->lpVtbl->GetResult(d, &it))) {
+        if (SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &p))) {
+            if ((ok = vx_wcslen(p) < MAX_PATH - 4)) vx_wcscpyn(out, p, MAX_PATH);
+            CoTaskMemFree(p);
+        }
+        it->lpVtbl->Release(it);
+    }
+    d->lpVtbl->Release(d);
+    return ok;
+}
+
+static void start_list(int op)
+{
+    WCHAR name[MAX_PATH + 40], out[MAX_PATH];
+    const WCHAR *p, *last;
+    job *j;
+    if (g_busy) return;
+    if (op == OP_USES) {
+        if (!take_path()) return;
+        for (p = last = g_path; *p; p++) if (*p == '\\' && p[1]) last = p + 1;
+        wsprintfW(name, L"What %s uses.txt", last[1] == ':' ? L"this drive" : last);
+    } else vx_wcscpyn(name, L"What VistaExt lacks.txt", MAX_PATH);
+    if (!ask_where(name, out)) return;
+    if (!(j = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) return;
+    j->op = op;
+    j->isdir = g_isdir;
+    if (op == OP_USES) vx_wcscpyn(j->path, g_path, MAX_PATH);
+    vx_wcscpyn(j->out, out, MAX_PATH);
+    SendMessageW(item(IDC_LOGPICK), CB_SETCURSEL, 0, 0);
+    SetWindowTextW(g_log, L"");
+    status(ST_BUSY, op == OP_USES ? L"Looking at every file. A big program takes a minute..." : L"Looking for every function of Windows...");
+    set_busy(TRUE);
+    if (!start_thread(worker, j)) HeapFree(GetProcessHeap(), 0, j);
+}
+
+static void list_done(const job *j)
+{
+    WCHAR s[300];
+    if (j->failed) {
+        status(ST_WARN, j->op == OP_USES && !j->uses.files ? L"There is no program in this folder."
+                      : j->op == OP_LACKS ? L"The list could not be made. Choose another folder for it; if that does not help, install VistaExt again."
+                                          : L"The list could not be saved there. Choose another folder for it.");
+        return;
+    }
+    if (j->op == OP_USES)
+        wsprintfW(s, L"Saved. %d files use %d things of Windows; %d are missing, %d of them needed at start.",
+                  j->uses.files, j->uses.uses, j->uses.missing, j->uses.at_start);
+    else wsprintfW(s, L"Saved. %d functions of Windows are missing here, with VistaExt too.", j->lacks);
+    status(j->op == OP_USES && j->uses.at_start ? ST_WARN : ST_INFO, s);
+    ShellExecuteW(g_wnd, NULL, j->out, NULL, NULL, SW_SHOWNORMAL);
+}
+
 static void say_result(const job *j)
 {
     WCHAR s[300];
@@ -558,7 +617,8 @@ static void say_result(const job *j)
 static void job_done(job *j)
 {
     set_busy(FALSE);
-    if (j->cancelled) status(ST_PLAIN, L"Nothing was changed.");
+    if (j->op == OP_USES || j->op == OP_LACKS) list_done(j);
+    else if (j->cancelled) status(ST_PLAIN, L"Nothing was changed.");
     else {
         say_result(j);
         if (j->op != OP_CHECK) {
@@ -838,13 +898,13 @@ static void load_selected_log(void)
 /* ---- help --------------------------------------------------------------------- */
 static void show_updates(void)
 {
-    static WCHAR list[6000];
-    int n = prereq_list(list, 6000, TRUE);
+    static WCHAR list[PREREQ_CCH];
+    int n = prereq_list(list, PREREQ_CCH, TRUE);
     if (!n) {
         ui_tell(g_wnd, TD_INFORMATION_ICON, L"No updates are missing", L"This PC has the Microsoft updates VistaExt looks for.");
         return;
     }
-    vx_wcscatn(list, L"\n\n" PREREQ_WHERE, 6000);
+    vx_wcscatn(list, L"\n\n" PREREQ_WHERE, PREREQ_CCH);
     ui_tell_links(g_wnd, TD_INFORMATION_ICON, n == 1 ? L"This PC lacks an update that many programs need"
                                                : L"This PC lacks updates that many programs need", list);
 }
@@ -1020,6 +1080,8 @@ static void link_clicked(const WCHAR *id)
     else if (!vx_wcsicmp(id, L"log")) open_current_log_notepad();
     else if (!vx_wcsicmp(id, L"diag")) save_diagnostics();
     else if (!vx_wcsicmp(id, L"check")) start_job(OP_CHECK);
+    else if (!vx_wcsicmp(id, L"uses")) start_list(OP_USES);
+    else if (!vx_wcsicmp(id, L"lacks")) start_list(OP_LACKS);
 }
 
 static void ensure_tray(void)
@@ -1145,7 +1207,11 @@ static int build_program(int y)
     y += 24;
     add(L"STATIC", L"&Start-up args:", 0, MARGIN, y + 4, COL2 - MARGIN - 6, 16, -1, 0);
     add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, COL2, y, RIGHT - COL2, 22, IDC_ARGS, WS_EX_CLIENTEDGE);
-    y += 30;
+    y += 28;
+    add(L"STATIC", L"Save a list:", 0, MARGIN, y, COL2 - MARGIN - 6, 16, -1, 0);
+    add(WC_LINK, L"<a id=\"uses\">What this program or folder uses, and what is missing</a>      <a id=\"lacks\">What VistaExt lacks</a>",
+        WS_TABSTOP, COL2, y, RIGHT - COL2, 17, IDC_LISTS, 0);
+    y += 24;
     g_status_y = y;
     add(L"STATIC", L"", SS_NOPREFIX, MARGIN + 22, y, RIGHT - MARGIN - 22, 36, IDC_STATUS, 0);
     g_bar = add(PROGRESS_CLASSW, L"", PBS_MARQUEE, MARGIN + 22, y + 18, RIGHT - MARGIN - 22, 12, -1, 0);
@@ -1281,7 +1347,7 @@ static LRESULT on_notify(const NMHDR *n)
         g_sort_col = col;
         sort_list();
     }
-    if ((n->code == NM_CLICK || n->code == NM_RETURN) && n->idFrom == IDC_LINKS && !g_busy)
+    if ((n->code == NM_CLICK || n->code == NM_RETURN) && (n->idFrom == IDC_LINKS || n->idFrom == IDC_LISTS) && !g_busy)
         link_clicked(((const NMLINK *)n)->item.szID);
     return 0;
 }
@@ -1410,9 +1476,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 static void first_status(void)
 {
-    static WCHAR list[6000];
+    static WCHAR list[PREREQ_CCH];
     WCHAR m[160];
-    int n = is_on() ? prereq_missing(list, 6000) : 0;
+    int n = is_on() ? prereq_missing(list, PREREQ_CCH) : 0;
     if (n) {
         wsprintfW(m, n == 1 ? L"This PC lacks an update that many programs need. Click Logs & diagnostics -> Missing updates."
                             : L"This PC lacks %d updates that many programs need. Click Logs & diagnostics -> Missing updates.", n);
@@ -1420,7 +1486,7 @@ static void first_status(void)
     } else status(ST_PLAIN, L"Select a registered app above to edit its profile/shims, or click Add App / Add Folder.");
 }
 
-int center_window(const WCHAR *path, int show)
+int center_window(const WCHAR *path, BOOL uses, int show)
 {
     INITCOMMONCONTROLSEX icc = {
         sizeof(icc), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS | ICC_LISTVIEW_CLASSES
@@ -1453,7 +1519,8 @@ int center_window(const WCHAR *path, int show)
     ui_cues(g_wnd);
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);
-    if (path && path[0]) use_path(path);
+    if (path && path[0] && uses) { use_path_ex(path, FALSE); start_list(OP_USES); }
+    else if (path && path[0]) use_path(path);
     ui_run(g_wnd);
     return 0;
 }

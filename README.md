@@ -18,7 +18,9 @@ Nothing has to be done per program. Download a setup or install a program as usu
 
 - **A program does not start:** right-click it (or its shortcut) and choose **Open with VistaExt**.
 - **A program's settings:** right-click it (or its shortcut), choose **Properties** and the tab **VistaExt**, next to **Compatibility**: whether VistaExt runs it, the Windows version it is told, and its other settings.
-- **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, the log, "Show this icon when Windows starts".
+- **What a program needs, and what is missing:** right-click its folder and choose **What does it use? (VistaExt)** (on a program: hold Shift; or open VistaExt and click the link under the program's settings). VistaExt looks at every file, starts none, and saves a list where you want it: each function, DLL and class of Windows it uses, whether at start, when needed or by name, what that is for, and who has it: this Windows, VistaExt, or no one. Beside the text lies the same as a table (`.csv`). It says what the files ask for; it cannot see what is packed or encrypted in them, nor COM objects asked for by number.
+- **What VistaExt lacks:** the link next to it saves every documented function of Windows that this PC does not have, with VistaExt too. From a command prompt: `vxctl uses <program or folder> [list.txt]` and `vxctl lacks [list.txt]`.
+- **The icon next to the clock:** a click shows whether VistaExt is on and has the switch; a right click opens the menu: the Windows version programs are told (Windows 10 at first), error reports, copying them to a USB drive or a folder by itself, the log, "Show this icon when Windows starts".
 - **VistaExt in the Start menu:** the same switch (also in Safe Mode), and the settings of a single program or folder.
 - **Turning it off** takes it out of Windows without a restart. Programs that are running keep it until they are closed.
 - **Safe Mode:** VistaExt does nothing there, and Windows does not need it to start. From a command prompt: `"%ProgramFiles%\VistaExt\vxauto.exe" /disable`.
@@ -31,6 +33,7 @@ Nothing has to be done per program. Download a setup or install a program as usu
 1. **First, Microsoft's updates.** Most current programs need some updates and runtimes that a freshly installed Vista, 7, 8 or 8.1 lacks. The last page of VistaExt's setup lists the ones this PC is missing, with links to Microsoft. You can see the list again later: open VistaExt from the Start menu, click **More options**, then **Missing updates**. Install them in the order shown and restart when asked. The most important ones:
    - the Universal C Runtime (KB2999226, or KB3118401 on 7 and 8.1): without it many programs say "could not start" or "api-ms-win-crt-... is missing";
    - on Vista, the Platform Update (KB971644): browsers, Discord, Spotify and other programs built on Chromium do not start without it;
+   - on Vista, Microsoft's newest Visual C++ runtime and shader compiler, which do not install there: VistaExt's setup downloads them from Microsoft for the programs it runs (about 45 MB; you can untick it);
    - on 7 and 8, the shader compiler (KB4019990): without it some windows stay black;
    - on 8.1, the "Update" KB2919355 (with KB2919442 before it), which the list does not name but the other updates need;
    - the Visual C++ runtimes (2005 to 2022, 32-bit and on 64-bit Windows also 64-bit) and .NET Framework.
@@ -40,7 +43,8 @@ Nothing has to be done per program. Download a setup or install a program as usu
 3. **If the setup says your Windows is too old**, close it. If the icon next to the clock then says **"Start it again"**, do that: VistaExt now tells the setup the newer Windows. If no such tip appears, right-click the setup and choose **Open with VistaExt**.
 4. **If the program does not start the first time** right after the setup, start it again. VistaExt sets up a new program a few seconds after its files are written; a start before that fails once.
 5. **For an `.msi` package**, double-click it. Do not run it with `msiexec` from a command prompt: then VistaExt does not see it.
-6. **If a program still fails**, look at the tip next to the clock and at the error report it names (in `%ProgramData%\VistaExt Diagnostics\errors`): it says in plain words what was missing and what to do. Then try **Open with VistaExt**, or another Windows version in the program's **Properties**, tab **VistaExt**. Windows 10, the default, works with more programs than Windows 11.
+6. **An `.msix`, `.appx`, `.msixbundle` or `.appxbundle` package** (Claude's offline installer, for example), double-click too. Windows before 10 does not know these files; VistaExt checks the signature, asks, and installs the program with its Start menu entry. Remove it in *Programs and Features*. Store apps in the narrow sense (not desktop programs) cannot run here, and VistaExt says so.
+7. **If a program still fails**, look at the tip next to the clock and at the error report it names (in `%ProgramData%\VistaExt Diagnostics\errors`): it says in plain words what was missing and what to do. Then try **Open with VistaExt**, or another Windows version in the program's **Properties**, tab **VistaExt**. Windows 10, the default, works with more programs than Windows 11.
 
 [KNOWN_RISKS.md](KNOWN_RISKS.md) §0 lists the install problems known so far and what to do about each; §7 and §11 list the programs that were tried. Every other program is untested.
 
@@ -53,11 +57,12 @@ Nothing has to be done per program. Download a setup or install a program as usu
 | **`vxload.dll`** | Points the program's imports, and those of every DLL that is not Windows' own, at VistaExt's DLLs while they load. In memory only: files and their signatures stay as they are. |
 | **The companion DLLs** `kernelvx`, `uservx`, `advapivx`, … | One for each Windows DLL with gaps. They have the functions this Windows lacks and pass everything else on to Windows itself. |
 | **`vxapi.dll`** | All API sets (`api-ms-win-…`) in one file. |
+| **`vxno.dll`** | Answers "not supported" for functions neither this Windows nor VistaExt has, so that a program that names one still starts. |
 | **DLLs Windows does not have** | `combase`, `shcore`, `d3d12`, `dcomp`, Vista's `kernelbase` and `bcryptprimitives`, under names of VistaExt's own, so that only programs it runs find them. |
 | **`vxrun.exe`** | Windows refuses to start a program whose header asks for a newer Windows. For such a program it starts `vxrun` (a `Debugger` entry), which starts the real one with everything it was given and ends with its exit code. Programs VistaExt runs start such programs themselves. |
 | **The told version** | The same everywhere: `GetVersionEx`, `RtlGetVersion`, `VerifyVersionInfo`, the registry, WMI, the file version of `kernel32`. For all programs together, or for one program or folder. |
 | **`secvx.dll`** | Vista has no TLS 1.2. Programs VistaExt runs get it from here (BearSSL); the server's certificate is still checked by Windows. |
-| **`msifix`** | Double-clicking an `.msi` goes through it. A package that refuses this Windows is installed from a corrected copy, kept in `ProgramData\VistaExt\Packages` because Windows Installer needs it for repairs. |
+| **`msifix`** | Double-clicking an `.msi` goes through it. A package that refuses this Windows is installed from a corrected copy, kept in `ProgramData\VistaExt\Packages` because Windows Installer needs it for repairs. It also installs Windows 10's packages (`.msix`, `.appx`) into `Program Files\VistaExt Apps`: only signed ones, unchanged since, by the publisher they name. |
 | **The crash window** `vxwatch.exe` | Says in plain words what happened and starts the program again, told another version if you like. |
 | **Driver safeguard** | A program told another version may not install a driver that Windows loads while starting. |
 | **WebView2** | `vx-webview2-setup.cmd` sets up an extracted *Fixed Version* runtime for programs that need one. |
@@ -111,11 +116,11 @@ Its `tests/README.md` explains how to run each level.
 - **Coverage is what's listed.** It adds several hundred functions. Big frameworks (recent Chromium/Electron, .NET 8+, Qt 6) may need more; `vxpatch /check` and the VistaExt window list what's still missing.
 - **Extra start-up options** reach programs that read their command line through `GetCommandLine` in their own code, which includes Chromium, Electron and statically linked programs. Programs built with the shared C runtime (`ucrtbase.dll`, `msvcrt.dll`) get `argv` from the runtime, which reads the command line itself, so they don't see the extra options.
 - **Some features are stubbed:** touch, pointer and gesture input; per-monitor DPI (Vista has one DPI); display configuration APIs; Windows Runtime classes (`RoGetActivationFactory` returns "class not registered"); `CreatePseudoConsole`. Programs are told the feature isn't available.
-- **Protections this Windows can't give are refused, not faked:** process mitigation policies other than DEP (`SetProcessMitigationPolicy` fails with `ERROR_NOT_SUPPORTED`), and on Vista keeping a window out of screen captures (`SetWindowDisplayAffinity`). A program must not believe it is protected when it is not; one that insists on the protection stops, as it would on this Windows without VistaExt.
+- **Protections this Windows can't give:** a program that asks for one of Windows 10's process protections (`SetProcessMitigationPolicy`, other than DEP) is told that it worked where this Windows does not know the protection, because many programs stop otherwise; the protection is not there, and the program runs with what this Windows has. On Vista, keeping a window out of screen captures (`SetWindowDisplayAffinity`) is refused: a window can always be captured there.
 - **WebView2:** Microsoft's newest runtimes need Windows 10. VistaExt can point programs at a Fixed Version runtime, but whether runtime 109 starts on Vista has not been tested, and programs built with a newer WebView2 SDK may insist on a newer runtime. Supplying the runtime is up to you (it isn't redistributed here).
 - **Custom actions inside MSI packages:** `msifix` changes the DLLs stored in its own copy of the package; this is verified with Windows Installer on Vista, 7, 8 and 8.1 (the VM suites). Script custom actions are not changed. The program files the package installs are not changed either: the VistaExt service looks at them like any other new program.
 - **No program file is changed** (since 1.5), so signatures stay valid. Only the DLLs inside VistaExt's own copy of an `.msi` package are changed, as above.
 
 ## License
 
-GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0). `secvx.dll` for Vista contains BearSSL by Thomas Pornin (MIT licence, `third_party/bearssl/LICENSE.txt`).
+GPL-2.0-or-later (see `LICENSE.txt`). The API-set name lists come from One-Core-API-Source (GPL-2.0). `secvx.dll` for Vista contains BearSSL by Thomas Pornin (MIT licence, `third_party/bearssl/LICENSE.txt`). What Windows' functions are for (`winapi.txt`) comes from Microsoft's documentation (Creative Commons Attribution 4.0). [THIRD_PARTY.md](THIRD_PARTY.md) has the sources.

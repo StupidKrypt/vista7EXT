@@ -282,6 +282,8 @@ VX_EXPORT DWORD WINAPI vx_CM_MapCrToWin32Err(CONFIGRET cr, DWORD dflt)
     return dflt;
 }
 
+#endif
+
 /* ---- device properties by key -----------------------------------------------
  * Windows 7's cfgmgr32 has them; Vista's has not, but its setupapi gives the same
  * properties for a device or an interface in a "device information set". hidapi and
@@ -294,6 +296,7 @@ static struct {
     BOOL (WINAPI *open_if)(HDEVINFO, PCWSTR, DWORD, PSP_DEVICE_INTERFACE_DATA);
     BOOL (WINAPI *get)(HDEVINFO, PSP_DEVINFO_DATA, const VX_DEVPROPKEY *, ULONG *, BYTE *, DWORD, DWORD *, DWORD);
     BOOL (WINAPI *get_if)(HDEVINFO, PSP_DEVICE_INTERFACE_DATA, const VX_DEVPROPKEY *, ULONG *, BYTE *, DWORD, DWORD *, DWORD);
+    HMODULE dll;
 } g_su;
 
 static BOOL setupapi(void)
@@ -309,6 +312,7 @@ static BOOL setupapi(void)
                 vx_wcscpyn(sp + sn + 1, L"setupapi.dll", MAX_PATH - sn - 1);
                 m = LoadLibraryExW(sp, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
             }
+            g_su.dll = m;
 #define F(member, name) (*(FARPROC *)&g_su.member = m ? GetProcAddress(m, name) : NULL) != NULL
             InterlockedExchange(&state, (F(create, "SetupDiCreateDeviceInfoList") && F(destroy, "SetupDiDestroyDeviceInfoList") &&
                     F(open, "SetupDiOpenDeviceInfoW") && F(open_if, "SetupDiOpenDeviceInterfaceW") &&
@@ -343,23 +347,241 @@ static CONFIGRET property(PCWSTR id, PCWSTR path, const VX_DEVPROPKEY *key, ULON
     return e == ERROR_ACCESS_DENIED ? CR_ACCESS_DENIED : e == ERROR_INVALID_DATA ? CR_INVALID_PROPERTY : CR_FAILURE;
 }
 
-VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_PropertyW(DWORD dev, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+#if VX_OS < 601
+static CONFIGRET id_of(DWORD dev, WCHAR *id)
 {
-    static CONFIGRET (WINAPI * volatile id_of)(DWORD, PWSTR, ULONG, ULONG);
+    static CONFIGRET (WINAPI * volatile f)(DWORD, PWSTR, ULONG, ULONG);
+    if (!f) f = (CONFIGRET (WINAPI *)(DWORD, PWSTR, ULONG, ULONG))(void *)GetProcAddress(GetModuleHandleW(CFG), "CM_Get_Device_IDW");
+    return f ? f(dev, id, MAX_DEVICE_ID_LEN + 1, 0) : CR_FAILURE;
+}
+
+/* The forms ending in _Ex take another PC, too. Windows 8 has done away with that, and
+ * setupapi would need its name where this has only a handle: not implemented. */
+#define HERE(machine) do { if (machine) return CR_CALL_NOT_IMPLEMENTED; } while (0)
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_Property_ExW(DWORD dev, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags, HANDLE machine)
+{
     WCHAR id[MAX_DEVICE_ID_LEN + 1];
     CONFIGRET cr;
     VX_TRACE("CM_Get_DevNode_PropertyW");
     if (flags) return CR_INVALID_FLAG;
-    if (!id_of) id_of = (CONFIGRET (WINAPI *)(DWORD, PWSTR, ULONG, ULONG))(void *)GetProcAddress(GetModuleHandleW(CFG), "CM_Get_Device_IDW");
-    if (!id_of) return CR_FAILURE;
-    if ((cr = id_of(dev, id, MAX_DEVICE_ID_LEN + 1, 0))) return cr;
+    HERE(machine);
+    if ((cr = id_of(dev, id))) return cr;
     return property(id, NULL, key, type, buf, size);
 }
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_PropertyW(DWORD dev, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+{
+    return vx_CM_Get_DevNode_Property_ExW(dev, key, type, buf, size, flags, NULL);
+}
 
-VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_PropertyW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_Property_ExW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags, HANDLE machine)
 {
     VX_TRACE("CM_Get_Device_Interface_PropertyW");
     if (flags) return CR_INVALID_FLAG;
+    HERE(machine);
     return path ? property(NULL, path, key, type, buf, size) : CR_INVALID_POINTER;
 }
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_PropertyW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags)
+{
+    return vx_CM_Get_Device_Interface_Property_ExW(path, key, type, buf, size, flags, NULL);
+}
+
+/* The other half: which properties there are, setting them, and those of a device class
+ * (setupapi.h; its names for "installer class" and "interface class" are 1 and 2, here 0 and 1). */
+#ifndef CR_NO_SUCH_REGISTRY_KEY
+#define CR_NO_SUCH_REGISTRY_KEY 0x2E
 #endif
+static CONFIGRET result(BOOL ok)
+{
+    DWORD e = ok ? 0 : GetLastError();
+    switch (e) {
+    case 0:                         return CR_SUCCESS;
+    case ERROR_INSUFFICIENT_BUFFER: return CR_BUFFER_SMALL;
+    case ERROR_NOT_FOUND:           return CR_NO_SUCH_VALUE;
+    case ERROR_ACCESS_DENIED:       return CR_ACCESS_DENIED;
+    case ERROR_INVALID_DATA:        return CR_INVALID_DATA;
+    case ERROR_NOT_ENOUGH_MEMORY:   return CR_OUT_OF_MEMORY;
+    case ERROR_INVALID_CLASS: case ERROR_NO_SUCH_INTERFACE_CLASS: return CR_NO_SUCH_REGISTRY_KEY;
+    case ERROR_INVALID_REG_PROPERTY: return CR_INVALID_PROPERTY;
+    }
+    return CR_FAILURE;
+}
+#define SU(name, args) BOOL (WINAPI *su)args = setupapi() ? (void *)GetProcAddress(g_su.dll, name) : NULL; if (!su) return CR_FAILURE
+
+/* one device (id) or interface (path) in a set of its own */
+typedef struct { HDEVINFO set; SP_DEVINFO_DATA dev; SP_DEVICE_INTERFACE_DATA ifc; } one;
+static CONFIGRET find(one *o, PCWSTR id, PCWSTR path)
+{
+    if (!setupapi() || (o->set = g_su.create(NULL, NULL)) == INVALID_HANDLE_VALUE) return CR_FAILURE;
+    o->dev.cbSize = sizeof(o->dev);
+    o->ifc.cbSize = sizeof(o->ifc);
+    if (path ? g_su.open_if(o->set, path, 0, &o->ifc) : g_su.open(o->set, id, NULL, 0, &o->dev)) return CR_SUCCESS;
+    g_su.destroy(o->set);
+    return path ? CR_NO_SUCH_DEVICE_INTERFACE : CR_NO_SUCH_DEVNODE;
+}
+
+static CONFIGRET keys_of(PCWSTR id, PCWSTR path, VX_DEVPROPKEY *keys, ULONG *count)
+{
+    one o;
+    CONFIGRET cr;
+    DWORD need = 0;
+    SU(path ? "SetupDiGetDeviceInterfacePropertyKeys" : "SetupDiGetDevicePropertyKeys", (HDEVINFO, void *, VX_DEVPROPKEY *, DWORD, DWORD *, DWORD));
+    if (!count || (*count && !keys)) return CR_INVALID_POINTER;
+    if ((cr = find(&o, id, path))) return cr;
+    cr = result(su(o.set, path ? (void *)&o.ifc : &o.dev, *count ? keys : NULL, *count, &need, 0));
+    g_su.destroy(o.set);
+    if (cr == CR_SUCCESS || cr == CR_BUFFER_SMALL) *count = need;
+    return cr;
+}
+
+static CONFIGRET set_one(PCWSTR id, PCWSTR path, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size)
+{
+    one o;
+    CONFIGRET cr;
+    SU(path ? "SetupDiSetDeviceInterfacePropertyW" : "SetupDiSetDevicePropertyW", (HDEVINFO, void *, const VX_DEVPROPKEY *, ULONG, const BYTE *, DWORD, DWORD));
+    if (!key || (size && !buf)) return CR_INVALID_POINTER;
+    if ((cr = find(&o, id, path))) return cr;
+    cr = result(su(o.set, path ? (void *)&o.ifc : &o.dev, key, type, buf, size, 0));
+    g_su.destroy(o.set);
+    return cr;
+}
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_Property_Keys_Ex(DWORD dev, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags, HANDLE machine)
+{
+    WCHAR id[MAX_DEVICE_ID_LEN + 1];
+    CONFIGRET cr;
+    VX_TRACE("CM_Get_DevNode_Property_Keys");
+    if (flags) return CR_INVALID_FLAG;
+    HERE(machine);
+    return (cr = id_of(dev, id)) ? cr : keys_of(id, NULL, keys, count);
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_DevNode_Property_Keys(DWORD dev, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags) { return vx_CM_Get_DevNode_Property_Keys_Ex(dev, keys, count, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_Property_Keys_ExW(PCWSTR path, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags, HANDLE machine)
+{
+    VX_TRACE("CM_Get_Device_Interface_Property_KeysW");
+    if (flags) return CR_INVALID_FLAG;
+    HERE(machine);
+    return path ? keys_of(NULL, path, keys, count) : CR_INVALID_POINTER;
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Device_Interface_Property_KeysW(PCWSTR path, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags) { return vx_CM_Get_Device_Interface_Property_Keys_ExW(path, keys, count, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_DevNode_Property_ExW(DWORD dev, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags, HANDLE machine)
+{
+    WCHAR id[MAX_DEVICE_ID_LEN + 1];
+    CONFIGRET cr;
+    VX_TRACE("CM_Set_DevNode_PropertyW");
+    if (flags) return CR_INVALID_FLAG;
+    HERE(machine);
+    return (cr = id_of(dev, id)) ? cr : set_one(id, NULL, key, type, buf, size);
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_DevNode_PropertyW(DWORD dev, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags) { return vx_CM_Set_DevNode_Property_ExW(dev, key, type, buf, size, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_Device_Interface_Property_ExW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags, HANDLE machine)
+{
+    VX_TRACE("CM_Set_Device_Interface_PropertyW");
+    if (flags) return CR_INVALID_FLAG;
+    HERE(machine);
+    return path ? set_one(NULL, path, key, type, buf, size) : CR_INVALID_POINTER;
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_Device_Interface_PropertyW(PCWSTR path, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags) { return vx_CM_Set_Device_Interface_Property_ExW(path, key, type, buf, size, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Class_Property_ExW(const GUID *cls, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags, HANDLE machine)
+{
+    CONFIGRET cr;
+    DWORD need = 0;
+    SU("SetupDiGetClassPropertyW", (const GUID *, const VX_DEVPROPKEY *, ULONG *, BYTE *, DWORD, DWORD *, DWORD));
+    VX_TRACE("CM_Get_Class_PropertyW");
+    if (flags & ~1u) return CR_INVALID_FLAG;
+    if (!cls || !key || !type || !size || (*size && !buf)) return CR_INVALID_POINTER;
+    HERE(machine);
+    cr = result(su(cls, key, type, *size ? buf : NULL, *size, &need, flags + 1));
+    if (cr == CR_SUCCESS || cr == CR_BUFFER_SMALL) *size = need;
+    if (cr == CR_NO_SUCH_VALUE) { *size = 0; *type = 0; }
+    return cr;
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Class_PropertyW(const GUID *cls, const VX_DEVPROPKEY *key, ULONG *type, BYTE *buf, ULONG *size, ULONG flags) { return vx_CM_Get_Class_Property_ExW(cls, key, type, buf, size, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Class_Property_Keys_Ex(const GUID *cls, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags, HANDLE machine)
+{
+    CONFIGRET cr;
+    DWORD need = 0;
+    SU("SetupDiGetClassPropertyKeys", (const GUID *, VX_DEVPROPKEY *, DWORD, DWORD *, DWORD));
+    VX_TRACE("CM_Get_Class_Property_Keys");
+    if (flags & ~1u) return CR_INVALID_FLAG;
+    if (!cls || !count || (*count && !keys)) return CR_INVALID_POINTER;
+    HERE(machine);
+    cr = result(su(cls, *count ? keys : NULL, *count, &need, flags + 1));
+    if (cr == CR_SUCCESS || cr == CR_BUFFER_SMALL) *count = need;
+    return cr;
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Get_Class_Property_Keys(const GUID *cls, VX_DEVPROPKEY *keys, ULONG *count, ULONG flags) { return vx_CM_Get_Class_Property_Keys_Ex(cls, keys, count, flags, NULL); }
+
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_Class_Property_ExW(const GUID *cls, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags, HANDLE machine)
+{
+    SU("SetupDiSetClassPropertyW", (const GUID *, const VX_DEVPROPKEY *, ULONG, const BYTE *, DWORD, DWORD));
+    VX_TRACE("CM_Set_Class_PropertyW");
+    if (flags & ~1u) return CR_INVALID_FLAG;
+    if (!cls || !key || (size && !buf)) return CR_INVALID_POINTER;
+    HERE(machine);
+    return result(su(cls, key, type, buf, size, flags + 1));
+}
+VX_EXPORT CONFIGRET WINAPI vx_CM_Set_Class_PropertyW(const GUID *cls, const VX_DEVPROPKEY *key, ULONG type, const BYTE *buf, ULONG size, ULONG flags) { return vx_CM_Set_Class_Property_ExW(cls, key, type, buf, size, flags, NULL); }
+#endif
+
+/* ---- devquery.h (Windows 10: api-ms-win-devices-query-l1-1-0) -----------------
+ * DevGetObjectProperties: several properties of one device or device interface at
+ * once, from the same place. The answer is one block: the entries, then their data. A
+ * property the object does not have gets an entry of the type "empty" (Microsoft
+ * Learn). Other kinds of objects (containers, Bluetooth and network devices still to be
+ * paired) are not known to these Windows' setupapi: not implemented. */
+typedef struct { VX_DEVPROPKEY key; int store; PCWSTR locale; } VX_COMPKEY;
+typedef struct { VX_COMPKEY key; ULONG type, size; PVOID buf; } VX_DEVPROPERTY;
+#define OBJ_INTERFACE 1             /* DevObjectTypeDeviceInterface */
+#define OBJ_DEVICE    3             /* DevObjectTypeDevice */
+
+VX_EXPORT HRESULT WINAPI vx_DevGetObjectProperties(int kind, PCWSTR id, ULONG flags, ULONG n, const VX_COMPKEY *keys,
+                                                   ULONG *count, const VX_DEVPROPERTY **out)
+{
+    static const VX_DEVPROPKEY any = { { 0xa8b865dd, 0x2e3d, 0x4094, { 0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6 } }, 2 };   /* DEVPKEY_Device_DeviceDesc */
+    VX_DEVPROPERTY *p;
+    PCWSTR dev = kind == OBJ_DEVICE ? id : NULL, path = kind == OBJ_INTERFACE ? id : NULL;
+    ULONG i, type, size;
+    SIZE_T all = (SIZE_T)n * sizeof(*p);
+    BYTE *at;
+    CONFIGRET cr;
+    VX_TRACE("DevGetObjectProperties");
+    if (count) *count = 0;
+    if (out) *out = NULL;
+    if (!count || !out || !id || (n && !keys) || (!n && keys) || n > 0x10000 || (flags & ~6u)) return E_INVALIDARG;
+    if ((kind != OBJ_INTERFACE && kind != OBJ_DEVICE) || (flags & 2 /* all properties */)) return E_NOTIMPL;
+    size = 0;                       /* is it there at all? */
+    cr = property(dev, path, &any, &type, NULL, &size);
+    if (cr == CR_NO_SUCH_DEVNODE || cr == CR_NO_SUCH_DEVICE_INTERFACE) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    for (i = 0; i < n; i++) {
+        size = 0;
+        if (property(dev, path, &keys[i].key, &type, NULL, &size) == CR_BUFFER_SMALL) all += (size + 15) & ~(SIZE_T)15;
+    }
+    all += 16;
+    if (!(p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, all))) return E_OUTOFMEMORY;
+    at = (BYTE *)(((ULONG_PTR)(p + n) + 15) & ~(ULONG_PTR)15);
+    for (i = 0; i < n; i++) {
+        p[i].key = keys[i];
+        size = (ULONG)((BYTE *)p + all - at);
+        if (!size || property(dev, path, &keys[i].key, &type, at, &size) != CR_SUCCESS || !size) continue;
+        p[i].type = type;
+        p[i].size = size;
+        p[i].buf = at;
+        at += (size + 15) & ~(SIZE_T)15;
+        if (at > (BYTE *)p + all) at = (BYTE *)p + all;
+    }
+    *count = n;
+    *out = p;
+    return S_OK;
+}
+
+VX_EXPORT void WINAPI vx_DevFreeObjectProperties(ULONG n, const VX_DEVPROPERTY *p)
+{
+    (void)n;
+    if (p) HeapFree(GetProcessHeap(), 0, (void *)p);
+}

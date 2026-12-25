@@ -112,11 +112,22 @@ void vx_cat_num(WCHAR *out, SIZE_T cch, ULONG_PTR v);
 /* "RestartNeeded": 1 asked for since Windows started, -1 asked for before
  * (Windows has restarted since: done), 0 never */
 int vx_restart_state(void);
-/* The Chromium setting: start-up options Chromium and Electron programs get
- * (src/vxpatch/patchlib.h says why each). VX_CHROMIUM_GPU_ARGS omits the
- * GPU-disable flags when opt-in hardware GPU acceleration is active. */
-#define VX_CHROMIUM_ARGS     L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing"
-#define VX_CHROMIUM_GPU_ARGS L"--no-sandbox=1"
+/* The Chromium setting: start-up options Chromium and Electron programs get.
+ * VX_CHROMIUM_GPU_ARGS is the setting of a program that may use the graphics
+ * card: it needs no option, so this one is only a mark, which kernelvx does
+ * not hand on. (With either, kernelvx switches Edge's RendererAppContainer off: main.c.) Their sandbox stays on: up to 1.8.6 both began with
+ * --no-sandbox=1, and settings saved then are read as these
+ * (vx_parse_layer). A --no-sandbox that the user wrote is the user's. */
+#define VX_CHROMIUM_ARGS     L"--disable-gpu --disable-gpu-compositing"
+#define VX_CHROMIUM_GPU_ARGS L"--vistaext-gpu"
+/* A WebView2 runtime (vxpatch /wv2runtime) has the same setting for its folder. Up to 1.9.0
+ * its switches were "BrowserArguments" (handed on in an environment variable that the
+ * runtime does not always read) and began with --no-sandbox: kernelvx reads that one
+ * without it. A value that the user wrote is the user's. */
+#define VX_WV2_NOSANDBOX L"--no-sandbox "
+#define VX_WV2_ARGS      L"--disable-gpu --disable-features=RendererCodeIntegrity"
+/* how many characters at the start of <args> are the Chromium setting (0: it is not there) */
+SIZE_T vx_chromium_part(const WCHAR *args);
 /* The program's own setting, with the global version filled in when it has
  * none (and is not "REAL"); on Vista and 7 a program with the Chromium setting
  * is told Windows 10 when the global version is 11 (common.c says why). FALSE if

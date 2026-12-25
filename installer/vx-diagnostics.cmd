@@ -24,10 +24,10 @@ rem   dumps\                crash dumps of the last 14 days: Windows' own and
 rem                         those of Chromium/Electron programs (Crashpad)
 setlocal enableextensions disabledelayedexpansion
 rem the 64-bit command prompt on 64-bit Windows (System32, registry view)
-if defined PROCESSOR_ARCHITEW6432 (
-    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
-    exit /b %errorlevel%
-)
+if not defined PROCESSOR_ARCHITEW6432 goto :native
+"%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
+exit /b %errorlevel%
+:native
 setlocal enabledelayedexpansion
 if defined ProgramW6432 (set "ProgramFiles=%ProgramW6432%") else if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
     for /f "tokens=2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir 2^>nul ^| find "ProgramFilesDir"') do set "ProgramFiles=%%b"
@@ -98,7 +98,7 @@ echo   - VistaExt's files
     echo.
     echo Files with a Windows name that carry VistaExt's marker ^(this version puts none there^):
     for %%d in ("%windir%\System32" "%windir%\SysWOW64") do if exist "%%~d" (
-        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\dxcore.dll" "%%~d\xinput1_4.dll" "%%~d\dpapi.dll" "%%~d\shlwapi.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
+        for %%f in ("%%~d\api-ms-win-*.dll" "%%~d\ext-ms-win-*.dll" "%%~d\combase.dll" "%%~d\shcore.dll" "%%~d\d3d12.dll" "%%~d\dcomp.dll" "%%~d\icuuc.dll" "%%~d\dxcore.dll" "%%~d\xinput1_4.dll" "%%~d\xaudio2_8.dll" "%%~d\xaudio2_9.dll" "%%~d\dpapi.dll" "%%~d\shlwapi.dll" "%%~d\kernelbase.dll" "%%~d\bcryptprimitives.dll") do (
             findstr /m /l /c:"VistaExt-owned-file" "%%~f" >nul 2>&1 && echo   %%~f
         )
     )

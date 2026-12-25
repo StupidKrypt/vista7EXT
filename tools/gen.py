@@ -110,7 +110,28 @@ APISET_OVERRIDE = {
     'api-ms-win-core-apiquery-l1-1-0': {'ApiSetQueryApiSetPresence': 'ntvx'},
 }
 APISET_NEW['api-ms-win-core-featurestaging-l1-1-1'] = ('api-ms-win-core-featurestaging-l1-1-0', {'GetFeatureVariant': 'kernelvx'})
+APISET_NEW['api-ms-win-devices-query-l1-1-0'] = (None, {n: 'cfgmgrvx' for n in ('DevGetObjectProperties', 'DevFreeObjectProperties')})
 APISET_NEW['api-ms-win-core-apiquery-l2-1-0'] = (None, {'IsApiSetImplemented': 'kernelvx'})
+_fromapp = [n + 'FromAppW' for n in ('CopyFile', 'CreateDirectory', 'CreateFile', 'DeleteFile', 'FindFirstFileEx', 'GetFileAttributesEx',
+                                     'MoveFile', 'RemoveDirectory', 'ReplaceFile', 'SetFileAttributes')] + ['CreateFile2FromAppW']
+APISET_NEW['api-ms-win-core-file-fromapp-l1-1-0'] = (None, {n: 'kernelvx' for n in _fromapp})
+# Sets whose functions a DLL may import, but whose name is not given out: who asks for it
+# has another way, which is better here (I/O rings: src/kernelvx/ioring.c)
+APISET_IMPORT_ONLY = {n: 'kernelvx' for n in (
+    'QueryIoRingCapabilities', 'IsIoRingOpSupported', 'CreateIoRing', 'GetIoRingInfo', 'SubmitIoRing', 'CloseIoRing',
+    'PopIoRingCompletion', 'SetIoRingCompletionEvent', 'BuildIoRingCancelRequest', 'BuildIoRingReadFile',
+    'BuildIoRingRegisterFileHandles', 'BuildIoRingRegisterBuffers',
+    # and what sets of Windows 10 and 11 add to one that is there (src/kernelvx/new11.c, absent.c)
+    'QueryVirtualMemoryInformation', 'SetProcessValidCallTargets', 'AllocateUserPhysicalPages2',
+    'GetThreadEnabledXStateFeatures', 'EnableProcessOptionalXStateFeatures', 'GetNumaNodeProcessorMask2', 'SetSystemTimeAdjustmentPrecise',
+    'QueryAuxiliaryCounterFrequency', 'ConvertAuxiliaryCounterToPerformanceCounter', 'ConvertPerformanceCounterToAuxiliaryCounter',
+    'GetCommPorts', 'OpenCommPort', 'GetDeveloperDriveEnablementState', 'IsProcessInIsolatedContainer', 'IsProcessInWDAGContainer',
+    'GetGamingDeviceModelInformation', 'GetSystemWow64Directory2A', 'GetSystemWow64Directory2W', 'GetCurrentPackagePath2',
+    'GetCurrentPackageInfo2', 'GetPackageInfo2', 'GetPackagePathByFullName2', 'GetStagedPackagePathByFullName2',
+    'GetApplicationUserModelIdFromToken', 'VerifyPackageRelativeApplicationId', 'VerifyApplicationUserModelId', 'VerifyPackageId')}
+APISET_NEW['api-ms-win-core-file-l1-2-5'] = ('api-ms-win-core-file-l1-2-4', {n: 'kernelvx' for n in (
+    'CreateDirectory2A', 'CreateDirectory2W', 'RemoveDirectory2A', 'RemoveDirectory2W', 'DeleteFile2A', 'DeleteFile2W',
+    'CreateFile3', 'AreShortNamesEnabled')})
 # what only VistaExt's companion for Vista and 7 has (Windows 8's own DLL has
 # it: there the contract forwards to Windows, from the stub rule below)
 APISET_EXTRA_OLD = {
@@ -127,11 +148,15 @@ COMPANIONS = set(TARGET_MAP.values()) | {'combase', 'shcore'}
 # kernelbase: kernelvx is what VistaExt's kernelbase would forward to.)
 PRIVATE = {
     'vista': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx', 'dpapi': 'dpvx'},
+              'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'kernelbase': 'kernelvx', 'bcryptprimitives': 'bcryptprimvx', 'dpapi': 'dpvx', 'websocket': 'websockvx'},
     'win7': {'combase': 'combvx', 'dcomp': 'dcvx', 'shcore': 'shcrvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx',
-             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx'},
+             'xinput1_4': 'xinpvx', 'icuuc': 'icuvx', 'dpapi': 'dpvx', 'websocket': 'websockvx'},
     'win8': {'shcore': 'shcrvx', 'dcomp': 'dcvx', 'd3d12': 'd3dvx', 'dxcore': 'dxcrvx', 'icuuc': 'icuvx'},
 }
+for _o in PRIVATE:      # Windows 8.1's
+    PRIVATE[_o].update({'xaudio2_9': 'xa2vx', 'atlthunk': 'atlvx', 'rtworkq': 'rtwqvx', 'mdmregistration': 'mdmvx', 'wldp': 'wlvx'})
+    if _o != 'win8':
+        PRIVATE[_o].update({'rometadata': 'romvx', 'ninput': 'ninvx'})
 _OS = None      # this run's Windows (set from --os)
 
 
@@ -309,7 +334,7 @@ def impl_symbols(objs, arch):
                 out[m.group(1)] = sym
     # what a DLL's files share among themselves must not be called vx_...: the
     # 64-bit builds exported eleven such helpers once (allow real BSD Winsock names)
-    bsd = {'accept', 'bind', 'closesocket', 'connect', 'getpeername', 'getsockname', 'socket'}
+    bsd = {'accept', 'bind', 'closesocket', 'connect', 'getpeername', 'getsockname', 'setsockopt', 'socket'}
     helpers = sorted(n for n in out if n[0].islower() and n not in bsd)
     if helpers:
         sys.exit('exported by mistake (a helper called vx_...): ' + ', '.join(helpers))
@@ -333,13 +358,15 @@ BASE = {'kernelvx': 'kernel32', 'uservx': 'user32', 'advapivx': 'advapi32', 'she
         'olevx': 'ole32', 'versvx': 'version',
         'dxvx': 'dxgi', 'dnsvx': 'dnsapi', 'winhtvx': 'winhttp', 'uenvvx': 'userenv',
         'wintrvx': 'wintrust', 'gdivx': 'gdi32', 'd11vx': 'd3d11', 'bcryvx': 'bcrypt', 'dwrvx': 'dwrite',
-        'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'mvx': 'msi', 'dwmvx': 'dwmapi',
+        'ncryvx': 'ncrypt', 'tbx': 'tbs', 'dbghvx': 'dbghelp', 'httpvx': 'httpapi', 'mvx': 'msi', 'dwmvx': 'dwmapi',
         'netvx': 'netapi32', 'uiavx': 'uiautomationcore', 'powrvx': 'powrprof', 'mmdvx': 'mmdevapi',
         'mfpvx': 'mfplat', 'mx': 'mf', 'uxtvx': 'uxtheme', 'shlwvx': 'shlwapi', 'dcvx': 'dcomp',
-        'd2vx': 'd2d1', 'cryvx': 'crypt32'}
+        'd2vx': 'd2d1', 'cryvx': 'crypt32', 'cabvx': 'cabinet'}
+# companions of several DLLs (their names do not clash; svx: Vista's build only)
+MULTI = {'svx': ('secur32', 'credui', 'propsys', 'wtsapi32', 'wsdapi', 'newdev', 'tdh'), 'netvx': ('netapi32', 'iphlpapi', 'secur32')}
 # companions whose forwarders come only from the real export lists (no Wine
 # or One-Core-API names: every name of these DLLs is in third_party/winexports)
-REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx'}
+REAL_ONLY = {'dxvx', 'dnsvx', 'winhtvx', 'uenvvx', 'wintrvx', 'gdivx', 'd11vx', 'bcryvx', 'dwrvx', 'ncryvx', 'tbx', 'dbghvx', 'httpvx', 'mvx', 'dwmvx', 'netvx', 'uiavx', 'powrvx', 'mmdvx', 'mfpvx', 'mx', 'uxtvx', 'shlwvx', 'd2vx', 'cryvx', 'cabvx'}
 # the oldest Windows VistaExt supports: a function it implements that this
 # Windows has too is a deliberate wrapper (version reporting, GetProcAddress,
 # CreateProcess...), kept on every build
@@ -349,12 +376,13 @@ OLDEST = 'vista'
 # newer than the oldest Windows, and wrapped all the same (bcryvx: they take a
 # pseudo-handle, which none of these Windows knows; kernelvx: Windows 10's
 # longer list of protections and their thread form, which 8 refuses and
-# Chromium's sandbox must not see refused, process.c)
+# Chromium's sandbox must not see refused, process.c; CreateProcessAsUserW,
+# kernel32's since 7: the child's jobs)
 WRAPPED = {'bcryvx': {'BCryptDeriveKeyPBKDF2', 'BCryptDeriveKeyCapi', 'BCryptKeyDerivation'},
            'kernelvx': {'GetProcessMitigationPolicy', 'SetProcessMitigationPolicy', 'SetThreadInformation',
                         'GetThreadInformation', 'SetProcessInformation', 'GetProcessInformation',
-                        'CreateFileMappingFromApp'},
-           'versvx': {'GetFileVersionInfoExA'},
+                        'CreateFileMappingFromApp', 'CreateProcessAsUserW'},
+           'versvx': {'GetFileVersionInfoExA'}, 'netvx': {'CancelMibChangeNotify2'},
            'uservx': {'SetWindowCompositionAttribute', 'GetWindowCompositionAttribute'}}
 
 
@@ -394,6 +422,18 @@ MOVED = {
         'MFCreateVideoMediaTypeFromSubtype', 'MFCreateVideoMediaTypeFromVideoInfoHeader',
         'MFCreateVideoMediaTypeFromVideoInfoHeader2', 'MFGetPlaneSize', 'MFGetStrideForBitmapInfoHeader',
         'MFGetUncompressedVideoFormat', 'MFInitVideoFormat', 'MFInitVideoFormat_RGB')},
+    # Vista's setupapi.dll has these functions of Windows 7's cfgmgr32.dll
+    'cfgmgrvx': {n: 'setupapi' for n in (
+        'CMP_GetBlockedDriverInfo', 'CMP_GetServerSideDeviceInstallFlags', 'CM_Apply_PowerScheme',
+        'CM_Delete_Device_Interface_KeyA', 'CM_Delete_Device_Interface_KeyW', 'CM_Delete_Device_Interface_Key_ExA',
+        'CM_Delete_Device_Interface_Key_ExW', 'CM_Delete_PowerScheme', 'CM_Duplicate_PowerScheme',
+        'CM_Get_DevNode_Custom_PropertyA', 'CM_Get_DevNode_Custom_PropertyW', 'CM_Get_DevNode_Custom_Property_ExA',
+        'CM_Get_DevNode_Custom_Property_ExW', 'CM_Import_PowerScheme', 'CM_Install_DevNodeW',
+        'CM_Install_DevNode_ExW', 'CM_Is_Version_Available', 'CM_Is_Version_Available_Ex',
+        'CM_Open_Device_Interface_KeyA', 'CM_Open_Device_Interface_KeyW', 'CM_Open_Device_Interface_Key_ExA',
+        'CM_Open_Device_Interface_Key_ExW', 'CM_Request_Device_EjectA', 'CM_Request_Device_EjectW',
+        'CM_Request_Device_Eject_ExA', 'CM_Request_Device_Eject_ExW', 'CM_RestoreAll_DefaultPowerSchemes',
+        'CM_Restore_DefaultPowerScheme', 'CM_Set_ActiveScheme', 'CM_Write_UserPowerKey')},
 }
 
 
@@ -476,7 +516,16 @@ def forwards_for(comp, arch, outdir, os_=None):
 def forwards_all(comp, arch, outdir):
     f = {}
     simple = {'ntvx': 'ntdll', 'ws2vx': 'ws2_32', 'cfgmgrvx': 'cfgmgr32', 'olevx': 'ole32', 'versvx': 'version'}
-    if comp in REAL_ONLY:
+    if comp in MULTI:
+        tag = '%s-%s' % (_OS, '32' if arch == 'i686' else '64')
+        # svx is sechost.dll too, whose functions lie in advapi32 on Vista
+        for n in real_exports('sechost', 'win7') & real_exports('advapi32', tag) if comp == 'svx' else ():
+            f[n] = 'advapivx.' + n
+        for dll in MULTI[comp]:
+            for n in real_exports(dll, tag):
+                if not n.startswith('Dll'):
+                    f[n] = '%s.%s' % (dll, n)
+    elif comp in REAL_ONLY:
         dll = BASE[comp]
         for n in real_exports(dll):
             f[n] = '%s.%s' % (dll, n)
@@ -541,7 +590,7 @@ def fixed_ordinals(dll):
 # both kernel32 and kernelbase, whose numbers differ; ws2vx has its own list)
 ORDINAL_DLL = {'uservx': 'user32', 'shellvx': 'shell32', 'advapivx': 'advapi32', 'olevx': 'ole32',
                'versvx': 'version', 'mvx': 'msi', 'dwmvx': 'dwmapi', 'cfgmgrvx': 'cfgmgr32', 'ntvx': 'ntdll',
-               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme', 'd2vx': 'd2d1'}
+               'bcryptprimvx': 'bcryptprimitives', 'uxtvx': 'uxtheme', 'd2vx': 'd2d1', 'cabvx': 'cabinet'}
 
 
 def system_ordinals(dll, arch, os_=None):
@@ -704,7 +753,7 @@ def own_code(bindir):
     out = {}
     for p in sorted(glob.glob(os.path.join(bindir, '*.dll'))):
         c = os.path.basename(p)[:-4]
-        if c not in ('vxapi', 'vxload'):
+        if c not in ('vxapi', 'vxload', 'vxno'):
             for exp, f in PE(p).exports().items():
                 if f is None:
                     out.setdefault(exp, c)
@@ -837,7 +886,7 @@ def cmd_apisets(a):
     for fwd in sets.values():
         for exp, t in fwd.items():
             have.setdefault(exp, t)
-    unnamed = {}
+    unnamed = {f: '%s.%s' % (dll, f) for f, dll in APISET_IMPORT_ONLY.items()}
     added = 0
     # Contracts whose names must NOT be advertised to IsApiSetImplemented/LoadLibrary/
     # PEB ApiSetMap (apps probe them and commit to unemulatable Win10+ kernel features
@@ -908,6 +957,44 @@ def sets_of(arch):
     return out
 
 
+ANSWERS = ('hresult', 'error', 'bool', 'ntstatus', 'cr', 'rpc', 'null', 'minus1', 'zero', 'scard', 'nothing')     # as in src/vxno/vxno.c
+
+
+def cmd_lacking(a):
+    """vxno.dll's entry points: the functions of src/vxno/lacking.txt that this Windows lacks and this build has no
+    code for. Each gives its number to vxno_answer and takes its arguments off the stack (32-bit)."""
+    here, code = {'vista': 'v', 'win7': '7', 'win8': '81'}[a.os], own_code(a.bindir)
+    rows = []
+    for line in open(os.path.join(ROOT, 'src', 'vxno', 'lacking.txt'), encoding='utf-8'):
+        if line[0] == '#':
+            continue
+        name, on, answer, size = line.rstrip('\n').split('\t')
+        if set(on) & set(here) and name not in code and not (a.arch == 'i686' and size == '-1'):
+            rows.append((name, ANSWERS.index(answer), 0 if size == 'c' else int(size)))
+    rows.sort(key=lambda r: r[0].encode())
+    x64 = a.arch != 'i686'
+    u = '' if x64 else '_'
+    with open(a.out + '.s', 'w') as f:
+        f.write('.text\n')
+        for i, (name, _, size) in enumerate(rows):
+            if x64:
+                f.write('.p2align 4\n.globl vn_%d\n.def vn_%d; .scl 2; .type 32; .endef\n.seh_proc vn_%d\nvn_%d:\n subq $40, %%rsp\n'
+                        ' .seh_stackalloc 40\n .seh_endprologue\n movl $%d, %%ecx\n callq vxno_answer\n addq $40, %%rsp\n retq\n.seh_endproc\n' % (i, i, i, i, i))
+            else:
+                f.write('.p2align 4\n.globl _vn_%d\n_vn_%d:\n pushl $%d\n calll _vxno_answer@4\n retl $%d\n' % (i, i, i, size))
+        ptr = '.quad' if x64 else '.long'
+        f.write('.section .rdata,"dr"\n.p2align 3\n.globl %svxno_names\n%svxno_names:\n' % (u, u))
+        f.writelines(' %s n%d\n' % (ptr, i) for i in range(len(rows)))
+        f.write('.globl %svxno_count\n%svxno_count:\n .long %d\n.globl %svxno_kinds\n%svxno_kinds:\n' % (u, u, len(rows), u, u))
+        f.writelines(' .byte %d\n' % r[1] for r in rows)
+        f.writelines('n%d: .asciz "%s"\n' % (i, r[0]) for i, r in enumerate(rows))
+    with open(a.out + '.def', 'w') as f:
+        f.write('LIBRARY vxno.dll\nEXPORTS\n')
+        f.writelines('  %s = vn_%d\n' % (r[0], i) for i, r in enumerate(rows))
+    if len(rows) > 2048:
+        sys.exit('vxno.c: said[] is too small')
+
+
 def rank(exp, target, names):
     """Where a function goes that two sets have in two places (about 20 of
     2,700, each time one function reached by two ways): never to one of
@@ -933,6 +1020,11 @@ if __name__ == '__main__':
     s.add_argument('--out', required=True)
     s.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     s.add_argument('--bindir', required=True, help='this build\'s folder with kernelvx.dll')
+    ln = sub.add_parser('lacking', help='the entry points of vxno.dll: <out>.s, <out>.def (build.sh)')
+    ln.add_argument('--arch', required=True)
+    ln.add_argument('--out', required=True)
+    ln.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
+    ln.add_argument('--bindir', required=True)
     pv = sub.add_parser('private', help='print the file name VistaExt gives a DLL on this Windows (build.sh)')
     pv.add_argument('--os', required=True, choices=('vista', 'win7', 'win8'))
     pv.add_argument('dll')
@@ -946,4 +1038,4 @@ if __name__ == '__main__':
     if a.cmd == 'private':
         print(private(a.dll))
     else:
-        {'component': cmd_component, 'apisets': cmd_apisets}[a.cmd](a)
+        {'component': cmd_component, 'apisets': cmd_apisets, 'lacking': cmd_lacking}[a.cmd](a)

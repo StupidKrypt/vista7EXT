@@ -17,6 +17,7 @@
 #include "../common/vx.h"
 #include <objbase.h>
 #include <mmdeviceapi.h>
+#include "../common/audioconv.h"
 
 /* (written out: the uuid library of the build has none of these) */
 static const GUID k_clsid_enum = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
@@ -123,7 +124,7 @@ static HRESULT activate(aa_op *o)
     if (SUCCEEDED(hr) && !dev) hr = E_FAIL;
     if (SUCCEEDED(hr)) {
         void *out = NULL;
-        hr = dev->lpVtbl->Activate(dev, &o->iid, CLSCTX_ALL, o->has_params ? &o->params : NULL, &out);
+        hr = vx_audio_activate(dev, &o->iid, CLSCTX_ALL, o->has_params ? &o->params : NULL, &out);
         if (SUCCEEDED(hr) && !out) hr = E_FAIL;
         if (SUCCEEDED(hr)) o->result = (IUnknown *)out;
     }

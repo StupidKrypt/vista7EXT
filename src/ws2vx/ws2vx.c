@@ -23,6 +23,7 @@
 #include "../common/vx.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 
 #define WS2 L"ws2_32.dll"
 
@@ -103,11 +104,31 @@ static void complete(lookup *l, INT err, PADDRINFOEXW answer)
     else if (ev) SetEvent(ev);
 }
 
+/* "127.0.0.1", "::1": written out in numbers? */
+static BOOL numbers(PCWSTR s)
+{
+    BOOL colon = FALSE, other = FALSE;
+    if (!s || !*s) return FALSE;
+    for (; *s; s++) {
+        if (*s == ':') colon = TRUE;
+        else if (!((*s >= '0' && *s <= '9') || *s == '.')) other = TRUE;
+    }
+    return colon || !other;
+}
+
 static DWORD WINAPI lookup_proc(LPVOID p)
 {
     lookup *l = p;
     PADDRINFOEXW answer = NULL;
-    INT err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, l->has_hints ? &l->hints : NULL,
+    INT err = WSAHOST_NOT_FOUND;
+    /* An address in numbers needs no name service, whose first use in a program can take many
+     * seconds (17 on a real Windows 7 PC, more than the caller's limit) */
+    if (numbers(l->name)) {
+        ADDRINFOEXW h = l->hints;
+        h.ai_flags |= AI_NUMERICHOST;
+        err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, &h, &answer, NULL, NULL, NULL, NULL);
+    }
+    if (err) err = GetAddrInfoExW(l->name, l->service, l->ns, l->has_nsp ? &l->nsp : NULL, l->has_hints ? &l->hints : NULL,
                              &answer, NULL, NULL, NULL, NULL);
     if (take(l, 0)) {
         complete(l, err, err ? NULL : answer);
@@ -301,9 +322,16 @@ static SOCKET not_inherited(SOCKET s)
 }
 #endif
 
-/* ---- AF_UNIX (SOCK_STREAM) emulation over loopback TCP --------------------- */
+/* ---- AF_UNIX (SOCK_STREAM) emulation over loopback TCP ---------------------
+ * The socket's file has the TCP port. Who may open the file may connect, as on Windows 10;
+ * but a TCP port is open to every program and user of the PC. So the file is also the proof:
+ * who connects writes a mark at the place of their own port into it first, and who accepts
+ * takes only a connection whose port has a mark, and wipes it. (Nothing is sent about it: the
+ * other side may be waiting to be spoken to. And a connection that was closed again before it
+ * was accepted is still one.) The other way round, the file says which program listens: a port
+ * that somebody else has by now is not connected to. */
 #define VX_AF_UNIX 1
-#define VX_UNIX_MAGIC 0x58555856u /* "VXUX" */
+#define VX_UNIX_MAGIC 0x32555856u /* "VXU2" */
 
 typedef struct {
     unsigned short af;
@@ -322,8 +350,10 @@ typedef struct {
     DWORD magic;
     USHORT port;
     USHORT reserved;
-    BYTE cookie[16];
-} vx_unix_file;
+    DWORD pid;                                /* the program that listens */
+    BYTE more[12];
+} vx_unix_file;                               /* and from UNIX_MARKS on one byte for each port */
+#define UNIX_MARKS 64
 
 static unix_sock *g_unix;
 static SRWLOCK g_ulock = SRWLOCK_INIT;
@@ -395,6 +425,64 @@ static void unix_forget(SOCKET s)
          * socket path (callers unlink/DeleteFile explicitly and may duplicate handles). */
         HeapFree(GetProcessHeap(), 0, u);
     }
+}
+
+static HANDLE unix_open(const WCHAR *wpath)
+{
+    return CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+/* a port's mark: set or wiped, and whether it was there. port: as in an address */
+static BOOL unix_mark(HANDLE f, USHORT port, BYTE now, BOOL *ok)
+{
+    OVERLAPPED at;
+    BYTE was = 0;
+    DWORD n = 0;
+    vx_memset(&at, 0, sizeof(at));
+    at.Offset = UNIX_MARKS + ntohs(port);
+    if (!ReadFile(f, &was, 1, &n, &at) || n != 1) was = 0;             /* (behind the end: never set) */
+    *ok = was == now || (WriteFile(f, &now, 1, &n, &at) && n == 1);
+    return was != 0;
+}
+
+/* the other side of c, which came to the socket with this file, had the file open */
+static BOOL unix_welcome(SOCKET c, const WCHAR *wpath)
+{
+    struct sockaddr_in in;
+    int n = sizeof(in);
+    BOOL yes, ok = FALSE;
+    HANDLE f;
+    if (getpeername(c, (struct sockaddr *)&in, &n) || in.sin_family != AF_INET) return FALSE;
+    if ((f = unix_open(wpath)) == INVALID_HANDLE_VALUE) return FALSE;
+    yes = unix_mark(f, in.sin_port, 0, &ok) && ok;
+    CloseHandle(f);
+    if (!yes) VX_TRACE("AF_UNIX: a connection from somebody without the file: refused");
+    return yes;
+}
+
+/* does this program listen on the port? TRUE also if Windows does not say */
+static BOOL unix_listens(USHORT port, DWORD pid)
+{
+    typedef struct { DWORD state, addr, port, raddr, rport, pid; } row;
+    typedef DWORD (WINAPI *table_fn)(void *, DWORD *, BOOL, ULONG, int, ULONG);
+    static table_fn get;
+    struct { DWORD n; row r[1]; } *t = NULL;
+    DWORD size = 0, i, e;
+    BOOL seen = FALSE, same = FALSE;
+    if (!get) {
+        HMODULE m = LoadLibraryW(L"iphlpapi.dll");
+        if (!m || !(get = (table_fn)(void *)GetProcAddress(m, "GetExtendedTcpTable"))) return TRUE;
+    }
+    while ((e = get(t, &size, FALSE, AF_INET, 3 /* TCP_TABLE_OWNER_PID_LISTENER */, 0)) == ERROR_INSUFFICIENT_BUFFER && size < 0x1000000) {
+        if (t) HeapFree(GetProcessHeap(), 0, t);
+        size += 4096;                                                 /* (it can grow in between) */
+        if (!(t = HeapAlloc(GetProcessHeap(), 0, size))) return TRUE;
+    }
+    for (i = 0; !e && t && i < t->n; i++)
+        if ((USHORT)t->r[i].port == port) { seen = TRUE; if (t->r[i].pid == pid) same = TRUE; }
+    if (t) HeapFree(GetProcessHeap(), 0, t);
+    return !seen || same;
 }
 
 static SOCKET raw_socket(int af, int type, int proto, LPWSAPROTOCOL_INFOW info, GROUP g, DWORD flags)
@@ -510,6 +598,7 @@ VX_EXPORT int WINAPI vx_bind(SOCKET s, const struct sockaddr *name, int namelen)
         vx_memset(&uf, 0, sizeof(uf));
         uf.magic = VX_UNIX_MAGIC;
         uf.port = sa.sin_port;
+        uf.pid = GetCurrentProcessId();
         if (!WriteFile(hf, &uf, sizeof(uf), &wr, NULL) || wr != sizeof(uf)) {
             CloseHandle(hf);
             DeleteFileW(wpath);
@@ -532,26 +621,46 @@ VX_EXPORT int WINAPI vx_connect(SOCKET s, const struct sockaddr *name, int namel
         vx_unix_file uf;
         HANDLE hf;
         DWORD rd = 0;
-        struct sockaddr_in sa;
+        struct sockaddr_in sa, me;
+        int len = sizeof(me), r;
+        BOOL ok = FALSE;
         int plen = namelen - (int)sizeof(short);
         if (plen > 107) plen = 107;
         vx_memcpy(clean, un->sun_path, (SIZE_T)plen);
         clean[plen] = 0;
         if (!unix_to_wide(clean, wpath, MAX_PATH)) { WSASetLastError(WSAEINVAL); return SOCKET_ERROR; }
-        hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (hf == INVALID_HANDLE_VALUE) { WSASetLastError(WSAECONNREFUSED); return SOCKET_ERROR; }
-        if (!ReadFile(hf, &uf, sizeof(uf), &rd, NULL) || rd != sizeof(uf) || uf.magic != VX_UNIX_MAGIC) {
+        hf = unix_open(wpath);
+        if (hf == INVALID_HANDLE_VALUE) { WSASetLastError(GetLastError() == ERROR_ACCESS_DENIED ? WSAEACCES : WSAECONNREFUSED); return SOCKET_ERROR; }
+        if (!ReadFile(hf, &uf, sizeof(uf), &rd, NULL) || rd != sizeof(uf) || uf.magic != VX_UNIX_MAGIC || !unix_listens(uf.port, uf.pid)) {
             CloseHandle(hf);
             WSASetLastError(WSAECONNREFUSED);
             return SOCKET_ERROR;
         }
-        CloseHandle(hf);
-        unix_update(s, clean, NULL, FALSE);
+        /* its own port first (a socket that was connected to nobody before has one already) */
         vx_memset(&sa, 0, sizeof(sa));
         sa.sin_family = AF_INET;
         sa.sin_addr.s_addr = htonl(0x7F000001u);
+        bind(s, (const struct sockaddr *)&sa, sizeof(sa));
+        if (getsockname(s, (struct sockaddr *)&me, &len) == SOCKET_ERROR || !me.sin_port) {
+            int err = WSAGetLastError();
+            CloseHandle(hf);
+            WSASetLastError(err ? err : WSAEINVAL);
+            return SOCKET_ERROR;
+        }
+        unix_mark(hf, me.sin_port, 1, &ok);
+        if (!ok) { CloseHandle(hf); WSASetLastError(WSAEACCES); return SOCKET_ERROR; }
+        unix_update(s, clean, NULL, FALSE);
         sa.sin_port = uf.port;
-        return connect(s, (const struct sockaddr *)&sa, sizeof(sa));
+        r = connect(s, (const struct sockaddr *)&sa, sizeof(sa));
+        if (r == SOCKET_ERROR) {
+            int err = WSAGetLastError();
+            if (err != WSAEWOULDBLOCK) unix_mark(hf, me.sin_port, 0, &ok);
+            CloseHandle(hf);
+            WSASetLastError(err);
+            return SOCKET_ERROR;
+        }
+        CloseHandle(hf);
+        return r;
     }
     return connect(s, name, namelen);
 }
@@ -575,10 +684,15 @@ static void fill_sockaddr_un(const char *path, struct sockaddr *addr, int *addrl
 VX_EXPORT SOCKET WINAPI vx_accept(SOCKET s, struct sockaddr *addr, int *addrlen)
 {
     char path[108];
-    if (unix_lookup(s, path, NULL, NULL)) {
+    WCHAR file[MAX_PATH];
+    if (unix_lookup(s, path, file, NULL)) {
         struct sockaddr_storage ss;
-        int sslen = sizeof(ss);
-        SOCKET c = accept(s, (struct sockaddr *)&ss, &sslen);
+        int sslen;
+        SOCKET c;
+        do {                                      /* (whoever has not opened the file was never here) */
+            sslen = sizeof(ss);
+            c = accept(s, (struct sockaddr *)&ss, &sslen);
+        } while (c != INVALID_SOCKET && !unix_welcome(c, file) && (closesocket(c), TRUE));
         if (c != INVALID_SOCKET) {
             unix_track(c, path, NULL, FALSE);
             fill_sockaddr_un(path, addr, addrlen);
@@ -591,10 +705,15 @@ VX_EXPORT SOCKET WINAPI vx_accept(SOCKET s, struct sockaddr *addr, int *addrlen)
 VX_EXPORT SOCKET WINAPI vx_WSAAccept(SOCKET s, struct sockaddr *addr, LPINT addrlen, LPCONDITIONPROC cond, DWORD_PTR cbdata)
 {
     char path[108];
-    if (unix_lookup(s, path, NULL, NULL)) {
+    WCHAR file[MAX_PATH];
+    if (unix_lookup(s, path, file, NULL)) {
         struct sockaddr_storage ss;
-        int sslen = sizeof(ss);
-        SOCKET c = WSAAccept(s, (struct sockaddr *)&ss, &sslen, cond, cbdata);
+        int sslen;
+        SOCKET c;
+        do {                                      /* (whoever has not opened the file was never here) */
+            sslen = sizeof(ss);
+            c = WSAAccept(s, (struct sockaddr *)&ss, &sslen, cond, cbdata);
+        } while (c != INVALID_SOCKET && !unix_welcome(c, file) && (closesocket(c), TRUE));
         if (c != INVALID_SOCKET) {
             unix_track(c, path, NULL, FALSE);
             fill_sockaddr_un(path, addr, addrlen);
@@ -622,6 +741,25 @@ VX_EXPORT int WINAPI vx_getpeername(SOCKET s, struct sockaddr *name, int *namele
         return 0;
     }
     return getpeername(s, name, namelen);
+}
+
+/* AcceptEx (Go's programs) takes the connection by itself; this call has to follow it */
+VX_EXPORT int WINAPI vx_setsockopt(SOCKET s, int level, int what, const char *v, int len)
+{
+    WCHAR file[MAX_PATH];
+    char path[108];
+    SOCKET l;
+    int r = setsockopt(s, level, what, v, len);
+    if (r || level != SOL_SOCKET || what != SO_UPDATE_ACCEPT_CONTEXT || !v || len < (int)sizeof(l)) return r;
+    vx_memcpy(&l, v, sizeof(l));
+    if (!unix_lookup(l, path, file, NULL)) return r;
+    if (!unix_welcome(s, file)) {
+        shutdown(s, SD_BOTH);
+        WSASetLastError(WSAECONNABORTED);
+        return SOCKET_ERROR;
+    }
+    unix_update(s, path, NULL, FALSE);
+    return 0;
 }
 
 VX_EXPORT int WINAPI vx_closesocket(SOCKET s)

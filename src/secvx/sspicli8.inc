@@ -1,5 +1,5 @@
 /* sspicli8.inc - the functions of sspicli.dll (secur32.dll forwards to it)
- * that vxload points at secvx.dll in the Windows 8 build: name, result,
+ * that vxload points at secvx.dll from Windows 7 on: name, result,
  * parameters, arguments. Vista's list (Windows 8's sspicli has all of them)
  * and SetContextAttributes, which Windows 8's WinINet calls on each TLS
  * connection (SECPKG_ATTR_UI_INFO and SECPKG_ATTR_EARLY_START, read from its

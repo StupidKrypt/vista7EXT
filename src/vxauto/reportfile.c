@@ -13,6 +13,7 @@
 #include "reports.h"
 #include "cpufeat.h"
 #include "../common/prereq.h"
+#include "../common/secrets.h"
 #include <sddl.h>
 #include <userenv.h>
 #include <psapi.h>
@@ -619,7 +620,7 @@ static void this_pc(text *t)
     OSVERSIONINFOEXW v;
     MEMORYSTATUSEX m;
     BOOL has[VX_CPU_N], off[VX_CPU_N], any = FALSE;
-    WCHAR name[60], ver[64] = L"", me[MAX_PATH], miss[6000];
+    WCHAR name[60], ver[64] = L"", me[MAX_PATH], *miss;
     if (nums) nums(&maj, &min, &build);
     vx_memset(&v, 0, sizeof(v));
     v.dwOSVersionInfoSize = sizeof(v);
@@ -646,10 +647,12 @@ static void this_pc(text *t)
     version_of(me, name);
     vx_global_version(ver, 64);
     t_f(t, L"  VistaExt      %s, programs are told %s\r\n", name[0] ? name : L"?", ver[0] ? ver : L"this Windows' own version");
-    if (prereq_missing(miss, 6000)) {
+    if (!(miss = HeapAlloc(GetProcessHeap(), 0, PREREQ_CCH * sizeof(WCHAR)))) return;
+    if (prereq_missing(miss, PREREQ_CCH)) {
         title(t, L"Updates this Windows lacks and programs often need");
         lines(t, miss);
     }
+    HeapFree(GetProcessHeap(), 0, miss);
 }
 
 /* the last lines of VistaExt.log that name the program, by its full path (by
@@ -736,6 +739,18 @@ static void windows_named(const WCHAR *events, WCHAR *out, SIZE_T cch)
         }
 }
 
+/* a command line, without the passwords on it */
+void t_command(text *t, const WCHAR *cmd)
+{
+    SIZE_T n = (vx_wcslen(cmd) + 1) * sizeof(WCHAR);
+    WCHAR *c = HeapAlloc(GetProcessHeap(), 0, n);
+    if (!c) return;
+    vx_memcpy(c, cmd, n);
+    vx_mask_secrets(c);
+    t_add(t, c);
+    HeapFree(GetProcessHeap(), 0, c);
+}
+
 void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHAR *sentence, SIZE_T cch)
 {
     text t = { NULL, 0, 0 }, need = { NULL, 0, 0 };
@@ -794,13 +809,17 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
         p->kind == 's' ? L"runs it (a setup)" : p->kind == 'm' ? L"runs it" :
         p->kind == 'i' ? L"looked at it first (a package)" :
         p->kind == 'p' ? L"did not run it (failed before starting)" : L"does not run it (another program it runs started it)");
-    if (vx_lookup_layer(p->exe, layer, 600)) item(&t, L"  Settings      ", layer);
+    if (p->token && ImpersonateLoggedOnUser(p->token)) {             /* (this user's own setting comes before the machine's) */
+        vx_lookup_layer(p->exe, layer, 600);
+        RevertToSelf();
+    } else vx_lookup_layer(p->exe, layer, 600);
+    if (layer[0]) item(&t, L"  Settings      ", layer);
     time_text(p->started, when, L"%04u-%02u-%02u %02u:%02u:%02u");
     time_text(p->ended_at, end, L"%04u-%02u-%02u %02u:%02u:%02u");
     t_f(&t, L"  Started       %s\r\n  Ended         %s, after %u.%u s\r\n", when, end, ran / 1000, ran % 1000 / 100);
     if (p->kind == 'p' && !p->code) t_add(&t, L"  Exit code     (did not start)\r\n");
     else t_f(&t, L"  Exit code     %d (0x%08X)%s%s\r\n", p->code, p->code, crash_words(p->code) ? L": " : L"", crash_words(p->code) ? crash_words(p->code) : L"");
-    if (p->cmd[0]) item(&t, L"  Command line  ", p->cmd);
+    if (p->cmd[0]) { t_add(&t, L"  Command line  "); t_command(&t, p->cmd); t_add(&t, L"\r\n"); }
 
     if (n && (n->where[0] || n->nbytes)) {
         title(&t, p->crashed || why == WHY_CRASH ? L"Where it stopped" : L"The last error inside it (it may have dealt with that one)");

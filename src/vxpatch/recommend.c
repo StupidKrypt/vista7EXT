@@ -96,7 +96,10 @@ static const WCHAR *chromium_args(void)
     if (gpu) {
         UINT n = GetSystemDirectoryW(sys, MAX_PATH);
         if (n && n < MAX_PATH - 24) {
-            vx_wcscatn(sys, L"\\d3dcompiler_47.dll", MAX_PATH);
+            /* Windows' own, or Microsoft's as VistaExt's copy (runtimes.h) */
+            vx_wcscpyn(sys + n, L"\\d3dcompiler_47.dll", MAX_PATH - n);
+            if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES) return VX_CHROMIUM_GPU_ARGS;
+            vx_wcscpyn(sys + n, L"\\d3dcvx.dll", MAX_PATH - n);
             if (GetFileAttributesW(sys) != INVALID_FILE_ATTRIBUTES) return VX_CHROMIUM_GPU_ARGS;
         }
     }

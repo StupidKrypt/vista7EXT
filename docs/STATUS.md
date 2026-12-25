@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-23. Keep this current: a new session starts here.
+Updated 2026-12-25. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -11,6 +11,160 @@ Updated 2026-12-23. Keep this current: a new session starts here.
 | Rockstar Games Launcher on Vista: real cause | Found and fixed (below) |
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
+
+## Released: Beta 1.9.1 (1.9.1), 2026-12-25, on `main`
+
+Published at the owner's word before the eight VMs had run this exact build. The build before the last changes (126ddb5) passed
+all eight (3,144 checks); this one passed the Wine and `.msi` suites and the sound, Spotify and paint.net cases in VMs.
+
+Next: Steam's service on Vista ("has stopped working"), branch `steam-service`: the icon asks the user.
+
+Reported 2026-12-25: Security Essentials on Windows 7 took a file ("Wacatac.H!ml") in the middle of an update, and Setup
+said that it was done. Setup now compares every file with the original before it changes anything and again afterwards
+(`src/setup/payload.c`; exit code 6: nothing changed, 2: not complete), warns first when Defender or Security Essentials
+is on (`defender.c`), and leaves them alone. Found on the way: a folder with `vxrun.exe` or `vxrunc.exe` in it (the test
+kit, `VistaExt.zip`) copied to the Desktop had Windows start `vxrunc` through `vxrunc` without end (error 122), and no
+newly arrived program started for some seconds. 
+Spotify "can't play this right now" (reported 2026-12-25, Windows 7): it asks Windows for `IAudioClient3` (Windows 10) and has no other
+way. VistaExt now gives `IAudioClient2` and `IAudioClient3` on Vista to 8.1 (`src/common/audioconv.c`); a test program that opens a
+stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing a song needs an account: to be confirmed by the owner.
+Told Windows 7 or 8.1, Spotify stops itself at start; the crash window no longer offers those to programs built for Windows 10.
+Multi Theft Auto: its setup for old Windows refused because it was told Windows 10; a program that says it is made for older Windows
+is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista. Tried on Vista
+(both, VMs) with its build for Windows 7 and 8, registered by hand and told the real version: the setup opens when told Windows 7, the
+game starts without a crash and then refuses by itself: "a required system check failed" (CL59). Its own protection: it stops there.
+`IsProcessorFeaturePresent` answers for SSSE3 to AVX-512 (paint.net's setup: "SSE4.2 support is required"). paint.net 5.2.1 then stops
+at `DispatcherQueueController` (Windows 10, CoreMessaging): not there yet.
+Passwords and tokens on command lines are left out of error reports and crash logs.
+
+Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
+Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
+
+| What failed with the sandbox on | Cause |
+|---|---|
+| Edge on Vista x64 ended after some seconds | It asks `user32` for a private function by number 2665, on Vista `SetRectEmpty` |
+| 32-bit Electron on Vista x64 ended (0 of 4 starts, now 4 of 4) | Wrong sign of a background thread's priority, as on 7 x64 |
+| WebView2 ended at once (Vista, 7) | Its switches did not reach it; now a setting of its folder |
+| WebView2 started by an administrator ended (Vista, 7) | `CreateProcessWithTokenW`: the Secondary Logon service's job, which no child can leave |
+
+Reported from the owner's Vista PC (Beta 1.9, 2026-12-23), reproduced in VMs and fixed here:
+
+| What failed | Cause | State |
+|---|---|---|
+| Epic's new setup: "WebView2 Runtime installer failed", 0x8007007F | VistaExt left Microsoft's WebView2 setup alone, so the updater it starts was not set up | WebView2's setup works on Vista and 7 (VM); Epic's own setup not run yet |
+| Spotify's setup: error 50 | VistaExt's TLS did not say how much of a record was missing when under 5 bytes were there; WinINet broke off. 3 of 4 long downloads failed on Vista, then 0 of 12. Windows 8.0 had it too | fixed (VM); test in `tlslocal` |
+| Counter-Strike 2 is silent, in the menu too | likely: its sound (SDL3) asks Windows to convert 44100 Hz, which Vista refuses. Seen with SDL3 in a VM, not with the game | VistaExt converts (`common/audioconv.c`); SDL3 plays in a VM. The laptop's test decides |
+| Roblox: "not supported" | RobloxPlayerBeta.exe ends itself after 1.4 s with 0xC00000BB. Its anti-tamper is in that program: left alone | will not be changed |
+
+Reported by a tester, and asked for by the owner (2026-12-25):
+
+| What | Cause | State |
+|---|---|---|
+| Multi Theft Auto (and "Province", made from it) crashes in `netc.dll`, whatever version it is told | `netc.dll` is its anti-cheat, protected; its makers allow Windows 10 and later, and have a build of their own for 7, 8 and 8.1 ("Maetro") | not worked around; VistaExt leaves such a game alone unless the user registers it |
+| ShareX 22.5 (.NET 11): its setup refuses this Windows | Inno Setup's `MinVersion`. The first start is refused, the tray icon reads the box, the second start installs (7, 8, 8.1; on Vista the first start did) | works (VM). A quiet install of VistaExt does not start the tray icon |
+| ShareX on 7: "The type initializer for SqliteConnection threw an exception" | `Windows.Storage.ApplicationData` was "not registered", not "no package identity" | fixed (`combase/nopackage.c`) |
+| ShareX on Vista: ended by .NET at its start | Vista does not know plain languages ("en") nor Windows 7's questions about them; .NET needs both | fixed (`kernelvx/locale7.c`); Windows 7's own functions pass the same checks |
+
+The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
+0xC0000139; twice the crash window's restart) do not happen in the VMs: to be looked at.
+
+**The next local build (1.9.1, same evening) broke more on that PC.** Its reports, and what was found:
+
+| What failed | Cause | State |
+|---|---|---|
+| Steam did not open; its helpers ended by the thousand (0x80000003) | New with the sandbox on: Steam's Chromium asks for random numbers (`bcryptprimitives.dll`) only after its sandbox closed, when no file can be opened any more. Windows 10 has that DLL in every process. Windows 7 is affected too | loaded before the sandbox closes. Vista VM: 2,037 crashes before; now the sign-in window opens |
+| Spotify installed, then crashed | the same | Vista VM: its sign-in window opens, no crash |
+| Epic's launcher 0.139 | `MFCreateMFByteStreamOnStream` and `DevGetObjectProperties` missing on Vista | both written (Vista VM: 42 checks of the stream pass); the launcher itself not run here (its installer has no public address we found) |
+| Browser: some helpers end with 0xC0000005 at once, others live on | not found | not reproduced in Vista VMs (50 starts with 8 pages each, none crashed); reports now name the place inside a sandboxed child; see the first line of the next table |
+
+Found in the VMs before the second local build went out: with Steam open, Vista took over 4 minutes to shut down
+(new with the sandbox on: Windows ended Steam's helpers first and Steam started them again). Sandboxed children now
+end after their program, as Chrome's own do: 10 s (Beta 1.9: 12 s).
+
+Found while going through that PC's most common errors (2026-12-24), third local build:
+
+| What failed | Cause | State |
+|---|---|---|
+| Windows moved some of its own DLLs, at some starts `user32.dll` (x64, all Windows) | VistaExt's jump page took the place behind `kernel32` that belonged to another DLL. Windows calls `user32` at its usual place | the page is far away now. `dllplace.cmd`, six starts each: 7, 8 and 8.1 x64 right (7 and 8.1 wrong before). A possible cause of the browser helpers' 0xC0000005, not proven |
+| Vista: a browser that a script or launcher starts in the first minute after sign-in ended ("GPU process isn't usable") | Explorer's job for startup programs: helpers could not get a job of their own | they wait until Explorer opens it, up to a minute. `startup.cmd` with Brave: no process left before, whole now. What Windows starts directly was right already (`vxrun`) |
+| `gldriverquery.exe` 0xC0000135 (Steam) | Steam's 32-bit helper needs an `SDL3.dll` that Steam ships as 64-bit only | Steam's own mistake, Steam goes on without it; nothing to fix |
+| `steamsysinfo.exe` ends with -2 | not looked into; Steam goes on without it | open, harmless as far as seen |
+| NVIDIA App setup 0xE6000000 | unknown; that version (11.0.9.603) is no longer at NVIDIA's address | open: needs `C:\ProgramData\NVIDIA Corporation\NVIDIA App\Installer\Logs` from that PC |
+| Epic's launcher 20.3.3 (public .msi) on Vista | installs, starts, finds every function; then `D3D11CreateDevice` gives 0x887A0004: the VM's adapter has no feature level 11, and the launcher crashes without a device | VM limit; the laptop's card has feature level 11 |
+
+**What a program uses, and what VistaExt lacks (new, 2026-12-24):** a link in the window, an entry in the right-click menu of folders, `vxctl uses`, `vxctl lacks`: text and table (`src/vxpatch/usage.c`; function data from Microsoft's documentation, `THIRD_PARTY.md`). Run on Vista, 7, 8 and 8.1 x64 (VMs). [MISSING.md](MISSING.md) is the combined list, ranked with 57 real programs (`tools/lacks_rank.py`): of about 2,300 missing functions about 320 have their name in one of them, and 16 keep a file of one from loading. Those 16, in order:
+
+| Function | Who needs it | Plan |
+|---|---|---|
+| `D3DCompile` and three more (`d3dcompiler_47.dll`, Vista) | OBS, Zoom, PowerShell, ... | there once `vxctl runtimes get` has run (the list was made without it) |
+| `MFTranscode...`, `MFCreateTranscode...`, `MFPCreateMediaPlayer` (Vista) | Zoom's `mfAdapter.dll` | next |
+| `MFCreateAggregateSource` (Vista) | Shotcut's plugin | next |
+| `QueryContextAttributesExW` | MsQuic (PowerShell 7, .NET) | not worth it: MsQuic then needs Windows 10's TLS 1.3 |
+| `MetaDataGetDispenser`, `WSManPluginOperationComplete` | Windows App SDK part of Firefox; PowerShell remoting | later |
+| `Enclave...`, `COLORS` | Edge's enclave (needs Windows 10's kernel); not a Windows function | no |
+
+`MFPutWaitingWorkItem` (Zoom, Vista and 7) is written: 15 checks, the same behaviour as 8.1's own (VMs).
+
+**Added after the fourth local build (2026-12-24), then run in all eight VMs (2026-12-25, below). Nothing of it on a real PC yet:**
+
+- About 350 functions and eleven DLLs of newer Windows, in four parts (`docs/LAYOUT.md` has the DLLs). Among them XAudio2 2.8/2.9 (games' sound),
+  the Compression API, WebSocket, Interaction Context, ATL thunks and work queues.
+- A program that imports a function nobody has now starts and gets "not supported" from it (`src/vxno`), instead of Windows' error box.
+- A game's own `dxgi.dll`/`d3d11.dll` (DXVK, ReShade) is used. Direct3D 12 is reported only if it can be used.
+- Setup puts damaged files right, picks the right build on every PC, and an old build stays out of programs after an upgrade of Windows.
+- "Missing updates" knows the 32-bit Visual C++ runtime, one that is too old, and DirectX June 2010.
+- Not possible: what needs a Windows 10 kernel, driver or service (enclaves, IoRing, cloud files). Windows 10's notification bubbles are left for later:
+  browsers show their own where these are missing, and half of the real ones would be worse.
+
+- `.msix`, `.appx` and bundles (the user's request, 2026-12-24): signature checked, unpacked into `Program Files\VistaExt Apps`, Start menu,
+  links, file types, short names, removal. Claude's own package (304 MB) is accepted and unpacked in Wine, every file equal.
+  In VMs (Vista, 7, 8 and 8.1 x64) it installs, opens its "Get started" page, stays open five minutes and is removed (29 checks each).
+  Nobody has signed in yet. On 32-bit Vista: the test packages only, Claude is 64-bit.
+
+What the VMs found that Wine had passed (2026-12-25), all fixed:
+
+| What failed | Cause |
+|---|---|
+| A program that imports a function nobody has was still refused (all eight) | Windows ignores a list of names outside the program's image; ours lay outside. `lacking.cmd` |
+| Windows 8 and 8.1 x64: at some starts one of Windows' small DLLs was still moved | where Windows puts its DLLs near the end of memory, there is no 1.25 GB above them, and the jump page went back to the place behind `kernel32`. `dllplace.cmd` with 16 starts |
+| 8.1: a block of the full 16384 bytes was refused with one cipher (AES-CBC, SHA-384) | VistaExt's TLS buffer was one byte short. `tlslocal.cmd` |
+| A package's folder could not be put in place on 7 | VistaExt's own service was reading it meanwhile |
+| Work queues, sign-in data, certificates by name, mapped files | small differences from Windows' own answers (6312b67) |
+
+The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
+
+Fourth local build (807e079, installer sha256 3fe4fc02d3390b63...): Wine suite 442 checks, .msi suite, and the full
+suite on all eight VMs passed (3,144 checks, none failed). It had first failed there: uninstall left VistaExt's folder
+(the new `winapi.txt`), and on 32-bit Windows the lists named functions only 64-bit programs have. Both fixed.
+`startup`, `dllplace` (7 x64) and `shutdown` passed on the build before; `sandbox` is still to run before a release.
+
+Real programs with the two builds before it (VMs, 2026-12-24):
+
+| Program | Vista x64 | 7 x64 | 8.1 x64 |
+|---|---|---|---|
+| Steam, signed in to Windows as a normal account: its sign-in window, no web process crashed | yes | yes | yes |
+| Brave: five starts, each shows a page, none crashed | yes | yes | not run |
+| Spotify: installs, its window with a page is there, no crash | yes | yes | not run |
+
+`limited.exe` (an imitation of a normal account) ends what it started after 60 seconds: it is no way to judge Steam,
+which updates itself for longer (`regress.cmd` no longer does). Two checks of the Wine suite failed once each and in
+no repeat, cause not found (a helper's command line; a 50 ms wait): both print what they saw from now on.
+
+A false alarm: Steam's helpers (Chromium 109 there) crashed without fonts on Windows 7 in the test. The test's
+`limited.exe` only imitates a normal account's rights; the same Chromium fails with it without VistaExt too. With
+Windows signed in as a normal account (`tests/vm/cases/steam-user.cmd`), Steam's sign-in window opens on Vista and 7
+(64-bit) and no helper crashes.
+
+Lesson: the VM suite had no real Steam. `tests/vm/cases/regress.cmd` (real programs, counts crashed helpers)
+belongs to every release that touches the sandbox, and so do `steam-user.cmd` and `shutdown.cmd`.
+
+An earlier build of this version (before the two fixes above) passed Wine (412 checks), MSI and all eight VMs (3,088).
+
+Open:
+- Firefox on Vista x64: some requests get no answer, with and without its sandbox.
+- A 30-minute run of each browser.
+- The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
+- Epic on 7 and 8.1, Steam's service (below).
 
 ## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
 

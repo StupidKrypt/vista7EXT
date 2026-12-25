@@ -18,10 +18,12 @@
  *         generation tracking, and CRITICAL_SECTION device lock.
  *       * MFCreateDXGISurfaceBuffer: clean E_NOTIMPL with *ppBuffer = NULL.
  *       * MFCreateMFByteStreamOnStreamEx: QIs IStream and forwards to
- *         MFCreateMFByteStreamOnStream when present (Win7), else E_NOTIMPL.
- *       * MFLockSharedWorkQueue, MFAllocateSerialWorkQueue,
- *         MFPutWorkItem2, MFPutWorkItemEx2: work-queue shims over
- *         MFAllocateWorkQueue[Ex] / MFPutWorkItem[Ex].
+ *         MFCreateMFByteStreamOnStream (Win7's; on Vista stream.c).
+ *       * MFAllocateSerialWorkQueue, MFPutWorkItem2, MFPutWorkItemEx2:
+ *         work-queue shims over MFAllocateWorkQueue / MFPutWorkItem[Ex].
+ *       * mf8.c: shared work queues, MMCSS, IStream over a byte stream,
+ *         tracked samples; buffer2d.c: two-dimensional buffers, formats.
+ *       * MFPutWaitingWorkItem, MFCancelWorkItem: items that wait for an event.
  *
  * Native exports already present on Vista/7/8 (forwarded by gen.py):
  *   - MFCreateAlignedMemoryBuffer (present on Vista, Win7, Win8)
@@ -488,19 +490,26 @@ VX_EXPORT HRESULT WINAPI vx_MFTEnumEx(
     return S_OK;
 }
 
+#endif /* VX_OS < 601 */
+
+#if VX_OS < 602
+/* Windows 8 added MF_MULTITHREADED_WORKQUEUE; 7 (and Vista with its update) refuses it. A standard
+ * queue runs the same items, one after the other. */
 VX_EXPORT HRESULT WINAPI vx_MFAllocateWorkQueueEx(MFASYNC_WORKQUEUE_TYPE WorkQueueType, DWORD *pdwWorkQueue)
 {
-    VX_NATIVE_UPDATE(L"mfplat.dll", MFAllocateWorkQueueEx, HRESULT, (MFASYNC_WORKQUEUE_TYPE t, DWORD *q), (WorkQueueType, pdwWorkQueue));
-    typedef HRESULT (WINAPI *fn_t)(DWORD *);
-    fn_t p_alloc = (fn_t)(void *)mfplat_proc("MFAllocateWorkQueue");
+    HRESULT (WINAPI *own)(MFASYNC_WORKQUEUE_TYPE, DWORD *) = (void *)vx_native(L"mfplat.dll", "MFAllocateWorkQueueEx");
+    HRESULT (WINAPI *old)(DWORD *) = (void *)vx_native(L"mfplat.dll", "MFAllocateWorkQueue");
+    HRESULT hr;
     VX_TRACE("MFAllocateWorkQueueEx");
     if (!pdwWorkQueue) return E_POINTER;
+    if (own) {
+        hr = own(WorkQueueType, pdwWorkQueue);
+        return hr == E_INVALIDARG && WorkQueueType == MF_MULTITHREADED_WORKQUEUE ? own(MF_STANDARD_WORKQUEUE, pdwWorkQueue) : hr;
+    }
     *pdwWorkQueue = 0;
-    if (!p_alloc) return E_NOTIMPL;
-    return p_alloc(pdwWorkQueue);
+    return old ? old(pdwWorkQueue) : E_NOTIMPL;
 }
-
-#endif /* VX_OS < 601 */
+#endif
 
 /* ---- MFTEnum2 (Win10+: absent on Vista, Win7, and Win8) ------------------ */
 
@@ -923,6 +932,10 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateDXGISurfaceBuffer(
 
 /* ---- 5. MFCreateMFByteStreamOnStreamEx ----------------------------------- */
 
+#if VX_OS < 601
+HRESULT WINAPI vx_MFCreateMFByteStreamOnStream(IStream *from, IMFByteStream **out);
+#endif
+
 VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream, IMFByteStream **ppByteStream)
 {
     typedef HRESULT (WINAPI *fn_t)(IStream *, IMFByteStream **);
@@ -935,8 +948,12 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream,
     *ppByteStream = NULL;
     if (!punkStream) return E_INVALIDARG;
 
+#if VX_OS < 601
+    fn = vx_MFCreateMFByteStreamOnStream;    /* stream.c */
+#else
     fn = (fn_t)(void *)mfplat_proc("MFCreateMFByteStreamOnStream");
     if (!fn) return E_NOTIMPL;
+#endif
 
     hr = punkStream->lpVtbl->QueryInterface(punkStream, &g_iid_istream, (void **)&stm);
     if (FAILED(hr) || !stm) return FAILED(hr) ? hr : E_NOINTERFACE;
@@ -947,29 +964,6 @@ VX_EXPORT HRESULT WINAPI vx_MFCreateMFByteStreamOnStreamEx(IUnknown *punkStream,
 }
 
 /* ---- 6. Win8 Work-Queue Shims -------------------------------------------- */
-
-VX_EXPORT HRESULT WINAPI vx_MFLockSharedWorkQueue(PCWSTR wszClass, LONG BasePriority, DWORD *pdwTaskId, DWORD *pID)
-{
-    typedef HRESULT (WINAPI *alloc_ex_t)(MFASYNC_WORKQUEUE_TYPE, DWORD *);
-    typedef HRESULT (WINAPI *alloc_t)(DWORD *);
-    alloc_ex_t p_alloc_ex;
-    alloc_t p_alloc;
-    HRESULT hr;
-
-    VX_TRACE("MFLockSharedWorkQueue");
-    if (!pID) return E_POINTER;
-    *pID = 0;
-
-    p_alloc_ex = (alloc_ex_t)(void *)mfplat_proc("MFAllocateWorkQueueEx");
-    if (p_alloc_ex) {
-        hr = p_alloc_ex(MF_MULTITHREADED_WORKQUEUE, pID);
-        if (SUCCEEDED(hr)) return hr;
-    }
-
-    p_alloc = (alloc_t)(void *)mfplat_proc("MFAllocateWorkQueue");
-    if (!p_alloc) return E_NOTIMPL;
-    return p_alloc(pID);
-}
 
 VX_EXPORT HRESULT WINAPI vx_MFAllocateSerialWorkQueue(DWORD dwWorkQueue, DWORD *pdwWorkQueue)
 {
@@ -1001,6 +995,97 @@ VX_EXPORT HRESULT WINAPI vx_MFPutWorkItemEx2(DWORD dwQueue, LONG Priority, IMFAs
     VX_TRACE("MFPutWorkItemEx2");
     if (!fn) return E_NOTIMPL;
     return fn(dwQueue, pResult);
+}
+
+/* MFPutWaitingWorkItem (Windows 8): an item that is put on its queue when an event is set.
+ * Windows' thread pool waits for the event; then the item goes on the queue its callback
+ * names (Microsoft Learn: IMFAsyncCallback::GetParameters decides). Measured on 8.1: an item
+ * that is cancelled calls back once too, with MF_E_OPERATION_CANCELLED; MFCancelWorkItem on
+ * one that has run already is MF_E_NOT_FOUND. Priorities: none here (as MFPutWorkItem2). */
+typedef struct waiting { struct waiting *next; DWORD id; IMFAsyncResult *result; HANDLE event, wait; } waiting;
+static struct { SRWLOCK lock; waiting *head; DWORD last; } g_waiting = { SRWLOCK_INIT };
+#define WAITING_KEY 0x5658A5A500000000ULL           /* the upper half says that a key is one of these */
+
+static waiting *take_waiting(DWORD id)
+{
+    waiting **pp, *w;
+    AcquireSRWLockExclusive(&g_waiting.lock);
+    for (pp = &g_waiting.head; (w = *pp) && w->id != id; pp = &w->next) ;
+    if (w) *pp = w->next;
+    ReleaseSRWLockExclusive(&g_waiting.lock);
+    return w;
+}
+
+static HRESULT run_waiting(waiting *w)
+{
+    typedef HRESULT (WINAPI *fn_t)(DWORD, IMFAsyncResult *);
+    fn_t fn = (fn_t)(void *)mfplat_proc("MFPutWorkItemEx");
+    IMFAsyncCallback *cb = ((MFASYNCRESULT *)w->result)->pCallback;     /* (mfapi.h: every such object starts so) */
+    DWORD flags = 0, queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+    HRESULT hr;
+    if (!cb || FAILED(cb->lpVtbl->GetParameters(cb, &flags, &queue)) || !queue) queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+    hr = fn ? fn(queue, w->result) : E_NOTIMPL;
+    w->result->lpVtbl->Release(w->result);
+    CloseHandle(w->event);
+    HeapFree(GetProcessHeap(), 0, w);
+    return hr;
+}
+
+static void CALLBACK event_set(void *id, BOOLEAN timeout)
+{
+    waiting *w = take_waiting((DWORD)(ULONG_PTR)id);
+    if (!w) return;                                 /* cancelled at the same moment */
+    UnregisterWaitEx(w->wait, NULL);                /* (from its own callback: must not wait for it) */
+    run_waiting(w);
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFPutWaitingWorkItem(HANDLE hEvent, LONG Priority, IMFAsyncResult *pResult, MFWORKITEM_KEY *pKey)
+{
+    waiting *w;
+    DWORD id, e = 0;
+    VX_TRACE("MFPutWaitingWorkItem");
+    if (!pResult) return E_POINTER;
+    if (!(w = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*w)))) return E_OUTOFMEMORY;
+    if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(), &w->event, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        e = GetLastError();
+        HeapFree(GetProcessHeap(), 0, w);
+        return HRESULT_FROM_WIN32(e);
+    }
+    w->result = pResult;
+    pResult->lpVtbl->AddRef(pResult);
+    /* under the lock: a callback that comes at once finds a finished record */
+    AcquireSRWLockExclusive(&g_waiting.lock);
+    id = w->id = ++g_waiting.last;
+    if (RegisterWaitForSingleObject(&w->wait, w->event, event_set, (void *)(ULONG_PTR)id, INFINITE, WT_EXECUTEONLYONCE)) {
+        w->next = g_waiting.head;
+        g_waiting.head = w;
+    } else e = GetLastError();
+    ReleaseSRWLockExclusive(&g_waiting.lock);
+    if (e) {
+        pResult->lpVtbl->Release(pResult);
+        CloseHandle(w->event);
+        HeapFree(GetProcessHeap(), 0, w);
+        return HRESULT_FROM_WIN32(e);
+    }
+    if (pKey) *pKey = WAITING_KEY | id;
+    return S_OK;
+}
+
+VX_EXPORT HRESULT WINAPI vx_MFCancelWorkItem(MFWORKITEM_KEY Key)
+{
+    typedef HRESULT (WINAPI *fn_t)(MFWORKITEM_KEY);
+    fn_t fn;
+    waiting *w;
+    if ((Key & 0xFFFFFFFF00000000ULL) != WAITING_KEY) {
+        fn = (fn_t)(void *)mfplat_proc("MFCancelWorkItem");
+        return fn ? fn(Key) : E_NOTIMPL;
+    }
+    VX_TRACE("MFCancelWorkItem");
+    if (!(w = take_waiting((DWORD)Key))) return MF_E_NOT_FOUND;
+    UnregisterWaitEx(w->wait, INVALID_HANDLE_VALUE);        /* nobody waits for the event any more: its handle can go */
+    w->result->lpVtbl->SetStatus(w->result, MF_E_OPERATION_CANCELLED);
+    run_waiting(w);
+    return S_OK;
 }
 
 #endif /* VX_OS < 602 */

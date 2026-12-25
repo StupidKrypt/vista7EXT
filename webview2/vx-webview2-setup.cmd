@@ -10,10 +10,10 @@ rem extracted with: expand <file>.cab -F:* <folder>). This script copies it to
 rem Program Files, patches it with VistaExt and tells VistaExt where it is.
 rem Then, in the VistaExt window, tick "Uses Microsoft WebView2" for the program.
 setlocal enableextensions disabledelayedexpansion
-if defined PROCESSOR_ARCHITEW6432 (
-    "%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
-    exit /b %errorlevel%
-)
+if not defined PROCESSOR_ARCHITEW6432 goto :native
+"%windir%\Sysnative\cmd.exe" /c ""%~f0" %*"
+exit /b %errorlevel%
+:native
 set "ADMIN="
 net session >nul 2>&1 && set "ADMIN=1"
 if not defined ADMIN fltmc >nul 2>&1 && set "ADMIN=1"

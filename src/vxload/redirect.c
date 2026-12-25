@@ -6,8 +6,20 @@
  * For one of ntdll's system calls (stub_hook): a jump at its start. */
 #include "vxload_int.h"
 
-/* Both reach 2 GB at most on x64: a small jump, placed right after the DLL, goes on
- * to the function. (A DLL that is unloaded and loaded again gets the same ones.) */
+/* Both reach 2 GB at most on x64: a small jump, placed that near to the DLL, goes on
+ * to the function. (A DLL that is unloaded and loaded again gets the same ones.)
+ * Not right after the DLL: Windows gives each DLL one place for all programs, side by
+ * side in an order made anew at each start, so there another DLL belongs. Up to 1.9 it
+ * was there, and at some starts user32.dll was moved, which Windows calls at its usual
+ * place. Vista and 7 deal the places out in two areas of 640 MB, so 1.25 GB up is
+ * behind either. Windows 8 and 8.1 begin somewhere below the end of memory and go down:
+ * where there is no 1.25 GB up, the end of memory is above them. So from there down;
+ * the spot after the DLL is the last resort. */
+#ifdef _WIN64
+#define PAST_THE_DLLS 0x50000000
+/* where programs' memory ends: 8 TB, on Windows 8.1 128 TB */
+#define USER_END(base) ((ULONG_PTR)(base) < 0x80000000000 ? (ULONG_PTR)0x7FFFFFF0000 : (ULONG_PTR)0x7FFFFFFF0000)
+#endif
 static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_below)
 {
 #ifdef _WIN64
@@ -27,16 +39,24 @@ static void *jump_near_ex(BYTE *base, SIZE_T size, void *target, BOOL allow_belo
         /* PE export RVAs are unsigned 32-bit offsets from base, so export_hook
          * requires a page strictly above base. Signed rel32 jumps (stub_hook on
          * high-VA Win8/8.1 ntdll) may also allocate within 2 GB below base. */
-        ULONG_PTR a = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
-        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000;
-        for (; a < hi; a += 0x10000) {
-            void *q = (void *)a;
+        ULONG_PTR first = ((ULONG_PTR)base + size + 0xFFFF) & ~(ULONG_PTR)0xFFFF;
+        ULONG_PTR far_up = ((ULONG_PTR)base + PAST_THE_DLLS) & ~(ULONG_PTR)0xFFFF;
+        ULONG_PTR hi = (ULONG_PTR)base + 0x7FFF0000, a = far_up;
+        BOOL down = FALSE;
+        if (hi > USER_END(base)) hi = USER_END(base);
+        if (a < first) a = first;
+        for (;;) {
+            void *q;
             SIZE_T sz = 4096;
+            if (!down && a >= hi) { down = TRUE; a = hi; }
+            if (down && (a -= 0x10000) < first) break;
+            q = (void *)a;
             if (NtAllocateVirtualMemory(NtCurrentProcess(), &q, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ) >= 0) {
                 pages[i] = q;
                 owner[i] = base;
                 break;
             }
+            if (!down) a += 0x10000;
         }
         if (!owner[i] && allow_below && (ULONG_PTR)base > 0x20000) {
             ULONG_PTR lo = (ULONG_PTR)base > 0x7FFF0000 ? (ULONG_PTR)base - 0x7FFF0000 : 0x10000;
@@ -186,6 +206,34 @@ static SIZE_T stub_length(const BYTE *p)
     return 0;
 }
 
+/* ... or somebody was there first. The sandbox of Chromium, which Firefox and
+ * Electron programs use too, writes over NtMapViewOfSection in its suspended child
+ * before any code runs there (sandbox/win/src/interception.cc, PatchNtdll: in every
+ * child in which it changes a DLL's exports): a jump to the sandbox's function,
+ * which calls the original. Left alone, such a child got no imports on Windows 8
+ * (os_win8_maphook.c). VistaExt's jump goes in front, its function calls the
+ * sandbox's, and that still sees every DLL and can refuse it. These jumps name
+ * their target by its address, so they run anywhere, and are copied like a stub:
+ *   Chromium (resolver_64.cc, service_resolver_32.cc):
+ *     x64:  mov rax,<its function> / jmp rax (once: push rax / ret)
+ *     x86:  mov eax,N / mov edx,<its code> / jmp edx
+ *   Firefox's own, against unwanted DLLs (mozglue/interceptor/PatcherDetour.h; over
+ *   Chromium's on x64 it only changes the address there):
+ *     x64:  mov r11,<its function> / jmp r11, or, with its code below 2 GB,
+ *           mov eax,<its code> / movsxd rax,eax / jmp rax
+ *     x86:  a jump by distance (stub_hook) */
+static SIZE_T patched_length(const BYTE *p)
+{
+#ifdef _WIN64
+    if (p[0] == 0x48 && p[1] == 0xB8 && ((p[10] == 0xFF && p[11] == 0xE0) || (p[10] == 0x50 && p[11] == 0xC3))) return 12;
+    if (p[0] == 0x49 && p[1] == 0xBB && p[10] == 0x41 && p[11] == 0xFF && p[12] == 0xE3) return 13;
+    if (p[0] == 0xB8 && p[5] == 0x48 && p[6] == 0x63 && p[7] == 0xC0 && p[8] == 0xFF && p[9] == 0xE0) return 10;
+#else
+    if (p[0] == 0xB8 && p[5] == 0xBA && p[10] == 0xFF && p[11] == 0xE2) return 12;
+#endif
+    return 0;
+}
+
 BOOL stub_hook(const char *name, void *hook, void **real)
 {
     ANSI_STRING fn;
@@ -195,18 +243,25 @@ BOOL stub_hook(const char *name, void *hook, void **real)
     LDR_DATA_TABLE_ENTRY *m = find_module(L"ntdll.dll");
     fn.Buffer = (PCHAR)name; fn.Length = (USHORT)slen(name); fn.MaximumLength = fn.Length + 1;
     if (!m || LdrGetProcedureAddress((HMODULE)m->DllBase, &fn, 0, (void **)&p) < 0 || !p) return FALSE;
-    if (!(len = stub_length(p))) { trace("unknown code, left alone:", name, NULL); return FALSE; }
-    /* the original stub, copied (it runs anywhere) */
-    if (NtAllocateVirtualMemory(NtCurrentProcess(), (void **)&copy, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0)
-        return FALSE;
-    for (i = 0; i < len; i++) copy[i] = p[i];
-    NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
-    *real = copy;
+    if (p[0] == 0xE9) {                                            /* a jump by distance: where it goes */
+        BYTE *to = p + 5 + *(const LONG *)(p + 1);
+        /* VistaExt's own, from before: followed, the hook would call itself without end */
+        if (to == (BYTE *)jump_near_ex(m->DllBase, m->SizeOfImage, hook, TRUE)) return TRUE;
+        *real = to;
+    } else {
+        if (!(len = stub_length(p)) && !(len = patched_length(p))) { trace("unknown code, left alone:", name, NULL); return FALSE; }
+        /* the original stub, copied (it runs anywhere) */
+        if (NtAllocateVirtualMemory(NtCurrentProcess(), (void **)&copy, 0, &sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0)
+            return FALSE;
+        for (i = 0; i < len; i++) copy[i] = p[i];
+        NtProtectVirtualMemory(NtCurrentProcess(), (void **)&copy, &sz, PAGE_EXECUTE_READ, &old);
+        *real = copy;
+    }
     /* a 5-byte jump at its start: to the hook (x86), or to a jump to it
      * placed within 2 GB of ntdll (x64, searching both above and below base) */
     if (!(target = jump_near_ex(m->DllBase, m->SizeOfImage, hook, TRUE))) {
         SIZE_T fsz = 0;
-        NtFreeVirtualMemory(NtCurrentProcess(), (void **)&copy, &fsz, MEM_RELEASE);
+        if (copy) NtFreeVirtualMemory(NtCurrentProcess(), (void **)&copy, &fsz, MEM_RELEASE);
         *real = NULL;
         return FALSE;
     }

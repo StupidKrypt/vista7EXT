@@ -7,7 +7,8 @@
  *     BCryptDeriveKeyPBKDF2 + BCryptDeriveKeyCapi
  *   - Vista/7: BCRYPT_HASH_REUSABLE_FLAG (0x20) emulation
  *   - Vista/7/8: L"CHACHA20_POLY1305" AEAD (RFC 8439), L"HKDF", and
- *     BCryptKeyDerivation (HKDF / HASH / HMAC / SP800_56A_CONCAT / TLS_PRF / TRUNCATE) */
+ *     BCryptKeyDerivation (HKDF / HASH / HMAC / SP800_56A_CONCAT / TLS_PRF / TRUNCATE)
+ *   - Vista/7/8.0: BCryptCreateMultiHash, BCryptProcessMultiOperations (one after another) */
 #include "../common/vx.h"
 #include <bcrypt.h>
 
@@ -17,6 +18,9 @@
 #define ST_BUFFER_TOO_SMALL  ((NTSTATUS)0xC0000023L)
 #define ST_INVALID_HANDLE    ((NTSTATUS)0xC0000008L)
 #define ST_NO_MEMORY         ((NTSTATUS)0xC0000017L)
+#ifndef KDF_ITERATION_COUNT
+#define KDF_ITERATION_COUNT 0x10
+#endif
 #ifndef STATUS_AUTH_TAG_MISMATCH
 #define STATUS_AUTH_TAG_MISMATCH ((NTSTATUS)0xC000A002L)
 #endif
@@ -31,7 +35,10 @@ enum {
     SYN_KEY_CHACHA,
     SYN_KEY_HKDF,
     SYN_HASH_REUSABLE,
-    SYN_ALG_REUSABLE
+    SYN_ALG_REUSABLE,
+    SYN_ALG_PBKDF2,
+    SYN_KEY_PBKDF2,
+    SYN_HASH_MULTI
 };
 
 typedef struct syn_obj {
@@ -39,7 +46,7 @@ typedef struct syn_obj {
     DWORD kind;
     /* CHACHA20_POLY1305 key */
     BYTE key[32];
-    /* HKDF key */
+    /* HKDF key; PBKDF2 key: the password */
     BYTE *ikm;
     ULONG ikm_len;
     WCHAR hash_alg[32];
@@ -49,6 +56,9 @@ typedef struct syn_obj {
     /* Reusable hash / reusable alg wrapper (Vista/7) */
     BCRYPT_ALG_HANDLE real_alg;
     BCRYPT_HASH_HANDLE cur, init_copy;
+    /* multi-hash: each a reusable hash */
+    BCRYPT_HASH_HANDLE *hashes;
+    ULONG nhashes;
 } syn_obj;
 
 static syn_obj *g_syn;
@@ -100,10 +110,32 @@ static void syn_free(syn_obj *o)
     HeapFree(GetProcessHeap(), 0, o);
 }
 
+/* A row of hashes takes no place in the caller's buffer, but the size asked for has to be
+ * one a program can multiply and allocate. */
+#ifndef BCRYPT_MULTI_FLAG
+#define BCRYPT_MULTI_FLAG 0x40
+#endif
+#define MULTI_OBJECT  64
+#define MULTI_ELEMENT 64
+
+/* Windows' own (8.1), which 8.0 lacks: the two go together */
+static BOOL native_multi(void)
+{
+#if VX_OS >= 602
+    static volatile LONG st;            /* 1: has it, 2: has not */
+    if (!st) st = vx_native(L"bcrypt.dll", "BCryptCreateMultiHash") ? 1 : 2;
+    return st == 1;
+#else
+    return FALSE;
+#endif
+}
+
 /* forward decls needed for pseudo-handles */
 VX_EXPORT NTSTATUS WINAPI vx_BCryptOpenAlgorithmProvider(BCRYPT_ALG_HANDLE *out, LPCWSTR alg, LPCWSTR impl, ULONG flags);
 VX_EXPORT NTSTATUS WINAPI vx_BCryptSetProperty(BCRYPT_HANDLE h, LPCWSTR name, PUCHAR in, ULONG size, ULONG flags);
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyHash(BCRYPT_HASH_HANDLE h);
+VX_EXPORT NTSTATUS WINAPI vx_BCryptDeriveKeyPBKDF2(BCRYPT_ALG_HANDLE a, PUCHAR pw, ULONG npw, PUCHAR salt, ULONG nsalt, ULONGLONG rounds,
+                                                   PUCHAR out, ULONG nout, ULONG flags);
 
 /* ---- pseudo-handles ---------------------------------------------------------- */
 #define HMAC 1
@@ -456,8 +488,17 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptOpenAlgorithmProvider(BCRYPT_ALG_HANDLE *out,
         *out = (BCRYPT_ALG_HANDLE)o;
         return 0;
     }
+#if VX_OS < 602                 /* Windows 8 has it as an algorithm of its own (BCryptKeyDerivation) */
+    if (!vx_wcsicmp(alg, L"PBKDF2")) {
+        if (!(o = syn_alloc(SYN_ALG_PBKDF2))) return ST_NO_MEMORY;
+        *out = (BCRYPT_ALG_HANDLE)o;
+        return 0;
+    }
+#endif
     {
-        NTSTATUS st = BCryptOpenAlgorithmProvider(out, alg, impl, flags);
+        NTSTATUS st;
+        if (!native_multi()) flags &= ~(ULONG)BCRYPT_MULTI_FLAG;        /* (unknown there; every algorithm can be used in a row) */
+        st = BCryptOpenAlgorithmProvider(out, alg, impl, flags);
 #if VX_OS < 602
         if (st == ST_INVALID_PARAMETER && (flags & BCRYPT_HASH_REUSABLE_FLAG)) {
             BCRYPT_ALG_HANDLE ra = NULL;
@@ -540,7 +581,7 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptGetProperty(BCRYPT_HANDLE h, LPCWSTR name, PU
             }
             return ST_NOT_SUPPORTED;
         }
-        if (o->kind == SYN_ALG_HKDF || o->kind == SYN_KEY_HKDF) {
+        if (o->kind == SYN_ALG_HKDF || o->kind == SYN_KEY_HKDF || o->kind == SYN_ALG_PBKDF2 || o->kind == SYN_KEY_PBKDF2) {
             if (!vx_wcscmp(name, BCRYPT_OBJECT_LENGTH)) {
                 *got = sizeof(DWORD);
                 if (!out) return 0;
@@ -552,6 +593,17 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptGetProperty(BCRYPT_HANDLE h, LPCWSTR name, PU
         }
         if (o->kind == SYN_HASH_REUSABLE) h = o->cur;
         else if (o->kind == SYN_ALG_REUSABLE) h = o->real_alg;
+        else if (o->kind == SYN_HASH_MULTI) return vx_BCryptGetProperty(o->hashes[0], name, out, size, got, flags);
+    }
+    if (!native_multi() && !vx_wcscmp(name, L"MultiObjectLength")) {
+        ULONG s[2] = { MULTI_OBJECT, MULTI_ELEMENT }, len, n;
+        NTSTATUS st = BCryptGetProperty(h, BCRYPT_HASH_LENGTH, (PUCHAR)&len, sizeof(len), &n, 0);
+        if (st < 0) return st;                      /* not a hash */
+        *got = sizeof(s);
+        if (!out) return 0;
+        if (size < sizeof(s)) return ST_BUFFER_TOO_SMALL;
+        vx_memcpy(out, s, sizeof(s));
+        return 0;
     }
     return BCryptGetProperty(h, name, out, size, got, flags);
 }
@@ -713,7 +765,7 @@ static NTSTATUS raw_create_hash(BCRYPT_ALG_HANDLE a, BCRYPT_HASH_HANDLE *out, PU
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDuplicateKey(BCRYPT_KEY_HANDLE h, BCRYPT_KEY_HANDLE *out, PUCHAR obj, ULONG size, ULONG flags)
 {
     syn_obj *o = syn_find(h);
-    if (o && (o->kind == SYN_KEY_CHACHA || o->kind == SYN_KEY_HKDF)) {
+    if (o && (o->kind == SYN_KEY_CHACHA || o->kind == SYN_KEY_HKDF || o->kind == SYN_KEY_PBKDF2)) {
         syn_obj *dup;
         if (!out) return ST_INVALID_PARAMETER;
         if (!(dup = syn_alloc(o->kind))) return ST_NO_MEMORY;
@@ -748,7 +800,7 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptCreateHash(BCRYPT_ALG_HANDLE a, BCRYPT_HASH_H
     REAL(a, 0);
     if (!out) return ST_INVALID_PARAMETER;
     if ((o = syn_find(a))) {
-        if (o->kind == SYN_ALG_CHACHA || o->kind == SYN_ALG_HKDF) return ST_NOT_SUPPORTED;
+        if (o->kind == SYN_ALG_CHACHA || o->kind == SYN_ALG_HKDF || o->kind == SYN_ALG_PBKDF2) return ST_NOT_SUPPORTED;
         if (o->kind == SYN_ALG_REUSABLE) {
             a = o->real_alg;
             flags |= BCRYPT_HASH_REUSABLE_FLAG;
@@ -811,6 +863,17 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptFinishHash(BCRYPT_HASH_HANDLE h, PUCHAR out, 
     return BCryptFinishHash(h, out, nout, flags);
 }
 
+static syn_obj *multi_alloc(ULONG n)
+{
+    BCRYPT_HASH_HANDLE *a;
+    syn_obj *o;
+    if (n > 0x7FFFFFFF / sizeof(*a) || !(a = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n * sizeof(*a)))) return NULL;
+    if (!(o = syn_alloc(SYN_HASH_MULTI))) { HeapFree(GetProcessHeap(), 0, a); return NULL; }
+    o->hashes = a;
+    o->nhashes = n;
+    return o;
+}
+
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDuplicateHash(BCRYPT_HASH_HANDLE h, BCRYPT_HASH_HANDLE *out, PUCHAR obj, ULONG size, ULONG flags)
 {
     syn_obj *o = syn_find(h);
@@ -830,12 +893,31 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDuplicateHash(BCRYPT_HASH_HANDLE h, BCRYPT_HA
         *out = (BCRYPT_HASH_HANDLE)dup;
         return 0;
     }
+    if (o && o->kind == SYN_HASH_MULTI) {
+        syn_obj *dup;
+        ULONG i;
+        if (!out) return ST_INVALID_PARAMETER;
+        if (!(dup = multi_alloc(o->nhashes))) return ST_NO_MEMORY;
+        for (i = 0; i < o->nhashes; i++) {
+            NTSTATUS st = vx_BCryptDuplicateHash(o->hashes[i], &dup->hashes[i], NULL, 0, 0);
+            if (st < 0) { vx_BCryptDestroyHash((BCRYPT_HASH_HANDLE)dup); return st; }
+        }
+        *out = (BCRYPT_HASH_HANDLE)dup;
+        return 0;
+    }
     return raw_dup_hash(h, out, obj, size, flags);
 }
 
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyHash(BCRYPT_HASH_HANDLE h)
 {
     syn_obj *o = syn_take(h);
+    if (o && o->kind == SYN_HASH_MULTI) {
+        ULONG i;
+        for (i = 0; i < o->nhashes; i++) if (o->hashes[i]) vx_BCryptDestroyHash(o->hashes[i]);
+        HeapFree(GetProcessHeap(), 0, o->hashes);
+        syn_free(o);
+        return 0;
+    }
     if (o && o->kind == SYN_HASH_REUSABLE) {
         if (o->cur) raw_destroy_hash(o->cur);
         if (o->init_copy) raw_destroy_hash(o->init_copy);
@@ -843,6 +925,58 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyHash(BCRYPT_HASH_HANDLE h)
         return 0;
     }
     return raw_destroy_hash(h);
+}
+
+/* ---- hashes in a row (Windows 8.1) -----------------------------------------------------
+ * Microsoft Learn: "equivalent to performing, for each element in the multi-object state,
+ * the computations specified in the operations array for that element, one at a time, in
+ * order": done just so. Windows computes several at once for SHA-256, -384 and -512; only
+ * that speed is missing. */
+typedef struct { ULONG hash; int op; PUCHAR buf; ULONG n; } multi_op;      /* BCRYPT_MULTI_HASH_OPERATION */
+
+VX_EXPORT NTSTATUS WINAPI vx_BCryptCreateMultiHash(BCRYPT_ALG_HANDLE a, BCRYPT_HASH_HANDLE *out, ULONG n, PUCHAR obj, ULONG size,
+                                                   PUCHAR secret, ULONG nsecret, ULONG flags)
+{
+    syn_obj *o;
+    ULONG i;
+#if VX_OS >= 602
+    /* (a pseudo-handle is Windows 10's: 8.1's own would not know it) */
+    if (!is_pseudo(a)) VX_NATIVE_UPDATE(L"bcrypt.dll", BCryptCreateMultiHash, NTSTATUS, (BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE *, ULONG, PUCHAR, ULONG, PUCHAR, ULONG, ULONG),
+                                        (a, out, n, obj, size, secret, nsecret, flags));
+#endif
+    VX_TRACE("BCryptCreateMultiHash");
+    if (!out || !n || (flags & ~(ULONG)BCRYPT_HASH_REUSABLE_FLAG)) return ST_INVALID_PARAMETER;
+    if (!obj && size) return ST_INVALID_PARAMETER;
+    if (obj && (ULONGLONG)size < MULTI_OBJECT + (ULONGLONG)n * MULTI_ELEMENT) return ST_BUFFER_TOO_SMALL;
+    if (!(o = multi_alloc(n))) return ST_NO_MEMORY;
+    for (i = 0; i < n; i++) {
+        NTSTATUS st = vx_BCryptCreateHash(a, &o->hashes[i], NULL, 0, secret, nsecret, BCRYPT_HASH_REUSABLE_FLAG);
+        if (st < 0) { o->hashes[i] = NULL; vx_BCryptDestroyHash((BCRYPT_HASH_HANDLE)o); return st; }
+    }
+    *out = (BCRYPT_HASH_HANDLE)o;
+    return 0;
+}
+
+VX_EXPORT NTSTATUS WINAPI vx_BCryptProcessMultiOperations(BCRYPT_HANDLE h, int type, PVOID ops, ULONG size, ULONG flags)
+{
+    syn_obj *o = syn_find(h);
+    const multi_op *p = ops;
+    ULONG i, n = size / sizeof(*p);
+    if (!o || o->kind != SYN_HASH_MULTI) {
+#if VX_OS >= 602
+        VX_NATIVE_UPDATE(L"bcrypt.dll", BCryptProcessMultiOperations, NTSTATUS, (BCRYPT_HANDLE, int, PVOID, ULONG, ULONG), (h, type, ops, size, flags));
+#endif
+        return ST_INVALID_HANDLE;
+    }
+    VX_TRACE("BCryptProcessMultiOperations");
+    if (type != 1 || flags || size % sizeof(*p) || (n && !p)) return ST_INVALID_PARAMETER;      /* BCRYPT_OPERATION_TYPE_HASH */
+    for (i = 0; i < n; i++) if (p[i].hash >= o->nhashes || (p[i].op != 1 && p[i].op != 2)) return ST_INVALID_PARAMETER;
+    for (i = 0; i < n; i++) {
+        BCRYPT_HASH_HANDLE one = o->hashes[p[i].hash];
+        NTSTATUS st = p[i].op == 1 ? vx_BCryptHashData(one, p[i].buf, p[i].n, 0) : vx_BCryptFinishHash(one, p[i].buf, p[i].n, 0);
+        if (st < 0) return st;
+    }
+    return 0;
 }
 
 /* ---- key & cipher APIs ----------------------------------------------------- */
@@ -861,8 +995,8 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptGenerateSymmetricKey(BCRYPT_ALG_HANDLE a, BCR
             *out = (BCRYPT_KEY_HANDLE)ko;
             return 0;
         }
-        if (ao->kind == SYN_ALG_HKDF) {
-            if (!(ko = syn_alloc(SYN_KEY_HKDF))) return ST_NO_MEMORY;
+        if (ao->kind == SYN_ALG_HKDF || ao->kind == SYN_ALG_PBKDF2) {
+            if (!(ko = syn_alloc(ao->kind == SYN_ALG_HKDF ? SYN_KEY_HKDF : SYN_KEY_PBKDF2))) return ST_NO_MEMORY;
             if (nsecret) {
                 if (!(ko->ikm = HeapAlloc(GetProcessHeap(), 0, nsecret))) {
                     syn_take((BCRYPT_HANDLE)ko);
@@ -885,7 +1019,7 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptGenerateSymmetricKey(BCRYPT_ALG_HANDLE a, BCR
 VX_EXPORT NTSTATUS WINAPI vx_BCryptDestroyKey(BCRYPT_KEY_HANDLE h)
 {
     syn_obj *o = syn_take(h);
-    if (o && (o->kind == SYN_KEY_CHACHA || o->kind == SYN_KEY_HKDF)) {
+    if (o && (o->kind == SYN_KEY_CHACHA || o->kind == SYN_KEY_HKDF || o->kind == SYN_KEY_PBKDF2)) {
         syn_free(o);
         return 0;
     }
@@ -899,7 +1033,9 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptEncrypt(BCRYPT_KEY_HANDLE h, PUCHAR in, ULONG
     if (o && o->kind == SYN_KEY_CHACHA) {
         const BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO *ai = (const BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO *)pad;
         if (!res) return ST_INVALID_PARAMETER;
-        if (!out) { *res = nin; return 0; }
+        /* no place for the text asks for its size; without text (only a header) there is a
+         * tag to make or to check all the same */
+        if (!out && (nin || !ai || !ai->pbTag)) { *res = nin; return 0; }
         if (!ai || ai->cbSize < sizeof(*ai) || !ai->pbNonce || ai->cbNonce != 12 || !ai->pbTag || ai->cbTag != 16)
             return ST_INVALID_PARAMETER;
         if (ai->dwFlags & 0x1 /* BCRYPT_AUTH_MODE_CHAIN_CALLS_FLAG */) return ST_NOT_SUPPORTED;
@@ -922,7 +1058,9 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDecrypt(BCRYPT_KEY_HANDLE h, PUCHAR in, ULONG
         BYTE expected[16];
         DWORD i, diff = 0;
         if (!res) return ST_INVALID_PARAMETER;
-        if (!out) { *res = nin; return 0; }
+        /* no place for the text asks for its size; without text (only a header) there is a
+         * tag to make or to check all the same */
+        if (!out && (nin || !ai || !ai->pbTag)) { *res = nin; return 0; }
         if (!ai || ai->cbSize < sizeof(*ai) || !ai->pbNonce || ai->cbNonce != 12 || !ai->pbTag || ai->cbTag != 16)
             return ST_INVALID_PARAMETER;
         if (ai->dwFlags & 0x1 /* BCRYPT_AUTH_MODE_CHAIN_CALLS_FLAG */) return ST_NOT_SUPPORTED;
@@ -944,7 +1082,7 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptImportKey(BCRYPT_ALG_HANDLE a, BCRYPT_KEY_HAN
     syn_obj *ao;
     REAL(a, 0);
     if ((ao = syn_find(a)) && ao->kind == SYN_ALG_REUSABLE) a = ao->real_alg;
-    if ((ao = syn_find(a)) && (ao->kind == SYN_ALG_CHACHA || ao->kind == SYN_ALG_HKDF)) {
+    if ((ao = syn_find(a)) && (ao->kind == SYN_ALG_CHACHA || ao->kind == SYN_ALG_HKDF || ao->kind == SYN_ALG_PBKDF2)) {
         if (!type || vx_wcscmp(type, BCRYPT_KEY_DATA_BLOB) || !in || nin < sizeof(BCRYPT_KEY_DATA_BLOB_HEADER))
             return ST_INVALID_PARAMETER;
         {
@@ -1024,6 +1162,22 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptKeyDerivation(BCRYPT_KEY_HANDLE key, BCryptBu
         st = hkdf_expand(o->hash_alg, prk_ptr, prk_len,
                          info_b ? (const BYTE *)info_b->pvBuffer : NULL, info_b ? info_b->cbBuffer : 0, out, nout);
         SecureZeroMemory(tmp_prk, sizeof(tmp_prk));
+        if (st >= 0) *res = nout;
+        return st;
+    }
+    if (o && o->kind == SYN_KEY_PBKDF2) {
+        const BCryptBuffer *hash = find_kdf_buf(params, KDF_HASH_ALGORITHM), *salt = find_kdf_buf(params, KDF_SALT),
+                           *n = find_kdf_buf(params, KDF_ITERATION_COUNT);
+        BCRYPT_ALG_HANDLE a;
+        WCHAR name[32];
+        ULONG hlen;
+        NTSTATUS st;
+        if (!hash || !hash->pvBuffer || !salt || !n || n->cbBuffer != sizeof(ULONGLONG) || flags) return ST_INVALID_PARAMETER;
+        vx_memset(name, 0, sizeof(name));
+        vx_memcpy(name, hash->pvBuffer, hash->cbBuffer < sizeof(name) - 2 ? hash->cbBuffer : sizeof(name) - 2);
+        if ((st = open_hmac_alg(name, &a, &hlen)) < 0) return st;
+        st = vx_BCryptDeriveKeyPBKDF2(a, o->ikm, o->ikm_len, salt->pvBuffer, salt->cbBuffer, *(ULONGLONG *)n->pvBuffer, out, nout, 0);
+        BCryptCloseAlgorithmProvider(a, 0);
         if (st >= 0) *res = nout;
         return st;
     }

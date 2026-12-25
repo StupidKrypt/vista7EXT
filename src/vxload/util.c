@@ -200,7 +200,5 @@ void *own_function(const WCHAR *dll, const char *name)
     fn.Length = fn.MaximumLength = (USHORT)slen(name);
     if (LdrLoadDll(NULL, NULL, &us, &h) >= 0 && h && LdrGetProcedureAddress(h, &fn, 0, &p) >= 0)
         return p;
-    /* Fallback to bare name only if full path failed (e.g. test setups). */
-    ustr(&us, dll, wlen(dll));
-    return LdrLoadDll(NULL, NULL, &us, &h) >= 0 && h && LdrGetProcedureAddress(h, &fn, 0, &p) >= 0 ? p : NULL;
+    return NULL;                                /* (never by its name alone: the program's folder comes first then) */
 }

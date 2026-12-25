@@ -36,6 +36,7 @@ typedef struct {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winitializer-overrides"
 #include "wmi_fwd.h"
+#include "../common/audioconv.h"
 #include "olevx_int.h"
 
 static const IWbemLocatorVtbl g_loc_vt;
@@ -462,6 +463,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
         options_made(clsid, *out);
     }
 #endif
+    if (SUCCEEDED(hr) && out && *out && clsid) vx_audio_made(clsid, iid, out);   /* sound (common/audioconv.c) */
     return hr;
 }
 
@@ -497,6 +499,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, 
             }
         }
 #endif
+        for (i = 0; i < n; i++) if (SUCCEEDED(mqi[i].hr) && mqi[i].pItf) vx_audio_made(clsid, mqi[i].pIID, (void **)&mqi[i].pItf);
     }
     return hr;
 }

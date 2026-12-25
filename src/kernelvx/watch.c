@@ -368,6 +368,18 @@ void note_missing(HMODULE h, const char *name)
     note(t);
 }
 
+/* vxno.dll: the program called a function that only says "not supported" */
+void WINAPI vx_VxNoteUnsupported(const char *name)
+{
+    WCHAR t[VX_MISSING_TEXT];
+    SIZE_T n;
+    if (!g_watch) return;
+    for (n = 0; name[n] && n < VX_MISSING_TEXT / 2; n++) t[n] = (WCHAR)(BYTE)name[n];
+    t[n] = 0;
+    vx_wcscatn(t, L" (called: not supported)", VX_MISSING_TEXT);
+    note(t);
+}
+
 void note_missing_dll(const WCHAR *name)
 {
     WCHAR t[VX_MISSING_TEXT];
@@ -539,5 +551,13 @@ void start_watch(const WCHAR *exe)
     g_watch = w;
     AddVectoredExceptionHandler(0, watch_veh);
     if (g_reports) catch_unhandled();
+    /* No thread of ours in a sandboxed child: only its first thread has the rights to
+     * start up (Chromium lends them to it), and a new one runs the program's own thread
+     * callbacks without them. Chromium's ask for random numbers there, once for the whole
+     * process: when that failed first on our thread, the first thread waited for it for
+     * ever (32-bit Electron 37 on Vista, 12 of 36 starts: the page stayed empty). The service
+     * is told from here instead, as vxload tells it that the child runs: without the block,
+     * its report of a crash in such a child had an exit code and no place (Steam, Brave). */
+    if (in_sandbox()) { g_window = FALSE; watch_start(NULL); return; }
     if ((th = CreateThread(NULL, 0, watch_start, NULL, 0, NULL))) CloseHandle(th);
 }

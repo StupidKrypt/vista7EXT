@@ -1,0 +1,28 @@
+# cabinet.dll export ordinals: vista-32, vista-64, win7-32, win7-64, win8-32, win8-64.
+# Each line: ordinal, then <windows>:<name> ("-" = exported by number only).
+1 vista-32:GetDllVersion vista-64:GetDllVersion win7-32:GetDllVersion win7-64:GetDllVersion win8-32:GetDllVersion win8-64:GetDllVersion
+2 vista-32:DllGetVersion vista-64:DllGetVersion win7-32:DllGetVersion win7-64:DllGetVersion win8-32:DllGetVersion win8-64:DllGetVersion
+3 vista-32:Extract vista-64:Extract win7-32:Extract win7-64:Extract win8-32:Extract win8-64:Extract
+4 vista-32:DeleteExtractedFiles vista-64:DeleteExtractedFiles win7-32:DeleteExtractedFiles win7-64:DeleteExtractedFiles win8-32:DeleteExtractedFiles win8-64:DeleteExtractedFiles
+10 vista-32:FCICreate vista-64:FCICreate win7-32:FCICreate win7-64:FCICreate win8-32:FCICreate win8-64:FCICreate
+11 vista-32:FCIAddFile vista-64:FCIAddFile win7-32:FCIAddFile win7-64:FCIAddFile win8-32:FCIAddFile win8-64:FCIAddFile
+12 vista-32:FCIFlushFolder vista-64:FCIFlushFolder win7-32:FCIFlushFolder win7-64:FCIFlushFolder win8-32:FCIFlushFolder win8-64:FCIFlushFolder
+13 vista-32:FCIFlushCabinet vista-64:FCIFlushCabinet win7-32:FCIFlushCabinet win7-64:FCIFlushCabinet win8-32:FCIFlushCabinet win8-64:FCIFlushCabinet
+14 vista-32:FCIDestroy vista-64:FCIDestroy win7-32:FCIDestroy win7-64:FCIDestroy win8-32:FCIDestroy win8-64:FCIDestroy
+20 vista-32:FDICreate vista-64:FDICreate win7-32:FDICreate win7-64:FDICreate win8-32:FDICreate win8-64:FDICreate
+21 vista-32:FDIIsCabinet vista-64:FDIIsCabinet win7-32:FDIIsCabinet win7-64:FDIIsCabinet win8-32:FDIIsCabinet win8-64:FDIIsCabinet
+22 vista-32:FDICopy vista-64:FDICopy win7-32:FDICopy win7-64:FDICopy win8-32:FDICopy win8-64:FDICopy
+23 vista-32:FDIDestroy vista-64:FDIDestroy win7-32:FDIDestroy win7-64:FDIDestroy win8-32:FDIDestroy win8-64:FDIDestroy
+24 vista-32:FDITruncateCabinet vista-64:FDITruncateCabinet win7-32:FDITruncateCabinet win7-64:FDITruncateCabinet win8-32:FDITruncateCabinet win8-64:FDITruncateCabinet
+30 win8-32:CreateCompressor win8-64:CreateCompressor
+31 win8-32:SetCompressorInformation win8-64:SetCompressorInformation
+32 win8-32:QueryCompressorInformation win8-64:QueryCompressorInformation
+33 win8-32:Compress win8-64:Compress
+34 win8-32:ResetCompressor win8-64:ResetCompressor
+35 win8-32:CloseCompressor win8-64:CloseCompressor
+40 win8-32:CreateDecompressor win8-64:CreateDecompressor
+41 win8-32:SetDecompressorInformation win8-64:SetDecompressorInformation
+42 win8-32:QueryDecompressorInformation win8-64:QueryDecompressorInformation
+43 win8-32:Decompress win8-64:Decompress
+44 win8-32:ResetDecompressor win8-64:ResetDecompressor
+45 win8-32:CloseDecompressor win8-64:CloseDecompressor

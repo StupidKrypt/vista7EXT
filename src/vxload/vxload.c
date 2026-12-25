@@ -166,6 +166,7 @@ static void set_up(void)
     }
 #if VX_OS < 601
     correct_load_from();
+    list_open_key_ex();
 #endif
 #if VX_OS >= 602
     map_hook();
@@ -176,6 +177,14 @@ static void set_up(void)
     rewrite((BYTE *)NtCurrentTeb()->Peb->ImageBaseAddress);
 }
 
+/* Is this the build for this Windows? Not after Windows was upgraded in place (Vista to 7, 7 to 8): the hooks
+ * of one do not fit the other's loader. (VX_ANY_WINDOWS: tests) */
+static BOOL this_windows(void)
+{
+    ULONG v = VX_KUSER_NT_MAJOR * 100 + VX_KUSER_NT_MINOR;
+    return v == VX_OS || (VX_OS == 602 && v == 603) || env_set(L"VX_ANY_WINDOWS");
+}
+
 static void begin(void)
 {
     static void *cookie;
@@ -183,12 +192,23 @@ static void begin(void)
     g_hooks = !env_set(L"VX_NO_REGHOOK");
     /* Safe Mode: Windows as it is, for every program */
     g_on = !VX_KUSER_SAFE_BOOT && registered();
+    if (g_on && !this_windows()) {
+        g_on = FALSE;
+        trace("this build of VistaExt is for another Windows (upgraded?): install VistaExt again", NULL, NULL);
+    }
     trace(g_on ? "on for this program" : "not registered for this program (or Safe Mode)", NULL, NULL);
     if (g_on) reports_begin();
     /* the verifier was switched on for VistaExt (by file name): keep it out of
      * the way also in programs of the same name that VistaExt leaves alone */
     quiet_verifier();
-    if (!g_on) return;
+    if (!g_on) {
+        if (!VX_KUSER_SAFE_BOOT && !env_set(L"VX_NO_CHILDHOOK") && name_has_runner()) {
+            g_bystander = TRUE;
+            trace("a program of this name is started through vxrun: this one's helpers are not", NULL, NULL);
+            start_hook();
+        }
+        return;
+    }
     if (g_watch) {
         g_on = FALSE;
         trace("watched only: programs it starts are looked at first", NULL, NULL);

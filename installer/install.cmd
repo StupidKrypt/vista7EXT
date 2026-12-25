@@ -62,10 +62,16 @@ if not defined ADMIN (
     exit /b 1
 )
 
+rem Windows' own tools first: another find.exe or reg.exe in the PATH answers something else
+set "PATH=%windir%\System32;%windir%;%windir%\System32\Wbem;%PATH%"
 set "WINVER=unknown"
 for /f "tokens=3" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentVersion 2^>nul ^| find "CurrentVersion"') do set "WINVER=%%a"
 rem Windows 10 and 11 still say 6.3 there; they have CurrentMajorVersionNumber
 reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentMajorVersionNumber >nul 2>&1 && set "WINVER=10"
+rem (no reg.exe, forbidden on some PCs: "ver" is part of cmd.exe, "Microsoft Windows [Version 6.0.6002]")
+if "!WINVER!"=="unknown" for /f "tokens=2 delims=[]" %%a in ('ver') do for /f "tokens=1,2 delims=." %%b in ("%%a") do (
+    for %%d in (%%b) do set "WINVER=%%d.%%c"
+)
 set "KNOWN="
 for %%v in (6.0 6.1 6.2 6.3) do if "!WINVER!"=="%%v" set "KNOWN=1"
 if not defined KNOWN if not defined FORCE (
@@ -107,6 +113,27 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" set "NATIVE=x64"
 if not exist "!SRC!\%NATIVE%\kernelvx.dll" (
     echo The !OSB! %NATIVE% build is missing from this folder. Nothing was changed.
     echo Unpack the whole VistaExt folder again, then run install.cmd in it.
+    if not defined QUIET pause
+    exit /b 1
+)
+rem Every file of this build must be here (files.txt: package.sh): one that an antivirus
+rem program took would be left out, and the earlier version's copy of it removed.
+set "GONE="
+if exist "files.txt" for /f "usebackq delims=" %%f in ("files.txt") do if not exist "%%f" (
+    set "F=%%f"
+    set "THIS=1"
+    rem (another Windows' build does not matter, nor the 64-bit one on 32-bit Windows)
+    for %%b in (vista win7 win8) do if not "%%b"=="!OSB!" if not "!F:%%b\=!"=="!F!" set "THIS="
+    if "%NATIVE%"=="x86" if not "!F:\x64\=!"=="!F!" set "THIS="
+    if defined THIS (
+        echo   Missing or blocked: !F!
+        set "GONE=1"
+    )
+)
+if defined GONE (
+    echo Files of VistaExt are missing from this folder. Nothing was changed.
+    echo This is usually an antivirus program: look in its history. Then unpack
+    echo the whole VistaExt folder again and run install.cmd in it.
     if not defined QUIET pause
     exit /b 1
 )
@@ -179,6 +206,7 @@ if errorlevel 1 (
 
 echo Installing the tools to %VX% ...
 for %%f in (vxcenter.exe vxctl.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe vxupd.exe) do call :install_tool "%SRC%\%NATIVE%\%%f" "%VX%\%%f"
+call :install_tool "%HERE%winapi.txt" "%VX%\winapi.txt"
 rem which build is installed (this cmd is the 64-bit one on 64-bit Windows,
 rem so this is the registry's 64-bit view, where VistaExt keeps its settings)
 reg add "HKLM\SOFTWARE\VistaExt" /v Build /d "!OSB!-%NATIVE%" /f >nul
@@ -235,6 +263,17 @@ rem the tray icon starts with Windows for every user ("Show this icon
 rem when Windows starts" in its menu turns that off for one user)
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /d "\"%VX%\vxtray.exe\" /autostart" /f >nul
 
+rem is it all still there? (an antivirus program can take a file right after it was copied)
+for /f "usebackq delims=" %%f in ("%LIST%") do if not exist "%%f" if not exist "%%~dpfVistaExt.off\%%~nxf" (
+    echo   Missing or blocked: %%f
+    set /a FAILED+=1
+)
+for %%f in (vxcenter.exe vxctl.exe vxpatch.exe msifix.exe vxauto.exe vxtray.exe vxrun.exe vxrunc.exe vxupd.exe) do if not exist "%VX%\%%f" (
+    echo   Missing or blocked: %VX%\%%f
+    set /a FAILED+=1
+)
+if defined NOAUTO echo   Installed without the service ^(new programs are not set up by themselves^).
+
 echo.
 echo   !ADDED! file(s) added or updated, !KEPT! already present on this Windows (left alone), !FAILED! failed.
 if not "!REMOVED!"=="0" echo   !REMOVED! file(s) of an earlier version removed ^(no longer part of VistaExt^).
@@ -244,7 +283,7 @@ if defined ISOFF echo   VistaExt is switched off, as it was before: turn it on i
 echo.
 if not "!FAILED!"=="0" (
     echo VistaExt is only partly installed: some files could not be replaced.
-    echo Restart Windows, check that the disk has free space, and run install.cmd again.
+    echo Look in the history of your antivirus program, restart Windows, check that the disk has free space, and run install.cmd again.
     if not defined QUIET pause
     exit /b 2
 )
@@ -290,6 +329,9 @@ if exist "!DEST!" findstr /m /l /c:"VistaExt-owned-file" "!DEST!" >nul 2>&1 && s
 rem vxprop.dll: no Windows file has this name, and versions before Beta 1.8
 rem test 6 shipped it without the marker
 if /i "%~nx2"=="vxprop.dll" set "OURS=1"
+rem listed by an earlier install: VistaExt put it there, also if its content is lost now (a power
+rem cut soon after an install can leave a file of zeros, without the marker)
+if exist "%LIST%" findstr /i /x /c:"%~2" "%LIST%" >nul 2>&1 && set "OURS=1"
 rem an empty file of that name is no Windows file: what a broken install left
 if exist "!DEST!" for %%s in ("!DEST!") do if "%%~zs"=="0" set "OURS=1"
 if "!OURS!"=="0" (
@@ -351,7 +393,11 @@ goto :eof
 rem install_tool <source> <target>: one of VistaExt's own files in its folder
 :install_tool
 set "NAME=%~nx1"
-if not exist "%~1" goto :eof
+if not exist "%~1" (
+    echo   Missing or blocked: %~1
+    set /a FAILED+=1
+    goto :eof
+)
 call :put "%~1" "%~2"
 goto :eof
 

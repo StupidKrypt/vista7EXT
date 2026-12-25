@@ -231,3 +231,36 @@ VX_EXPORT HRESULT WINAPI vx_CoDecrementMTAUsage(HANDLE cookie)
     if (!p) p = (HRESULT (WINAPI *)(HANDLE))(void *)in_combase("CoDecrementMTAUsage");
     return p ? p(cookie) : E_NOTIMPL;
 }
+
+/* ---- small ones ------------------------------------------------------------------ */
+/* the clipboard, and which enterprise's data it is (Windows Information Protection,
+ * Windows 10): nobody's here */
+VX_EXPORT HRESULT WINAPI vx_OleGetClipboardWithEnterpriseInfo(IDataObject **data, PWSTR *enterprise, PWSTR *source, PWSTR *target, PWSTR *kind)
+{
+    VX_TRACE("OleGetClipboardWithEnterpriseInfo");
+    if (enterprise) *enterprise = NULL;
+    if (source) *source = NULL;
+    if (target) *target = NULL;
+    if (kind) *kind = NULL;
+    return OleGetClipboard(data);
+}
+#if VX_OS < 602
+/* the "priority events" of an app's window queue: there are no such queues here */
+VX_EXPORT void WINAPI vx_CoHandlePriorityEventsFromMessagePump(void) { VX_TRACE("CoHandlePriorityEventsFromMessagePump"); }
+#else
+/* Windows 8.1's, for 8.0: forgets the thread's error; and tells Windows' crash report of
+ * an error nobody handled, for which 8.0 has nobody to tell */
+VX_EXPORT HRESULT WINAPI vx_RoClearError(void)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoClearError, HRESULT, (void), ());
+    VX_TRACE("RoClearError");
+    SetErrorInfo(0, NULL);
+    return S_OK;
+}
+VX_EXPORT HRESULT WINAPI vx_RoReportUnhandledError(void *info)
+{
+    VX_NATIVE_UPDATE(L"combase.dll", RoReportUnhandledError, HRESULT, (void *), (info));
+    VX_TRACE("RoReportUnhandledError");
+    return S_OK;
+}
+#endif

@@ -13,22 +13,27 @@
  *   /quiet                         no windows, no questions (deployment, tests);
  *                                  /restorepoint makes the restore point there too
  *   /noauto                        install without the VistaExt service
+ *   /noruntimes                    Vista: do not fetch Microsoft's newest Visual
+ *                                  C++ runtime and shader compiler (runtimes.h).
+ *                                  That it does not work, as on a PC without
+ *                                  internet, never stops the installation
  *
  * Exit codes: 0 done, 1 and 5 nothing changed, 2 partly, 3 not for this
- * Windows, 4 cancelled.
+ * Windows, 4 cancelled, 6 nothing changed: a file it unpacked was taken away
+ * (an antivirus program).
  *
  * The release folder is packed at the end of this file (tools/mkpayload.py:
  * entries "u16 path length, UTF-16 path, u32 size, data", then a trailer
  * "VXPAYLD3" + u64 offset of the first entry + the SHA-256 of all before the
  * trailer). A file that does not match (a broken download) installs nothing:
  * payload_whole. install.cmd compares every file it copied with the packed
- * one and copies it again if they differ. Installing unpacks it to a
+ * one and copies it again if they differ; Setup compares all of them once more
+ * at the end (payload.c). Installing unpacks it to a
  * temporary folder and runs its install.cmd /quiet, hidden; its output is
  * kept as %ProgramData%\VistaExt\setup.log. Nothing is unpacked or changed
  * before the user has clicked Install. */
 #include "setup_int.h"
 #include "../common/diag.h"
-#include <wincrypt.h>
 #include <sddl.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -74,6 +79,16 @@ static DWORD run_hidden(WCHAR *cmd, BOOL append)
     return code;
 }
 
+/* a line at the end of the log */
+void log_add(const char *line)
+{
+    HANDLE h = CreateFileW(g_log, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+    DWORD put;
+    if (h == INVALID_HANDLE_VALUE) return;
+    WriteFile(h, line, (DWORD)vx_strlen(line), &put, NULL);
+    CloseHandle(h);
+}
+
 /* "cmd /c <script> <args>" (a new log, or appended to it) */
 static DWORD run_script_ex(const WCHAR *script, const WCHAR *args, BOOL append)
 {
@@ -82,8 +97,6 @@ static DWORD run_script_ex(const WCHAR *script, const WCHAR *args, BOOL append)
     wsprintfW(cmd, L"\"%s\\cmd.exe\" /c \"\"%s\" %s\"", sys, script, args);
     return run_hidden(cmd, append);
 }
-
-static DWORD run_script(const WCHAR *script, const WCHAR *args) { return run_script_ex(script, args, FALSE); }
 
 /* the first log line containing <what>, as text (the whole log is read:
  * the summary lines come last, after one line per file) */
@@ -119,112 +132,6 @@ static BOOL log_line(const char *what, WCHAR *out, int cch)
     return ok;
 }
 
-/* ---- payload ------------------------------------------------------------------ */
-static BOOL make_dirs(WCHAR *path)          /* creates the folders of a file path */
-{
-    WCHAR *p;
-    for (p = path + 3; *p; p++)
-        if (*p == '\\') { *p = 0; CreateDirectoryW(path, NULL); *p = '\\'; }
-    return TRUE;
-}
-
-#define VX_TRAILER 48                   /* "VXPAYLD3", u64 offset, SHA-256 */
-
-/* Is this setup file whole? The SHA-256 of all before the trailer, by
- * Windows' own provider (CryptoAPI's "Microsoft Enhanced RSA and AES
- * Cryptographic Provider" has SHA-256 since Vista: Microsoft Learn,
- * "CryptCreateHash", CALG_SHA_256). FALSE too if it cannot be told. */
-static BOOL payload_whole(void)
-{
-    WCHAR self[MAX_PATH];
-    HANDLE f;
-    LARGE_INTEGER sz;
-    HCRYPTPROV prov = 0;
-    HCRYPTHASH hash = 0;
-    BYTE tail[VX_TRAILER], sum[32], *buf;
-    DWORD got, cb = 32;
-    LONGLONG left;
-    BOOL ok = FALSE;
-    GetModuleFileNameW(NULL, self, MAX_PATH);
-    f = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (f == INVALID_HANDLE_VALUE) return FALSE;
-    buf = HeapAlloc(GetProcessHeap(), 0, 1 << 20);
-    if (!buf || !GetFileSizeEx(f, &sz) || sz.QuadPart <= VX_TRAILER) goto done;
-    if (!CryptAcquireContextW(&prov, NULL, NULL, 24 /* PROV_RSA_AES */, CRYPT_VERIFYCONTEXT) ||
-        !CryptCreateHash(prov, 0x800C /* CALG_SHA_256 */, 0, 0, &hash)) goto done;
-    for (left = sz.QuadPart - VX_TRAILER; left; left -= got) {
-        DWORD n = left > (1 << 20) ? (1u << 20) : (DWORD)left;
-        if (!ReadFile(f, buf, n, &got, NULL) || got != n || !CryptHashData(hash, buf, n, 0)) goto done;
-    }
-    if (!ReadFile(f, tail, VX_TRAILER, &got, NULL) || got != VX_TRAILER || memcmp(tail, "VXPAYLD3", 8)) goto done;
-    ok = CryptGetHashParam(hash, HP_HASHVAL, sum, &cb, 0) && cb == 32 && !memcmp(sum, tail + 16, 32);
-done:
-    if (hash) CryptDestroyHash(hash);
-    if (prov) CryptReleaseContext(prov, 0);
-    if (buf) HeapFree(GetProcessHeap(), 0, buf);
-    CloseHandle(f);
-    return ok;
-}
-
-static BOOL extract(const WCHAR *dest)
-{
-    WCHAR self[MAX_PATH], path[MAX_PATH * 2];
-    HANDLE f, o;
-    LARGE_INTEGER sz, pos;
-    char tail[VX_TRAILER];
-    ULONGLONG off;
-    DWORD got;
-    BYTE *buf;
-    BOOL ok = FALSE;
-    if (!payload_whole()) return FALSE;     /* (again: the file may have changed since the start) */
-    buf = HeapAlloc(GetProcessHeap(), 0, 1 << 20);
-    if (!buf) return FALSE;
-    GetModuleFileNameW(NULL, self, MAX_PATH);
-    f = CreateFileW(self, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) goto done;
-    GetFileSizeEx(f, &sz);
-    pos.QuadPart = sz.QuadPart - VX_TRAILER;
-    SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
-    if (!ReadFile(f, tail, VX_TRAILER, &got, NULL) || got != VX_TRAILER || memcmp(tail, "VXPAYLD3", 8)) goto done;
-    off = *(ULONGLONG *)(tail + 8);
-    pos.QuadPart = (LONGLONG)off;
-    SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
-    for (;;) {
-        WORD pl;
-        DWORD size, left;
-        WCHAR rel[MAX_PATH];
-        if (!ReadFile(f, &pl, 2, &got, NULL) || got != 2) goto done;
-        if (!pl) break;
-        if (pl >= MAX_PATH || !ReadFile(f, rel, pl * 2, &got, NULL) || got != pl * 2u) goto done;
-        rel[pl] = 0;
-        if (!ReadFile(f, &size, 4, &got, NULL) || got != 4) goto done;
-        wsprintfW(path, L"%s\\%s", dest, rel);
-        make_dirs(path);
-        if (size == 0xFFFFFFFF) {           /* the same file as an earlier one: copy that */
-            WCHAR same[MAX_PATH], from[MAX_PATH * 2];
-            if (!ReadFile(f, &pl, 2, &got, NULL) || got != 2 || !pl || pl >= MAX_PATH ||
-                !ReadFile(f, same, pl * 2, &got, NULL) || got != pl * 2u) goto done;
-            same[pl] = 0;
-            wsprintfW(from, L"%s\\%s", dest, same);
-            if (!CopyFileW(from, path, FALSE)) goto done;
-            continue;
-        }
-        o = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-        if (o == INVALID_HANDLE_VALUE) goto done;
-        for (left = size; left; ) {
-            DWORD n = left > (1u << 20) ? (1u << 20) : left, put;
-            if (!ReadFile(f, buf, n, &got, NULL) || got != n || !WriteFile(o, buf, n, &put, NULL)) { CloseHandle(o); goto done; }
-            left -= n;
-        }
-        CloseHandle(o);
-    }
-    ok = TRUE;
-done:
-    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-    HeapFree(GetProcessHeap(), 0, buf);
-    return ok;
-}
-
 static void remove_tree(const WCHAR *dir)
 {
     WCHAR pat[MAX_PATH * 2], p[MAX_PATH * 2];
@@ -245,20 +152,23 @@ static void remove_tree(const WCHAR *dir)
     RemoveDirectoryW(dir);
 }
 
-/* A new folder in <base> only SYSTEM and Administrators can change (owner
- * Administrators, nothing inherited from Temp): what the setup unpacks and
- * then runs as administrator cannot be swapped by a program running without
- * those rights in the meantime. A name that exists already is never used.
+/* A new folder in Windows' own Temp that only SYSTEM and Administrators can change
+ * (owner Administrators, nothing inherited): what the setup unpacks there it then
+ * runs as administrator. A name that exists already is never used.
  * FALSE: none could be made. */
-static BOOL private_dir(const WCHAR *base, const WCHAR *prefix, WCHAR *out)
+static BOOL private_dir(const WCHAR *prefix, WCHAR *out)
 {
+    WCHAR base[MAX_PATH];
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
     BOOL ok = FALSE;
     int i;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL)) return FALSE;
+    if (!GetSystemWindowsDirectoryW(base, MAX_PATH - 80)) base[0] = 0;
+    vx_wcscatn(base, L"\\Temp", MAX_PATH);
+    CreateDirectoryW(base, NULL);                         /* (somebody may have cleaned it away) */
     for (i = 0; i < 16 && !ok; i++) {
-        wsprintfW(out, L"%s%s.%u.%u", base, prefix, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
+        wsprintfW(out, L"%s\\%s.%u.%u", base, prefix, GetCurrentProcessId(), GetTickCount() + (DWORD)i);
         ok = CreateDirectoryW(out, &sa);
     }
     LocalFree(sa.lpSecurityDescriptor);
@@ -638,28 +548,109 @@ static BOOL begin_restore_point(BOOL wanted, BOOL *made, const ui_calls *ui)
 }
 
 /* ---- the install --------------------------------------------------------------- */
-BOOL install_changed(const install_job *j) { return j->code != 1 && j->code != 4 && j->code != 5 && j->code != 9009; }
-
-static void unpack_and_install(install_job *j)
+BOOL install_changed(const install_job *j)
 {
-    WCHAR tmp[MAX_PATH], dir[MAX_PATH], script[MAX_PATH + 32], self[MAX_PATH], to[MAX_PATH + 32], l[300];
+    return j->code != 1 && j->code != 4 && j->code != 5 && j->code != 6 && j->code != 9009;
+}
+
+/* the service that install.cmd started, a few seconds later */
+static BOOL service_runs(void)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), s;
+    SERVICE_STATUS st;
+    BOOL ok = FALSE;
+    if (!m) return FALSE;
+    if ((s = OpenServiceW(m, L"VistaExtAuto", SERVICE_QUERY_STATUS))) {
+        ok = QueryServiceStatus(s, &st) && (st.dwCurrentState == SERVICE_RUNNING || st.dwCurrentState == SERVICE_START_PENDING);
+        CloseServiceHandle(s);
+    }
+    CloseServiceHandle(m);
+    return ok;
+}
+
+/* Is it all there? Looked at twice: an antivirus program can take a moment. */
+static void check_installed(install_job *j, const ui_calls *ui)
+{
+    WCHAR l[300];
+    if (ui) ui->say(ui->wnd, L"Checking that every file is in place...");
+    payload_check(NULL, &j->check);
+    if (!j->check.bad) {
+        Sleep(5000);
+        payload_check(NULL, &j->check);
+    }
+    if (j->check.bad) j->code = 2;
+    else {
+        char line[80];
+        wsprintfA(line, "Checked: all %d files are in place\r\n", j->check.checked);
+        log_add(line);
+    }
+    /* ("without the service" can also be the choice of an earlier install) */
+    if (!j->noauto && !j->noservice && !j->off && !log_line("without the service", l, 300) && !service_runs()) j->noservice = TRUE;
+}
+
+static void unpack_and_install(install_job *j, const ui_calls *ui)
+{
+    WCHAR dir[MAX_PATH], script[MAX_PATH + 32], self[MAX_PATH], to[MAX_PATH + 32], l[300];
     setup_log_path();
     j->code = 5;
-    GetTempPathW(MAX_PATH, tmp);
-    if (!private_dir(tmp, L"VistaExtSetup", dir)) return;
-    if (!extract(dir)) { remove_tree(dir); return; }
+    if (!private_dir(L"VistaExtSetup", dir)) return;
+    DeleteFileW(g_log);                     /* (the last installation's) */
+    if (defender_on()) log_add("Note: Microsoft's antivirus program is on (real-time protection); it may remove files of VistaExt\r\n");
+    if (!payload_extract(dir)) {
+        if (!payload_self(&j->check)) j->code = 6;
+        remove_tree(dir);
+        return;
+    }
+    /* before anything is changed: one that was taken away would be left out, and the
+     * earlier version's copy of it removed */
+    payload_check(dir, &j->check);
+    if (j->check.bad) {
+        j->code = j->check.bad < 0 ? 5 : 6;
+        remove_tree(dir);
+        return;
+    }
     /* a copy of this setup goes with it, for uninstalling from Programs and Features */
     GetModuleFileNameW(NULL, self, MAX_PATH);
     wsprintfW(to, L"%s\\VistaExtSetup.exe", dir);
     CopyFileW(self, to, FALSE);
     wsprintfW(script, L"%s\\install.cmd", dir);
-    j->code = run_script(script, j->noauto ? L"/quiet /force /noauto" : L"/quiet /force");
+    j->code = run_script_ex(script, j->noauto ? L"/quiet /force /noauto" : L"/quiet /force", TRUE);
     remove_tree(dir);
     log_line("file(s) added", j->line, 300);
     j->noservice = log_line("service is not running", l, 300);
     /* an update: the old copies running programs still have go at the restart */
     j->inuse = delete_logged_at_restart("old copy deleted at restart: ", FALSE);
     j->off = log_line("is switched off", l, 300);
+    if (install_changed(j)) check_installed(j, ui);
+}
+
+BOOL runtimes_wanted(void)
+{
+    static const WCHAR *names[] = { L"mscpvx.dll", L"d3dcvx.dll" };
+    WCHAR p[MAX_PATH];
+    DWORD maj = 0, min = 0;
+    BOOL wow = FALSE;
+    int i;
+    vx_real_version(&maj, &min);
+    if (maj != 6 || min != 0) return FALSE;
+    IsWow64Process(GetCurrentProcess(), &wow);
+    for (i = 0; i < 2; i++) {
+        if (!GetWindowsDirectoryW(p, MAX_PATH - 40)) return FALSE;
+        vx_wcscatn(p, wow ? L"\\Sysnative\\" : L"\\System32\\", MAX_PATH);
+        vx_wcscatn(p, names[i], MAX_PATH);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) return TRUE;
+    }
+    return FALSE;
+}
+
+static void get_runtimes(install_job *j, const ui_calls *ui)
+{
+    WCHAR vx[MAX_PATH], cmd[MAX_PATH + 40];
+    if (!j->runtimes || !install_changed(j) || !runtimes_wanted()) return;
+    if (ui) ui->say(ui->wnd, L"Getting Microsoft's newest runtimes from Microsoft (about 45 MB). VistaExt itself is installed already...");
+    vx_folder(vx);
+    wsprintfW(cmd, L"\"%s\\vxctl.exe\" runtimes get", vx);
+    j->rt_failed = run_hidden(cmd, TRUE) != 0;
 }
 
 void install_run(install_job *j, const ui_calls *ui)
@@ -676,13 +667,14 @@ void install_run(install_job *j, const ui_calls *ui)
                   wow ? L"64-bit" : L"32-bit");
         ui->say(ui->wnd, t);
     }
-    unpack_and_install(j);
+    unpack_and_install(j, ui);
     if (j->rp_made) restore_point(FALSE, install_changed(j));
+    get_runtimes(j, ui);
 }
 
 static int do_uninstall(BOOL fromtemp, BOOL rp);
 
-static int do_install(BOOL noauto, BOOL rp)
+static int do_install(BOOL noauto, BOOL rp, BOOL runtimes)
 {
     DWORD maj = 0, min = 0;
     const WCHAR *point, *why;
@@ -702,18 +694,20 @@ static int do_install(BOOL noauto, BOOL rp)
     if (!payload_whole()) {
         if (!g_quiet) setup_tell(TD_ERROR_ICON, L"This setup file is damaged",
                                  L"It is not the file that was published: part of it is missing or changed, as after a download "
-                                 L"that broke off. Nothing was installed. Download VistaExtSetup.exe again.");
+                                 L"that broke off, or an antivirus program has blocked it (look in its history). Nothing was installed. "
+                                 L"Download VistaExtSetup.exe again.");
         return 5;
     }
     g_existing = installed_version(g_oldver, 64);
     g_cmp = g_existing ? cmp_version(g_oldver, VX_THIS_VERSION) : -1;
     if (!g_quiet) {
         BOOL remove = FALSE, remove_rp = TRUE;
-        int r = wizard(noauto, &remove, &remove_rp);
+        int r = wizard(noauto, runtimes, &remove, &remove_rp);
         return remove ? do_uninstall(FALSE, remove_rp) : r;
     }
     j.noauto = noauto;
     j.rp = rp;
+    j.runtimes = runtimes;
     install_run(&j, NULL);
     return (int)j.code;
 }
@@ -864,7 +858,7 @@ void uninstall_run(uninstall_job *j, const ui_calls *ui)
  * DLLs from its own folder first. */
 static BOOL continue_from_temp(const WCHAR *vx, BOOL rp)
 {
-    WCHAR self[MAX_PATH], tmp[MAX_PATH], dir[MAX_PATH + 40], copy[MAX_PATH + 80], c[MAX_PATH + 160];
+    WCHAR self[MAX_PATH], dir[MAX_PATH + 40], copy[MAX_PATH + 80], c[MAX_PATH + 160];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     GetModuleFileNameW(NULL, self, MAX_PATH);
@@ -872,8 +866,7 @@ static BOOL continue_from_temp(const WCHAR *vx, BOOL rp)
         SIZE_T n = vx_wcslen(vx);
         if (vx_wcsnicmp(self, vx, n) || (self[n] != '\\' && self[n] != 0)) return FALSE;
     }
-    GetTempPathW(MAX_PATH, tmp);
-    if (!private_dir(tmp, L"VistaExtUninstall", dir)) return FALSE;
+    if (!private_dir(L"VistaExtUninstall", dir)) return FALSE;
     wsprintfW(copy, L"%s\\VistaExtSetup.exe", dir);
     if (!CopyFileW(self, copy, FALSE)) { RemoveDirectoryW(dir); return FALSE; }
     wsprintfW(c, L"\"%s\" /uninstall /fromtemp%s%s", copy, g_quiet ? L" /quiet" : L"",
@@ -952,13 +945,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
 {
     int argc = 0, i;
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE, norp = FALSE;
+    BOOL uninstall = FALSE, noauto = FALSE, fromtemp = FALSE, rp = FALSE, norp = FALSE, runtimes = TRUE;
     safe_dll_search();
     native_environment();
     for (i = 1; argv && i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/quiet") || !vx_wcsicmp(argv[i], L"/S")) g_quiet = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/uninstall")) uninstall = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/noauto")) noauto = TRUE;
+        else if (!vx_wcsicmp(argv[i], L"/noruntimes")) runtimes = FALSE;
         else if (!vx_wcsicmp(argv[i], L"/fromtemp")) fromtemp = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/restorepoint")) rp = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/norestorepoint")) norp = TRUE;
@@ -967,7 +961,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, NULL,
                          EOAC_DYNAMIC_CLOAKING, NULL);
-    return uninstall ? do_uninstall(fromtemp, norp ? FALSE : (rp || !g_quiet)) : do_install(noauto, rp);
+    return uninstall ? do_uninstall(fromtemp, norp ? FALSE : (rp || !g_quiet)) : do_install(noauto, rp, runtimes);
 }
 
 void WinMainCRTStartup(void)

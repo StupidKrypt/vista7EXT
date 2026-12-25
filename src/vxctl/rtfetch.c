@@ -28,6 +28,7 @@ BOOL rt_download(const WCHAR *url, const WCHAR *dest)
     vx_wcscpyn(part, dest, MAX_PATH);
     vx_wcscatn(part, L".part", MAX_PATH + 8);
     if (!(s = WinHttpOpen(L"VistaExt", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0))) goto done;
+    WinHttpSetTimeouts(s, 15000, 15000, 30000, 30000);        /* (Setup waits for this: a PC that is offline soon knows) */
     if (!(c = WinHttpConnect(s, host, u.nPort, 0))) goto done;
     if (!(r = WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                  u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0))) goto done;

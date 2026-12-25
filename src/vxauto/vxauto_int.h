@@ -82,6 +82,7 @@ BOOL memory_data(const WCHAR *path, WCHAR *data, DWORD cch);
 BOOL is_setup_registration(const WCHAR *path);
 
 /* ---- places.c ---- */
+#define PACKAGES L"VistaExt Apps"            /* in Program Files: what msifix made of .msix packages (msix.c) */
 #define MAXROOTS 4096
 extern root *g_roots[MAXROOTS];
 extern volatile LONG g_nroots;
@@ -93,6 +94,7 @@ BOOL probe_rel(WCHAR *rel, const WCHAR *pre, const WCHAR *name);
 HANDLE user_token(const root *r);
 BOOL is_off(const WCHAR *path, BOOL dir);
 BOOL is_game_dir(const WCHAR *dir, const WCHAR *name);
+BOOL in_game_dir(const WCHAR *dir);
 BOOL user_chose(const WCHAR *path);         /* registered by the user (Meta "manual"), or in a folder they registered */
 BOOL is_link(const WCHAR *path);
 BOOL system_place(const WCHAR *path);
@@ -106,6 +108,7 @@ void tool_dir(WCHAR *out);                  /* VistaExt's own folder */
 /* ---- signer.c ---- */
 BOOL by_microsoft(const WCHAR *path);
 BOOL microsoft_component(const WCHAR *path);   /* Microsoft's, and a part of Windows or a runtime */
+BOOL windows_update_part(const WCHAR *path);
 
 /* ---- programs.c ---- */
 /* who is about to start the program: a setup VistaExt runs or watches; a setup
@@ -123,6 +126,7 @@ BOOL nsis_uninstaller(const WCHAR *path);
 int open_with(HANDLE pipe, const WCHAR *given);
 BOOL set_up_by_loader(const WCHAR *path, HANDLE user);       /* one whose own DLL Windows could not load */
 BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused);       /* a watched setup that needs VistaExt */
+BOOL tell_real(const WCHAR *path, HANDLE user);     /* it said it is made for older Windows than it was told */
 BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup);     /* it said it needs Windows 10 or 11 (1: a newer one) */
 BOOL said_too_old(const WCHAR *exe, const WCHAR *text, HANDLE user);       /* reports.c: its words refuse this Windows */
 BOOL set_up_failed(const WCHAR *path, HANDLE user);           /* a program that could not start: looked at, as its user */

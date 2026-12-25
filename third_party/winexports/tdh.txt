@@ -1,0 +1,27 @@
+# tdh.dll export names; vista, x86 and x64; win7, x86 and x64; Windows 8 RTM (6.2.9200), x86 and x64.
+# Each line: name, then where it exists (<windows>-<32/64>).
+DllCanUnloadNow win8-32,win8-64
+DllGetClassObject win8-32,win8-64
+TdhCloseDecodingHandle win8-32,win8-64
+TdhEnumerateProviderFieldInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhEnumerateProviderFilters win7-32,win7-64,win8-32,win8-64
+TdhEnumerateProviders vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhEnumerateRemoteWBEMProviderFieldInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhEnumerateRemoteWBEMProviders vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhFormatProperty win7-32,win7-64,win8-32,win8-64
+TdhGetAllEventsInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetDecodingParameter win8-32,win8-64
+TdhGetEventInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetEventMapInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetProperty vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetPropertyOffsetAndSize vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetPropertySize vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhGetWppMessage win8-32,win8-64
+TdhGetWppProperty win8-32,win8-64
+TdhLoadManifest win7-32,win7-64,win8-32,win8-64
+TdhLoadManifestFromBinary win8-32,win8-64
+TdhOpenDecodingHandle win8-32,win8-64
+TdhQueryProviderFieldInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhQueryRemoteWBEMProviderFieldInformation vista-32,vista-64,win7-32,win7-64,win8-32,win8-64
+TdhSetDecodingParameter win8-32,win8-64
+TdhUnloadManifest win7-32,win7-64,win8-32,win8-64

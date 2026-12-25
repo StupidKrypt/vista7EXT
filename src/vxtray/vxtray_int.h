@@ -3,12 +3,14 @@
  *   flyout.c    the small window a click on the icon opens
  *   version.c   the dialog for a custom Windows version
  *   run.c       vxtray /run: "Open with VistaExt"
+ *   copydiag.c  "Copy diagnostics automatically": to a USB drive or a folder
  *   messages.c  message boxes of programs VistaExt follows, for the error reports */
 #ifndef VXTRAY_INT_H
 #define VXTRAY_INT_H
 #include "../common/vx.h"
 
 enum { IDM_TOGGLE = 100, IDM_REAL, IDM_CUSTOM, IDM_CENTER, IDM_LOG, IDM_AUTO, IDM_EXIT, IDM_SETUPS, IDM_DIAG, IDM_REPORTS, IDM_OPENREP, IDM_AUTOREG,
+       IDM_COPYOFF, IDM_COPYDIR, IDM_COPYNOW, IDM_COPYGONE, IDM_COPYDRV = 150 /* + index of the drive */,
        IDM_VER0 = 200 /* + index into vx_osvers */ };
 
 typedef struct {
@@ -28,4 +30,17 @@ BOOL custom_version(HWND owner, const WCHAR *now, WCHAR *tok /* 40 */);      /* 
 int  run_with_vistaext(void);
 int  start_program(const WCHAR *file, const WCHAR *args, const WCHAR *verb);      /* like a double-click; 0: started */
 void watch_messages(void);
+
+/* copydiag.c */
+#define ID_COPY   2                                               /* the icon window's timer for it */
+#define WM_COPIED (WM_APP + 3)                                    /* a copy ended: lp for copy_done */
+enum { COPY_NEW = 1, COPY_ARRIVED, COPY_NOW };                    /* why: something new, the drive came, the user asked */
+void copy_init(HWND owner);
+HMENU copy_menu(void);
+BOOL copy_command(int cmd);                                       /* TRUE: it was one of that menu's */
+HANDLE copy_watch(void);                                          /* to wait for (NULL: nothing); signalled: copy_changed */
+void copy_changed(void);
+void copy_arrived(void);
+void copy_timer(void);
+BOOL copy_done(LPARAM lp, WCHAR *text, DWORD cch, BOOL *bad);     /* TRUE: text is to be shown */
 #endif

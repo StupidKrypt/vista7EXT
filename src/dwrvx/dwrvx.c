@@ -155,7 +155,7 @@ static HRESULT STDMETHODCALLTYPE f_get_sys_fc(factory_wrap *f, IDWriteFontCollec
     return hr;
 }
 
-/* Slot 5: IDWriteFactory::CreateCustomFontCollection */
+/* Slot 4: IDWriteFactory::CreateCustomFontCollection */
 static HRESULT STDMETHODCALLTYPE f_custom_fc(factory_wrap *f, IDWriteFontCollectionLoader *loader, const void *key, UINT32 size,
                                              IDWriteFontCollection **out)
 {
@@ -893,6 +893,9 @@ VX_EXPORT HRESULT WINAPI vx_DWriteCreateFactory(DWRITE_FACTORY_TYPE type, REFIID
     IUnknown *base = NULL;
     if (!out) return E_POINTER;
     *out = NULL;
+#if VX_OS < 602
+    dwr_without_service();                                /* (service.c: in a sandbox) */
+#endif
     hr = DWriteCreateFactory(type, iid, out);
     if (SUCCEEDED(hr) && *out) {
         if (vx_shim_off(VX_SHIM_NO_DWRITE)) return S_OK;

@@ -164,3 +164,21 @@ VX_EXPORT void WINAPI vx_UnsubscribeFeatureStateChangeNotification(PVOID sub)
     fn_t f = (fn_t)(void *)kvx_sym("UnsubscribeFeatureStateChangeNotification");
     if (f) f(sub);
 }
+
+#if VX_OS < 602
+/* the object that keeps the process alive: shell32's SHSetInstanceExplorer, renamed */
+VX_EXPORT void WINAPI vx_SetProcessReference(IUnknown *unk)
+{
+    void (WINAPI *p)(IUnknown *) = (void *)vx_native(L"shell32.dll", "SHSetInstanceExplorer");
+    VX_TRACE("SetProcessReference");
+    if (p) p(unk);
+}
+VX_EXPORT HRESULT WINAPI vx_GetProcessReference(IUnknown **unk)
+{
+    HRESULT (WINAPI *p)(IUnknown **) = (void *)vx_native(L"shell32.dll", "SHGetInstanceExplorer");
+    VX_TRACE("GetProcessReference");
+    if (!unk) return E_POINTER;
+    *unk = NULL;
+    return p ? p(unk) : E_FAIL;
+}
+#endif

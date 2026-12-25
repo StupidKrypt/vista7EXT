@@ -14,6 +14,7 @@
 #include "../vxpatch/patchlib.h"
 #include "../common/console.h"
 #include "../common/diag.h"
+#include "msix.h"
 #include <msi.h>
 #include <msiquery.h>
 #include <shlobj.h>
@@ -52,7 +53,7 @@ static BOOL  g_look;      /* only count what needs fixing (the package is open r
 
 static BOOL  g_quiet;     /* /prepare: only the path of the copy is written */
 
-static void say(const WCHAR *fmt, ...)
+void say(const WCHAR *fmt, ...)
 {
     WCHAR buf[1100];
     va_list ap;
@@ -730,6 +731,11 @@ L"  /all         also lower version checks inside the install steps,\r\n"
 L"               components and features (not just the up-front check)\r\n"
 L"  /nobinaries  leave custom action DLLs unchanged\r\n"
 L"  /keepchainer keep an embedded chainer (extra installers run after this one)\r\n"
+L"  /with ...    with /install: the rest goes to Windows Installer (/qn PROP=1)\r\n"
+L"\r\n"
+L"  msifix /package <file.msix> [/quiet] [/unknownsigner]\r\n"
+L"  msifix /removepackage <name of the package> [/quiet]\r\n"
+L"               the same for Windows 10's packages (.msix, .appx, bundles)\r\n"
 L"\r\n"
 L"The original package is never changed. Without a second name the fixed\r\n"
 L"copy is saved next to it as <name>.fixed.msi.\r\n");
@@ -753,10 +759,39 @@ static void tell_failed(DWORD code, const WCHAR *log, const WCHAR *package)
     vx_pipe_call(req, rep, 64, 15000, TRUE);
 }
 
+/* What follows /with on the command line, letter by letter: Windows Installer's own parameters (start /wait x.msi
+ * /qn PROP="a b"). Read from the line itself, because the split one has lost its quotes. */
+static const WCHAR *after_with(const WCHAR *p)
+{
+    BOOL quoted = FALSE, start = TRUE;
+    for (; *p; p++) {
+        if (start && !quoted && !vx_wcsnicmp(p, L"/with", 5) && (!p[5] || p[5] == ' ' || p[5] == '\t')) {
+            for (p += 5; *p == ' ' || *p == '\t'; p++) ;
+            return p;
+        }
+        if (*p == '"') quoted = !quoted;
+        start = !quoted && (*p == ' ' || *p == '\t');
+    }
+    return p;
+}
+
+/* is one of them a switch that starts with <what> ("q": /qn, -quiet)? */
+static BOOL has_switch(const WCHAR *p, const WCHAR *what)
+{
+    BOOL quoted = FALSE, start = TRUE;
+    for (; *p; p++) {
+        if (start && !quoted && (*p == '/' || *p == '-') && !vx_wcsnicmp(p + 1, what, vx_wcslen(what))) return TRUE;
+        if (*p == '"') quoted = !quoted;
+        start = !quoted && (*p == ' ' || *p == '\t');
+    }
+    return FALSE;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL install = FALSE, prepare = FALSE, all = FALSE, bins = TRUE, arm = FALSE, chainer = TRUE, outside;
-    const WCHAR *in = NULL, *outarg = NULL;
+    const WCHAR *in = NULL, *outarg = NULL, *with = L"";
+    BOOL silent;
     WCHAR src[MAX_PATH], out[MAX_PATH + 16];
 
     MSIHANDLE db;
@@ -765,12 +800,17 @@ int wmain(int argc, WCHAR **argv)
 
     HANDLE o = GetStdHandle(STD_OUTPUT_HANDLE);
     BOOL console = (o && o != INVALID_HANDLE_VALUE) || AttachConsole(ATTACH_PARENT_PROCESS);
+    /* .msix and .appx: Windows 10's packages (msix.c). Also as the only argument */
+    for (i = 1; i < argc; i++)
+        if (!vx_wcsicmp(argv[i], L"/package") || !vx_wcsicmp(argv[i], L"/removepackage") || (i == 1 && is_package_name(argv[i])))
+            return package_main(argc, argv, console);
     for (i = 1; i < argc; i++) {
         if (!vx_wcsicmp(argv[i], L"/install")) install = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/prepare")) prepare = g_quiet = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/all")) all = TRUE;
         else if (!vx_wcsicmp(argv[i], L"/nobinaries")) bins = FALSE;
         else if (!vx_wcsicmp(argv[i], L"/keepchainer")) chainer = FALSE;
+        else if (!vx_wcsicmp(argv[i], L"/with")) { with = after_with(GetCommandLineW()); break; }
         else if (argv[i][0] == '/') { usage(); return 2; }
         else if (!in) in = argv[i];
         else outarg = argv[i];
@@ -780,7 +820,8 @@ int wmain(int argc, WCHAR **argv)
          * right-click entry) shows no console window; problems are shown in a
          * message box instead. From a command prompt it writes to that
          * prompt's console (or wherever its output is redirected). */
-        if (!console && install) g_gui = TRUE;
+        silent = has_switch(with, L"q") || has_switch(with, L"passive");      /* (nobody may be there to answer) */
+        if (!console && install && !silent) g_gui = TRUE;
     }
 
     g_vista = (VX_OS == 600);
@@ -876,7 +917,8 @@ int wmain(int argc, WCHAR **argv)
         return PREPARED;
     }
     if (install) {
-        WCHAR cmd[MAX_PATH * 3 + 40], exe[MAX_PATH], log[MAX_PATH];
+        WCHAR *cmd, exe[MAX_PATH], log[MAX_PATH];
+        SIZE_T cch = MAX_PATH * 3 + 60 + vx_wcslen(with);
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         DWORD code = 1;
@@ -886,9 +928,12 @@ int wmain(int argc, WCHAR **argv)
          * (the package's, often Downloads) before System32 */
         GetSystemDirectoryW(exe, MAX_PATH);
         vx_wcscatn(exe, L"\\msiexec.exe", MAX_PATH);
+        if (!(cmd = HeapAlloc(GetProcessHeap(), 0, cch * sizeof(WCHAR)))) return fail(2, L"There is not enough memory.");
         wsprintfW(cmd, L"\"%s\" /i \"%s\"", exe, out);
-        log_name(log);
+        if (has_switch(with, L"l")) log[0] = 0;              /* (it writes one log, and the user wants that) */
+        else log_name(log);
         if (log[0]) wsprintfW(cmd + vx_wcslen(cmd), L" /l*v \"%s\"", log);
+        if (with[0]) { vx_wcscatn(cmd, L" ", cch); vx_wcscatn(cmd, with, cch); }
         say(L"Starting the installer...\r\n");
         if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
             say(L"Could not start msiexec (error %d)\r\n", (int)GetLastError());
@@ -915,7 +960,7 @@ int wmain(int argc, WCHAR **argv)
                                    L"\"Open error reports\"." : L"");
                 fail(0, m);
             }
-        } else {   /* run in a console it owns: keep it open so the result can be read */
+        } else if (!silent) {   /* run in a console it owns: keep it open so the result can be read */
             DWORD list[2], n;
             if (GetConsoleProcessList(list, 2) == 1) {
                 WCHAR c[4];

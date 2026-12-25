@@ -12,6 +12,8 @@
  *   vxctl config <path> [--ver <v>] [--shims <s1,s2>] [--chromium] [--webview2] [--args <...>]
  *   vxctl remove <path>
  *   vxctl logs [main|decisions|programs|events|setup|crashes] [--lines N]
+ *   vxctl uses <program or folder> [<list.txt>]
+ *   vxctl lacks [<list.txt>]
  *   vxctl reset --yes
  */
 #include "../vxpatch/patchlib.h"
@@ -41,6 +43,8 @@ static void usage(void)
         L"  vxctl config <path> [options]               Change profile or shims for an entry\r\n"
         L"  vxctl remove <path>                         Remove an app or folder from VistaExt\r\n"
         L"  vxctl logs [main|decisions|programs|events|setup|crashes] [--lines N]\r\n"
+        L"  vxctl uses <program or folder> [<list.txt>] Save everything it uses of Windows, and what is missing\r\n"
+        L"  vxctl lacks [<list.txt>]                    Save the functions of newer Windows that VistaExt lacks\r\n"
         L"  vxctl reset --yes                           Reset all settings to defaults\r\n"
         L"  vxctl runtimes get [--from <folder>] [--only vcredist|d3dcompiler] | remove | status\r\n"
         L"                                              Vista: Microsoft's newest Visual C++ runtime and\r\n"
@@ -257,14 +261,10 @@ static int cmd_add_or_config(int argc, WCHAR **argv, BOOL is_config)
     shims = cur.shims;
     vx_wcscpyn(extra_args, cur.args, 512);
     {
-        SIZE_T cl = vx_wcslen(VXP_CHROMIUM_ARGS), gl = vx_wcslen(VX_CHROMIUM_GPU_ARGS);
-        if (!vx_wcsnicmp(extra_args, VXP_CHROMIUM_ARGS, cl) && (extra_args[cl] == 0 || extra_args[cl] == ' ')) {
-            SIZE_T skip = cl + (extra_args[cl] == ' ' ? 1 : 0);
+        SIZE_T skip = vx_chromium_part(extra_args);
+        if (skip) {
             chromium = TRUE;
-            memmove(extra_args, extra_args + skip, (vx_wcslen(extra_args + skip) + 1) * sizeof(WCHAR));
-        } else if (!vx_wcsnicmp(extra_args, VX_CHROMIUM_GPU_ARGS, gl) && (extra_args[gl] == 0 || extra_args[gl] == ' ')) {
-            SIZE_T skip = gl + (extra_args[gl] == ' ' ? 1 : 0);
-            chromium = TRUE;
+            if (extra_args[skip] == ' ') skip++;
             memmove(extra_args, extra_args + skip, (vx_wcslen(extra_args + skip) + 1) * sizeof(WCHAR));
         }
     }
@@ -425,6 +425,39 @@ static int cmd_logs(int argc, WCHAR **argv)
     return 0;
 }
 
+/* where a list goes: as asked, or into the folder this runs in */
+static BOOL list_path(const WCHAR *asked, const WCHAR *otherwise, WCHAR *out)
+{
+    DWORD n = GetFullPathNameW(asked ? asked : otherwise, MAX_PATH, out, NULL);
+    return n && n < MAX_PATH - 4;
+}
+
+static int cmd_uses(int argc, WCHAR **argv)
+{
+    WCHAR path[MAX_PATH], out[MAX_PATH];
+    vxp_uses u;
+    if (argc < 3) { usage(); return 2; }
+    if (!vxp_full_path(argv[2], path) || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) { con_print(L"%s: not found\r\n", argv[2]); return 2; }
+    if (!list_path(argc > 3 ? argv[3] : NULL, L"VistaExt - what it uses.txt", out)) { con_print(L"%s: bad path\r\n", argv[3]); return 2; }
+    if (!vxp_uses_list(path, out, con_log, NULL, &u)) {
+        con_print(!u.files ? L"There is no program in %s\r\n" : L"Could not write the list (for %s). Choose another folder for it.\r\n", path);
+        return 2;
+    }
+    con_print(L"\r\n%d file(s): %d things of Windows used; %d this Windows has, %d VistaExt adds, %d missing (%d needed at start)\r\nSaved: %s (and .csv)\r\n",
+              u.files, u.uses, u.windows, u.vistaext, u.missing, u.at_start, out);
+    return u.missing ? 1 : 0;
+}
+
+static int cmd_lacks(int argc, WCHAR **argv)
+{
+    WCHAR out[MAX_PATH];
+    int n;
+    if (!list_path(argc > 2 ? argv[2] : NULL, L"VistaExt - what it lacks.txt", out)) return 2;
+    if ((n = vxp_lacks_list(out)) < 0) { con_print(L"The list could not be made: winapi.txt is not beside vxctl, or %s cannot be written.\r\n", out); return 2; }
+    con_print(L"%d functions of Windows are missing here, with VistaExt too.\r\nSaved: %s (and .csv)\r\n", n, out);
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL b;
@@ -484,6 +517,8 @@ int wmain(int argc, WCHAR **argv)
         if (!vx_wcsicmp(argv[2], L"remove")) return vx_runtimes_remove();
         if (!vx_wcsicmp(argv[2], L"status")) return vx_runtimes_status();
     }
+    if (!vx_wcsicmp(argv[1], L"uses")) return cmd_uses(argc, argv);
+    if (!vx_wcsicmp(argv[1], L"lacks")) return cmd_lacks(argc, argv);
     if (!vx_wcsicmp(argv[1], L"reset")) {
         if (argc < 3 || vx_wcsicmp(argv[2], L"--yes")) {
             con_print(L"Pass --yes to confirm resetting all VistaExt settings and per-app rules to defaults.\r\n");

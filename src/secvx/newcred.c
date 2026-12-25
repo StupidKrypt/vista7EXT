@@ -1,4 +1,4 @@
-/* secvx.dll for Windows 7 and 8: their own TLS, asked for the Windows 10 way.
+/* newcred.c - Windows 7's and 8's own TLS, asked for the Windows 10 way.
  *
  * A program that is told Windows 10 (libcurl, for one, in Epic's launcher and
  * many others) describes the TLS it wants with SCH_CREDENTIALS, which came with
@@ -6,10 +6,9 @@
  * and no connection can be made. Here it is written as the SCHANNEL_CRED these
  * Windows know. The same programs offer ALPN, which came with 8.1, and give up
  * if they cannot ask what was agreed on: the offer is left out, and the answer
- * is "nothing" (they use HTTP/1.1 then). Everything else goes to Windows as it
- * is. (Vista has a secvx.dll that does more: secvx.c. The Windows 8 build has
- * both: secvx.c in front, which on 8.0 makes the outgoing connections itself
- * and gives everything else to these.)
+ * is "nothing" (they use HTTP/1.1 then). secvx.c puts this in front of what goes
+ * to Windows: servers, client certificates, and everything where the program
+ * keeps Windows' own TLS. (Not on Vista.)
  *
  * Microsoft Learn: SCH_CREDENTIALS, TLS_PARAMETERS, SCHANNEL_CRED,
  * InitializeSecurityContext (Schannel), SecPkgContext_ApplicationProtocol. */
@@ -170,24 +169,8 @@ static const void *const *init(void *const *real)
     return mine;
 }
 
-#ifdef VX_SECVX_INNER
-/* The Windows 8 build: a part of secvx.c's DLL, which puts these in front of
- * Windows' own (real: in the order of sspicli.inc) */
+/* for secvx.c (real: Windows' own, in the order of sspicli.inc) */
 void newcred_attach(void);
 const void *const *newcred_init(void *const *real);
 void newcred_attach(void) { InitializeCriticalSection(&g_cs); }
 const void *const *newcred_init(void *const *real) { return init(real); }
-#else
-VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real);
-VX_EXPORT const void *const *WINAPI VxSecInit(void *const *real) { return init(real); }
-
-BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
-{
-    if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(inst);
-        InitializeCriticalSection(&g_cs);
-        vx_pin((void *)DllMainCRTStartup);                /* its functions are in others' tables */
-    }
-    return TRUE;
-}
-#endif

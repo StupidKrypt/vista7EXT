@@ -21,11 +21,10 @@
  * asked for it and gave a context, as documented): after that one the program
  * may free its context.
  *
- * WebSockets over WinHTTP need Windows 8's HTTP stack: upgrading a request
- * fails with ERROR_NOT_SUPPORTED, so no WebSocket handle ever exists and the
- * other WebSocket functions fail with ERROR_INVALID_HANDLE. */
-#include "../common/vx.h"
-#include <winhttp.h>
+ * WebSockets on Vista and 7: ws_int.h, wsreq.c, wsock.c, wsnet.c. A request the
+ * program marks for one is no longer Windows', so the functions for requests
+ * look first whose it is. */
+#include "ws_int.h"
 
 #define WH L"winhttp.dll"
 
@@ -50,6 +49,164 @@ static BOOL pc_has_default(void)
     r = RegQueryValueExW(k, L"DefaultSecureProtocols", NULL, NULL, (BYTE *)&val, &sz);
     RegCloseKey(k);
     return r == ERROR_SUCCESS && (val & 0x800u) != 0;
+}
+
+#endif
+
+#if VX_OS < 602
+/* ---- what the program set, per handle ----------------------------------------- */
+static note *g_notes;
+static SRWLOCK g_nlock = SRWLOCK_INIT;
+
+/* the handle's note, made when it has none: the lock is held after it */
+static note *note_open(HINTERNET h)
+{
+    note *n;
+    AcquireSRWLockExclusive(&g_nlock);
+    for (n = g_notes; n && n->h != h; n = n->next) ;
+    if (!n && h && (n = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*n)))) { n->h = h; n->next = g_notes; g_notes = n; }
+    if (!n) ReleaseSRWLockExclusive(&g_nlock);
+    return n;
+}
+static void note_done(void) { ReleaseSRWLockExclusive(&g_nlock); }
+
+BOOL note_read(HINTERNET h, void (*take)(const note *n, void *to), void *to)
+{
+    note *n;
+    AcquireSRWLockShared(&g_nlock);
+    for (n = g_notes; n && n->h != h; n = n->next) ;
+    if (n) take(n, to);
+    ReleaseSRWLockShared(&g_nlock);
+    return n != NULL;
+}
+
+static void cb_set(HINTERNET h, WINHTTP_STATUS_CALLBACK cb, DWORD flags)
+{
+    note *n = note_open(h);
+    if (n) { n->has_cb = cb != NULL; n->cb = cb; n->cbflags = flags; note_done(); }
+}
+
+typedef struct { WINHTTP_STATUS_CALLBACK cb; DWORD flags; } cbof;
+static void take_callback(const note *n, void *to) { ((cbof *)to)->cb = n->cb; ((cbof *)to)->flags = n->cbflags; }
+static BOOL cb_get(HINTERNET h, WINHTTP_STATUS_CALLBACK *cb, DWORD *flags)
+{
+    cbof c = { NULL, 0 };
+    if (!note_read(h, take_callback, &c) || !c.cb) return FALSE;
+    *cb = c.cb;
+    *flags = c.flags;
+    return TRUE;
+}
+
+static void secret_free(note *n, int i)
+{
+    if (n->pass[i]) SecureZeroMemory(n->pass[i], vx_wcslen(n->pass[i]) * sizeof(WCHAR));
+    ws_free(n->user[i]);
+    ws_free(n->pass[i]);
+    n->user[i] = n->pass[i] = NULL;
+}
+
+static void note_forget(HINTERNET h)
+{
+    note **pp, *n;
+    AcquireSRWLockExclusive(&g_nlock);
+    for (pp = &g_notes; *pp && (*pp)->h != h; pp = &(*pp)->next) ;
+    if ((n = *pp)) *pp = n->next;
+    ReleaseSRWLockExclusive(&g_nlock);
+    if (!n) return;
+    secret_free(n, 0);
+    secret_free(n, 1);
+    if (n->cert) CertFreeCertificateContext(n->cert);
+    ws_free(n->proxy.lpszProxy);
+    ws_free(n->proxy.lpszProxyBypass);
+    HeapFree(GetProcessHeap(), 0, n);
+}
+
+/* an option that Windows took and does not give back (Learn: "set only") */
+static void note_option(HINTERNET h, DWORD option, const void *data, DWORD len)
+{
+    DWORD v = data && len == sizeof(DWORD) ? *(const DWORD *)data : 0;
+    note *n;
+    switch (option) {
+    case WINHTTP_OPTION_DISABLE_FEATURE: case WINHTTP_OPTION_ENABLE_FEATURE: case WINHTTP_OPTION_REDIRECT_POLICY: case WINHTTP_OPTION_SECURE_PROTOCOLS:
+    case WINHTTP_OPTION_CLIENT_CERT_CONTEXT: case WINHTTP_OPTION_PROXY:
+        break;
+    default:
+        return;
+    }
+    if (!(n = note_open(h))) return;
+    if (option == WINHTTP_OPTION_DISABLE_FEATURE) n->disable |= v;
+    else if (option == WINHTTP_OPTION_ENABLE_FEATURE) n->enable |= v;
+    else if (option == WINHTTP_OPTION_REDIRECT_POLICY) { n->policy = v; n->has_policy = TRUE; }
+    else if (option == WINHTTP_OPTION_SECURE_PROTOCOLS) { n->proto = v; n->has_proto = TRUE; }
+    else if (option == WINHTTP_OPTION_CLIENT_CERT_CONTEXT) {
+        if (n->cert) CertFreeCertificateContext(n->cert);
+        n->cert = data && len >= sizeof(CERT_CONTEXT) ? CertDuplicateCertificateContext(data) : NULL;
+        n->has_cert = TRUE;
+    } else if (data && len >= sizeof(WINHTTP_PROXY_INFO)) {
+        const WINHTTP_PROXY_INFO *i = data;
+        ws_free(n->proxy.lpszProxy);
+        ws_free(n->proxy.lpszProxyBypass);
+        n->proxy.dwAccessType = i->dwAccessType;
+        n->proxy.lpszProxy = i->dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY ? ws_dup(i->lpszProxy) : NULL;
+        n->proxy.lpszProxyBypass = i->dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY ? ws_dup(i->lpszProxyBypass) : NULL;
+        n->has_proxy = TRUE;
+    }
+    note_done();
+}
+
+/* Windows 8's options for WebSockets, and any option of a WebSocket: TRUE when answered here */
+static DWORD handle_type(HINTERNET h)
+{
+    DWORD t = 0, n = sizeof(t);
+    return WinHttpQueryOption(h, WINHTTP_OPTION_HANDLE_TYPE, &t, &n) ? t : 0;
+}
+static BOOL ws_set(HINTERNET h, DWORD option, void *data, DWORD len, BOOL *ret)
+{
+    DWORD t, e = 0;
+    note *n;
+    if (sock_set(h, option, data, len, ret)) return TRUE;
+    if (option < WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET || option > WINHTTP_OPTION_WEB_SOCKET_SEND_BUFFER_SIZE) return FALSE;
+    if (option > WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL && option < WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE) return FALSE;
+    t = handle_type(h);
+    if (!t) e = ERROR_INVALID_HANDLE;
+    else if (option == WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET) {
+        if (t != WINHTTP_HANDLE_TYPE_REQUEST) e = ERR_TYPE;
+        else if (data || len) e = ERROR_INVALID_PARAMETER;
+        else if (!req_mark(h)) e = GetLastError();
+    } else if (option < WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE || t == WINHTTP_HANDLE_TYPE_CONNECT) e = ERR_TYPE;
+    else if (!data || len != sizeof(DWORD)) e = ERROR_INVALID_PARAMETER;
+    else if (!(n = note_open(h))) e = ERROR_NOT_ENOUGH_MEMORY;
+    else {
+        *(option == WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE ? &n->room_in : &n->room_out) = *(DWORD *)data ? *(DWORD *)data : 1;
+        note_done();
+    }
+    SetLastError(e);
+    *ret = !e;
+    return TRUE;
+}
+
+static void take_in(const note *n, void *to) { if (!*(DWORD *)to) *(DWORD *)to = n->room_in; }
+static void take_out(const note *n, void *to) { if (!*(DWORD *)to) *(DWORD *)to = n->room_out; }
+static BOOL ws_get(HINTERNET h, DWORD option, void *data, DWORD *len, BOOL *ret)
+{
+    DWORD t, e = 0, v = 0;
+    if (sock_get(h, option, data, len, ret) || req_option(h, option, data, len, ret)) return TRUE;
+    if (option != WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT && option != WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL &&
+        option != WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE && option != WINHTTP_OPTION_WEB_SOCKET_SEND_BUFFER_SIZE) return FALSE;
+    t = handle_type(h);
+    if (!t) e = ERROR_INVALID_HANDLE;
+    else if (option < WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE || !len) e = ERROR_INVALID_PARAMETER;
+    else if (t == WINHTTP_HANDLE_TYPE_CONNECT) e = ERR_TYPE;
+    else {
+        void (*take)(const note *, void *) = option == WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE ? take_in : take_out;
+        note_read(h, take, &v);
+        if (!v && t == WINHTTP_HANDLE_TYPE_REQUEST) note_read(ws_parent(ws_parent(h)), take, &v);
+        if (!data || *len < sizeof(DWORD)) e = ERROR_INSUFFICIENT_BUFFER; else *(DWORD *)data = v ? v : 32768;
+        *len = sizeof(DWORD);
+    }
+    SetLastError(e);
+    *ret = !e;
+    return TRUE;
 }
 
 #endif
@@ -105,6 +262,12 @@ VX_EXPORT HINTERNET WINAPI vx_WinHttpOpen(LPCWSTR agent, DWORD access, LPCWSTR p
         SetLastError(err);
     }
 #endif
+#if VX_OS < 602
+    if (h && (flags & WINHTTP_FLAG_ASYNC)) {                /* (Windows does not tell later) */
+        note *n = note_open(h);
+        if (n) { n->async = TRUE; note_done(); }
+    }
+#endif
     return h;
 }
 
@@ -119,7 +282,13 @@ VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data
     BOOL ok;
     DWORD err;
     VX_TRACE("WinHttpSetOption");                         /* (first: it changes the last error) */
+#if VX_OS < 602
+    if (ws_set(h, option, data, len, &ok)) return ok;
+#endif
     ok = WinHttpSetOption(h, option, data, len);
+#if VX_OS < 602
+    if (ok || option == WINHTTP_OPTION_SECURE_PROTOCOLS) { err = GetLastError(); note_option(h, option, data, len); SetLastError(err); }
+#endif
     if (ok) return TRUE;
     err = GetLastError();
     if (option == WINHTTP_OPTION_SECURE_PROTOCOLS && len == sizeof(DWORD) && data && err == ERROR_INVALID_PARAMETER) {
@@ -142,7 +311,11 @@ VX_EXPORT BOOL WINAPI vx_WinHttpSetOption(HINTERNET h, DWORD option, LPVOID data
 
 VX_EXPORT BOOL WINAPI vx_WinHttpQueryOption(HINTERNET h, DWORD option, LPVOID data, LPDWORD len)
 {
-    BOOL ok = WinHttpQueryOption(h, option, data, len);
+    BOOL ok;
+#if VX_OS < 602
+    if (ws_get(h, option, data, len, &ok)) return ok;
+#endif
+    ok = WinHttpQueryOption(h, option, data, len);
     if (!ok && option == 134 /* WINHTTP_OPTION_HTTP_PROTOCOL_USED */) {
         DWORD err = GetLastError();
         if ((err == ERROR_INVALID_PARAMETER || err == ERROR_WINHTTP_INVALID_OPTION) && len) {
@@ -168,39 +341,6 @@ VX_EXPORT BOOL WINAPI vx_WinHttpQueryOption(HINTERNET h, DWORD option, LPVOID da
 
 typedef struct { BOOL fProxy, fBypass; INTERNET_SCHEME ProxyScheme; PWSTR pwszProxy; INTERNET_PORT ProxyPort; } VX_PROXY_ENTRY;
 typedef struct { DWORD cEntries; VX_PROXY_ENTRY *pEntries; } VX_PROXY_RESULT;
-
-/* ---- callbacks recorded per handle ------------------------------------------ */
-typedef struct cbrec { struct cbrec *next; HINTERNET h; WINHTTP_STATUS_CALLBACK cb; DWORD flags; } cbrec;
-static cbrec *g_cbs;
-static SRWLOCK g_cblock = SRWLOCK_INIT;
-
-static void cb_set(HINTERNET h, WINHTTP_STATUS_CALLBACK cb, DWORD flags)
-{
-    cbrec *r;
-    AcquireSRWLockExclusive(&g_cblock);
-    for (r = g_cbs; r && r->h != h; r = r->next) ;
-    if (!r && cb && (r = HeapAlloc(GetProcessHeap(), 0, sizeof(*r)))) { r->h = h; r->next = g_cbs; g_cbs = r; }
-    if (r) { r->cb = cb; r->flags = flags; }
-    ReleaseSRWLockExclusive(&g_cblock);
-}
-
-static BOOL cb_get(HINTERNET h, WINHTTP_STATUS_CALLBACK *cb, DWORD *flags)
-{
-    cbrec *r;
-    AcquireSRWLockShared(&g_cblock);
-    for (r = g_cbs; r && r->h != h; r = r->next) ;
-    if (r) { *cb = r->cb; *flags = r->flags; }
-    ReleaseSRWLockShared(&g_cblock);
-    return r && r->cb;
-}
-
-static void cb_forget(HINTERNET h)
-{
-    cbrec **pp, *r;
-    AcquireSRWLockExclusive(&g_cblock);
-    for (pp = &g_cbs; *pp; pp = &(*pp)->next) if ((*pp)->h == h) { r = *pp; *pp = r->next; HeapFree(GetProcessHeap(), 0, r); break; }
-    ReleaseSRWLockExclusive(&g_cblock);
-}
 
 /* ---- resolvers ------------------------------------------------------------------ */
 typedef struct resolver {
@@ -475,6 +615,7 @@ VX_EXPORT WINHTTP_STATUS_CALLBACK WINAPI vx_WinHttpSetStatusCallback(HINTERNET h
         ReleaseSRWLockExclusive(&g_rlock);
         return old;
     }
+    if (sock_callback(h, cb, flags, &old)) return old;
     old = WinHttpSetStatusCallback(h, cb, flags, reserved);
     if (old != WINHTTP_INVALID_STATUS_CALLBACK) cb_set(h, cb, flags);
     return old;
@@ -483,27 +624,72 @@ VX_EXPORT WINHTTP_STATUS_CALLBACK WINAPI vx_WinHttpSetStatusCallback(HINTERNET h
 VX_EXPORT BOOL WINAPI vx_WinHttpCloseHandle(HINTERNET h)
 {
     resolver *r = res_find(h);
+    BOOL ok;
     if (r) {
         LONG was = InterlockedExchange(&r->closed, 1);
         ReleaseSRWLockShared(&g_rlock);
         if (!was) res_release(r);                        /* the handle's reference (the work keeps its own) */
         return TRUE;
     }
-    cb_forget(h);
+    if (sock_close(h)) { SetLastError(0); return TRUE; }
+    note_forget(h);
+    if (req_close(h, &ok)) { SetLastError(0); return ok; }
     return WinHttpCloseHandle(h);
 }
 
-/* ---- WebSockets: not on this Windows ------------------------------------------------ */
-VX_EXPORT HINTERNET WINAPI vx_WinHttpWebSocketCompleteUpgrade(HINTERNET req, DWORD_PTR ctx)
+/* requests: a marked one is made here (wsreq.c), all others go to Windows */
+VX_EXPORT BOOL WINAPI vx_WinHttpSendRequest(HINTERNET h, LPCWSTR headers, DWORD hlen, LPVOID data, DWORD len, DWORD total, DWORD_PTR ctx)
 {
-    VX_TRACE("WinHttpWebSocketCompleteUpgrade");
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return NULL;
+    BOOL ok;
+    note *n;
+    if (req_send(h, headers, hlen, total | len, ctx, &ok)) return ok;
+    if (handle_type(h) == WINHTTP_HANDLE_TYPE_REQUEST && (n = note_open(h))) { n->sent = TRUE; note_done(); }
+    return WinHttpSendRequest(h, headers, hlen, data, len, total, ctx);
 }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketSend(HINTERNET ws, int type, PVOID buf, DWORD len) { VX_TRACE("WinHttpWebSocketSend"); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketReceive(HINTERNET ws, PVOID buf, DWORD len, DWORD *got, int *type) { VX_TRACE("WinHttpWebSocketReceive"); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketShutdown(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_TRACE("WinHttpWebSocketShutdown"); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketClose(HINTERNET ws, USHORT st, PVOID r, DWORD n) { VX_TRACE("WinHttpWebSocketClose"); return ERROR_INVALID_HANDLE; }
-VX_EXPORT DWORD WINAPI vx_WinHttpWebSocketQueryCloseStatus(HINTERNET ws, USHORT *st, PVOID r, DWORD n, DWORD *got) { VX_TRACE("WinHttpWebSocketQueryCloseStatus"); return ERROR_INVALID_HANDLE; }
-
+VX_EXPORT BOOL WINAPI vx_WinHttpReceiveResponse(HINTERNET h, LPVOID reserved)
+{
+    BOOL ok;
+    return req_receive(h, &ok) ? ok : WinHttpReceiveResponse(h, reserved);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpQueryHeaders(HINTERNET h, DWORD what, LPCWSTR name, LPVOID buf, LPDWORD len, LPDWORD index)
+{
+    BOOL ok;
+    if (sock_is(h)) { SetLastError(ERR_TYPE); return FALSE; }
+    return req_query(h, what, name, buf, len, index, &ok) ? ok : WinHttpQueryHeaders(h, what, name, buf, len, index);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpQueryDataAvailable(HINTERNET h, LPDWORD n)
+{
+    BOOL ok;
+    return req_available(h, n, &ok) ? ok : WinHttpQueryDataAvailable(h, n);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpReadData(HINTERNET h, LPVOID buf, DWORD n, LPDWORD got)
+{
+    BOOL ok;
+    return req_read(h, buf, n, got, &ok) ? ok : WinHttpReadData(h, buf, n, got);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpWriteData(HINTERNET h, LPCVOID buf, DWORD n, LPDWORD put)
+{
+    if (req_is(h)) { SetLastError(ERR_STATE); return FALSE; }              /* a handshake has no data */
+    return WinHttpWriteData(h, buf, n, put);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpQueryAuthSchemes(HINTERNET h, LPDWORD all, LPDWORD first, LPDWORD target)
+{
+    BOOL ok;
+    return req_schemes(h, all, first, target, &ok) ? ok : WinHttpQueryAuthSchemes(h, all, first, target);
+}
+VX_EXPORT BOOL WINAPI vx_WinHttpSetCredentials(HINTERNET h, DWORD target, DWORD scheme, LPCWSTR user, LPCWSTR pass, LPVOID params)
+{
+    BOOL ok = WinHttpSetCredentials(h, target, scheme, user, pass, params);
+    if (ok && target <= WINHTTP_AUTH_TARGET_PROXY) {                        /* (the request may be marked later) */
+        DWORD err = GetLastError();
+        note *n = note_open(h);
+        if (n) {
+            secret_free(n, (int)target);
+            if (scheme == WINHTTP_AUTH_SCHEME_BASIC && user && pass) { n->user[target] = ws_dup(user); n->pass[target] = ws_dup(pass); }
+            note_done();
+        }
+        SetLastError(err);
+    }
+    return ok;
+}
 #endif

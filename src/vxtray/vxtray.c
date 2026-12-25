@@ -12,6 +12,8 @@
  *   - automatic error reports, on or off (the service makes them:
  *     vxauto/reports.c). A new one is shown as a tip; a click on it opens its
  *     folder
+ *   - copying what is saved about problems to a USB drive or a folder, by
+ *     itself (copydiag.c)
  *   - the VistaExt window (settings), the reports, the log, diagnostics,
  *     "Show this icon when Windows starts", and hiding it
  *
@@ -31,6 +33,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <dbt.h>
 
 #define WM_TRAY      (WM_APP + 1)
 #define WM_CHANGED   (WM_APP + 2)   /* a change finished (worker thread): wp = CHANGE_..., lp = the request */
@@ -298,6 +301,7 @@ static HMENU main_menu(void)
     add_line(m);
     add_item(m, autoreg() ? MF_CHECKED : 0, IDM_AUTOREG, L"Auto-re&gister new programs");
     add_item(m, reports() ? MF_CHECKED : 0, IDM_REPORTS, L"Automatic error &reports");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)copy_menu(), L"&Copy diagnostics automatically");
     add_item(m, autostart_on() ? MF_CHECKED : 0, IDM_AUTO, L"Show this icon when &Windows starts");
     help = CreatePopupMenu();
     add_item(help, 0, IDM_OPENREP, L"Open error &reports");
@@ -396,6 +400,7 @@ static void menu_command(int cmd)
     case IDM_AUTO:   set_autostart(!autostart_on()); break;
     case IDM_EXIT:   DestroyWindow(g_wnd); break;
     default:
+        if (copy_command(cmd)) break;
         if (cmd >= IDM_VER0 && cmd < IDM_VER0 + vx_osver_count) set_version(vx_osvers[cmd - IDM_VER0].token);
     }
 }
@@ -468,7 +473,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         changed((int)wp, ((change_req *)lp)->req);
         HeapFree(GetProcessHeap(), 0, (void *)lp);
         return 0;
+    case WM_COPIED: {
+        WCHAR text[256];
+        BOOL bad;
+        if (copy_done(lp, text, 256, &bad)) balloon(L"Diagnostics", text, bad ? NIIF_WARNING : NIIF_INFO);
+        return 0;
+    }
+    case WM_DEVICECHANGE:                          /* a drive was plugged in */
+        if (wp == DBT_DEVICEARRIVAL && lp && ((DEV_BROADCAST_HDR *)lp)->dbch_devicetype == DBT_DEVTYP_VOLUME) copy_arrived();
+        return TRUE;
     case WM_TIMER:
+        if (wp == ID_COPY) { copy_timer(); return 0; }
         /* The taskbar was there but did not answer in time (Explorer is
          * busy right after logon on a slow PC; Shell_NotifyIcon then fails
          * although the notification area exists, and no TaskbarCreated
@@ -555,6 +570,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     update_icon(TRUE);
     service_tips(FALSE);
     watch_messages();
+    copy_init(g_wnd);
     if (!g_added && FindWindowW(L"Shell_TrayWnd", NULL)) SetTimer(g_wnd, ID_RETRY, 2000, NULL);
     for (i = 1; argv && i < argc; i++) {        /* tests: open one at once, for a picture */
         int menu = !vx_wcsicmp(argv[i], L"/showmenu");
@@ -574,7 +590,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, KEY_NOTIFY | VX_REG_VIEW, &key))
         ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     {
-    HANDLE evs[2];
+    HANDLE evs[2], news;
     HKEY later = NULL;
     BOOL later_armed = FALSE;
     evs[0] = ev;
@@ -590,6 +606,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
                                                        evs[1], TRUE);
         }
         nev = !armed ? 0 : later_armed ? 2 : 1;
+        if ((news = copy_watch())) {               /* new diagnostics to copy (last in the list) */
+            HANDLE all[3];
+            all[0] = evs[0]; all[1] = evs[1];
+            all[nev] = news;
+            w = MsgWaitForMultipleObjects(nev + 1, all, FALSE, INFINITE, QS_ALLINPUT);
+            if (w == WAIT_OBJECT_0 + nev) { copy_changed(); continue; }
+        } else
         w = MsgWaitForMultipleObjects(nev, evs, FALSE, INFINITE, QS_ALLINPUT);
         if (nev && w < WAIT_OBJECT_0 + nev) {
             BOOL on = g_s.on, rs = g_s.restart;

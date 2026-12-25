@@ -218,20 +218,73 @@ static DWORD take_jobs(LPPROC_THREAD_ATTRIBUTE_LIST list, HANDLE *jobs, BOOL rem
     return n;
 }
 
+#if VX_OS >= 602
+/* "Only DLLs signed by Microsoft" from a child's first moment (bits 44 and 45 of the
+ * mitigation mask; 8.1 knows it, 8.0 does not): Chrome asks for it for its renderers.
+ * vxload is none, and Windows loads it before anything else: the child ended with
+ * STATUS_DLL_INIT_FAILED ("Aw, Snap!" for every page, seen on 8.1 with Chrome 158). So
+ * a child that VistaExt runs is started without it, and stays without it: a running
+ * process cannot turn it on in 8.1 (error 87, tests/sbox), as in 8.0 and 7. It is a
+ * second line behind the token, the job and the integrity level, which are all there.
+ * Any other child gets it as asked. The mask that Windows reads in CreateProcess is
+ * here, one for each list. */
+#define VX_SIGNED_ONLY (3ULL << 44)
+static struct { LPPROC_THREAD_ATTRIBUTE_LIST list; ULONGLONG want, mask; } g_signed[16];
+
+static void *signed_slot(LPPROC_THREAD_ATTRIBUTE_LIST list, ULONGLONG m)
+{
+    DWORD i, at = 16;
+    AcquireSRWLockExclusive(&g_joblists_lock);
+    for (i = 0; i < 16; i++) {
+        if (g_signed[i].list == list) { at = i; break; }
+        if (!g_signed[i].list && at == 16) at = i;
+    }
+    if (at < 16) { g_signed[at].list = list; g_signed[at].want = g_signed[at].mask = m; }
+    ReleaseSRWLockExclusive(&g_joblists_lock);
+    return at < 16 ? &g_signed[at].mask : NULL;
+}
+
+static void signed_forget(LPPROC_THREAD_ATTRIBUTE_LIST list)
+{
+    DWORD i;
+    AcquireSRWLockExclusive(&g_joblists_lock);
+    for (i = 0; i < 16; i++) if (list && g_signed[i].list == list) g_signed[i].list = NULL;
+    ReleaseSRWLockExclusive(&g_joblists_lock);
+}
+#else
+#define signed_forget(list) ((void)0)
+#endif
+
+/* How many attributes a list may have: as many as this Windows knows. Asked for
+ * more, it makes no list at all: ERROR_INVALID_PARAMETER (read from Vista SP2's
+ * kernel32 and the kernelbase of 7 SP1, 8 and 8.1; Windows 10 22H2 takes 27).
+ * Chromium's and Firefox's sandboxes ask for four, so on Vista none of their
+ * children started. */
+#if VX_OS < 601
+#define VX_MOST_ATTRIBUTES 3
+#elif VX_OS == 601
+#define VX_MOST_ATTRIBUTES 8
+#else
+#define VX_MOST_ATTRIBUTES (VX_KUSER_NT_MINOR == 2 ? 11u : 12u)
+#endif
+
 /* A list made anew at the address of one never used: what was kept for the
- * old one does not belong to it. */
+ * old one does not belong to it. It has room for all that Windows will take:
+ * an attribute it does not know is refused, or kept here, and needs none. */
 VX_EXPORT BOOL WINAPI vx_InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list, DWORD count, DWORD flags,
                                                            PSIZE_T size)
 {
     HANDLE none[VX_MAX_JOBS];
     take_jobs(list, none, TRUE);
-    return InitializeProcThreadAttributeList(list, count, flags, size);
+    signed_forget(list);
+    return InitializeProcThreadAttributeList(list, count > VX_MOST_ATTRIBUTES ? VX_MOST_ATTRIBUTES : count, flags, size);
 }
 
 VX_EXPORT void WINAPI vx_DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST list)
 {
     HANDLE none[VX_MAX_JOBS];
     take_jobs(list, none, TRUE);
+    signed_forget(list);
     DeleteProcThreadAttributeList(list);
 }
 
@@ -290,7 +343,8 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
         if (m != *(ULONGLONG *)value || size != sizeof(ULONGLONG))
             trace_hex("UpdateProcThreadAttribute: mitigation mask reduced to OS mask, was", (DWORD)*(ULONGLONG *)value);
         if (!m) { SetLastError(ERROR_SUCCESS); return TRUE; }
-        if ((keep = mask_slot(m)) &&
+        keep = m & VX_SIGNED_ONLY ? signed_slot(list, m) : NULL;     /* (no place left: as for VistaExt's own children) */
+        if ((keep || (keep = mask_slot(m & ~VX_SIGNED_ONLY))) &&
             UpdateProcThreadAttribute(list, flags, attr, keep, sizeof(ULONGLONG), prev, retsize)) return TRUE;
     }
 #endif
@@ -344,6 +398,31 @@ static DWORD breakaway(void)
     return 0;
 }
 
+/* Vista's Explorer keeps what starts with Windows in a job for the first minute after
+ * sign-in (src/vxrun/vxrun.c, which starts such a program outside it). One that another
+ * program or a script there starts is still in it, and so is each child: it cannot be put
+ * into a job of its own until Explorer opens the job (measured: limits 0x20, class "below
+ * normal"; after 60 seconds 0x1000). A browser whose helpers are refused ends, so its
+ * helpers wait instead. TRUE: it waited. */
+static BOOL wait_for_startup_job(void)
+{
+    BOOL waited = FALSE;
+#if VX_OS < 601
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION x;
+    DWORD t = GetTickCount();
+    BOOL in;
+    while (IsProcessInJob(GetCurrentProcess(), NULL, &in) && in &&
+           QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &x, sizeof(x), NULL) &&
+           x.BasicLimitInformation.LimitFlags == JOB_OBJECT_LIMIT_PRIORITY_CLASS &&
+           x.BasicLimitInformation.PriorityClass == BELOW_NORMAL_PRIORITY_CLASS && GetTickCount() - t < 75000) {
+        VX_TRACE("CreateProcess: waiting until Windows opens the job of the programs that start with it");
+        Sleep(250);
+        waited = TRUE;
+    }
+#endif
+    return waited;
+}
+
 typedef BOOL (WINAPI *create_fn)(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi);
 
 /* CreateProcess for a list with jobs kept: the child is made suspended, put
@@ -354,10 +433,11 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
 {
     HANDLE jobs[VX_MAX_JOBS];
     DWORD n = 0, i, extra, e;
-    BOOL ok;
+    BOOL ok, again = FALSE;
     if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW))
         n = take_jobs(((const STARTUPINFOEXW *)si)->lpAttributeList, jobs, FALSE);
     if (!n) return create(ctx, flags, pi);
+retry:
     extra = CREATE_SUSPENDED | breakaway();
     ok = create(ctx, flags | extra, pi);
     if (!ok && (extra & CREATE_BREAKAWAY_FROM_JOB) && GetLastError() == ERROR_ACCESS_DENIED)
@@ -376,6 +456,8 @@ static BOOL start_with_jobs(create_fn create, void *ctx, DWORD flags, const void
             CloseHandle(pi->hThread);
             CloseHandle(pi->hProcess);
             vx_memset(pi, 0, sizeof(*pi));
+            /* (only a child that is refused waits; it has not run yet) */
+            if (!again && wait_for_startup_job()) { again = TRUE; goto retry; }
             SetLastError(e);
             return FALSE;
         }
@@ -542,6 +624,48 @@ static BOOL WINAPI create_w(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi)
     return CreateProcessW(c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
 }
 
+#if VX_OS >= 602
+/* does Windows load vxload into programs of this name? (its registration, vxpatch/register.c) */
+static BOOL loads_vxload(const WCHAR *path)
+{
+    WCHAR key[MAX_PATH + 100], dlls[512];
+    const WCHAR *name = path, *p;
+    DWORD cb = sizeof(dlls) - sizeof(WCHAR), type;
+    HKEY k;
+    LONG r;
+    for (p = path; *p; p++) if (*p == '\\') name = p + 1;
+    vx_wcscpyn(key, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\", MAX_PATH + 100);
+    vx_wcscatn(key, name, MAX_PATH + 100);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    vx_memset(dlls, 0, sizeof(dlls));
+    r = RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dlls, &cb);
+    RegCloseKey(k);
+    if (r || type != REG_SZ) return FALSE;
+    for (p = dlls; *p; p++) if (!vx_wcsnicmp(p, L"vxload.dll", 10)) return TRUE;
+    return FALSE;
+}
+
+/* before a start: may this child have only DLLs signed by Microsoft? */
+static void signed_only(DWORD flags, const void *si, LPCWSTR file, LPCWSTR dir)
+{
+    LPPROC_THREAD_ATTRIBUTE_LIST list;
+    WCHAR path[MAX_PATH];
+    DWORD i;
+    if (!(flags & EXTENDED_STARTUPINFO_PRESENT) || !si || ((const STARTUPINFOW *)si)->cb < sizeof(STARTUPINFOEXW)) return;
+    list = ((const STARTUPINFOEXW *)si)->lpAttributeList;
+    for (i = 0; i < 16; i++) {
+        if (!list || g_signed[i].list != list) continue;
+        g_signed[i].mask = g_signed[i].want;
+        if (!resolve_child(file, dir, path) || !loads_vxload(path)) return;
+        g_signed[i].mask &= ~VX_SIGNED_ONLY;
+        VX_TRACE("CreateProcess: \"only DLLs signed by Microsoft\" left out for the start of a program VistaExt runs");
+        return;
+    }
+}
+#else
+#define signed_only(flags, si, file, dir) ((void)0)
+#endif
+
 VX_EXPORT void WINAPI vx_VxPrepareChild(LPCWSTR file, LPCWSTR dir) { ask_about(file, dir, i_am_setup()); }
 
 /* A service the program registers (advapivx): Windows' service manager starts
@@ -562,6 +686,14 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIB
     }
     {
         struct cp_a c = { app, cmd, pa, ta, inherit, env, dir, si };
+#if VX_OS >= 602
+        if (flags & EXTENDED_STARTUPINFO_PRESENT) {
+            WCHAR *name = wide(app ? app : cmd), *d = wide(dir);
+            signed_only(flags, si, name, d);
+            if (name) HeapFree(GetProcessHeap(), 0, name);
+            if (d) HeapFree(GetProcessHeap(), 0, d);
+        }
+#endif
         child_begin();
         ok = start_with_jobs(create_a, &c, flags, si, pi);
         child_end();
@@ -577,6 +709,7 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
     if (without_vxload()) ask_about(app ? app : cmd, dir, TRUE);
     {
         struct cp_w c = { NULL, app, cmd, pa, ta, inherit, env, dir, si };
+        signed_only(flags, si, app ? app : cmd, dir);
         child_begin();
         ok = start_with_jobs(create_w, &c, flags, si, pi);
         child_end();
@@ -591,10 +724,12 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTR
 
 /* CreateProcessAsUserW is advapi32's on Vista and kernel32's since 7 (advapi32
  * forwards there); Chromium's sandbox starts every sandboxed child with it.
- * advapivx's CreateProcessAsUserW comes here, for the job list. */
-VX_EXPORT BOOL WINAPI vx_VxCreateProcessAsUser(HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
-                                               LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
-                                               LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
+ * advapivx's CreateProcessAsUserW comes here, for the job list, and so does who
+ * has it from kernel32 or an API set: a child is never outside its jobs when
+ * the list was taken. */
+VX_EXPORT BOOL WINAPI vx_CreateProcessAsUserW(HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa,
+                                              LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
+                                              LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
 {
     static create_as_user_fn real;
     struct cp_w c = { token, app, cmd, pa, ta, inherit, env, dir, si };
@@ -605,6 +740,7 @@ VX_EXPORT BOOL WINAPI vx_VxCreateProcessAsUser(HANDLE token, LPCWSTR app, LPWSTR
         if (!real) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     }
     g_create_as_user = real;
+    signed_only(flags, si, app ? app : cmd, dir);
     child_begin();
     ok = start_with_jobs(create_w, &c, flags, si, pi);
     child_end();
@@ -780,3 +916,22 @@ VX_EXPORT BOOL WINAPI vx_SetProcessDynamicEnforcedCetCompatibleRanges(HANDLE pro
     for (i = 0; i < count; i++) r[i].Flags |= VX_DYNAMIC_PROCESSED;
     return TRUE;
 }
+
+#if VX_OS <= 601 && !defined(_WIN64)
+/* A 32-bit program on 64-bit Windows 7 is told a wrong priority for a thread in
+ * background mode: 4 where a 64-bit one is told -4 (6.1.7601, measured: both programs,
+ * one machine; above-normal class 5 or -15 for -6). On 64-bit Vista too
+ * (6.0.6003, 2026-12-23: a 32-bit Electron 37 ended at a 4 in five starts of five). Chromium ends itself at a priority
+ * it does not know (base/threading/platform_thread_win.cc, NOTREACHED), so that no
+ * process of a 32-bit Electron 37 stayed. Outside the realtime class a thread has -15,
+ * -2 to 2 or 15, so 3 to 14 can only be this. */
+VX_EXPORT int WINAPI vx_GetThreadPriority(HANDLE thread)
+{
+    int p = GetThreadPriority(thread);
+    BOOL wow = FALSE;
+    if (p < 3 || p > 14 || !IsWow64Process(GetCurrentProcess(), &wow) || !wow ||
+        GetPriorityClass(GetCurrentProcess()) == REALTIME_PRIORITY_CLASS) return p;
+    VX_TRACE("GetThreadPriority: a thread in background mode");
+    return -p;
+}
+#endif

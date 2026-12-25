@@ -1,0 +1,7 @@
+FAudio 26.12, https://github.com/FNA-XNA/FAudio (tag 26.12, commit fc207d37223bc93d8e00e0db6f679b289d08e8e3), zlib licence (LICENSE).
+
+Only the files xa2vx.dll needs: no platform layers (src/xa2vx/device.c is ours), no WMA/XMA decoders, no XACT.
+
+Changed:
+- include/FAudio.h, include/F3DAudio.h: FAUDIOAPI and F3DAUDIOAPI are empty (the exports come from a .def file).
+- src/FAudio_internal.h: with FAUDIO_VISTAEXT defined, the C library comes from src/xa2vx/faudio_port.h.

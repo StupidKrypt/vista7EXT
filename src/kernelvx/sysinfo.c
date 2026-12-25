@@ -383,6 +383,45 @@ VX_EXPORT BOOL WINAPI vx_GetFirmwareType(PFIRMWARE_TYPE t)
     return TRUE;
 }
 
+/* IsProcessorFeaturePresent: Windows 10 2004 and later answer for SSSE3 to
+ * AVX-512 and more; older Windows says no to those whatever the processor
+ * has, and the program then refuses it ("A processor (CPU) with SSE4.2
+ * support is required": paint.net's setup). Windows' own yes stays a yes.
+ * AVX and what builds on it only where Windows saves its registers. */
+static void cpu_ask(DWORD leaf, DWORD *r)
+{
+    __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(0));
+}
+VX_EXPORT BOOL WINAPI vx_IsProcessorFeaturePresent(DWORD f)
+{
+    DWORD top[4], one[4], seven[4] = { 0, 0, 0, 0 }, ext[4], lo = 0, hi = 0;
+    BOOL avx;
+    VX_TRACE("IsProcessorFeaturePresent");
+    if (IsProcessorFeaturePresent(f)) return TRUE;
+    if (f != 28 && f != 32 && !(f >= 36 && f <= 42) && f != 60) return FALSE;
+    cpu_ask(0, top);
+    cpu_ask(1, one);
+    if (top[0] >= 7) cpu_ask(7, seven);
+    if (one[2] >> 27 & 1) __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(lo), "=d"(hi) : "c"(0));     /* xgetbv */
+    avx = (one[2] >> 28 & 1) && (lo & 6) == 6;
+    switch (f) {
+    case 28: return one[2] >> 30 & 1;                       /* RDRAND */
+    case 32:                                                /* RDTSCP */
+        cpu_ask(0x80000000, ext);
+        if (ext[0] < 0x80000001) return FALSE;
+        cpu_ask(0x80000001, ext);
+        return ext[3] >> 27 & 1;
+    case 36: return one[2] >> 9 & 1;                        /* SSSE3 */
+    case 37: return one[2] >> 19 & 1;                       /* SSE4.1 */
+    case 38: return one[2] >> 20 & 1;                       /* SSE4.2 */
+    case 39: return avx;
+    case 40: return avx && (seven[1] >> 5 & 1);             /* AVX2 */
+    case 41: return avx && (lo & 0xE0) == 0xE0 && (seven[1] >> 16 & 1);     /* AVX-512F */
+    case 42: return seven[1] >> 9 & 1;                      /* ERMS */
+    }
+    return avx && (seven[1] >> 8 & 1);                      /* 60: BMI2 (VEX-coded, as AVX) */
+}
+
 VX_EXPORT BOOL WINAPI vx_IsWow64Process2(HANDLE h, USHORT *pm, USHORT *nm)
 {
     VX_TRACE("IsWow64Process2");

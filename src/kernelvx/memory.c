@@ -1,21 +1,23 @@
 /* kernelvx - shared memory, and telling Windows about memory in use. */
 #include "kernelvx_int.h"
+#include <winternl.h>
 
 /* ---- shared memory ----------------------------------------------------------
  * Windows before 8.1 ignores the access list (DACL) of an UNNAMED section.
  * Programs that protect shared memory with an empty DACL, so that a read-only
  * handle can never be made writable again (Chromium, Electron: Brave,
- * Discord, ...), check this and stop ("CHECK" crash) when it can. Chromium
- * itself used to name such sections on Windows 7 for exactly this reason,
+ * Discord, ...), check this and stop ("CHECK" crash) when it can, or refuse
+ * what a page's process sent. Chromium itself used to name such sections on
+ * Windows 7 for exactly this reason (109, platform_shared_memory_region_win.cc),
  * but skips that when it believes it runs on Windows 10. So: an unnamed
- * section created with a DACL gets an unguessable random name, which makes
- * Vista/7 apply the DACL. Everything else is passed through unchanged.
- * The cost: about 15 µs per such call instead of under 1 µs (creating a
- * named object; measured on Windows 7, one slow processor). There is no
- * cheaper way to get the DACL applied on Vista/7, and programs make these a
- * few hundred times a second at most. */
+ * section created with a DACL gets a name, which makes Vista/7 apply the DACL.
+ *
+ * The name is in an object directory of this process's own, which has no name
+ * itself: only who has its handle finds anything in it, and that is nobody
+ * else. A sandboxed child has no right to put a name where Windows keeps
+ * them (BaseNamedObjects), but this it may; Chromium's pages make such
+ * sections all the time. */
 typedef LONG (WINAPI *rtl_dacl_fn)(PSECURITY_DESCRIPTOR, PBOOLEAN, PACL *, PBOOLEAN);
-typedef BOOLEAN (WINAPI *gen_random_fn)(PVOID, ULONG);
 
 static BOOL has_dacl(LPSECURITY_ATTRIBUTES sa)
 {
@@ -28,52 +30,52 @@ static BOOL has_dacl(LPSECURITY_ATTRIBUTES sa)
     return present && dacl;
 }
 
-/* "VxSharedMem_" + 32 hex digits: a per-process secret from the system's
- * random generator (asked once: it is a device call, and Chromium makes such
- * sections all the time) mixed with a counter and the clock. The name only
- * has to be unique and unguessable in advance; the DACL does the protecting. */
-static void random_name(WCHAR *out)
+/* The directory; NULL: none. Its own access list lets everybody in, with the
+ * lowest integrity label ("D:NO_ACCESS_CONTROL S:(ML;;NW;;;S-1-16-0)"): Chromium
+ * takes the last rights from a page's process, and its integrity level, only
+ * after the start, when the directory may be there already. */
+static HANDLE own_directory(void)
 {
-    static DWORD secret[4];
-    static volatile LONG state;              /* 0 none, 1 being made, 2 ready */
+    static const struct {
+        BYTE revision, zero; WORD control; DWORD owner, group, sacl, dacl;               /* SECURITY_DESCRIPTOR_RELATIVE */
+        BYTE acl_revision, acl_zero; WORD acl_size, ace_count, acl_zero2;                /* ACL */
+        BYTE ace_type, ace_flags; WORD ace_size; DWORD mask; BYTE sid[12];               /* SYSTEM_MANDATORY_LABEL_ACE */
+    } all = { 1, 0, SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_SACL_PRESENT, 0, 0, 20, 0,
+              ACL_REVISION, 0, 28, 1, 0,
+              0x11, 0, 20, 1 /* NO_WRITE_UP */, { 1, 1, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0 } };
+    static HANDLE volatile dir;
+    HANDLE h = NULL;
+    OBJECT_ATTRIBUTES oa;
+    if (dir) return dir;
+    InitializeObjectAttributes(&oa, NULL, 0, NULL, (void *)&all);
+    if (NtCreateDirectoryObject(&h, 0xF000F /* DIRECTORY_ALL_ACCESS */, &oa) < 0) return NULL;
+    if (InterlockedCompareExchangePointer((void *volatile *)&dir, h, NULL)) CloseHandle(h);      /* another thread was first */
+    return dir;
+}
+
+/* CreateFileMapping without a name, with one of VistaExt's; NULL: not made.
+ * The access each protection gives is kernel32's (read from Vista's). */
+static HANDLE named_section(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, DWORD numa)
+{
     static volatile LONG counter;
-    DWORD r[4];
-    LARGE_INTEGER t;
-    int i, j;
-    if (state != 2 && InterlockedCompareExchange(&state, 1, 0) == 0) {
-        HMODULE adv = GetModuleHandleW(L"advapi32.dll");
-        gen_random_fn gen = adv ? (gen_random_fn)(void *)GetProcAddress(adv, "SystemFunction036") : NULL;
-        QueryPerformanceCounter(&t);
-        secret[0] = t.LowPart ^ GetCurrentProcessId();
-        secret[1] = t.HighPart ^ GetTickCount();
-        secret[2] = (DWORD)(ULONG_PTR)&t;
-        secret[3] = GetCurrentThreadId() * 0x9E3779B1u;
-        if (gen) {
-            DWORD x[4];
-            if (gen(x, sizeof(x))) for (i = 0; i < 4; i++) secret[i] ^= x[i];
-        }
-        InterlockedExchange(&state, 2);
-    }
-    while (state != 2) SwitchToThread();
-    /* per name: the counter (unique in this process) and the interrupt clock,
-     * a plain read of the shared system page. Not the performance counter:
-     * where it is a hardware timer (HPET/ACPI, virtual machines) each read
-     * costs microseconds, which made every such section ~15 us instead of
-     * ~1 us (measured in the test VMs). */
-    r[0] = secret[0] ^ (DWORD)InterlockedIncrement(&counter);
-    r[1] = secret[1] ^ (DWORD)VX_KUSER_INTERRUPT_TIME[0];
-    r[2] = secret[2] ^ GetCurrentProcessId();
-    r[3] = secret[3];
-    /* mix, so that consecutive names share no visible pattern */
-    for (i = 0; i < 4; i++) {
-        r[0] += r[1]; r[1] = (r[1] << 7 | r[1] >> 25) ^ r[0];
-        r[2] += r[3]; r[3] = (r[3] << 13 | r[3] >> 19) ^ r[2];
-        r[0] ^= r[3] * 0x85EBCA6Bu; r[2] ^= r[1] * 0xC2B2AE35u;
-    }
-    vx_wcscpyn(out, L"VxSharedMem_", 16);
-    for (i = 0; i < 4; i++)
-        for (j = 7; j >= 0; j--) out[12 + i * 8 + (7 - j)] = L"0123456789abcdef"[(r[i] >> (j * 4)) & 15];
-    out[44] = 0;
+    const DWORD page = prot & 0x7FFFFF, sec = prot & 0xFF800000;
+    WCHAR name[8];
+    UNICODE_STRING us = { sizeof(name), sizeof(name), name };
+    OBJECT_ATTRIBUTES oa;
+    LARGE_INTEGER size;
+    HANDLE dir = own_directory(), h = NULL;
+    DWORD n = (DWORD)InterlockedIncrement(&counter);
+    int i;
+    if (!dir) return NULL;
+    for (i = 0; i < 8; i++, n >>= 4) name[i] = L"0123456789abcdef"[n & 15];
+    InitializeObjectAttributes(&oa, &us, sa->bInheritHandle ? OBJ_INHERIT : 0, dir, sa->lpSecurityDescriptor);
+    size.u.LowPart = lo;
+    size.u.HighPart = (LONG)hi;
+    return NtCreateSection(&h, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ |
+                               (page == PAGE_READWRITE || page == PAGE_EXECUTE_READWRITE ? SECTION_MAP_WRITE : 0) |
+                               (page >= PAGE_EXECUTE ? SECTION_MAP_EXECUTE : 0),
+                           &oa, hi | lo ? &size : NULL, page, (sec ? sec : SEC_COMMIT) | (numa == (DWORD)-1 ? 0 : numa + 1),
+                           file == INVALID_HANDLE_VALUE ? NULL : file) < 0 ? NULL : h;
 }
 
 static HANDLE create_mapping(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name,
@@ -81,31 +83,19 @@ static HANDLE create_mapping(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot, 
 {
     typedef HANDLE (WINAPI *numa_fn)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCWSTR, DWORD);
     static numa_fn numa_create;
-    WCHAR rn[48];
     HANDLE h;
-    int tries;
-    if (use_numa && !numa_create) numa_create = (numa_fn)(void *)GetProcAddress(GetModuleHandleW(K32), "CreateFileMappingNumaW");
 #if VX_OS >= 602
-    if (VX_KUSER_NT_MINOR >= 3 || name || !has_dacl(sa)) {
+    if (VX_KUSER_NT_MINOR < 3 && !name && has_dacl(sa)) {
 #else
-    if (name || !has_dacl(sa)) {
+    if (!name && has_dacl(sa)) {
 #endif
-        if (use_numa && numa_create) return numa_create(file, sa, prot, hi, lo, name, numa);
-        return CreateFileMappingW(file, sa, prot, hi, lo, name);
+        if ((h = named_section(file, sa, prot, hi, lo, use_numa ? numa : (DWORD)-1))) { SetLastError(ERROR_SUCCESS); return h; }
+        /* (what is wrong with the request says Windows' own function) */
+        VX_TRACE("CreateFileMapping: made without a name, this Windows ignores its access list");
     }
-    for (tries = 0; tries < 8; tries++) {
-        random_name(rn);
-        h = use_numa && numa_create ? numa_create(file, sa, prot, hi, lo, rn, numa) : CreateFileMappingW(file, sa, prot, hi, lo, rn);
-        if (!h) {
-            /* a name not allowed here (e.g. a sandboxed process): unnamed, as asked */
-            if (GetLastError() == ERROR_ACCESS_DENIED || GetLastError() == ERROR_PATH_NOT_FOUND ||
-                GetLastError() == ERROR_BAD_PATHNAME || GetLastError() == ERROR_INVALID_HANDLE) break;
-            return NULL;
-        }
-        if (GetLastError() != ERROR_ALREADY_EXISTS) { SetLastError(ERROR_SUCCESS); return h; }
-        CloseHandle(h);                         /* someone else's object: never hand that out */
-    }
-    return use_numa && numa_create ? numa_create(file, sa, prot, hi, lo, NULL, numa) : CreateFileMappingW(file, sa, prot, hi, lo, NULL);
+    if (use_numa && !numa_create) numa_create = (numa_fn)(void *)GetProcAddress(GetModuleHandleW(K32), "CreateFileMappingNumaW");
+    if (use_numa && numa_create) return numa_create(file, sa, prot, hi, lo, name, numa);
+    return CreateFileMappingW(file, sa, prot, hi, lo, name);
 }
 
 VX_EXPORT HANDLE WINAPI vx_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name)

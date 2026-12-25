@@ -28,6 +28,8 @@ delay_libs() {
         llvm-dlltool -m "$machine" -k -d "$to/$d.def" -l "$to/lib$d.a"
     done
 }
+# svx stands in for several DLLs: a program that needs one of them does not load the others
+SVX_DELAYED="secur32 credui propsys wtsapi32 wsdapi setupapi oleaut32"
 delay() { local d; echo "-L$DELAY_DIR"; for d; do echo "-Wl,--delayload=$d.dll"; done; }
 
 build_bearssl() {
@@ -57,8 +59,16 @@ priv_name() {
         *:dxcore)                   echo dxcrvx ;;
         vista:xinput1_4|win7:xinput1_4) echo xinpvx ;;
         vista:dpapi|win7:dpapi)     echo dpvx ;;
+        vista:websocket|win7:websocket) echo websockvx ;;
         *:icuuc)                    echo icuvx ;;
+        *:xaudio2_9)                echo xa2vx ;;
         vista:kernelbase)           echo kernelvx ;;
+        *:atlthunk)                 echo atlvx ;;
+        *:rtworkq)                  echo rtwqvx ;;
+        *:mdmregistration)          echo mdmvx ;;
+        *:wldp)                     echo wlvx ;;
+        *:rometadata)               echo romvx ;;
+        *:ninput)                   echo ninvx ;;
         vista:bcryptprimitives)     echo bcryptprimvx ;;
         *)                          echo "$2" ;;
     esac
@@ -99,7 +109,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery; do
+    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery audioconv huffman xpress; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -113,27 +123,27 @@ build_arch() {
         "kernelvx:$(echo src/kernelvx/*.c)::-lkernel32 -ladvapi32 -lntdll"
         "uservx:$(echo src/uservx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "advapivx:src/advapivx/advapivx.c::-ladvapi32 -lkernel32"
-        "shellvx:src/shellvx/shellvx.c::-lshell32 -lole32 -luser32 -lkernel32 -ladvapi32"
+        "shellvx:$(echo src/shellvx/*.c)::-lshell32 -luuid -lole32 -luser32 -lkernel32 -ladvapi32"
         "shcore:src/shcore/shcore.c::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c src/combase/com8.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
-        "mvx:src/mvx/mvx.c::-lmsi -luser32 -lkernel32 -ladvapi32"
+        "mvx:$(echo src/mvx/*.c)::-lmsi -luser32 -ladvapi32 -lkernel32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
         "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
-        "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -lkernel32 -ladvapi32"
+        "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
-        "dnsvx:src/dnsvx/dnsvx.c::-ldnsapi -lkernel32 -ladvapi32"
-        "winhtvx:src/winhtvx/winhtvx.c::-lwinhttp -lkernel32 -ladvapi32"
+        "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"
+        "winhtvx:$(echo src/winhtvx/*.c)::-lwinhttp -lws2_32 -lsecur32 -lcrypt32 -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
         "ncryvx:src/ncryvx/ncryvx.c::-lkernel32 -ladvapi32"
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
         # Windows 10's Azure AD join query (no Windows before 10 has it)
-        "netvx:src/netvx/netvx.c::-lkernel32 -ladvapi32"
+        "netvx:$(echo src/netvx/*.c)::-liphlpapi -lsecur32 -lole32 -lkernel32 -ladvapi32"
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
@@ -144,27 +154,41 @@ build_arch() {
         "uiavx:src/uiavx/uiavx.c::-lkernel32 -ladvapi32"
         "powrvx:src/powrvx/powrvx.c::-lkernel32 -ladvapi32"
         # Media Foundation, UxTheme (OpenThemeDataForDpi), DXCore (DXGI-backed)
-        "mfpvx:src/mfpvx/mfpvx.c::-lkernel32 -ladvapi32 -lole32"
+        "mfpvx:$(echo src/mfpvx/*.c)::-lkernel32 -ladvapi32 -lole32"
         "mx:src/mx/mx.c::-lkernel32 -ladvapi32 -lole32"
         "uxtvx:src/uxtvx/uxtvx.c::-lkernel32 -ladvapi32"
         "dxcore:src/dxcrvx/dxcrvx.c::-lkernel32 -ladvapi32"
+        # DLLs of Windows 8.1: ATL's thunks, work queues, device management, lockdown policy
+        "atlthunk:src/atlvx/atlvx.c::-lkernel32 -ladvapi32"
+        "rtworkq:src/rtwqvx/rtwqvx.c::-lkernel32 -ladvapi32"
+        "mdmregistration:src/mdmvx/mdmvx.c::-lkernel32 -ladvapi32"
+        "wldp:src/wlvx/wlvx.c::-lkernel32 -ladvapi32"
+        # XAudio2 2.8 (Windows 8) and 2.9 (10): games' sound, mixed by FAudio
+        "xaudio2_9:$(echo src/xa2vx/*.c third_party/faudio/src/*.c):-DFAUDIO_VISTAEXT -DFAUDIO_DISABLE_DEBUGCONFIGURATION -Ithird_party/faudio/include -Wno-unused-value -Wno-implicit-const-int-float-conversion:-lole32 -lmsvcrt -lkernel32 -ladvapi32"
+        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32"
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
-    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
-        "tbx:src/tbsvx/tbsvx.c::-lkernel32 -ladvapi32" \
+    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/com8.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c src/combase/nopackage.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
-        "cryvx:src/cryvx/cryvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "cryvx:$(echo src/cryvx/*.c)::-lcrypt32 -lkernel32 -ladvapi32" \
+        "cabvx:$(echo src/cabvx/*.c)::-lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
-        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32")
+        "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
+        "websocket:src/websockvx/websockvx.c::-ladvapi32 -lkernel32" \
+        "rometadata:src/romvx/romvx.c::-lkernel32 -ladvapi32" \
+        "ninput:src/ninvx/ninvx.c::-luser32 -lgdi32 -lkernel32 -ladvapi32" \
+        "dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32" \
+        "httpvx:src/httpvx/httpvx.c::-lkernel32 -ladvapi32")
     if [ "$os" = vista ]; then
         # Vista has no bcryptprimitives at all: VistaExt's own (as
         # bcryptprimvx, see priv). No kernelbase either: kernelvx stands in
         # for it (companions.h), so none is built.
         comps+=("bcryptprimitives:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
-        comps+=("dbghvx:src/dbghvx/dbghvx.c::-ldbghelp -lkernel32 -ladvapi32")
+        # Windows 7's functions of secur32, credui, propsys, wtsapi32, wsdapi, newdev, tdh and sechost
+        comps+=("svx:$(echo src/svx/*.c) src/netvx/secctx.c::-lsecur32 -lcredui -lpropsys -lwtsapi32 -lwsdapi -lsetupapi -loleaut32 -lole32 -luuid -lntdll -lkernel32 -ladvapi32")
     elif [ "$os" = win7 ]; then
         # Windows 7's bcryptprimitives lacks ProcessPrng (8's has it): a companion adds it
         comps+=("bcryptprimvx:src/bcryptprimitives/bcryptprimitives.c::-ladvapi32 -lkernel32")
@@ -179,7 +203,13 @@ build_arch() {
             objs+=("$o")
         done
         python3 -I tools/gen.py component --os $os --arch $arch --comp $name --out "$OBJ/$name.def" --outdir "$OUT" "${objs[@]}"
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
+        local late=()
+        [ "$name" = svx ] && late=($(delay $SVX_DELAYED ole32))
+        [ "$name" = dnsvx ] && late=($(delay ws2_32))
+        [ "$name" = xaudio2_9 ] && late=("$OBJ/chkstk.o")      # FAudio's mixer has large local tables, and runs on a thread of our own
+        [ "$name" = netvx ] && late=($(delay iphlpapi secur32 ole32))
+        [ "$name" = winhtvx ] && late=($(delay ws2_32 secur32 crypt32))
+        clang "${late[@]}" "${LDFLAGS[@]}" -shared -o "$OUT/$file.dll" "${objs[@]}" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/$name.def" \
             -Wl,--entry=$entry $libs
     done
 
@@ -191,34 +221,30 @@ build_arch() {
     clang "${LDFLAGS[@]}" -shared -o "$OUT/vxapi.dll" "$OBJ/vxapi.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxapi.def" \
         -Wl,--entry=$entry -lkernel32
 
-    # Vista and Windows 8.0: TLS 1.2 for the programs VistaExt runs (src/secvx, with BearSSL).
-    # Win8 links newcred.c inside secvx.dll (-DVX_SECVX_INNER) so 8.0 gets BearSSL
-    # and 8.1+ gets Windows' own SChannel with newcred translation.
+    # vxno.dll: "not supported" for what is still missing then (tools/gen.py lacking)
+    python3 -I tools/gen.py lacking --os $os --arch $arch --out "$OBJ/vxno_entries" --bindir "$OUT"
+    clang "${CFLAGS[@]}" -c "$OBJ/vxno_entries.s" -o "$OBJ/vxno_entries.o"
+    clang "${CFLAGS[@]}" -c src/vxno/vxno.c -o "$OBJ/vxno.o"
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/vxno.dll" "$OBJ/vxno.o" "$OBJ/vxno_entries.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/vxno_entries.def" \
+        -Wl,--entry=$entry -lkernel32
+
+    # secvx.dll: TLS 1.2 with modern suites for the programs VistaExt runs (src/secvx, with
+    # BearSSL); from 7 on newcred.c stands in front of Windows' own for the rest
     local BDIR=$ROOT/out/obj/bearssl-$arch
     printf 'LIBRARY secvx.dll\nEXPORTS\n  VxSecInit\n' > "$OBJ/secvx.def"
-    if [ "$os" = vista ] || [ "$os" = win8 ]; then
-        local secobjs=()
-        for f in secvx tls certs; do
-            clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"
-            secobjs+=("$OBJ/secvx_$f.o")
-        done
-        if [ "$os" = win8 ]; then
-            clang "${CFLAGS[@]}" -DVX_SECVX_INNER -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
-            secobjs+=("$OBJ/secvx_newcred.o")
-        fi
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "${secobjs[@]}" "$OBJ/chkstk.o" "$BDIR/libbearssl.a" "$OBJ/libvxcommon.a" \
-            "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
-    else
-        # Windows 7: its own TLS, asked for the Windows 10 way
-        clang "${CFLAGS[@]}" -c src/secvx/newcred.c -o "$OBJ/secvx_newcred.o"
-        clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "$OBJ/secvx_newcred.o" "$OBJ/libvxcommon.a" "$OBJ/dll.res.o" "$OBJ/secvx.def" \
-            -Wl,--entry=$entry -lkernel32 -ladvapi32
-    fi
+    local secobjs=() secsrc=(secvx tls certs)
+    [ "$os" = vista ] || secsrc+=(newcred)
+    for f in "${secsrc[@]}"; do
+        clang "${CFLAGS[@]}" -Ithird_party/bearssl/inc -c src/secvx/$f.c -o "$OBJ/secvx_$f.o"
+        secobjs+=("$OBJ/secvx_$f.o")
+    done
+    clang "${LDFLAGS[@]}" -shared -o "$OUT/secvx.dll" "${secobjs[@]}" "$OBJ/chkstk.o" "$BDIR/libbearssl.a" "$OBJ/libvxcommon.a" \
+        "$OBJ/dll.res.o" "$OBJ/secvx.def" -Wl,--entry=$entry -lcrypt32 -lkernel32 -ladvapi32
 
     # what Windows loads into a program first (ntdll only): src/vxload/vxload_int.h lists the files
     vxl=()
-    for f in vxload util registered imports apisets verifier redirect version ieversion com tls start \
-             $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib) $([ $os != win8 ] && echo os_vista_win7_token) \
+    for f in vxload util registered imports lacking apisets verifier redirect version ieversion com tls start \
+             $([ $os = vista ] && echo os_vista_actctx os_vista_loadlib os_vista_openkeyex) $([ $os != win8 ] && echo os_vista_win7_token) \
              $([ $os != vista ] && echo os_win7_win8_apisetmap) $([ $os = win8 ] && echo os_win8_maphook); do
         clang "${CFLAGS[@]}" -c src/vxload/$f.c -o "$OBJ/vxload_$f.o"
         vxl+=("$OBJ/vxload_$f.o")
@@ -230,7 +256,7 @@ build_arch() {
     # tools
     local main=mainCRTStartup wmainw=WinMainCRTStartup
     local pl=()
-    for f in pefile exports imports native register putback folders recommend explorer; do
+    for f in pefile exports imports native register putback folders recommend explorer usage; do
         clang "${CFLAGS[@]}" -c src/vxpatch/$f.c -o "$OBJ/patch_$f.o"
         pl+=("$OBJ/patch_$f.o")
     done
@@ -264,8 +290,14 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/vxupd/vxupd.c -o "$OBJ/vxupd.o"
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxupd.exe" "$OBJ/vxupd.o" "$OBJ/vxupd.res.o" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lwinhttp
-    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
-        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32
+    local mso=()                           # Windows 10's packages (src/msifix/msix.h)
+    for f in msix msixsign zip; do
+        clang "${CFLAGS[@]}" -c src/msifix/$f.c -o "$OBJ/msifix_$f.o"
+        mso+=("$OBJ/msifix_$f.o")
+    done
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "${mso[@]}" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32 \
+        -lcrypt32 -lole32 -lxmllite -lversion -luuid
     local svc=()
     for f in log state places signer programs watch switch msiservice earlier pipe remove events reports reportfile; do
         clang "${CFLAGS[@]}" -c src/vxauto/$f.c -o "$OBJ/vxauto_$f.o"
@@ -281,8 +313,10 @@ build_arch() {
         llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/setup/vxsetup.rc -o "$OBJ/vxsetup.res.o"
         clang "${CFLAGS[@]}" -c src/setup/vxsetup.c -o "$OBJ/vxsetup.o"
         clang "${CFLAGS[@]}" -c src/setup/wizard.c -o "$OBJ/vxsetup_wizard.o"
+        clang "${CFLAGS[@]}" -c src/setup/payload.c -o "$OBJ/vxsetup_payload.o"
+        clang "${CFLAGS[@]}" -c src/setup/defender.c -o "$OBJ/vxsetup_defender.o"
         # (uxtheme is no "known DLL": loaded by path once it runs, never from its folder, Downloads)
-        clang $(delay uxtheme) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup_wizard.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
+        clang $(delay uxtheme) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$ROOT/out/obj/VistaExtSetup-stub.exe" "$OBJ/vxsetup.o" "$OBJ/vxsetup_wizard.o" "$OBJ/vxsetup_payload.o" "$OBJ/vxsetup_defender.o" "$OBJ/vxsetup.res.o" "$OBJ/libvxcommon.a" "$OBJ/userrun.o" \
             -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 \
             -ladvapi32 -lkernel32
     fi
@@ -303,7 +337,7 @@ build_arch() {
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
     local tray=()
-    for f in vxtray flyout version run messages; do
+    for f in vxtray flyout version run messages copydiag; do
         clang "${CFLAGS[@]}" -c src/vxtray/$f.c -o "$OBJ/vxtray_$f.o"
         tray+=("$OBJ/vxtray_$f.o")
     done
@@ -331,10 +365,9 @@ else
 fi
 build_bearssl i686
 build_bearssl x86_64
-if [ "$ONLY" != dlls ]; then
-    delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
-    delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version
-fi
+DELAYED="iphlpapi advapi32 user32 gdi32 shell32 comctl32 uxtheme ole32 crypt32 wintrust version ws2_32 $SVX_DELAYED"
+delay_libs "$ROOT/out/obj/delay-i686" /usr/lib/wine/i386-windows i386 $DELAYED
+delay_libs "$ROOT/out/obj/delay-x86_64" /usr/lib/wine/x86_64-windows i386:x86-64 $DELAYED
 pids=()
 for os in $OSES; do
     build_arch $os i686 i386 x86 & pids+=($!)

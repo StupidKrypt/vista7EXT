@@ -1,5 +1,6 @@
 /* kernelvx - GetProcAddress and loading DLLs: what Windows lacks comes from VistaExt. */
 #include "kernelvx_int.h"
+#include "../common/byname.h"
 #include "../common/companions.h"
 #include "../common/runtimes.h"
 
@@ -155,6 +156,35 @@ static void recent_put(HMODULE h, const char *name, LONG m)
     InterlockedExchange(&g_recent[r].seq, seq + 2);
 }
 
+/* one of VistaExt's DLLs, from the folder this one is in (System32): by its name alone
+ * Windows would look in the program's own folder first. One that is loaded from there is
+ * found without touching the disk (a process whose sandbox is closed can open no file). */
+static HMODULE load_beside(const WCHAR *file)
+{
+    extern IMAGE_DOS_HEADER __ImageBase;
+    WCHAR me[MAX_PATH + 40], its[MAX_PATH + 40];
+    HMODULE m = GetModuleHandleW(file);
+    DWORD n = GetModuleFileNameW((HMODULE)&__ImageBase, me, MAX_PATH);
+    if (!n || n >= MAX_PATH) return NULL;
+    while (n && me[n - 1] != '\\') n--;
+    vx_wcscpyn(me + n, file, 39);
+    if (m && GetModuleFileNameW(m, its, MAX_PATH) && !vx_wcsicmp(me, its)) return m;
+    return LoadLibraryExW(me, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+/* a dxgi.dll outside Windows' folder, or a d3d11.dll beside such a one (VX_OWN) */
+static BOOL its_own_graphics(HMODULE h)
+{
+    WCHAR p[MAX_PATH + 12], win[MAX_PATH];
+    DWORD n = GetModuleFileNameW(h, p, MAX_PATH);
+    UINT w = GetSystemWindowsDirectoryW(win, MAX_PATH);
+    if (!n || n >= MAX_PATH || !w || w >= MAX_PATH) return FALSE;
+    if (!vx_wcsnicmp(p, win, w) && p[w] == '\\') return FALSE;
+    while (n && p[n - 1] != '\\') n--;
+    vx_wcscpyn(p + n, L"dxgi.dll", 12);
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
 static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE **hi, unsigned *idx)
 {
     const char *name = export_name(h, known);
@@ -165,10 +195,10 @@ static BOOL companion_of(HMODULE h, BOOL known, HMODULE *comp, BYTE **lo, BYTE *
     if (cached == -1) return FALSE;
     for (m = cached >= 0 ? (unsigned)cached : 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (cached < 0 && (ascii_wicmp(name, g_map[m].orig) || !vx_companion_here(g_map[m].numbers) || (g_map[m].numbers & VX_FEW))) continue;
+        if (cached < 0 && (g_map[m].numbers & VX_OWN) && its_own_graphics(h)) break;
         if (cached < 0) recent_put(h, name, (LONG)m);
         if (g_comp[m].state != 2) {
-            HMODULE c = GetModuleHandleW(g_map[m].comp);
-            if (!c) c = LoadLibraryW(g_map[m].comp);
+            HMODULE c = load_beside(g_map[m].comp);
             if (InterlockedCompareExchange(&g_comp[m].state, 1, 0) == 0) {
                 if (c && c != h) {
                     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((BYTE *)c + ((IMAGE_DOS_HEADER *)c)->e_lfanew);
@@ -231,11 +261,35 @@ static BOOL is_uxtheme(HMODULE h)
     return n && (!ascii_wicmp(n, L"uxtheme.dll") || !ascii_wicmp(n, L"uxtvx.dll"));
 }
 
+/* Programs for Windows 10 ask user32 for private functions by number (Edge: 2665,
+ * with a window). Those have no name there. Here the same number can be a named
+ * function: on Vista every one from 2001 to 2787 is (2665: SetRectEmpty, which
+ * wrote to the window handle as if it were a rectangle). */
+static BOOL named_number(HMODULE h, ULONG_PTR n)
+{
+    const char *dll = export_name(h, TRUE);
+    BYTE *b = (BYTE *)h;
+    IMAGE_EXPORT_DIRECTORY *ed;
+    WORD *ords;
+    DWORD i;
+    if (!dll || ascii_wicmp(dll, L"user32.dll")) return FALSE;
+    ed = (IMAGE_EXPORT_DIRECTORY *)(b + ((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew))->OptionalHeader.DataDirectory[0].VirtualAddress);
+    ords = (WORD *)(b + ed->AddressOfNameOrdinals);
+    for (i = 0; i < ed->NumberOfNames; i++) if (ed->Base + ords[i] == n) return TRUE;
+    return FALSE;
+}
+
 /* APIs whose presence via GetProcAddress causes runtimes (V8/Chromium/Electron,
  * .NET, Rust) to commit to Win10+ kernel features that Vista/7/8.1 cannot
  * emulate (e.g. virtual-memory placeholder splitting via VirtualFree 0x8002). */
 static BOOL hidden_probe(LPCSTR name)
 {
+    /* only for who imports them: who asks has a way without, which is better here (ioring.c, new11.c) */
+    static const char *const only_imports[] = { "SetProcessValidCallTargets", "QueryIoRingCapabilities", "IsIoRingOpSupported", "CreateIoRing", "GetIoRingInfo", "SubmitIoRing",
+        "CloseIoRing", "PopIoRingCompletion", "SetIoRingCompletionEvent", "BuildIoRingCancelRequest", "BuildIoRingReadFile",
+        "BuildIoRingRegisterFileHandles", "BuildIoRingRegisterBuffers" };
+    unsigned i;
+    for (i = 0; i < sizeof(only_imports) / sizeof(*only_imports); i++) if (!vx_strcmp(name, only_imports[i])) return TRUE;
     return !vx_strcmp(name, "VirtualAlloc2") || !vx_strcmp(name, "VirtualAlloc2FromApp") ||
            !vx_strcmp(name, "MapViewOfFile3") || !vx_strcmp(name, "MapViewOfFile3FromApp") ||
            !vx_strcmp(name, "UnmapViewOfFile2") ||
@@ -389,14 +443,26 @@ static FARPROC dynamic_shim(HMODULE h, LPCSTR name)
 {
     const char *en = export_name(h, TRUE);
     if (!en) return NULL;
-    if (!ascii_wicmp(en, L"iphlpapi.dll")) {
-        if (!vx_strcmp(name, "GetNetworkConnectivityHint")) return (FARPROC)(void *)shim_GetNetworkConnectivityHint;
-        if (!vx_strcmp(name, "GetNetworkConnectivityHintForInterface")) return (FARPROC)(void *)shim_GetNetworkConnectivityHintForInterface;
-        if (!vx_strcmp(name, "NotifyNetworkConnectivityHintChange")) return (FARPROC)(void *)shim_NotifyNetworkConnectivityHintChange;
-        if (!vx_strcmp(name, "GetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_GetCurrentThreadCompartmentId;
-        if (!vx_strcmp(name, "SetCurrentThreadCompartmentId")) return (FARPROC)(void *)shim_SetCurrentThreadCompartmentId;
-    } else if (!ascii_wicmp(en, L"crypt32.dll")) {
-        if (!vx_strcmp(name, "CertIsWeakHash")) return (FARPROC)(void *)shim_CertIsWeakHash;
+#define X(dll, fn) if (!ascii_wicmp(en, L"" dll) && !vx_strcmp(name, #fn)) return (FARPROC)(void *)shim_##fn;
+    VX_BY_NAME(X)
+#undef X
+    return NULL;
+}
+
+/* a function VistaExt adds to a DLL with only a few of them, where whoever asks by
+ * name is to find it as well (VX_ASK, companions.h) */
+static FARPROC asked(HMODULE h, LPCSTR name)
+{
+    const char *en = export_name(h, TRUE);
+    HMODULE c;
+    BYTE *p;
+    unsigned m;
+    for (m = 0; en && m < sizeof(g_map) / sizeof(g_map[0]); m++) {
+        if (!(g_map[m].numbers & VX_ASK) || ascii_wicmp(en, g_map[m].orig)) continue;
+        if (!(c = load_beside(g_map[m].comp)) || !(p = (BYTE *)(void *)GetProcAddress(c, name))) return NULL;
+        /* its own code: a forwarder ends in Windows' DLL, which has been asked */
+        return p >= (BYTE *)c && p < (BYTE *)c + ((IMAGE_NT_HEADERS *)((BYTE *)c + ((IMAGE_DOS_HEADER *)c)->e_lfanew))->OptionalHeader.SizeOfImage
+               ? (FARPROC)(void *)p : NULL;
     }
     return NULL;
 }
@@ -417,13 +483,14 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     if (!h) return p;
     if (!((ULONG_PTR)name >> 16)) {                        /* by number */
         if (p && dark_mode_number((ULONG_PTR)name) && told_ten() && is_uxtheme(h)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
+        if (p && told_ten() && named_number(h, (ULONG_PTR)name)) { SetLastError(ERROR_INVALID_ORDINAL); return NULL; }
 #ifdef VX_FEW_NUMBERS
         {   /* a newer Windows' number of a function VistaExt adds (delay-loaded: Chromium, xaudio2_9redist) */
             static const struct { const char *dll; DWORD n; const char *name; const WCHAR *comp; } few[] = VX_FEW_NUMBERS;
             const char *en;
             for (m = 0; m < sizeof(few) / sizeof(few[0]); m++)
                 if (few[m].n == (ULONG_PTR)name && (en = export_name(h, TRUE)) && !vx_stricmp(en, few[m].dll) &&
-                    (comp = LoadLibraryW(few[m].comp)) && (c = GetProcAddress(comp, few[m].name))) return c;
+                    (comp = load_beside(few[m].comp)) && (c = GetProcAddress(comp, few[m].name))) return c;
         }
 #endif
         /* a number means the same in the companion, where it keeps numbers */
@@ -451,7 +518,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
         if (!p && err == ERROR_PROC_NOT_FOUND) {
-            if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name))) err = 0;
+            if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name)) || (p = asked(h, name))) err = 0;
             else note_missing(h, name);
         }
         SetLastError(err);
@@ -566,6 +633,10 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out, BOOL allow_load)
     for (i = 0; i < sizeof(g_newdll) / sizeof(g_newdll[0]); i++) {
         SIZE_T ol = vx_wcslen(g_newdll[i].orig) - 4;
         if (ol == bl && ieq_w(base, g_newdll[i].orig, bl)) {
+            /* (a process whose sandbox is closed can look at no file, but it may have it already) */
+            vx_wcscatn(out, g_newdll[i].priv, MAX_PATH);
+            if (in_sandbox() && GetModuleHandleW(out)) return TRUE;
+            out[sl + 1] = 0;
             vx_wcscatn(out, g_newdll[i].orig, MAX_PATH);
             if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return FALSE;
             out[sl + 1] = 0;
@@ -663,8 +734,12 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flag
     h = load_ex(name, file, flags);
     if (h || !name) return h;
     e = GetLastError();
-    if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && private_dll(name, alt, TRUE) &&
-        (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
+    /* a process whose sandbox is closed can look at no file: Windows 7 then says "access denied" for a DLL
+     * that is not there, too (32-bit on 64-bit; seen with tests/sbox). The API sets are in it since its start */
+    if ((e == ERROR_MOD_NOT_FOUND || e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || (e == ERROR_ACCESS_DENIED && in_sandbox())) &&
+        private_dll(name, alt, TRUE) &&
+        (GetModuleHandleExW(0, alt, &h) ||
+         (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH))))
         return h;
     note_missing_dll(name);
     SetLastError(e);
@@ -855,7 +930,10 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags
 /* Vista with KB3063858 (or KB2533623): user32 loads the visual style when the
  * program's first window is made, and that fails once the default folders are
  * set: every window then has the classic look (seen with VistaExt's own setup;
- * 7 and 8 do not have the fault). So the first window is made before. */
+ * 7 and 8 do not have the fault). So the first window is made before. Not in a
+ * sandboxed child: it has none to show, it asks when its rights are gone
+ * already, and Chromium keeps GDI from starting in it (GdiDllInitialize does
+ * nothing there: Chromium's process_mitigations_win32k_interception.cc). */
 static void visual_style_first(void)
 {
     static LONG done;
@@ -873,7 +951,7 @@ static void visual_style_first(void)
 VX_EXPORT BOOL WINAPI vx_SetDefaultDllDirectories(DWORD flags)
 {
 #if VX_OS == 600
-    if (vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
+    if (!in_sandbox() && vx_native(K32, "SetDefaultDllDirectories")) visual_style_first();
 #endif
     VX_NATIVE_UPDATE(K32, SetDefaultDllDirectories, BOOL, (DWORD), (flags));
     /* Valid flags for SetDefaultDllDirectories are strictly 0x0200|0x0400|0x0800|0x1000. */

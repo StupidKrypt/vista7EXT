@@ -29,14 +29,12 @@ L"for a folder apply to all of them. Everything but /check needs an\r\n"
 L"administrator command prompt.\r\n");
 }
 
-#define WV2_ARGS L"--no-sandbox --disable-gpu --disable-features=RendererCodeIntegrity"
-
 static int wv2_register(const WCHAR *arch, const WCHAR *folder)
 {
     HKEY k;
     LONG r;
     DWORD type, cb;
-    WCHAR full[MAX_PATH], exe[MAX_PATH + 32];
+    WCHAR full[MAX_PATH], exe[MAX_PATH + 32], had[600];
     const WCHAR *value = !vx_wcsicmp(arch, L"x64") ? L"RuntimeFolder64" : !vx_wcsicmp(arch, L"x86") ? L"RuntimeFolder32" : NULL;
     if (!value) { con_print(L"Use /wv2runtime:x86 or /wv2runtime:x64\r\n"); return 2; }
     if (!vxp_full_path(folder, full)) return 2;
@@ -51,8 +49,12 @@ static int wv2_register(const WCHAR *arch, const WCHAR *folder)
         return 2;
     }
     RegSetValueExW(k, value, 0, REG_SZ, (const BYTE *)full, (DWORD)((vx_wcslen(full) + 1) * sizeof(WCHAR)));
-    if (RegQueryValueExW(k, L"BrowserArguments", NULL, &type, NULL, &cb))
-        RegSetValueExW(k, L"BrowserArguments", 0, REG_SZ, (const BYTE *)WV2_ARGS, sizeof(WV2_ARGS));
+    /* the runtime gets its switches as every Chromium does (/auto): those of 1.9.0 and older go */
+    cb = sizeof(had) - sizeof(WCHAR);
+    if (!RegQueryValueExW(k, L"BrowserArguments", NULL, &type, (BYTE *)had, &cb) && type == REG_SZ) {
+        had[cb / sizeof(WCHAR)] = 0;
+        if (!vx_wcsicmp(had, VX_WV2_NOSANDBOX VX_WV2_ARGS)) RegDeleteValueW(k, L"BrowserArguments");
+    }
     RegCloseKey(k);
     con_print(L"WebView2 runtime (%s) registered: %s\r\n", arch, full);
     return 0;
@@ -61,7 +63,7 @@ static int wv2_register(const WCHAR *arch, const WCHAR *folder)
 int wmain(int argc, WCHAR **argv)
 {
     DWORD flags = 0;
-    BOOL undo = FALSE, set = FALSE, webview2 = FALSE, any = FALSE, autoset = FALSE;
+    BOOL undo = FALSE, set = FALSE, webview2 = FALSE, any = FALSE, autoset = FALSE, wv2 = FALSE;
     const vx_osver *ver = NULL;
     const WCHAR *args = L"";
     vxp_stats st = { 0 };
@@ -111,6 +113,7 @@ int wmain(int argc, WCHAR **argv)
             for (j = i + 1; j < argc && (argv[j][0] == '/' || argv[j][0] == '-'); j++) ;
             if (j >= argc) { usage(); return 2; }
             if ((r = wv2_register(a + 11, argv[j]))) return r;
+            wv2 = TRUE;
         }
         else if (!vx_wcsicmp(a, L"?") || !vx_wcsicmp(a, L"help")) { usage(); return 0; }
         else { con_print(L"Unknown option /%s\r\n", a); return 2; }
@@ -123,6 +126,7 @@ int wmain(int argc, WCHAR **argv)
         con_print(L"vxload.dll is missing. Install VistaExt again.\r\n");
         return 2;
     }
+    if (wv2 && !set) autoset = TRUE;
     if (!(flags & VXP_DRYRUN)) vxp_work_begin(INFINITE);       /* (released when vxpatch ends) */
     if (set && (ver || webview2 || *args)) flags |= VXP_FORCE;
     if (ver) flags |= VXP_LAYER;
