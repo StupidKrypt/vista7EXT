@@ -490,19 +490,26 @@ VX_EXPORT HRESULT WINAPI vx_MFTEnumEx(
     return S_OK;
 }
 
+#endif /* VX_OS < 601 */
+
+#if VX_OS < 602
+/* Windows 8 added MF_MULTITHREADED_WORKQUEUE; 7 (and Vista with its update) refuses it. A standard
+ * queue runs the same items, one after the other. */
 VX_EXPORT HRESULT WINAPI vx_MFAllocateWorkQueueEx(MFASYNC_WORKQUEUE_TYPE WorkQueueType, DWORD *pdwWorkQueue)
 {
-    VX_NATIVE_UPDATE(L"mfplat.dll", MFAllocateWorkQueueEx, HRESULT, (MFASYNC_WORKQUEUE_TYPE t, DWORD *q), (WorkQueueType, pdwWorkQueue));
-    typedef HRESULT (WINAPI *fn_t)(DWORD *);
-    fn_t p_alloc = (fn_t)(void *)mfplat_proc("MFAllocateWorkQueue");
+    HRESULT (WINAPI *own)(MFASYNC_WORKQUEUE_TYPE, DWORD *) = (void *)vx_native(L"mfplat.dll", "MFAllocateWorkQueueEx");
+    HRESULT (WINAPI *old)(DWORD *) = (void *)vx_native(L"mfplat.dll", "MFAllocateWorkQueue");
+    HRESULT hr;
     VX_TRACE("MFAllocateWorkQueueEx");
     if (!pdwWorkQueue) return E_POINTER;
+    if (own) {
+        hr = own(WorkQueueType, pdwWorkQueue);
+        return hr == E_INVALIDARG && WorkQueueType == MF_MULTITHREADED_WORKQUEUE ? own(MF_STANDARD_WORKQUEUE, pdwWorkQueue) : hr;
+    }
     *pdwWorkQueue = 0;
-    if (!p_alloc) return E_NOTIMPL;
-    return p_alloc(pdwWorkQueue);
+    return old ? old(pdwWorkQueue) : E_NOTIMPL;
 }
-
-#endif /* VX_OS < 601 */
+#endif
 
 /* ---- MFTEnum2 (Win10+: absent on Vista, Win7, and Win8) ------------------ */
 

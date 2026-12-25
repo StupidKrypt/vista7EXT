@@ -24,7 +24,7 @@
 typedef SEC_WINNT_AUTH_IDENTITY_EXW ID;
 
 #define F_CHARS     (SEC_WINNT_AUTH_IDENTITY_ANSI | SEC_WINNT_AUTH_IDENTITY_UNICODE)
-#define F_ONEBLOCK  SEC_WINNT_AUTH_IDENTITY_MARSHALLED
+#define F_ONEBLOCK  SEC_WINNT_AUTH_IDENTITY_MARSHALLED     /* Windows 7 sets it in what it makes; Vista's packages refuse one that has it */
 #define F_ENCRYPTED 0x10u       /* SEC_WINNT_AUTH_IDENTITY_FLAGS_PROCESS_ENCRYPTED */
 #define F_LOGON     0x20u       /* ..._SYSTEM_PROTECTED: for all programs of this sign-in */
 #define F_COPY      0x10000u    /* ..._RESERVED: made by SspiCopyAuthIdentity, its password has room to be encrypted */
@@ -176,7 +176,7 @@ VX_EXPORT SECURITY_STATUS SEC_ENTRY vx_SspiEncodeStringsAsAuthIdentity(PCWSTR us
             v.s[USER] = s + 1;    v.n[USER] = (ULONG)vx_wcslen(s + 1);
         }
     }
-    *out = build(&v, SEC_WINNT_AUTH_IDENTITY_UNICODE | F_ONEBLOCK);
+    *out = build(&v, SEC_WINNT_AUTH_IDENTITY_UNICODE);
     return *out ? SEC_E_OK : SEC_E_INSUFFICIENT_MEMORY;
 }
 
@@ -295,7 +295,7 @@ VX_EXPORT SECURITY_STATUS SEC_ENTRY vx_SspiMarshalAuthIdentity(PSEC_WINNT_AUTH_I
     vx_memset(h, 0, sizeof(h));
     h[M_VERSION] = SEC_WINNT_AUTH_IDENTITY_VERSION;
     h[M_LENGTH] = M_HEADER;
-    h[M_FLAGS] = v.flags;
+    h[M_FLAGS] = v.flags | F_ONEBLOCK;
     for (i = 0; i < PARTS; i++) {
         if (!v.s[i]) continue;
         if (v.n[i] > 0x100000) return E_TOKEN;
@@ -333,7 +333,7 @@ VX_EXPORT SECURITY_STATUS SEC_ENTRY vx_SspiUnmarshalAuthIdentity(unsigned long l
         v.s[i] = in + at;
         v.n[i] = n;
     }
-    *out = build(&v, (v.flags & F_CHARS) | F_ONEBLOCK);
+    *out = build(&v, v.flags & F_CHARS);
     return *out ? SEC_E_OK : SEC_E_INSUFFICIENT_MEMORY;
 }
 
@@ -414,7 +414,7 @@ VX_EXPORT SECURITY_STATUS SEC_ENTRY vx_SspiExcludePackage(PSEC_WINNT_AUTH_IDENTI
     }
     w.s[PACKAGES] = list;
     w.n[PACKAGES] = (ULONG)vx_wcslen(list);
-    if ((*out = build(&w, SEC_WINNT_AUTH_IDENTITY_UNICODE | F_ONEBLOCK))) r = SEC_E_OK;
+    if ((*out = build(&w, SEC_WINNT_AUTH_IDENTITY_UNICODE))) r = SEC_E_OK;
 done:
     for (i = USER; i <= PASSWORD; i++) wipe_free(part[i]);
     LocalFree(list);

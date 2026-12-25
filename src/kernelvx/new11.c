@@ -257,7 +257,7 @@ VX_EXPORT BOOL WINAPI vx_QueryVirtualMemoryInformation(HANDLE proc, const void *
     MEMORY_BASIC_INFORMATION m;
     region_info r;
     BYTE *at;
-    BYTE name[64];
+    ULONGLONG name[8];                              /* (at a multiple of eight, or 64-bit Windows says only that) */
     SIZE_T n;
     VX_TRACE("QueryVirtualMemoryInformation");
     if (cls || !out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }        /* 0: MemoryRegionInfo, "the only supported value" */
@@ -272,7 +272,8 @@ VX_EXPORT BOOL WINAPI vx_QueryVirtualMemoryInformation(HANDLE proc, const void *
     else {
         /* MemorySectionName: too little room is the answer for a file, "not a file" for the page file */
         NTSTATUS st = NtQueryVirtualMemory(proc, m.AllocationBase, 2, name, sizeof(name), &n);
-        r.Flags = st >= 0 || st == STATUS_BUFFER_OVERFLOW || st == STATUS_INFO_LENGTH_MISMATCH || st == STATUS_BUFFER_TOO_SMALL ? R_DATA_FILE : R_PAGE_FILE;
+        r.Flags = st >= 0 || st == STATUS_BUFFER_OVERFLOW || st == STATUS_INFO_LENGTH_MISMATCH || st == STATUS_BUFFER_TOO_SMALL ||
+                  st == (NTSTATUS)0xC0000039 /* STATUS_OBJECT_PATH_INVALID: 64-bit Windows, too little room */ ? R_DATA_FILE : R_PAGE_FILE;
     }
     for (at = r.AllocationBase; VirtualQueryEx(proc, at, &m, sizeof(m)) && m.State != MEM_FREE && m.AllocationBase == r.AllocationBase; at += m.RegionSize) {
         r.RegionSize += m.RegionSize;

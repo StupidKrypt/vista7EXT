@@ -72,8 +72,10 @@ static HRESULT WINAPI b_invoke(IMFAsyncCallback *me, IMFAsyncResult *r)
 }
 static IMFAsyncCallbackVtbl b_vtbl = { b_qi, b_addref, b_release, b_params, b_invoke };
 
-static HRESULT mmcss(const DWORD *queues, int n, PCWSTR cls, DWORD task)     /* cls NULL: release them */
+/* cls NULL: release them. Of several (the platform's own) not every one can be in a class: Windows 7 answers E_NOINTERFACE for such. */
+static HRESULT mmcss(const DWORD *queues, int n, PCWSTR cls, DWORD task)
 {
+    int none = 0;
     MFP(MFBeginRegisterWorkQueueWithMMCSS, HRESULT, (DWORD, PCWSTR, DWORD, IMFAsyncCallback *, IUnknown *));
     MFP(MFBeginUnregisterWorkQueueWithMMCSS, HRESULT, (DWORD, IMFAsyncCallback *, IUnknown *));
     batch *b;
@@ -89,7 +91,11 @@ static HRESULT mmcss(const DWORD *queues, int n, PCWSTR cls, DWORD task)     /* 
     for (i = 0; i < n; i++) {
         one = cls ? pMFBeginRegisterWorkQueueWithMMCSS(queues[i], cls, task, (IMFAsyncCallback *)b, NULL)
                   : pMFBeginUnregisterWorkQueueWithMMCSS(queues[i], (IMFAsyncCallback *)b, NULL);
-        if (FAILED(one)) { hr = one; InterlockedDecrement(&b->left); }
+        if (FAILED(one)) {
+            if (one == E_NOINTERFACE && n > 1 && ++none < n) VX_TRACE("MMCSS: a queue of the platform cannot be in a class");
+            else hr = one;
+            InterlockedDecrement(&b->left);
+        }
     }
     if (InterlockedDecrement(&b->left) && WaitForSingleObject(b->event, 2000)) VX_TRACE("MMCSS: the queues are busy");
     else if (SUCCEEDED(hr)) hr = b->hr;

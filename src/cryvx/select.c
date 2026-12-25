@@ -139,8 +139,12 @@ static BOOL extension(PCCERT_CONTEXT c, const CERT_EXTENSION *want)
 }
 
 /* the same comparison as for a TLS server, all but the name left out */
-static BOOL host(PCCERT_CHAIN_CONTEXT ch, WCHAR *name)
+static BOOL host(PCCERT_CHAIN_CONTEXT given, WCHAR *name)
 {
+    CERT_CHAIN_PARA how;
+    PCCERT_CHAIN_CONTEXT ch;
+    PCCERT_CONTEXT leaf = given->rgpChain[0]->rgpElement[0]->pCertContext;
+    BOOL fits;
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl;
     CERT_CHAIN_POLICY_PARA para;
     CERT_CHAIN_POLICY_STATUS st;
@@ -154,7 +158,13 @@ static BOOL host(PCCERT_CHAIN_CONTEXT ch, WCHAR *name)
     para.pvExtraPolicyPara = &ssl;
     vx_memset(&st, 0, sizeof(st));
     st.cbSize = sizeof(st);
-    return CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, ch, &para, &st) && !st.dwError;
+    /* (a chain made without asking about revocation: Vista's comparison ends at "not known" before it comes to the name) */
+    vx_memset(&how, 0, sizeof(how));
+    how.cbSize = sizeof(how);
+    if (!CertGetCertificateChain(NULL, leaf, NULL, leaf->hCertStore, &how, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &ch)) return FALSE;
+    fits = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, ch, &para, &st) && !st.dwError;
+    CertFreeCertificateChain(ch);
+    return fits;
 }
 
 static BOOL tls(PCCERT_CONTEXT c, const tls_sigs *want)

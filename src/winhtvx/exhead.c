@@ -137,6 +137,7 @@ VX_EXPORT DWORD WINAPI vx_WinHttpQueryHeadersEx(HINTERNET h, DWORD what, ULONGLO
     if (!QueryHeaders(h, WINHTTP_QUERY_RAW_HEADERS_CRLF | (what & WINHTTP_QUERY_FLAG_REQUEST_HEADERS), NULL, NULL, &n, NULL) && (e = GetLastError()) != ERROR_INSUFFICIENT_BUFFER) return e;
     if (!(raw = room((SIZE_T)n + 2 * sizeof(WCHAR)))) return ERROR_NOT_ENOUGH_MEMORY;
     if (!QueryHeaders(h, WINHTTP_QUERY_RAW_HEADERS_CRLF | (what & WINHTTP_QUERY_FLAG_REQUEST_HEADERS), NULL, raw, &n, NULL)) { e = GetLastError(); give(raw); return e; }
+    if (!(what & WINHTTP_QUERY_FLAG_REQUEST_HEADERS) && (raw[0] == '\r' || !raw[0])) { give(raw); return ERROR_WINHTTP_INCORRECT_HANDLE_STATE; }      /* no answer yet: Vista gives an empty one */
     vx_memset(&s, 0, sizeof(s));
     s.wire = (what & WIRE) != 0;
     walk(&s, raw, want[0] ? want : NULL, index ? *index : 0);
