@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Keep this current: a new session starts here.
+Updated 2026-12-25. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -73,7 +73,7 @@ Found while going through that PC's most common errors (2026-12-24), third local
 
 `MFPutWaitingWorkItem` (Zoom, Vista and 7) is written: 15 checks, the same behaviour as 8.1's own (VMs).
 
-**Added after the fourth local build (2026-12-24), checked under Wine only, not in a VM yet:**
+**Added after the fourth local build (2026-12-24), then run in all eight VMs (2026-12-25, below). Nothing of it on a real PC yet:**
 
 - About 350 functions and eleven DLLs of newer Windows, in four parts (`docs/LAYOUT.md` has the DLLs). Among them XAudio2 2.8/2.9 (games' sound),
   the Compression API, WebSocket, Interaction Context, ATL thunks and work queues.
@@ -86,7 +86,18 @@ Found while going through that PC's most common errors (2026-12-24), third local
 
 - `.msix`, `.appx` and bundles (the user's request, 2026-12-24): signature checked, unpacked into `Program Files\VistaExt Apps`, Start menu,
   links, file types, short names, removal. Claude's own package (304 MB) is accepted and unpacked in Wine, every file equal.
-  By the export lists Claude imports nothing by name that Vista, 7 or 8 lack with VistaExt. Not started on a real Windows yet.
+  In VMs (Vista, 7, 8 and 8.1 x64) it installs, opens its "Get started" page, stays open five minutes and is removed (29 checks each).
+  Nobody has signed in yet. On 32-bit Vista: the test packages only, Claude is 64-bit.
+
+What the VMs found that Wine had passed (2026-12-25), all fixed:
+
+| What failed | Cause |
+|---|---|
+| A program that imports a function nobody has was still refused (all eight) | Windows ignores a list of names outside the program's image; ours lay outside. `lacking.cmd` |
+| Windows 8 and 8.1 x64: at some starts one of Windows' small DLLs was still moved | where Windows puts its DLLs near the end of memory, there is no 1.25 GB above them, and the jump page went back to the place behind `kernel32`. `dllplace.cmd` with 16 starts |
+| 8.1: a block of the full 16384 bytes was refused with one cipher (AES-CBC, SHA-384) | VistaExt's TLS buffer was one byte short. `tlslocal.cmd` |
+| A package's folder could not be put in place on 7 | VistaExt's own service was reading it meanwhile |
+| Work queues, sign-in data, certificates by name, mapped files | small differences from Windows' own answers (6312b67) |
 
 The wait for Vista's startup job held up every program that starts a child with a job of its own in the first minute (both Vista suites: a test program needed over 60 s). Now only a child that Windows refuses waits.
 
