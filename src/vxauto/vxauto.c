@@ -177,6 +177,21 @@ static void init_common(void)
     find_roots();
 }
 
+/* The DLLs build.sh links with --delayload into the service: loaded here, before it does anything for a user
+ * (and kept loaded, so their first use later finds them). */
+static void load_now(void)
+{
+    static const WCHAR *const dlls[] = { L"\\crypt32.dll", L"\\wintrust.dll", L"\\version.dll" };
+    WCHAR p[MAX_PATH];
+    UINT n = GetSystemDirectoryW(p, MAX_PATH - 20);
+    unsigned i;
+    if (!n || n >= MAX_PATH - 20) return;
+    for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++) {
+        vx_wcscpyn(p + n, dlls[i], 20);
+        LoadLibraryW(p);
+    }
+}
+
 static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
 {
     HANDLE th[64], hs[2];
@@ -189,6 +204,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     report(SERVICE_START_PENDING);
     g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_logon = CreateEventW(NULL, FALSE, FALSE, NULL);
+    load_now();
     init_common();
     report(SERVICE_RUNNING);
     logf(L"service started (VistaExt is %s)", vxp_enabled() ? L"on" : L"off");
