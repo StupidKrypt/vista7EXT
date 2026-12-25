@@ -52,7 +52,8 @@ typedef struct {
     DWORD names_len, names_n;
     SECURITY_STATUS failed;
     DWORD header, trailer, most;    /* SecPkgContext_StreamSizes */
-    unsigned char buf[BR_SSL_BUFSIZE_BIDI];
+    /* (16 more for sending: with AES-CBC and SHA-384 the library is one byte short of the 16384 Windows always offers) */
+    unsigned char buf[BR_SSL_BUFSIZE_BIDI + 16];
 } tls;
 tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BYTE *alpn_blob, DWORD alpn_len);
 void tls_free(tls *t);
