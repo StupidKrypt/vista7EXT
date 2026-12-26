@@ -177,10 +177,12 @@ static HRESULT STDMETHODCALLTYPE m_content(M, IDirectManipulationFrameInfoProvid
 static IDirectManipulationManagerVtbl g_mvt = { m_qi, m_addref, m_release, m_window, m_deactivate, m_hittest, m_input, m_updates, m_view, m_content };
 
 /* CoCreateInstance for the class, after Windows' answer hr; FALSE: not this class */
+BOOL dmanip_class(REFCLSID clsid, HRESULT hr) { return hr == REGDB_E_CLASSNOTREG && clsid && IsEqualGUID(clsid, &cls_manager); }
+
 BOOL dmanip_made(REFCLSID clsid, IUnknown *outer, REFIID iid, void **out, HRESULT *hr)
 {
     manager *m;
-    if (*hr != REGDB_E_CLASSNOTREG || !clsid || !IsEqualGUID(clsid, &cls_manager) || outer || !out) return FALSE;
+    if (!dmanip_class(clsid, *hr) || outer || !out) return FALSE;
     VX_TRACE("Direct Manipulation: VistaExt's, without gestures");
     if (!(m = NEW(manager))) { *hr = E_OUTOFMEMORY; return TRUE; }
     m->i.lpVtbl = &g_mvt; m->refs = 1;

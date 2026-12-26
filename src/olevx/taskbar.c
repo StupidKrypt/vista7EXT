@@ -71,6 +71,8 @@ static HRESULT STDMETHODCALLTYPE t_tab(ITaskbarList4 *t, HWND tab, STPFLAG f) { 
 static ITaskbarList4Vtbl g_vt = { t_qi, t_addref, t_release, t_init, t_add, t_delete, t_activate, t_alt, t_full, t_value, t_state,
     t_register, t_unregister, t_order, t_active, t_buttons, t_buttons, t_images, t_overlay, t_text, t_clip, t_tab };
 
+BOOL taskbar_class(REFCLSID clsid) { return IsEqualGUID(clsid, &clsid_list); }
+
 /* CoCreateInstance was asked for the taskbar: FALSE where it is about something else, and COM does it */
 BOOL taskbar_made(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out, HRESULT *hr)
 {
