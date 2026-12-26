@@ -12,6 +12,7 @@
  * do without. Not possible: Store apps (they need Windows 8's or 10's own app system), and what belongs to a package only
  * on Windows 10: its services, Explorer extensions, a registry of its own (Registry.dat). */
 #include "msix.h"
+#include "../common/publisherid.h"
 #include "../common/console.h"
 #define COBJMACROS
 #include <shlobj.h>
@@ -236,7 +237,7 @@ static BOOL checked_out(void *ctx, const BYTE *d, DWORD n)
 /* ---- the description (AppxManifest.xml) ------------------------------------------------ */
 #define MAXAPPS 32
 #define MAXEXT  96
-typedef struct { const WCHAR *exe, *name, *args; BOOL desktop, hidden; } application;
+typedef struct { const WCHAR *id, *exe, *name, *args; BOOL desktop, hidden; } application;
 enum { EXT_LINK = 1, EXT_TYPE, EXT_FILE, EXT_ALIAS, EXT_START };
 typedef struct { int kind, of; const WCHAR *exe, *name, *args; } extension;     /* EXT_FILE: an extension of the EXT_TYPE of */
 typedef struct {
@@ -280,12 +281,13 @@ static void man_begin(void *ctx, const WCHAR *name, const attribute *a, UINT n)
     } else if (IS(L"Application")) {
         application *p = &m->app[m->apps];
         if (m->apps == MAXAPPS) return;
+        p->id = copy_of(get(a, n, L"Id"));
         p->exe = copy_of(get(a, n, L"Executable"));
         p->args = copy_of(get(a, n, L"Parameters"));
         p->desktop = is_desktop(a, n) && p->exe && p->exe[0];
         p->hidden = FALSE;
         m->apps++;
-        if (!p->exe || !p->args || (p->desktop && !good_path(p->exe))) m->bad = TRUE;
+        if (!p->id || !p->exe || !p->args || (p->desktop && !good_path(p->exe))) m->bad = TRUE;
     } else if (IS(L"VisualElements") && m->apps) {
         m->app[m->apps - 1].name = copy_of(get(a, n, L"DisplayName"));
         m->app[m->apps - 1].hidden = !vx_wcsicmp(get(a, n, L"AppListEntry"), L"none");
@@ -798,6 +800,36 @@ static void make_entries(const manifest *m, const WCHAR *dir, const WCHAR *displ
 
 /* its entry in "Programs and Features". The program that removes it lies beside the packages: they can be removed
  * when VistaExt is not there any more. */
+/* what Windows 10 would know the package by, for programs that ask for it (src/combase/packages.c) or start it by that
+ * name (src/common/packapp.h) */
+static void list_package(const manifest *m, const WCHAR *entry)
+{
+    WCHAR *w = grab(32768 * sizeof(WCHAR)), id[PUBLISHER_ID];
+    HKEY k;
+    SIZE_T n = 0, len, more_;
+    int i;
+    if (!w) return;
+    publisher_id(m->publisher, id);
+    wsprintfW(w, L"%s_%s", m->id, id);
+    set_text(entry, L"PackageFamily", w);
+    set_text(entry, L"PackagePublisher", m->publisher);
+    set_text(entry, L"PackageArch", m->arch);
+    for (i = 0; i < m->apps; i++) {                     /* "Id=folder\program.exe", one after another */
+        const application *a = &m->app[i];
+        if (!a->desktop || !good_word(a->id, 1, 64)) continue;
+        len = vx_wcslen(a->id); more_ = vx_wcslen(a->exe);
+        if (n + len + more_ + 3 > 32768) break;
+        vx_memcpy(w + n, a->id, len * sizeof(WCHAR)); w[n + len] = '=';
+        vx_memcpy(w + n + len + 1, a->exe, (more_ + 1) * sizeof(WCHAR));
+        n += len + more_ + 2;
+    }
+    w[n++] = 0;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, entry, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegSetValueExW(k, L"PackageApps", 0, REG_MULTI_SZ, (BYTE *)w, (DWORD)(n * sizeof(WCHAR)));
+        RegCloseKey(k);
+    }
+    HeapFree(GetProcessHeap(), 0, w);
+}
 static BOOL list_program(const package *p, const WCHAR *entry, const WCHAR *dir, const WCHAR *display)
 {
     WCHAR self[MAX_PATH], tool[MAX_PATH], cmd[MAX_PATH + 100], icon[MAX_PATH * 2];
@@ -835,6 +867,21 @@ static BOOL put_in_place(const WCHAR *from, const WCHAR *to)
         Sleep(500);
     }
     return TRUE;
+}
+
+/* VistaExt's service notices a new folder by itself, seconds later. A setup starts the program at once, by Explorer, and
+ * one made for Windows 10 is "not a valid Win32 application" until it is registered: so now, before this one ends. */
+static void prepare(const manifest *m, const WCHAR *dir)
+{
+    WCHAR req[MAX_PATH + 32], rep[64];
+    int i, k;
+    for (i = 0; i < m->apps; i++) {
+        if (!m->app[i].desktop || vx_wcslen(dir) + vx_wcslen(m->app[i].exe) + 2 > MAX_PATH) continue;
+        for (k = 0; k < i && (!m->app[k].desktop || vx_wcsicmp(m->app[k].exe, m->app[i].exe)); k++) ;
+        if (k < i) continue;                                    /* (the same program again) */
+        wsprintfW(req, L"PREPARE %s\\%s", dir, m->app[i].exe);
+        if (!vx_pipe_call(req, rep, 64, 30000, TRUE)) return;    /* (switched off, or not there) */
+    }
 }
 
 static int install(package *p)
@@ -880,6 +927,8 @@ static int install(package *p)
     if (!list_program(p, entry, dir, display)) say(L"It could not be listed in Programs and Features (error %d)\r\n", (int)GetLastError());
     set_text(entry, L"Start", exe);
     say(L"Installed: %s %s, in %s\r\n", display, m->version, dir);
+    list_package(m, entry);
+    prepare(m, dir);
     if (m->service) say(L"Left out: a service of its own, which only Windows 10 can take from a package.\r\n");
     return 0;
 }

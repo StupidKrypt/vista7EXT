@@ -1,6 +1,7 @@
 /* kernelvx - starting processes: the attributes, jobs and mitigation policies these
  * Windows lack, and the programs that Windows' services start for this one. */
 #include "kernelvx_int.h"
+#include "../common/packapp.h"
 #include "../common/windir.h"
 
 #if VX_OS < 602
@@ -701,11 +702,30 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIB
     return ok;
 }
 
+/* "explorer.exe shell:AppsFolder\<package>!<program>", which starts a package's program on Windows 10: the program's file
+ * instead, for the packages msifix installed. (Explorer still starts it: without the setup's administrator rights.) */
+static BOOL by_package(const WCHAR *cmd, WCHAR *out)
+{
+    WCHAR exe[MAX_PATH];
+    const WCHAR *at;
+    SIZE_T n;
+    if (!package_text(cmd, &at, exe)) return FALSE;
+    n = (SIZE_T)(at - cmd);
+    if (n && cmd[n - 1] == '"') n--;
+    if (n > MAX_PATH) return FALSE;
+    vx_memcpy(out, cmd, n * sizeof(WCHAR));
+    wsprintfW(out + n, L"\"%s\"", exe);
+    VX_TRACE("a package's program, by its file");
+    return TRUE;
+}
+
 VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                         BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                         LPPROCESS_INFORMATION pi)
 {
     BOOL ok;
+    WCHAR packaged[2 * MAX_PATH + 60];
+    if (cmd && by_package(cmd, packaged)) cmd = packaged;
     if (without_vxload()) ask_about(app ? app : cmd, dir, TRUE);
     {
         struct cp_w c = { NULL, app, cmd, pa, ta, inherit, env, dir, si };

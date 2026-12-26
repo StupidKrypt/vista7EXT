@@ -517,6 +517,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
+        if (p && name[0] == 'C' && !vx_strcmp(name, "CryptQueryObject") && (c = asked(h, name))) p = c;     /* replaced for those who ask, too (Go programs) */
         if (!p && err == ERROR_PROC_NOT_FOUND) {
             if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name)) || (p = asked(h, name))) err = 0;
             else note_missing(h, name);

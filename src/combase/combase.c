@@ -301,6 +301,9 @@ HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, v
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);  /* analytics.c */
 HRESULT nopackage_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);                 /* nopackage.c */
+HRESULT packages_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr, void *text, void *delstr);    /* packages.c */
+HRESULT packages_make(const WCHAR *cls, UINT32 n, void **out, void *mkstr, void *text, void *delstr);
+HRESULT uri_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr, void *text);                       /* uri.c */
 
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void **f)
 {
@@ -312,6 +315,11 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(HSTR cls, REFIID riid, void *
     if (cls && analytics_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString) != REGDB_E_CLASSNOTREG)
         return *f ? S_OK : E_NOINTERFACE;
     if (cls && nopackage_factory(cls->buf, cls->len, riid, f) != REGDB_E_CLASSNOTREG) return *f ? S_OK : E_NOINTERFACE;
+    if (cls) {
+        HRESULT hr = packages_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString, (void *)vx_WindowsGetStringRawBuffer, (void *)vx_WindowsDeleteString);
+        if (hr == REGDB_E_CLASSNOTREG) hr = uri_factory(cls->buf, cls->len, riid, f, (void *)vx_WindowsCreateString, (void *)vx_WindowsGetStringRawBuffer);
+        if (hr != REGDB_E_CLASSNOTREG) return hr;
+    }
     return json_factory(cls, riid, f);
 }
 
@@ -321,6 +329,10 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(HSTR cls, void **inst)
     if (!inst) return E_POINTER;
     *inst = NULL;
     if (cls && uisettings_make(cls->buf, cls->len, inst) != REGDB_E_CLASSNOTREG) return *inst ? S_OK : E_NOINTERFACE;
+    if (cls) {
+        HRESULT hr = packages_make(cls->buf, cls->len, inst, (void *)vx_WindowsCreateString, (void *)vx_WindowsGetStringRawBuffer, (void *)vx_WindowsDeleteString);
+        if (hr != REGDB_E_CLASSNOTREG) return hr;
+    }
     return json_make(cls, inst);
 }
 

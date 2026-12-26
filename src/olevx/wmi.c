@@ -38,6 +38,7 @@ typedef struct {
 #include "wmi_fwd.h"
 #include "../common/audioconv.h"
 #include "olevx_int.h"
+#include "activate.h"
 
 static const IWbemLocatorVtbl g_loc_vt;
 static const IWbemServicesVtbl g_svc_vt;
@@ -446,6 +447,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DW
 #if VX_OS < 601
     if (taskbar_made(clsid, outer, ctx, iid, out, &hr)) return hr;
 #endif
+    if (activation_made(clsid, outer, ctx, iid, out, &hr)) return hr;
     hr = CoCreateInstance(clsid, outer, ctx, iid, out);
 #if VX_OS < 602
     {
@@ -475,6 +477,7 @@ VX_EXPORT HRESULT WINAPI vx_CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, 
 #if VX_OS < 601
     if (n == 1 && mqi && !srv && taskbar_made(clsid, outer, ctx, mqi->pIID, (void **)&mqi->pItf, &mqi->hr)) return mqi->hr;
 #endif
+    if (n == 1 && mqi && !srv && activation_made(clsid, outer, ctx, mqi->pIID, (void **)&mqi->pItf, &mqi->hr)) return mqi->hr;
     hr = CoCreateInstanceEx(clsid, outer, ctx, srv, n, mqi);
 #if VX_OS < 602
     {

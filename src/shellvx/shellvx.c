@@ -2,6 +2,7 @@
  * Vista what Windows 7 added (taskbar app IDs, SHGetKnownFolderItem, the folder
  * for programs of one user). */
 #include "../common/vx.h"
+#include "../common/packapp.h"
 #include <objbase.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -39,6 +40,16 @@ static void prepare(LPCWSTR file, LPCWSTR dir)
     SetLastError(e);
 }
 
+/* shell:AppsFolder\<package>!<program>, as the file or behind explorer.exe: the program's file (packapp.h) */
+static BOOL package_file(const WCHAR *text, WCHAR *out /* MAX_PATH + 4 */, BOOL quoted)
+{
+    WCHAR exe[MAX_PATH];
+    const WCHAR *at;
+    if (!text || !package_text(text, &at, exe) || at > text + 1) return FALSE;
+    wsprintfW(out, quoted ? L"\"%s\"" : L"%s", exe);
+    return TRUE;
+}
+
 static void child_mode(BOOL begin)
 {
     static void (WINAPI *b)(void), (WINAPI *e)(void);
@@ -60,6 +71,15 @@ static void child_mode(BOOL begin)
 VX_EXPORT BOOL WINAPI vx_ShellExecuteExW(SHELLEXECUTEINFOW *i)
 {
     BOOL r;
+    SHELLEXECUTEINFOW p;
+    WCHAR buf[MAX_PATH + 4];
+    if (i && i->cbSize == sizeof(p) && !i->lpIDList && (package_file(i->lpFile, buf, FALSE) || package_file(i->lpParameters, buf, TRUE))) {
+        p = *i;
+        if (buf[0] == '"') p.lpParameters = buf; else p.lpFile = buf;
+        r = vx_ShellExecuteExW(&p);
+        i->hProcess = p.hProcess; i->hInstApp = p.hInstApp;
+        return r;
+    }
     if (i && i->cbSize >= sizeof(*i) && !(i->fMask & SEE_MASK_INVOKEIDLIST) && !i->lpIDList) prepare(i->lpFile, i->lpDirectory);
     child_mode(TRUE);
     r = ShellExecuteExW(i);
@@ -83,6 +103,8 @@ VX_EXPORT BOOL WINAPI vx_ShellExecuteExA(SHELLEXECUTEINFOA *i)
 VX_EXPORT HINSTANCE WINAPI vx_ShellExecuteW(HWND h, LPCWSTR op, LPCWSTR file, LPCWSTR params, LPCWSTR dir, INT show)
 {
     HINSTANCE r;
+    WCHAR buf[MAX_PATH + 4];
+    if (package_file(file, buf, FALSE)) file = buf; else if (package_file(params, buf, TRUE)) params = buf;
     prepare(file, dir);
     child_mode(TRUE);
     r = ShellExecuteW(h, op, file, params, dir, show);
