@@ -86,7 +86,8 @@
 #if VX_OS < 601
 #define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW) VX_COMPANION(iphlpapi, netvx, VX_FEW)
 #else           /* (Vista's secur32 goes to svx) */
-#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW) VX_COMPANION(iphlpapi, netvx, VX_FEW) VX_COMPANION(secur32, netvx, VX_FEW)
+#define VX_FEW_NET VX_COMPANION(netapi32, netvx, VX_FEW) VX_COMPANION(iphlpapi, netvx, VX_FEW) VX_COMPANION(secur32, netvx, VX_FEW) \
+                   VX_COMPANION(sspicli, netvx, VX_FEW)     /* (secur32's real place; .NET's msquic.dll names it) */
 #endif
 /* what the companions of all three add */
 #define VX_FEW_ALL_ADDED "GetNetworkConnectivityHint", "GetNetworkConnectivityHintForInterface", "NotifyNetworkConnectivityHintChange", \
