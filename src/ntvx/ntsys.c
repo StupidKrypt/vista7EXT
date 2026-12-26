@@ -331,3 +331,75 @@ VX_EXPORT NTSTATUS NTAPI vx_NtUpdateWnfStateData(const ULONGLONG *name, const vo
     return ((*name ^ 0x41C64E6DA3BC0074ull) & 15) == 1 ? (NTSTATUS)0xC0000034 : ST_INVALID_PARAMETER;
 }
 #endif
+
+/* ---- files -------------------------------------------------------------------
+ * NtSetInformationFile with the classes of Windows 10: FileDispositionInformationEx (64),
+ * FileRenameInformationEx (65) and FileLinkInformationEx (72), whose first field holds flags where the
+ * older class (13, 10, 11) has a BOOLEAN (driver kit, ntifs.h). Older kernels answer
+ * STATUS_INVALID_INFO_CLASS, to a 32-bit program on 64-bit Vista STATUS_NOT_IMPLEMENTED (measured).
+ * Bun asks ntdll itself and takes the older way only after STATUS_INVALID_PARAMETER: "EINVAL, rm" for
+ * each folder that is not empty. POSIX semantics (the name goes at once, though others have the file
+ * open) are only this kernel's to give: the name goes with the last handle, as kernelvx's
+ * SetFileInformationByHandle has it (file.c). */
+#define DISP_DELETE   0x01
+#define DISP_ON_CLOSE 0x08
+#define DISP_READONLY 0x10          /* delete it also if it is read-only */
+#define REPLACE_IT    0x01
+typedef struct { LARGE_INTEGER t[4]; ULONG attrs; } basic_info;                          /* FILE_BASIC_INFORMATION */
+typedef struct { union { BOOLEAN replace; ULONG flags; } u; HANDLE root; ULONG len; WCHAR name[1]; } name_info;
+
+static NTSTATUS set_attrs(HANDLE h, ULONG attrs)
+{
+    IO_STATUS_BLOCK io;
+    basic_info b;
+    vx_memset(&b, 0, sizeof(b));                            /* (a time of 0 stays as it is) */
+    b.attrs = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
+    return NtSetInformationFile(h, &io, &b, sizeof(b), 4 /* FileBasicInformation */);
+}
+
+static NTSTATUS dispose(HANDLE h, IO_STATUS_BLOCK *io, const ULONG *flags, ULONG len)
+{
+    IO_STATUS_BLOCK i2;
+    basic_info b;
+    BOOLEAN gone;
+    BOOL changed = FALSE;
+    NTSTATUS st;
+    if (len < sizeof(ULONG)) return ST_INFO_LENGTH_MISMATCH;
+    if (*flags & DISP_ON_CLOSE) return ST_NOT_SUPPORTED;    /* changes how the file was opened */
+    gone = (*flags & DISP_DELETE) != 0;
+    if (gone && (*flags & DISP_READONLY) && NtQueryInformationFile(h, &i2, &b, sizeof(b), 4) >= 0 && (b.attrs & FILE_ATTRIBUTE_READONLY))
+        changed = set_attrs(h, b.attrs & ~FILE_ATTRIBUTE_READONLY) >= 0;
+    st = NtSetInformationFile(h, io, &gone, sizeof(gone), 13 /* FileDispositionInformation */);
+    if (st < 0 && changed) set_attrs(h, b.attrs);
+    return st;
+}
+
+static NTSTATUS name_it(HANDLE h, IO_STATUS_BLOCK *io, const name_info *n, ULONG len, int cls)
+{
+    name_info *c;
+    NTSTATUS st;
+    if (len < sizeof(*c)) return ST_INFO_LENGTH_MISMATCH;
+    if (!(c = HeapAlloc(GetProcessHeap(), 0, len))) return (NTSTATUS)0xC0000017L;        /* STATUS_NO_MEMORY */
+    vx_memcpy(c, n, len);
+    c->u.flags = 0;
+    c->u.replace = (n->u.flags & REPLACE_IT) != 0;
+    st = NtSetInformationFile(h, io, c, len, cls);
+    HeapFree(GetProcessHeap(), 0, c);
+    return st;
+}
+
+VX_EXPORT NTSTATUS NTAPI vx_NtSetInformationFile(HANDLE h, IO_STATUS_BLOCK *io, PVOID info, ULONG len, FILE_INFORMATION_CLASS cls)
+{
+    NTSTATUS st = NtSetInformationFile(h, io, info, len, cls);
+    if ((st != ST_INVALID_INFO_CLASS && st != ST_NOT_IMPLEMENTED) || !io || !info) return st;
+    switch ((int)cls) {
+    case 64: VX_TRACE("NtSetInformationFile: delete, the older way"); return dispose(h, io, info, len);
+    case 65: VX_TRACE("NtSetInformationFile: rename, the older way"); return name_it(h, io, info, len, 10);
+    case 72: VX_TRACE("NtSetInformationFile: link, the older way"); return name_it(h, io, info, len, 11);
+    }
+    return st;
+}
+VX_EXPORT NTSTATUS NTAPI vx_ZwSetInformationFile(HANDLE h, IO_STATUS_BLOCK *io, PVOID info, ULONG len, FILE_INFORMATION_CLASS cls)
+{
+    return vx_NtSetInformationFile(h, io, info, len, cls);
+}
