@@ -324,7 +324,8 @@ The test PC: one processor, 1 GB of memory, a disk limited to 20 MB/s and 100 op
 
 Windows before 7 SP1 never lets a program use AVX, whatever the processor; a program that uses it without asking ended with 0xC000001D. In the programs VistaExt runs, these instructions (AVX, AVX2, FMA, F16C) are now done in software, one exception at a time (`src/kernelvx/avxemu.c`).
 
-- **Slow:** 3 to 5 microseconds for one alone, about 0.1 for each in an unbroken row (VMs). A program that uses AVX all the time starts, but crawls.
+- **Slow:** 2 to 5 microseconds for each exception, then about 0.05 to 0.1 for each instruction (VMs). Since 1.9.2 test 4 the ordinary instructions between AVX ones are done too (`src/kernelvx/avxplain.h`), so that a loop costs one exception and not one each round: a loop over numbers (load, multiply and add, store) took 1.56 microseconds a round and now takes 0.26 (Vista x64), 2.07 and now 0.23 (32-bit programs there). With AVX in Windows it would be a few nanoseconds: a program that uses AVX all the time is still slow.
+- The ordinary instructions are the common ones of whole numbers. At any other (SSE, `LOCK`, string instructions, segment registers), at one whose memory is not there, and at a jump out of the module, the processor goes on by itself.
 - CPUID and `IsProcessorFeaturePresent` still say that there is no AVX. A program that finds out by trying an instruction will believe there is.
 - **Never in protected programs:** an anti-cheat in the process or beside the program, or code that is encrypted or packed in its file. The Rockstar Games Launcher is one: on Vista it runs up to its first download and ends there.
 - Passed on as before: AVX-512, and calculations of a program that asks for floating-point exceptions.
