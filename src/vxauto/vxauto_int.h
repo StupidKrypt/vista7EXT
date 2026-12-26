@@ -175,6 +175,7 @@ DWORD WINAPI event_watch(LPVOID unused);    /* a thread of the service */
 
 /* ---- reports.c ---- */
 BOOL reports_on(void);
+void reports_clean(void);
 void reports_start(void);
 void reports_stop(void);
 /* a request of the error reports; FALSE: not one */

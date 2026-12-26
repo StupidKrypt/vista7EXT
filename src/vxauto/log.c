@@ -1,5 +1,6 @@
 /* log.c - VistaExt.log and the diagnostics folder's decisions.log. */
 #include "vxauto_int.h"
+#include "../common/private.h"
 #include <stdarg.h>
 
 static CRITICAL_SECTION g_logcs;
@@ -39,11 +40,12 @@ void logw(const WCHAR *line)
     int n;
     DWORD put, hi = 0;
     int tries;
-    if (!g_logpath[0]) return;
+    WCHAR *mine;
+    if (!g_logpath[0] || !(mine = vx_private_copy(line))) return;
     EnterCriticalSection(&g_logcs);
     GetLocalTime(&t);
     n = wsprintfA(buf, "%04u-%02u-%02u %02u:%02u:%02u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    n += WideCharToMultiByte(CP_UTF8, 0, line, -1, buf + n, (int)sizeof(buf) - n - 3, NULL, NULL) - 1;
+    n += WideCharToMultiByte(CP_UTF8, 0, mine, -1, buf + n, (int)sizeof(buf) - n - 3, NULL, NULL) - 1;
     if (n > 0) { buf[n++] = '\r'; buf[n++] = '\n'; }
     for (tries = 0; tries < 2 && n > 0; tries++) {
         if (g_logh == INVALID_HANDLE_VALUE) {
@@ -69,6 +71,7 @@ void logw(const WCHAR *line)
         g_logh = INVALID_HANDLE_VALUE;
     }
     LeaveCriticalSection(&g_logcs);
+    HeapFree(GetProcessHeap(), 0, mine);
 }
 
 /* the end of a piece of work: the log is closed, so that it can be copied

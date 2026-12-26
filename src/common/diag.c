@@ -1,5 +1,6 @@
 /* The diagnostics folder (see diag.h). */
 #include "vx.h"
+#include "private.h"
 #include "diag.h"
 #include <shlobj.h>
 #include <sddl.h>
@@ -33,9 +34,11 @@ static const char g_readme[] =
     "stick) and send it. Every user can read and copy it, except the error\r\n"
     "reports of other users; only VistaExt (as administrator) writes to it.\r\n"
     "\r\n"
-    "Privacy: the snapshot and the error reports contain the names and paths of programs on this PC,\r\n"
-    "Windows' error log, and crash dumps (memory of crashed programs, which can\r\n"
-    "contain what you were doing in them, such as web pages). Look through it,\r\n"
+    "Privacy: user names, the PC's name, e-mail addresses, passwords and account\r\n"
+    "numbers are replaced by *** as far as VistaExt recognizes them. The names of\r\n"
+    "programs stay, and so does what those wrote. crash.dmp files are memory of\r\n"
+    "programs that crashed and can contain what you were doing in them, such as web\r\n"
+    "pages: do not send them to anybody you do not trust. Look through the rest,\r\n"
     "and delete what you do not want to share, before sending it.\r\n"
     "\r\n"
     "Uninstalling VistaExt keeps this folder. Delete it when you no longer need it.\r\n";
@@ -164,9 +167,12 @@ static void append(const WCHAR *path, const WCHAR *text, BOOL only_plain)
     int len;
     HANDLE f;
     DWORD w, flags = only_plain ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
-    len = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
-    if (len <= 1 || !(u8 = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)len))) return;
-    WideCharToMultiByte(CP_UTF8, 0, text, -1, u8, len, NULL, NULL);
+    WCHAR *t = vx_private_copy(text);          /* reports and logs are sent to others: no names, no passwords */
+    if (!t) return;
+    len = WideCharToMultiByte(CP_UTF8, 0, t, -1, NULL, 0, NULL, NULL);
+    if (len <= 1 || !(u8 = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)len))) { HeapFree(GetProcessHeap(), 0, t); return; }
+    WideCharToMultiByte(CP_UTF8, 0, t, -1, u8, len, NULL, NULL);
+    HeapFree(GetProcessHeap(), 0, t);
     f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, flags, NULL);
     if (f != INVALID_HANDLE_VALUE && only_plain && !plain_file(f)) { CloseHandle(f); f = INVALID_HANDLE_VALUE; }
     if (f != INVALID_HANDLE_VALUE) {

@@ -5,7 +5,7 @@
  *   - a report or snapshot appeared in the diagnostics folder and nothing was added for SETTLE_MS
  *   - the chosen drive is plugged in
  *   - the icon starts, and "Copy now"
- * Only files that are new or changed are copied; nothing is ever deleted there. No polling: Windows tells
+ * Only files that are new or changed are copied; nothing is ever deleted there. Crash dumps (a program's memory) stay on the PC. No polling: Windows tells
  * about new names in the folder (not about every line added to a log).
  * A drive is known by its volume's serial number: its letter can change, and another stick gets nothing.
  *   <drive or folder>\VistaExt Diagnostics\<PC name>\...
@@ -148,6 +148,7 @@ static void copy_tree(const WCHAR *from, const WCHAR *to, const WCHAR *mask, int
         vx_wcscpyn(p, from, MAX_PATH); vx_wcscpyn(q, to, MAX_PATH);
         if (!add(p, fd.cFileName) || !add(q, fd.cFileName)) { j->failed++; j->error = ERROR_FILENAME_EXCED_RANGE; continue; }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (depth < 8 && mask[0] == '*' && !mask[1]) copy_tree(p, q, mask, depth + 1, j); continue; }
+        if (vx_wcslen(fd.cFileName) > 4 && !vx_wcsicmp(fd.cFileName + vx_wcslen(fd.cFileName) - 4, L".dmp")) continue;
         if (same(q, &fd)) continue;
         new_report = !vx_wcsicmp(fd.cFileName, L"report.txt") && GetFileAttributesW(q) == INVALID_FILE_ATTRIBUTES;
         if (CopyFileW(p, q, FALSE)) { j->copied++; j->reports += new_report; }
@@ -399,9 +400,9 @@ BOOL copy_command(int cmd)
         if (c.mode == 1) wsprintfW(at, L"USB drive %s %.200s", g_drives[cmd - IDM_COPYDRV].root, c.to);
         else vx_wcscpyn(at, c.to, MAX_PATH);
         wsprintfW(text, L"To: %s\n\n%s", at,
-               L"New error reports and VistaExt's logs are copied there from now on. They contain the names of your programs, and crash "
-               L"dumps: memory of programs that crashed, which can hold private things you were doing in them. Anyone with the drive or "
-               L"folder can read them.");
+               L"New error reports and VistaExt's logs are copied there from now on. They contain the names of your programs and what "
+               L"those wrote into their logs. User names, e-mail addresses, passwords and account numbers are taken out, as far as VistaExt "
+               L"recognizes them. Crash dumps (memory of programs) are not copied. Anyone with the drive or folder can read the files.");
     }
     if (ui_ask(NULL, NULL, L"Copy diagnostics automatically?", text, L"&Copy automatically")) {
         save_choice(&c);

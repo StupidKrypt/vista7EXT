@@ -13,7 +13,7 @@
 #include "reports.h"
 #include "cpufeat.h"
 #include "../common/prereq.h"
-#include "../common/secrets.h"
+#include "../common/private.h"
 #include <sddl.h>
 #include <userenv.h>
 #include <psapi.h>
@@ -338,6 +338,11 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
     if (si.lpAttributeList) HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
     for (i = 0; i < 3; i++) if (hs[i] && hs[i] != INVALID_HANDLE_VALUE) CloseHandle(hs[i]);
     CloseHandle(token);
+    if (made) {
+        WCHAR f[MAX_PATH + 80];
+        in_dir(f, p->dir, L"stack.txt");
+        vx_private_file(f);
+    }
     if (!made) {
         WCHAR f[MAX_PATH + 80];
         in_dir(f, p->dir, L"crash.dmp"); DeleteFileW(f);
@@ -427,6 +432,8 @@ static void copy_log(const proc *p, const WCHAR *path, int number)
             if (at.QuadPart && bom[0] == 0xFF && bom[1] == 0xFE) WriteFile(o, bom, 2, &w, NULL);      /* still UTF-16 */
             WriteFile(o, buf, got, &w, NULL);
             CloseHandle(o);
+            in_dir(to, dir, name);
+            if (vx_private_file(to) < 0) DeleteFileW(to);      /* (not cleaned: not kept) */
         }
     }
     HeapFree(GetProcessHeap(), 0, buf);
@@ -661,12 +668,12 @@ static void own_log(const proc *p, text *t)
 {
     static const DWORD most = 128 * 1024;
     HANDLE f = CreateFileW(g_logpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    const WCHAR *b = p->exe;
+    WCHAR *b = vx_private_copy(p->exe);        /* as the log has it */
     char *u8;
     WCHAR *w, *s, *e, *hit[30];
     DWORD size, got, n = 0, i;
     int len;
-    if (f == INVALID_HANDLE_VALUE) return;
+    if (f == INVALID_HANDLE_VALUE || !b) { if (f != INVALID_HANDLE_VALUE) CloseHandle(f); if (b) HeapFree(GetProcessHeap(), 0, b); return; }
     size = GetFileSize(f, NULL);
     if (size > most) SetFilePointer(f, (LONG)(size - most), NULL, FILE_BEGIN);
     u8 = HeapAlloc(GetProcessHeap(), 0, most);
@@ -683,6 +690,7 @@ static void own_log(const proc *p, text *t)
     }
     if (u8) HeapFree(GetProcessHeap(), 0, u8);
     if (w) HeapFree(GetProcessHeap(), 0, w);
+    HeapFree(GetProcessHeap(), 0, b);
     CloseHandle(f);
 }
 
@@ -739,14 +747,11 @@ static void windows_named(const WCHAR *events, WCHAR *out, SIZE_T cch)
         }
 }
 
-/* a command line, without the passwords on it */
+/* a command line, without the passwords on it (cleaned by itself: its quotes are its own) */
 void t_command(text *t, const WCHAR *cmd)
 {
-    SIZE_T n = (vx_wcslen(cmd) + 1) * sizeof(WCHAR);
-    WCHAR *c = HeapAlloc(GetProcessHeap(), 0, n);
+    WCHAR *c = vx_private_copy(cmd);
     if (!c) return;
-    vx_memcpy(c, cmd, n);
-    vx_mask_secrets(c);
     t_add(t, c);
     HeapFree(GetProcessHeap(), 0, c);
 }
@@ -833,7 +838,7 @@ void report_write(proc *p, int why, const WCHAR *tree, const WCHAR *events, WCHA
                                                   off[set] ? L"this processor has it, this Windows cannot use it" : L"this processor does not have it");
             t_add(&t, L"\r\n");
         }
-        if (p->crashed) t_add(&t, L"  More in stack.txt, and for a debugger in crash.dmp (if they are there).\r\n");
+        if (p->crashed) t_add(&t, L"  More in stack.txt, and for a debugger in crash.dmp (if they are there; that one is a piece of the program's memory: VistaExt does not copy it to other drives).\r\n");
     }
     if (p->said[0]) { title(&t, L"Messages it showed"); lines(&t, p->said); }
     if (n && n->nmissing) {
