@@ -722,6 +722,70 @@ typedef struct dll_dir { struct dll_dir *next; WCHAR path[1]; } dll_dir;
 static dll_dir *g_dll_dirs;
 static SRWLOCK g_dll_dirs_lock = SRWLOCK_INIT;
 
+#if VX_OS == 600
+/* A program whose manifest says nothing about it gets GDI+ 1.1 from Windows 7 on, but 1.0 from Vista, although Vista has 1.1
+ * too (both in its store of side-by-side assemblies). 1.0 refuses what newer programs ask GdiplusStartup for (System.Drawing
+ * of .NET 9: "Current version of GDI+ does not support this feature"; ShareX 21) and has no effects. So Windows is asked for
+ * 1.1 in the way it wants to be asked, with a manifest (dll.rc). NULL: not GDI+, or the program has a copy of its own. */
+static HMODULE gdiplus_11(LPCWSTR name, DWORD flags)
+{
+    static HANDLE volatile g_ctx;
+    HANDLE ctx = g_ctx;
+    HMODULE me = NULL, h;
+    ULONG_PTR cookie;
+    WCHAR own[MAX_PATH];
+    SIZE_T n = vx_wcslen(name);
+    DWORD k;
+    if (!(n == 7 || (n == 11 && !vx_wcsicmp(name + 7, L".dll"))) || vx_wcsnicmp(name, L"gdiplus", 7)) return NULL;
+    k = GetModuleFileNameW(NULL, own, MAX_PATH);
+    while (k && own[k - 1] != '\\') k--;
+    if (!k || k > MAX_PATH - 16) return NULL;
+    vx_wcscpyn(own + k, L"gdiplus.dll", MAX_PATH - k);
+    if (GetFileAttributesW(own) != INVALID_FILE_ATTRIBUTES) return NULL;
+    if (!ctx) {
+        ACTCTXW a;
+        vx_memset(&a, 0, sizeof(a));
+        a.cbSize = sizeof(a);
+        a.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_HMODULE_VALID;
+        a.lpResourceName = MAKEINTRESOURCEW(1100);
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(void *)&g_ctx, &me)) return NULL;
+        a.hModule = me;
+        ctx = CreateActCtxW(&a);
+        if (ctx == INVALID_HANDLE_VALUE) VX_TRACE("GDI+ 1.1 is not there");
+        if (InterlockedCompareExchangePointer((void *volatile *)&g_ctx, ctx, NULL)) {        /* another thread was first */
+            if (ctx != INVALID_HANDLE_VALUE) ReleaseActCtx(ctx);
+            ctx = g_ctx;
+        }
+    }
+    if (ctx == INVALID_HANDLE_VALUE || !ActivateActCtx(ctx, &cookie)) return NULL;
+    h = LoadLibraryExW(L"gdiplus.dll", NULL, flags & LOAD_IGNORE_CODE_AUTHZ_LEVEL);
+    DeactivateActCtx(0, cookie);
+    if (h) VX_TRACE("GDI+ 1.1");
+    return h;
+}
+#endif
+
+#if VX_OS < 602
+/* .NET 9 stops itself (0xC0000409, no message) on Vista and 7 when a type's initializer throws an exception and it goes on through
+ * the runtime: its new way of handling exceptions loses count of its frames there. Windows 7 without VistaExt does the same;
+ * Windows 8, .NET 8 and 10 do not (tests/vm/dotnet). .NET 9 has the former way too, with a switch for it (Microsoft Learn,
+ * "New managed exception handling", DOTNET_LegacyExceptionHandling); other versions do not know the switch. */
+void dotnet_exceptions(void)
+{
+    if (!GetEnvironmentVariableW(L"DOTNET_LegacyExceptionHandling", NULL, 0) && GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
+        !GetEnvironmentVariableW(L"COMPlus_LegacyExceptionHandling", NULL, 0)) {
+        VX_TRACE(".NET 9: the former handling of exceptions");
+        SetEnvironmentVariableW(L"DOTNET_LegacyExceptionHandling", L"1");
+    }
+}
+
+static BOOL is_coreclr(LPCWSTR name)
+{
+    SIZE_T n = vx_wcslen(name);
+    return n >= 11 && !vx_wcsicmp(name + n - 11, L"coreclr.dll") && (n == 11 || name[n - 12] == '\\' || name[n - 12] == '/');
+}
+#endif
+
 VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 {
     WCHAR alt[MAX_PATH];
@@ -731,6 +795,14 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flag
         rt_copy(name, alt) &&
         (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
         return h;
+#if VX_OS < 602
+    if (name && is_coreclr(name)) dotnet_exceptions();
+#endif
+#if VX_OS == 600
+    if (name && !(flags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | 0x40 | DONT_RESOLVE_DLL_REFERENCES)) &&
+        (h = gdiplus_11(name, flags)))
+        return h;
+#endif
     h = load_ex(name, file, flags);
     if (h || !name) return h;
     e = GetLastError();

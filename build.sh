@@ -109,7 +109,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common trace realpath pin dllmain notifywnd diag pipeclient change delayload format apiquery audioconv huffman xpress; do
+    for f in common trace realpath pin dllmain notifywnd diag private pipeclient change delayload format apiquery audioconv huffman xpress; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -128,7 +128,7 @@ build_arch() {
         "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c src/combase/com8.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c src/olevx/factory.c src/combase/com8.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:$(echo src/mvx/*.c)::-lmsi -luser32 -ladvapi32 -lkernel32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
@@ -138,7 +138,7 @@ build_arch() {
         "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"
         "winhtvx:$(echo src/winhtvx/*.c)::-lwinhttp -lws2_32 -lsecur32 -lcrypt32 -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
-        "wintrvx:src/wintrvx/wintrvx.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
+        "wintrvx:src/wintrvx/wintrvx.c src/wintrvx/appx.c src/msifix/zip.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
         "ncryvx:src/ncryvx/ncryvx.c::-lkernel32 -ladvapi32"
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"

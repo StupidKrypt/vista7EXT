@@ -33,7 +33,7 @@ is now told the real version. The game itself is left alone (anti-cheat, `netc.d
 game starts without a crash and then refuses by itself: "a required system check failed" (CL59). Its own protection: it stops there.
 `IsProcessorFeaturePresent` answers for SSSE3 to AVX-512 (paint.net's setup: "SSE4.2 support is required"). paint.net 5.2.1 then stops
 at `DispatcherQueueController` (Windows 10, CoreMessaging): not there yet.
-Passwords and tokens on command lines are left out of error reports and crash logs.
+User and PC names, e-mail addresses, account numbers, passwords and tokens are taken out of every report and log; crash dumps stay on the PC.
 
 Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
 Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
@@ -61,6 +61,9 @@ Reported by a tester, and asked for by the owner (2026-12-25):
 | Multi Theft Auto (and "Province", made from it) crashes in `netc.dll`, whatever version it is told | `netc.dll` is its anti-cheat, protected; its makers allow Windows 10 and later, and have a build of their own for 7, 8 and 8.1 ("Maetro") | not worked around; VistaExt leaves such a game alone unless the user registers it |
 | ShareX 22.5 (.NET 11): its setup refuses this Windows | Inno Setup's `MinVersion`. The first start is refused, the tray icon reads the box, the second start installs (7, 8, 8.1; on Vista the first start did) | works (VM). A quiet install of VistaExt does not start the tray icon |
 | ShareX on 7: "The type initializer for SqliteConnection threw an exception" | `Windows.Storage.ApplicationData` was "not registered", not "no package identity" | fixed (`combase/nopackage.c`) |
+| ShareX 21 (Steam's; .NET 9) on Vista: ends after a second, no message | two causes: Vista gives programs GDI+ 1.0, which .NET 9's System.Drawing refuses; and .NET 9 itself stops (0xC0000409) on Vista and 7 when a type initializer's exception passes through the runtime (a plain Windows 7 without VistaExt: the same) | fixed: Windows' own GDI+ 1.1 (`kernelvx/modules.c`), .NET 9's switch for its former exception handling. It then ended after each picture of the screen (no ITaskbarList4 on Vista; .NET makes objects through CoGetClassObject, which VistaExt did not cover): fixed (`olevx/factory.c`). In VMs, Vista and 7 x64: takes pictures, keeps running, starts again. On 8 and 8.1 it stood still without a window: the loader read a pure .NET library's import table wrongly (`vxload/imports.c`): fixed. In Steam's folder VistaExt runs it only after the user adds it |
+| Vista x64 (VM): soon after VistaExt is installed, the first .NET program's process stays for up to two minutes after it has done its work | not known; the same with Beta 1.9.2 test 2; writes to the disk stall at that time; not seen again in the same session | open; the program itself is not slowed down |
+| Setups that check a `.msix` package's signature (Claude's) | Windows before 10 does not know the form (0x800B0003) | the check: fixed (`wintrvx/appx.c`); installing through Windows' package manager: not yet |
 | ShareX on Vista: ended by .NET at its start | Vista does not know plain languages ("en") nor Windows 7's questions about them; .NET needs both | fixed (`kernelvx/locale7.c`); Windows 7's own functions pass the same checks |
 
 The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,
@@ -163,6 +166,12 @@ Open:
 - A 30-minute run of each browser.
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
+
+## Released: Beta 1.9.2 test 3 (1.9.2), 2026-12-26, on `main`
+
+ShareX 21 on the 64-bit Windows versions, private data taken out of logs and reports, signatures of .msix packages, GDI+ 1.1 on
+Vista. The full suite passed on all eight VMs (3,144 checks) and in Wine before the version's name was changed; nothing else
+changed after it. Not run: the special cases with real browsers and Steam. Claude's setup does not install yet.
 
 ## Released: Beta 1.9.2 test 2 (1.9.2), 2026-12-25, on `main`
 

@@ -21,6 +21,7 @@ BOOL in_sandbox(void);                   /* main.c: a sandboxed child, which wil
 /* watch.c */
 void start_watch(const WCHAR *exe);
 void avx_start(void);         /* avxemu.c */
+void dotnet_exceptions(void);     /* modules.c */
 void std_handles(void);       /* stdhandles.c */
 void note_missing(HMODULE h, const char *name);      /* asked for, and not there */
 void note_version_read(void);       /* watch.c: it read the real Windows version */

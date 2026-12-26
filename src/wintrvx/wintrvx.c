@@ -11,6 +11,7 @@
 #include "../common/vx.h"
 #include <wintrust.h>
 #include <mscat.h>
+#include "appx.h"
 
 #if VX_OS < 601
 /* ---- sha2: program files signed with SHA-256, on Vista -------------------------
@@ -147,10 +148,38 @@ VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
     return TRUE;
 }
 
-VX_EXPORT LONG WINAPI vx_WinVerifyTrust(HWND w, GUID *action, LPVOID data) { sha2(); return WinVerifyTrust(w, action, data); }
-
-VX_EXPORT HRESULT WINAPI vx_WinVerifyTrustEx(HWND w, GUID *action, WINTRUST_DATA *data) { sha2(); return WinVerifyTrustEx(w, action, data); }
 #endif
+
+/* (packages: appx.c) */
+VX_EXPORT LONG WINAPI vx_WinVerifyTrust(HWND w, GUID *action, LPVOID data)
+{
+    BOOL p = appx_begin(data);
+    LONG r;
+    DWORD e;
+#if VX_OS < 601
+    sha2();
+#endif
+    r = WinVerifyTrust(w, action, data);
+    e = GetLastError();
+    appx_end(data, p);
+    SetLastError(e);
+    return r;
+}
+
+VX_EXPORT HRESULT WINAPI vx_WinVerifyTrustEx(HWND w, GUID *action, WINTRUST_DATA *data)
+{
+    BOOL p = appx_begin(data);
+    HRESULT r;
+    DWORD e;
+#if VX_OS < 601
+    sha2();
+#endif
+    r = WinVerifyTrustEx(w, action, data);
+    e = GetLastError();
+    appx_end(data, p);
+    SetLastError(e);
+    return r;
+}
 
 #if VX_OS < 602   /* Windows 8 and later have them: their .def forwards there */
 #define TRUST L"wintrust.dll"

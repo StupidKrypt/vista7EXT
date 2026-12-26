@@ -21,7 +21,7 @@
 #include "../common/diag.h"
 #include "../common/ui.h"
 #include "../common/refusal.h"
-#include "../common/secrets.h"
+#include "../common/private.h"
 #include <shellapi.h>
 
 static vx_watch *g_w;
@@ -139,7 +139,7 @@ static const WCHAR *command(void)
 {
     static WCHAR c[4096];
     vx_wcscpyn(c, g_w->cmdline, 4096);
-    vx_mask_secrets(c);
+    vx_private(c);
     return c;
 }
 
@@ -195,6 +195,7 @@ static void make_details(const WCHAR *body, const WCHAR *version)
     vx_wcscatn(g_details, crlf, 3000);
     wsprintfW(line, L"\r\nWindows version told: %s\r\n", version);
     vx_wcscatn(g_details, line, 3000);
+    vx_private(g_details);
 }
 
 enum { ID_RESTART = 100, ID_OTHER, ID_AGAIN, ID_VER = 200 /* + VER_REAL, + VER_PRESETS... */ };

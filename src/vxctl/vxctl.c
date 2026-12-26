@@ -20,6 +20,7 @@
 #include "../common/console.h"
 #include "../common/change.h"
 #include "../common/diag.h"
+#include "../common/private.h"
 #include <shellapi.h>
 
 int vx_runtimes_get(const WCHAR *from_dir, int parts);   /* runtimes.c */
@@ -43,6 +44,7 @@ static void usage(void)
         L"  vxctl config <path> [options]               Change profile or shims for an entry\r\n"
         L"  vxctl remove <path>                         Remove an app or folder from VistaExt\r\n"
         L"  vxctl logs [main|decisions|programs|events|setup|crashes] [--lines N]\r\n"
+        L"  vxctl private <folder or file>             Take user names, addresses and passwords out of its texts\r\n"
         L"  vxctl uses <program or folder> [<list.txt>] Save everything it uses of Windows, and what is missing\r\n"
         L"  vxctl lacks [<list.txt>]                    Save the functions of newer Windows that VistaExt lacks\r\n"
         L"  vxctl reset --yes                           Reset all settings to defaults\r\n"
@@ -458,6 +460,19 @@ static int cmd_lacks(int argc, WCHAR **argv)
     return 0;
 }
 
+static int cmd_private(int argc, WCHAR **argv)
+{
+    WCHAR path[MAX_PATH];
+    DWORD a;
+    int n, failed = 0;
+    if (argc < 3) { con_print(L"Usage: vxctl private <folder or file>\r\n"); return 2; }
+    if (!vxp_full_path(argv[2], path) || (a = GetFileAttributesW(path)) == INVALID_FILE_ATTRIBUTES) { con_print(L"%s: not found\r\n", argv[2]); return 2; }
+    if (a & FILE_ATTRIBUTE_DIRECTORY) n = vx_private_folder(path, &failed);
+    else if ((n = vx_private_file(path)) < 0) { n = 0; failed = 1; }
+    con_print(L"%d file(s) changed: user names, e-mail addresses, passwords and account numbers taken out. %d could not be changed.\r\n", n, failed);
+    return failed ? 1 : 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL b;
@@ -498,6 +513,7 @@ int wmain(int argc, WCHAR **argv)
         vx_wcscpyn(ca, L"/setver ", 64); vx_wcscatn(ca, argv[2], 64);
         return apply_global(pc, ca);
     }
+    if (!vx_wcsicmp(argv[1], L"private")) return cmd_private(argc, argv);
     if (!vx_wcsicmp(argv[1], L"add")) return cmd_add_or_config(argc, argv, FALSE);
     if (!vx_wcsicmp(argv[1], L"config")) return cmd_add_or_config(argc, argv, TRUE);
     if (!vx_wcsicmp(argv[1], L"remove")) return cmd_remove(argc, argv);

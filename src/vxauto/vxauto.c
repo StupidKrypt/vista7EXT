@@ -207,6 +207,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     load_now();
     init_common();
     report(SERVICE_RUNNING);
+    reports_clean();
     logf(L"service started (VistaExt is %s)", vxp_enabled() ? L"on" : L"off");
     reconcile();                                    /* finish an interrupted switch */
     review_if_due();                                /* after an update: this version's rules */

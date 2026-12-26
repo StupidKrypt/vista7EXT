@@ -100,10 +100,15 @@ static BOOL CALLBACK link_once_fn(PINIT_ONCE once, PVOID param, PVOID *ctx)
     return TRUE;
 }
 
-void link_made(REFCLSID clsid, IUnknown *link)
+BOOL link_class(REFCLSID clsid)
 {
     static const CLSID cls = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };       /* CLSID_ShellLink */
-    if (g_set || !IsEqualCLSID(clsid, &cls)) return;
+    return IsEqualCLSID(clsid, &cls);
+}
+
+void link_made(REFCLSID clsid, IUnknown *link)
+{
+    if (g_set || !link_class(clsid)) return;
     InitOnceExecuteOnce(&g_link_once, link_once_fn, link, NULL);
 }
 #endif

@@ -33,6 +33,8 @@
 #include "reports.h"
 #include "../common/setupkind.h"
 #include "../common/refusal.h"
+#include "../common/private.h"
+#include "../common/diag.h"
 #include <winternl.h>
 #include <stdarg.h>
 #include <wtsapi32.h>
@@ -791,6 +793,28 @@ static DWORD WINAPI reports_thread(LPVOID unused)
         prune();
     }
     return 0;
+}
+
+/* once: what older versions wrote still has names, and passwords, in it */
+void reports_clean(void)
+{
+    WCHAR d[MAX_PATH];
+    WCHAR readme[MAX_PATH + 20];
+    DWORD one = 1;
+    HKEY k;
+    int failed = 0, n = 0;
+    if (vx_setting(L"ReportsClean", 0)) return;
+    if (g_logpath[0]) vx_private_file(g_logpath);                        /* (before it is opened) */
+    if (vx_diag_dir(d)) {
+        n = vx_private_folder(d, &failed);
+        wsprintfW(readme, L"%s\\README.txt", d);                          /* (made again, with today's words) */
+        DeleteFileW(readme);
+    }
+    logf(L"private data removed from %d earlier report(s) and log(s), %d could not be changed", n, failed);
+    if (!failed && !RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ROOT, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) {
+        RegSetValueExW(k, L"ReportsClean", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        RegCloseKey(k);
+    }
 }
 
 static HANDLE g_rthread;
