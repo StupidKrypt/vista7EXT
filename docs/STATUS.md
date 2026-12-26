@@ -167,6 +167,12 @@ Open:
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
 
+## Released: Beta 1.9.2 test 3 (1.9.2), 2026-12-26, on `main`
+
+ShareX 21 on the 64-bit Windows versions, private data taken out of logs and reports, signatures of .msix packages, GDI+ 1.1 on
+Vista. The full suite passed on all eight VMs (3,144 checks) and in Wine before the version's name was changed; nothing else
+changed after it. Not run: the special cases with real browsers and Steam. Claude's setup does not install yet.
+
 ## Released: Beta 1.9.2 test 2 (1.9.2), 2026-12-25, on `main`
 
 The full suite ran on all eight VMs with this build (3,132 checks passed; 12 times the check for the crash window failed
