@@ -290,8 +290,7 @@ VX_EXPORT LONG WINAPI vx_AppPolicyGetCreateFileAccess(HANDLE t, int *p) { VX_TRA
 VX_EXPORT LONG WINAPI vx_AppPolicyGetClrCompat(HANDLE t, int *p) { VX_TRACE("AppPolicyGetClrCompat"); if (!p) return ERROR_INVALID_PARAMETER; *p = 1; return ERROR_SUCCESS; }
 VX_EXPORT LONG WINAPI vx_AppPolicyGetLifecycleManagement(HANDLE t, int *p) { VX_TRACE("AppPolicyGetLifecycleManagement"); if (!p) return ERROR_INVALID_PARAMETER; *p = 0; return ERROR_SUCCESS; }
 
-/* SetConsoleMode is NOT wrapped: faking Win10 VT flags (0x0004/0x0200) breaks
- * CLI ANSI fallback and strips ENABLE_ECHO_INPUT (0x0004) on stdin. */
+/* (SetConsoleMode and Windows 10's screen codes: vt.c) */
 
 /* ---- pseudo console (Windows 10 1809): not possible on Vista ------------ */
 VX_EXPORT HRESULT WINAPI vx_CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, PVOID *pc)

@@ -161,13 +161,27 @@ Open:
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
 
-## In work: 1.9.2 ("Beta 1.9.2 test 1"), branch `steam-service`, not published
+## In work: 1.9.2 ("Beta 1.9.2 test 2"), branch `steam-service`, not published
 
 Steam on 64-bit Vista, "Steam Client Service has stopped working": Steam's service of December 2026 imports
 `GetLogicalProcessorInformationEx`. VistaExt still leaves it alone by itself (Valve's anti-cheat runs in it); the icon next to
 the clock now asks the user, with the risk of a ban named. After yes the folder is registered, told the real Windows version
 (`src/common/steamsvc.h`, `vxtray.c` ask_steam). Seen in a VM with the real Steam: the service updates itself and runs, no
 new failure (`steam-service.cmd`). Not tried: signing in, playing. 32-bit Vista gets an older Steam that does not fail.
+
+opencode 2.6.7 on 64-bit Vista and 7 (command line and desktop app; VMs only). Each cause, fixed in the shared layer:
+
+| What failed | Cause |
+|---|---|
+| Hang at "Starting background server" (Vista) | `recv` with MSG_PUSH_IMMEDIATE, which Vista refuses |
+| "EINVAL ... rm" (Vista, 7) | file classes 64, 65, 72 of Windows 10 (delete, rename, link) |
+| Screen library does not load (Vista) | `RtlReportSilentProcessExit` |
+| "Failed to create native clipboard service" (Vista) | a thread with an empty name, refused by Vista |
+| Codes printed as text | Windows 10's screen codes: translated now for programs that switch them on (`src/kernelvx/vt.c`) |
+
+Both answered a question to the free model on Vista; the command line also on 7. Limits: sixteen colours, no mouse in the
+console, no built-in terminal (pseudo consoles do not exist on these Windows), a program's children print codes as text unless
+they switch them on themselves. The desktop app draws without the graphics card (it needs DirectX 12).
 
 ## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
 
