@@ -13,8 +13,16 @@
  * Programs call this often and expect it to be cheap (on Windows 8 it is a
  * few nanoseconds). Where the performance counter is a slow hardware timer
  * (HPET or ACPI on many Vista-era PCs, and in virtual machines: measured
- * 6 us per call) interpolating would make every call that slow, so there it
+ * 6 us per call), the processor's own counter takes its place on Vista and 7 (qpc.c).
+ * Without one interpolating would make every call that slow, so there it
  * returns the normal clock, which is what these programs get on Windows 7. */
+#if VX_OS < 602
+BOOL WINAPI vx_QueryPerformanceCounter(LARGE_INTEGER *);        /* qpc.c */
+BOOL counter_is_fast(void);
+#else
+#define vx_QueryPerformanceCounter QueryPerformanceCounter
+#define counter_is_fast() FALSE
+#endif
 typedef struct {
     volatile LONG seq;              /* odd while being updated */
     ULONGLONG tick;                 /* the clock at the current tick */
@@ -76,11 +84,18 @@ static ULONGLONG precise_time(vx_clock *k, ULONGLONG (*read)(void), BOOL always)
     LONG s, mode = g_clk_mode;
     int tries = 0;
     if (!mode) mode = decide_clock();
-    if (mode != 1 && (!always || !g_qpf)) return read();
+    if (mode != 1 && !counter_is_fast() && (!always || !g_qpf)) {
+        now = read();
+        if (g_qpf && now != k->last) {                  /* once a tick: so that it finds out its rate */
+            k->last = now;
+            vx_QueryPerformanceCounter(&q);
+        }
+        return now;
+    }
     now = read();
     do {
         coarse = now;
-        QueryPerformanceCounter(&q);
+        vx_QueryPerformanceCounter(&q);
         now = read();
     } while (now != coarse && ++tries < 4);
     s = k->seq;

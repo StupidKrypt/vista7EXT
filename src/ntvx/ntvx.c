@@ -34,7 +34,15 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlReportSilentProcessExit(HANDLE proc, NTSTATUS cod
 VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceCounter(LARGE_INTEGER *c)
 {
     VX_TRACE("RtlQueryPerformanceCounter");
-    return (BOOLEAN)QueryPerformanceCounter(c);
+    {   /* kernelvx's, where it is loaded: one program, one clock */
+        static BOOL (WINAPI *volatile ask)(LARGE_INTEGER *);
+        if (!ask) {
+            HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+            BOOL (WINAPI *p)(LARGE_INTEGER *) = k ? (void *)GetProcAddress(k, "QueryPerformanceCounter") : NULL;
+            ask = p ? p : QueryPerformanceCounter;
+        }
+        return (BOOLEAN)ask(c);
+    }
 }
 VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceFrequency(LARGE_INTEGER *f)
 {
