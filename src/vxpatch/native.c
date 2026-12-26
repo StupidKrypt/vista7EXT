@@ -567,3 +567,29 @@ BOOL vxp_omaha_setup(const WCHAR *exe)
     release_file(d);
     return yes;
 }
+
+/* Mozilla's installers (Firefox, Thunderbird; online and full): 7-Zip's self-extractor with their name in its
+ * title. What they carry is compressed, so vxp_asks_for_ten finds no words in them; started on Vista, 7 or 8 they
+ * only say "requires Microsoft Windows 10 or newer" (Firefox 162, 2026-12-26). */
+BOOL vxp_mozilla_setup(const WCHAR *exe)
+{
+    static const char mark[] = ";!@Install@!UTF-8!";
+    static const char *const names[] = { "Mozilla ", "Firefox", "Thunderbird", NULL };
+    DWORD size, i, end;
+    BYTE *d = read_file(exe, &size);
+    BOOL yes = FALSE;
+    if (!d) return FALSE;
+    end = size < (2u << 20) ? size : (2u << 20);
+    for (i = 0; i + sizeof(mark) - 1 <= end; i++) {
+        char t[128];
+        DWORD k = 0, n = 0;
+        while (k < sizeof(mark) - 1 && d[i + k] == (BYTE)mark[k]) k++;
+        if (k < sizeof(mark) - 1) continue;
+        for (k += i; k < size && n < sizeof(t) - 1 && d[k] != ';' && d[k]; k++) t[n++] = (char)d[k];
+        t[n] = 0;
+        yes = around_has(t, names);
+        break;
+    }
+    release_file(d);
+    return yes;
+}

@@ -465,7 +465,7 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
          * same way. With "setup programs are told it too" on, it is told the
          * chosen version instead (and then runs with VistaExt). */
         DWORD t = GetTickCount();
-        BOOL su = from_setup ? recent_file(path) : is_setup(path), ms;
+        BOOL su = from_setup ? recent_file(path) : is_setup(path) || vxp_mozilla_setup(path), ms;
         WCHAR says[200];
         slow_step(path, L"recognising a setup", t);
         if (!su) {
@@ -499,6 +499,10 @@ static int handle_single_(const WCHAR *path, const WCHAR *why, int from, BOOL wa
          * (vxp_omaha_setup), and the updater it unpacks is told it too */
         if (watch_only && version_told() && vxp_omaha_setup(path)) {
             decided(L"%s (%s): an online setup that asks its server for the program by this Windows' version", path, why);
+            watch_only = FALSE;
+        }
+        if (watch_only && version_told() && vxp_mozilla_setup(path)) {
+            decided(L"%s (%s): Mozilla's installer, which refuses Windows before 10", path, why);
             watch_only = FALSE;
         }
         slow_step(path, L"looking for what it says", t);
