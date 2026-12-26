@@ -10,6 +10,95 @@ typedef struct { PVOID va; SIZE_T n; } range_t;
 typedef struct { DWORD64 type; DWORD64 v; } ext_t;
 static HANDLE self(void) { return GetCurrentProcess(); }
 
+/* ---- files: Windows 10's ways to delete, rename and link (64, 65, 72), which older ones refuse with
+ * STATUS_INVALID_INFO_CLASS (measured on Vista and 7). Bun asks ntdll itself, and takes the older way only after
+ * STATUS_INVALID_PARAMETER: no folder with something in it could be removed (opencode, 2026-12-25) ---- */
+typedef NTSTATUS (WINAPI *sif_t)(HANDLE, void *, void *, ULONG, int);
+static void put(const WCHAR *f, const char *text)
+{
+    DWORD n;
+    HANDLE h = CreateFileW(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(h, text, lstrlenA(text), &n, NULL);
+    CloseHandle(h);
+}
+static HANDLE del(const WCHAR *f)
+{
+    return CreateFileW(f, DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+}
+static BOOL there(const WCHAR *f) { return GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES; }
+static NTSTATUS to_name(sif_t set, const WCHAR *from, const WCHAR *to, ULONG flags, int cls)
+{
+    struct { ULONG flags; HANDLE root; ULONG len; WCHAR name[MAX_PATH + 8]; } r;
+    ULONG_PTR io[2];
+    HANDLE h = del(from);
+    NTSTATUS st;
+    vx_memset(&r, 0, sizeof(r));
+    r.flags = flags;
+    lstrcpyW(r.name, L"\\??\\"); lstrcatW(r.name, to);
+    r.len = lstrlenW(r.name) * 2;
+    st = set(h, io, &r, sizeof(r), cls);
+    EQ(r.flags, flags);                                                 /* the caller's stays as it is */
+    CloseHandle(h);
+    return st;
+}
+/* A thread whose object attributes carry an empty name, as programs made with Zig start theirs (opencode's
+ * clipboard, 2026-12-25): Windows 7 takes it, Vista says STATUS_OBJECT_NAME_INVALID. A real name stays refused. */
+static DWORD WINAPI thr_seven(void *p) { return *(DWORD *)p; }
+static void t_thread_name(void)
+{
+    FN(nt, NtCreateThreadEx, LONG, (HANDLE *, ACCESS_MASK, void *, HANDLE, void *, void *, ULONG, SIZE_T, SIZE_T, SIZE_T, void *));
+    struct { USHORT len, max; WCHAR *buf; } us = { 0, 0, NULL };
+    struct { ULONG len; HANDLE root; void *name; ULONG attr; void *sd, *qos; } oa = { sizeof(oa), NULL, &us, 0x40, NULL, NULL };
+    DWORD seven = 7, ec = 0;
+    HANDLE h = NULL;
+    LONG st;
+    if (!pNtCreateThreadEx) return;
+    st = pNtCreateThreadEx(&h, 0x2000000, &oa, GetCurrentProcess(), (void *)thr_seven, &seven, 0, 0, 0, 0, NULL);
+    if (!bp_vx && st == (LONG)0xC0000033) { bp_absent++; return; }
+    EQ((ULONG)st, 0);
+    if (st) return;
+    EQ(WaitForSingleObject(h, 5000), WAIT_OBJECT_0);
+    OK(GetExitCodeThread(h, &ec));
+    EQ(ec, 7);
+    CloseHandle(h);
+    EQ(oa.name == (void *)&us, 1);                                      /* the caller's own data is left alone */
+}
+
+static void t_setinfo(void)
+{
+    FN(nt, NtSetInformationFile, NTSTATUS, (HANDLE, void *, void *, ULONG, int));
+    WCHAR a[MAX_PATH], b[MAX_PATH];
+    ULONG_PTR io[2];
+    ULONG f = 0x13;                                                     /* delete, POSIX, also if read-only */
+    HANDLE h;
+    if (!bp_vx && !bp_wine) { INFO(L"  info  this Windows' own does not know them\r\n"); return; }
+    lstrcpyW(a, bp_tmp); lstrcatW(a, L"si-a"); lstrcpyW(b, bp_tmp); lstrcatW(b, L"si-b");
+    put(a, "1"); h = del(a);
+    EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0); CloseHandle(h); OK(!there(a));
+    CreateDirectoryW(a, NULL); h = del(a);
+    EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0); CloseHandle(h); OK(!there(a));
+    CreateDirectoryW(a, NULL); lstrcpyW(b, a); lstrcatW(b, L"\\x"); put(b, "1"); h = del(a);   /* not empty: refused */
+    EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0xC0000101); CloseHandle(h); OK(there(b));
+    DeleteFileW(b); RemoveDirectoryW(a);
+    lstrcpyW(b, bp_tmp); lstrcatW(b, L"si-b");
+    put(a, "1"); SetFileAttributesW(a, FILE_ATTRIBUTE_READONLY); h = del(a);
+    f = 3; EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0xC0000121);   /* read-only, and not asked to overlook that */
+    f = 0x13; EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0); CloseHandle(h); OK(!there(a));
+    put(a, "1"); h = del(a);
+    f = 1; EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0);
+    f = 0; EQ(ST(pNtSetInformationFile(h, io, &f, 4, 64)), 0); CloseHandle(h); OK(there(a));    /* taken back */
+    h = del(a); if (!bp_wine) EQ(ST(pNtSetInformationFile(h, io, &f, 2, 64)), 0xC0000004); CloseHandle(h);      /* (Wine refuses it with another number) */
+    EQ(to_name(pNtSetInformationFile, a, b, 0, 65), 0); OK(!there(a) && there(b));
+    put(a, "22");
+    EQ(ST(to_name(pNtSetInformationFile, a, b, 0, 65)), 0xC0000035); OK(there(a));              /* there is one already */
+    EQ(to_name(pNtSetInformationFile, a, b, 3, 65), 0); OK(!there(a) && there(b));              /* replace it */
+    EQ(to_name(pNtSetInformationFile, b, a, 0, 72), 0); OK(there(a) && there(b));
+    EQ(ST(to_name(pNtSetInformationFile, b, a, 0, 72)), 0xC0000035);
+    EQ(to_name(pNtSetInformationFile, b, a, 1, 72), 0);
+    if (bp_vx && !bp_wine) { h = del(a); f = 1; f = ST(pNtSetInformationFile(h, io, &f, 4, 999)); OK(f == 0xC0000003 || f == 0xC0000002); CloseHandle(h); }
+    DeleteFileW(a); DeleteFileW(b);
+}
+
 /* ---- memory ---- */
 static void t_sections(void)
 {
@@ -583,6 +672,13 @@ static void t_small(void)
 
 void t_sys(void)
 {
+    t_setinfo();
+    t_thread_name();
+    {   /* Windows 7's: programs made with Zig call it as they end (opencode's screen library, 2026-12-25) */
+        FN(nt, RtlReportSilentProcessExit, NTSTATUS, (HANDLE, NTSTATUS));
+        if (pRtlReportSilentProcessExit) EQ(pRtlReportSilentProcessExit(self(), 0), 0);
+        else if (bp_vx && !bp_wine) OK(!"RtlReportSilentProcessExit is there");      /* (7 and later have it, Wine has not) */
+    }
     t_sections();
     t_timers();
     t_apcs();

@@ -70,7 +70,7 @@ void bp_check(BOOL ok, const char *what, int line, ULONG_PTR got)
 DWORD bp_os(void) { return VX_KUSER_NT_MAJOR * 100 + VX_KUSER_NT_MINOR; }
 
 static const struct { const WCHAR *name; void (*fn)(void); } sections[] = {
-    { L"file", t_file }, { L"memory", t_memory }, { L"thread", t_thread }, { L"system", t_system }, { L"user", t_user }, { L"gdi", t_gdi }, { L"nt", t_nt }, { L"mf", t_mf }, { L"transcode", t_transcode }, { L"sys", t_sys }, { L"crypt", t_crypt }, { L"sock", t_sock },
+    { L"file", t_file }, { L"memory", t_memory }, { L"thread", t_thread }, { L"system", t_system }, { L"user", t_user }, { L"gdi", t_gdi }, { L"nt", t_nt }, { L"mf", t_mf }, { L"transcode", t_transcode }, { L"sys", t_sys }, { L"crypt", t_crypt }, { L"sock", t_sock }, { L"vt", t_vt },
     { L"cab", t_cab }, { L"ws", t_ws }, { L"mdns", t_mdns }, { L"iph", t_iph }, { L"wex", t_wex },
     { L"sspi", t_sspi }, { L"bags", t_bags }, { L"wts", t_wts }, { L"wsd", t_wsd }, { L"tdh", t_tdh }, { L"vista", t_vista }, { L"net", t_net }, { L"dbg", t_dbg }, { L"cert", t_cert }, { L"cm", t_cm }, { L"shell", t_shell }, { L"msi", t_msi },
     { L"thunk", t_thunk }, { L"ring", t_ring }, { L"rtwq", t_rtwq }, { L"policy", t_policy }, { L"mf8", t_mf8 },

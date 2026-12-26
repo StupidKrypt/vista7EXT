@@ -41,6 +41,7 @@ void t_locale(void);
 void t_sys(void);
 void t_crypt(void);
 void t_sock(void);
+void t_vt(void);
 void t_cab(void);
 void t_ws(void);
 /* what Windows 7 has and Vista lacks (t_vista*.c) */

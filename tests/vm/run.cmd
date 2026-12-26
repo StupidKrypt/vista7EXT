@@ -815,7 +815,7 @@ rem watch_mark: notes the test's own processes (crashtest.exe, its helper too), 
 type nul > "%T%\testpids.txt"
 for /l %%w in (1,1,2) do (
     ping -n 2 127.0.0.1 >nul
-    for /f "tokens=2 delims=," %%p in ('tasklist /fi "imagename eq crashtest.exe" /fo csv /nh 2^>nul') do >>"%T%\testpids.txt" echo p%%~pp
+    for /f "tokens=2 delims=," %%i in ('tasklist /fi "imagename eq crashtest.exe" /fo csv /nh 2^>nul') do >>"%T%\testpids.txt" echo p%%~ip
 )
 goto :eof
 

@@ -104,9 +104,17 @@ static void t_dns(void)
     WSAStartup(MAKEWORD(2, 2), &wd);
     a.sin_addr.s_addr = htonl(0x7F000001);
     g_udp = socket(AF_INET, SOCK_DGRAM, 0);
-    g_tcp = socket(AF_INET, SOCK_STREAM, 0);
-    EQ(bind(g_tcp, (SOCKADDR *)&a, sizeof(a)), 0); getsockname(g_tcp, (SOCKADDR *)&a, &na); EQ(listen(g_tcp, 5), 0);
-    EQ(bind(g_udp, (SOCKADDR *)&a, sizeof(a)), 0);
+    {   /* one port, free for TCP and UDP: another program may have the UDP one of the first pick */
+        int k, r = -1;
+        for (k = 0; k < 20 && r; k++) {
+            if (k) closesocket(g_tcp);
+            g_tcp = socket(AF_INET, SOCK_STREAM, 0);
+            a.sin_port = 0; na = sizeof(a);
+            if (bind(g_tcp, (SOCKADDR *)&a, sizeof(a)) || getsockname(g_tcp, (SOCKADDR *)&a, &na)) continue;
+            r = bind(g_udp, (SOCKADDR *)&a, sizeof(a));
+        }
+        EQ(r, 0); EQ(listen(g_tcp, 5), 0);
+    }
     CloseHandle(CreateThread(NULL, 0, udp_server, NULL, 0, NULL)); CloseHandle(CreateThread(NULL, 0, tcp_server, NULL, 0, NULL));
     for (i = 0; i < sizeof(t) / sizeof(*t); i++) {
         DWORD t0 = GetTickCount();

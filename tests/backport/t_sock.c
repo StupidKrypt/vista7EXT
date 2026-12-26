@@ -44,6 +44,46 @@ static BOOL shut(SOCKET s)
     return r == 0 || (r < 0 && WSAGetLastError() != WSAETIMEDOUT);
 }
 
+/* MSG_PUSH_IMMEDIATE (0x20), a hint Vista refuses with WSAEOPNOTSUPP and Windows 7 takes (measured on both): Bun reads
+ * nothing with it to see whether a new connection stands, and gave up every one (opencode, 2026-12-25). It takes recv from
+ * wsock32.dll, by number and on demand. */
+static void t_push(void)
+{
+    FN(ws, recv, int, (SOCKET, char *, int, int));
+    FN(ws, WSARecv, int, (SOCKET, WSABUF *, DWORD, DWORD *, DWORD *, WSAOVERLAPPED *, void *));
+    FARPROC (WINAPI *gpa)(HMODULE, LPCSTR) = (void *)bp_get(k32, "GetProcAddress");
+    int (WINAPI *old)(SOCKET, char *, int, int) = (void *)gpa(LoadLibraryW(L"wsock32.dll"), (LPCSTR)16);
+    SOCKET l, c, d;
+    struct sockaddr_in in;
+    int n = sizeof(in), i;
+    u_long on = 1;
+    char b[8];
+    WSABUF w = { sizeof(b), b };
+    DWORD got = 0, fl = 0x20;
+    if (!bp_vx && bp_os() < 601) { INFO(L"  info  Vista's own refuses MSG_PUSH_IMMEDIATE\r\n"); return; }
+    vx_memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(0x7F000001);
+    l = socket(AF_INET, SOCK_STREAM, 0);
+    bind(l, (struct sockaddr *)&in, sizeof(in)); listen(l, 1); getsockname(l, (struct sockaddr *)&in, &n);
+    c = stranger(in.sin_port);
+    d = accept(l, NULL, NULL);
+    ioctlsocket(c, FIONBIO, &on);
+    EQ(precv(c, NULL, 0, 0x20), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEWOULDBLOCK);
+    EQ(pWSARecv(c, &w, 1, &got, &fl, NULL, NULL), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEWOULDBLOCK);
+    OK(old != NULL);
+    if (old) { EQ(old(c, NULL, 0, 0x20), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEWOULDBLOCK); }
+    send(d, "abcdef", 6, 0);
+    for (i = 0; i < 100 && precv(c, b, 1, MSG_PEEK) != 1; i++) Sleep(10);
+    EQ(precv(c, b, 2, 0x20 | MSG_PEEK), 2); EQ(b[0], 'a');              /* the other flags still count */
+    EQ(precv(c, b, 2, 0x20), 2); EQ(b[1], 'b');
+    if (old) { EQ(old(c, b, 2, 0x20), 2); EQ(b[1], 'd'); }
+    fl = 0x20; w.len = 2;
+    EQ(pWSARecv(c, &w, 1, &got, &fl, NULL, NULL), 0); EQ(got, 2); EQ(b[1], 'f');
+    if (!bp_wine) { EQ(precv(c, b, 1, 0x40), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEOPNOTSUPP); }     /* a flag nobody knows stays refused */
+    closesocket(d); closesocket(c); closesocket(l);
+}
+
 void t_sock(void)
 {
     FN(ws, socket, SOCKET, (int, int, int));
@@ -61,6 +101,7 @@ void t_sock(void)
     int n, i;
     char buf[8];
     WSAStartup(0x202, &wd);
+    t_push();
     l = psocket(1, SOCK_STREAM, 0);
     if (l == INVALID_SOCKET) { INFO(L"  no AF_UNIX here (%d)\r\n", WSAGetLastError()); return; }
     vx_memset(&a, 0, sizeof(a));

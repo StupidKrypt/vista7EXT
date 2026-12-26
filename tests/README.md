@@ -130,6 +130,11 @@ Besides the full suite on all eight, a release needs these:
 | `lacking.cmd` | all | a program that imports a function nobody has starts |
 | `tlslocal.cmd` | 64-bit, win81x86 | long TLS transfers with VistaExt's TLS |
 | `ws.cmd` | vista32, win7x86 | WebSockets |
+| `steam-service.cmd` | vista64 | the question about Steam's service: asked, answered, not asked again |
+| `opencode.cmd` | vista64, win7x64 | opencode's command line with the real screen; types "hi" and photographs the answer (network, `opbase` = the "baseline" build) |
+| `opwin.cmd`, `opdesk.cmd` | vista64, win7x64 | opencode's desktop app: started from a folder and asked "hi"; installed from Downloads |
+| `opprobe.cmd` | vista64, win7x64 | what a program made with Bun does at start, one step at a time (`opprobe.js` as `opprobe\p.js`) |
+| `backport.cmd` with `memory vt` in `cd\sections.txt` | all | Windows 10's screen codes in the command window |
 
 ## 3. The hardware kit: hours of testing on a real PC
 
