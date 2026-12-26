@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-25. Keep this current: a new session starts here.
+Updated 2026-12-26. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -11,6 +11,15 @@ Updated 2026-12-25. Keep this current: a new session starts here.
 | Rockstar Games Launcher on Vista: real cause | Found and fixed (below) |
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
+
+## Since Beta 1.9.2 test 3 (branch `steam-service`; not released)
+
+| What | State |
+|---|---|
+| Claude's own setup (it hands its `.msix` to Windows' package manager) | installs and opens Claude on Vista, 7, 8 and 8.1 x64 (VMs) |
+| `QueryPerformanceCounter` on Vista and 7: 6 microseconds a call, now under 20 ns | VMs of Vista (both) and 7 x64; real PC open (`KNOWN_RISKS.md` 8b) |
+| AVX in software: one exception for a loop, not one each round | VMs of Vista; six to nine times faster |
+| VistaExt's own copying of memory; unpacking packages | under Wine |
 
 ## Released: Beta 1.9.1 (1.9.1), 2026-12-25, on `main`
 
@@ -63,7 +72,7 @@ Reported by a tester, and asked for by the owner (2026-12-25):
 | ShareX on 7: "The type initializer for SqliteConnection threw an exception" | `Windows.Storage.ApplicationData` was "not registered", not "no package identity" | fixed (`combase/nopackage.c`) |
 | ShareX 21 (Steam's; .NET 9) on Vista: ends after a second, no message | two causes: Vista gives programs GDI+ 1.0, which .NET 9's System.Drawing refuses; and .NET 9 itself stops (0xC0000409) on Vista and 7 when a type initializer's exception passes through the runtime (a plain Windows 7 without VistaExt: the same) | fixed: Windows' own GDI+ 1.1 (`kernelvx/modules.c`), .NET 9's switch for its former exception handling. It then ended after each picture of the screen (no ITaskbarList4 on Vista; .NET makes objects through CoGetClassObject, which VistaExt did not cover): fixed (`olevx/factory.c`). In VMs, Vista and 7 x64: takes pictures, keeps running, starts again. On 8 and 8.1 it stood still without a window: the loader read a pure .NET library's import table wrongly (`vxload/imports.c`): fixed. In Steam's folder VistaExt runs it only after the user adds it |
 | Vista x64 (VM): soon after VistaExt is installed, the first .NET program's process stays for up to two minutes after it has done its work | not known; the same with Beta 1.9.2 test 2; writes to the disk stall at that time; not seen again in the same session | open; the program itself is not slowed down |
-| Setups that check a `.msix` package's signature (Claude's) | Windows before 10 does not know the form (0x800B0003) | the check: fixed (`wintrvx/appx.c`); installing through Windows' package manager: not yet |
+| Setups that check a `.msix` package's signature (Claude's) | Windows before 10 does not know the form (0x800B0003) | the check: fixed (`wintrvx/appx.c`); installing through Windows' package manager: written after test 3, works (VMs) |
 | ShareX on Vista: ended by .NET at its start | Vista does not know plain languages ("en") nor Windows 7's questions about them; .NET needs both | fixed (`kernelvx/locale7.c`); Windows 7's own functions pass the same checks |
 
 The kit's five failures there (GetAddrInfoExW with a timeout; twice a program after its original was put back,

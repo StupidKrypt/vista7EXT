@@ -263,6 +263,13 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 - **`GetDpiForWindow` and friends** created and released a screen DC on every call (Chromium asks on every layout). The system DPI is now read once per process; it can't change during a logon on Vista/7.
 - **Shared-memory names** (`CreateFileMapping` with a DACL) called the system's random generator, a device call, every time. Now it is called once per process, with a counter.
 
+**Added after 1.9.2 test 3 (VMs only so far):**
+- **`QueryPerformanceCounter` from the processor on Vista and 7** (`src/kernelvx/qpc.c`). These Windows ask a timer on the mainboard through the kernel; measured in the VMs 6.1 to 6.3 microseconds a call, now 17 to 19 ns. Modern programs read this counter all the time, because it costs that little on Windows 10. The processor's counter only carries the time on between two readings of Windows' own (about every 10 ms).
+  - Within 2.3 microseconds of Windows' own counter in the VMs, never backwards there. Not measured on a real PC yet: a VM's timers are slower than most real ones, so the gain is smaller there.
+  - Windows' own is kept where the processor has no counter of constant rate, on PCs with several sockets, and where the call is fast already. After sleep, or when the rates do not agree, it learns the rate again.
+  - `VX_NO_FAST_COUNTER=1` in a program's environment switches it off.
+- **Copying and filling memory in VistaExt's own code**: 16 bytes at a time instead of `rep movsb` (under Wine: 16 bytes 36 ns, now 1; 1 MB 258 microseconds, now 77). It is VistaExt's own copying, not that of programs.
+
 **Bugs found by the new tests:**
 - **`vxpatch /auto <folder>` saved garbage options** (`ARGS:::::...`) for Chromium/Electron folders. A pointer into a local variable outlived it. So in file mode Brave got no `--no-sandbox` and stopped with "GPU process isn't usable". Fixed, and `run.cmd` now checks the saved setting. The VistaExt service was not affected (separate code).
 - The crash window used Chromium's and Firefox's own switches to skip helper processes. It now uses one generic rule (a process started by the same program is a helper), and its summary picks up common fatal messages of any runtime (ANSI or UTF-16). See the crash-window notes in §8.
