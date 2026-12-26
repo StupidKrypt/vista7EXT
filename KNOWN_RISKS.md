@@ -741,3 +741,10 @@ and Microsoft's own 8.1 DLLs, also under Wine, unpack what it packs.
 - **AddDllDirectory on Vista/7 without KB2533623** still also adds the
   folder to PATH (so DLLs there find their own dependencies), which child
   processes inherit.
+
+## Windows 10's screen codes in the command window (1.9.2, `src/kernelvx/vt.c`)
+
+Vista to 8.1. A program that switches ENABLE_VIRTUAL_TERMINAL_PROCESSING on gets it, and what it writes is translated.
+Checked in VMs (Vista, 7, 8.1) and with opencode, also on a real Vista PC. Limits: sixteen colours, no mouse, only the
+program that switched it on (not its children), no pseudo consoles. A program that had its own way for old Windows now
+uses the codes instead.

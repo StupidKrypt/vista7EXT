@@ -30,6 +30,7 @@
 #include "../common/diag.h"
 #include "../common/ui.h"
 #include "../common/change.h"
+#include "../common/steamsvc.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -37,6 +38,7 @@
 
 #define WM_TRAY      (WM_APP + 1)
 #define WM_CHANGED   (WM_APP + 2)   /* a change finished (worker thread): wp = CHANGE_..., lp = the request */
+#define WM_STEAM     (WM_APP + 4)   /* Steam's service failed: ask_steam */
 #define ID_RETRY     1
 #define VX_REG_TRAY  L"SOFTWARE\\VistaExt\\Tray"     /* HKCU: this user's choices */
 
@@ -50,6 +52,7 @@ static int g_retries;
 static WCHAR g_report[MAX_PATH];        /* the folder a click on the tip now shown opens */
 static WCHAR g_again[MAX_PATH];         /* or the program it starts */
 static const WCHAR *TITLE = L"VistaExt";
+static void ask_steam(void);
 
 /* ---- state (read from the registry: anyone may read it) ---------------------- */
 static void describe(const WCHAR *tok, WCHAR *out, SIZE_T cch)
@@ -465,6 +468,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_TRAY:
         on_icon(wp, lp);
         return 0;
+    case WM_STEAM:
+        ask_steam();
+        return 0;
     case WM_COMMAND:                               /* (the flyout) */
         menu_command(LOWORD(wp));
         return 0;
@@ -514,6 +520,81 @@ static DWORD service_tip(const WCHAR *name, const WCHAR *id_name, WCHAR *text, D
     return id;
 }
 
+/* Steam's service failed (steamsvc.h): asked once, and again only after "Yes" did not go through */
+static BOOL steam_folder(WCHAR *dir)
+{
+    DWORD n = GetEnvironmentVariableW(L"CommonProgramFiles(x86)", dir, MAX_PATH - 10);
+    if (!n || n >= MAX_PATH - 10) n = GetEnvironmentVariableW(L"CommonProgramFiles", dir, MAX_PATH - 10);
+    if (!n || n >= MAX_PATH - 10) return FALSE;
+    vx_wcscatn(dir, L"\\Steam", MAX_PATH);
+    return GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* above Steam's own window, which covers the middle of the screen; the button that changes nothing is the default */
+static HRESULT CALLBACK on_top(HWND h, UINT n, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    (void)wp; (void)lp; (void)ref;
+    if (n == TDN_CREATED) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    return S_OK;
+}
+
+static BOOL ask_on_top(const WCHAR *point, const WCHAR *text, const WCHAR *yes)
+{
+    TASKDIALOGCONFIG c;
+    TASKDIALOG_BUTTON b;
+    b.nButtonID = 100;
+    b.pszButtonText = yes;
+    ui_task_init(&c, NULL, TD_WARNING_ICON, point, text);
+    c.cButtons = 1;
+    c.pButtons = &b;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    c.nDefaultButton = IDCANCEL;
+    c.pfCallback = on_top;
+    return ui_task(&c, NULL) == 100;
+}
+
+static void ask_steam(void)
+{
+    static BOOL asking, yes;
+    static DWORD at;                           /* when it was allowed */
+    WCHAR dir[MAX_PATH], probe[MAX_PATH + 20], layer[600], exe[MAX_PATH], args[MAX_PATH + 40];
+    DWORD no = 0, cb = sizeof(no), type;
+    HKEY k;
+    if (asking || !steam_folder(dir)) return;
+    /* a failure from while the question was open: the answer is being saved */
+    if (yes && GetTickCount() - at < 30000) return;
+    vx_wcscpyn(probe, dir, MAX_PATH);
+    vx_wcscatn(probe, L"\\SteamService.exe", MAX_PATH + 20);
+    if (vx_lookup_layer(probe, layer, 600)) return;                    /* VistaExt runs it already */
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, VX_REG_TRAY, 0, KEY_QUERY_VALUE, &k)) {
+        if (RegQueryValueExW(k, L"NoSteamService", NULL, &type, (BYTE *)&no, &cb) || type != REG_DWORD) no = 0;
+        RegCloseKey(k);
+    }
+    if (no) return;
+    asking = TRUE;
+    if (ask_on_top(L"Let VistaExt run Steam's service?",
+               L"\"Steam Client Service has stopped working\": Steam's service needs a function this Windows does not have. "
+               L"VistaExt can add it, and the message stops.\n\n"
+               L"Valve's anti-cheat (VAC) runs in this service. VistaExt changes no file of it, hides nothing, and tells it this Windows' "
+               L"real version, but nobody knows how VAC treats it: a ban cannot be ruled out. If you say yes, stay away from games "
+               L"protected by VAC, or use an account you can afford to lose.\n\n"
+               L"Without it, Steam itself still starts. You can take it back in VistaExt's window (the folder \"Common Files\\Steam\").",
+               L"&Run it with VistaExt")) {
+        vx_tool_path(L"vxctl.exe", exe);
+        wsprintfW(args, L"add \"%s\" --ver REAL", dir);
+        if ((INT_PTR)ShellExecuteW(g_wnd, L"runas", exe, args, NULL, SW_HIDE) > 32) {
+            yes = TRUE;
+            at = GetTickCount();
+            balloon(L"Steam's service", L"VistaExt runs it from now on. Close Steam (Steam menu, Exit) and start it again.", NIIF_INFO);
+        }
+    } else if (!RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_TRAY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
+        no = 1;
+        RegSetValueExW(k, L"NoSteamService", 0, REG_DWORD, (const BYTE *)&no, sizeof(no));
+        RegCloseKey(k);
+    }
+    asking = FALSE;
+}
+
 /* only what comes while the icon runs is shown (show FALSE: what is there
  * already counts as seen):
  *   Hint     a program VistaExt left alone failed for something this Windows
@@ -522,12 +603,15 @@ static DWORD service_tip(const WCHAR *name, const WCHAR *id_name, WCHAR *text, D
  *            session the program ran in */
 static void service_tips(BOOL show)
 {
-    static DWORD hint, report;
+    static DWORD hint, report, steam;
     WCHAR t[400], dir[MAX_PATH], again[MAX_PATH], tip[256];
     DWORD id, session;
     id = service_tip(L"Hint", L"HintId", t, 400);
     if (id && id != hint && show && t[0]) balloon(L"A program could not run", t, NIIF_WARNING);
     hint = id;
+    id = vx_setting(VX_STEAM_ID, 0);
+    if (id && id != steam && show) PostMessageW(g_wnd, WM_STEAM, 0, 0);
+    steam = id;
     id = service_tip(L"Report", L"ReportId", t, 400);
     if (id && id != report && show && t[0] && ProcessIdToSessionId(GetCurrentProcessId(), &session) &&
         session == vx_setting(L"ReportSession", 0xFFFFFFFF)) {

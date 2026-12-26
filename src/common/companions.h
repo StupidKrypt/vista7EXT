@@ -160,7 +160,12 @@
  * programs that load cabinet.dll on demand and ask by number. */
 #if VX_OS < 602
 #define VX_CAB_NUMBER(n, name) { "cabinet.dll", n, name, L"cabvx.dll" }        /* free on Vista and 7: theirs end at 24 */
-#define VX_FEW_NUMBERS { { "mmdevapi.dll", 17, "ActivateAudioInterfaceAsync", L"mmdvx.dll" }, \
+#if VX_OS < 601    /* (wsock32's recv, which Windows 7 has with all its flags: src/ws2vx/ws2vx.c) */
+#define VX_RECV_NUMBER { "wsock32.dll", 16, "recv", L"ws2vx.dll" },
+#else
+#define VX_RECV_NUMBER
+#endif
+#define VX_FEW_NUMBERS { VX_RECV_NUMBER { "mmdevapi.dll", 17, "ActivateAudioInterfaceAsync", L"mmdvx.dll" }, \
     VX_CAB_NUMBER(30, "CreateCompressor"), VX_CAB_NUMBER(31, "SetCompressorInformation"), VX_CAB_NUMBER(32, "QueryCompressorInformation"), \
     VX_CAB_NUMBER(33, "Compress"), VX_CAB_NUMBER(34, "ResetCompressor"), VX_CAB_NUMBER(35, "CloseCompressor"), \
     VX_CAB_NUMBER(40, "CreateDecompressor"), VX_CAB_NUMBER(41, "SetDecompressorInformation"), VX_CAB_NUMBER(42, "QueryDecompressorInformation"), \

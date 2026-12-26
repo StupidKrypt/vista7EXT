@@ -17,8 +17,6 @@ Updated 2026-12-25. Keep this current: a new session starts here.
 Published at the owner's word before the eight VMs had run this exact build. The build before the last changes (126ddb5) passed
 all eight (3,144 checks); this one passed the Wine and `.msi` suites and the sound, Spotify and paint.net cases in VMs.
 
-Next: Steam's service on Vista ("has stopped working"), branch `steam-service`: the icon asks the user.
-
 Reported 2026-12-25: Security Essentials on Windows 7 took a file ("Wacatac.H!ml") in the middle of an update, and Setup
 said that it was done. Setup now compares every file with the original before it changes anything and again afterwards
 (`src/setup/payload.c`; exit code 6: nothing changed, 2: not complete), warns first when Defender or Security Essentials
@@ -165,6 +163,32 @@ Open:
 - A 30-minute run of each browser.
 - The service sets a program folder's helpers up before its main program (Edge: about 9 s); a start in that gap fails with "not a valid Win32 application".
 - Epic on 7 and 8.1, Steam's service (below).
+
+## Released: Beta 1.9.2 test 2 (1.9.2), 2026-12-25, on `main`
+
+The full suite ran on all eight VMs with this build (3,132 checks passed; 12 times the check for the crash window failed
+through a mistake in the test, corrected since). On the owner's real Vista PC opencode and the Steam fix work (2026-12-25).
+The special cases were not run for this build.
+
+Steam on 64-bit Vista, "Steam Client Service has stopped working": Steam's service of December 2026 imports
+`GetLogicalProcessorInformationEx`. VistaExt still leaves it alone by itself (Valve's anti-cheat runs in it); the icon next to
+the clock now asks the user, with the risk of a ban named. After yes the folder is registered, told the real Windows version
+(`src/common/steamsvc.h`, `vxtray.c` ask_steam). Seen in a VM with the real Steam: the service updates itself and runs, no
+new failure (`steam-service.cmd`). Not tried: signing in, playing. 32-bit Vista gets an older Steam that does not fail.
+
+opencode 2.6.7 on 64-bit Vista and 7 (command line and desktop app; VMs only). Each cause, fixed in the shared layer:
+
+| What failed | Cause |
+|---|---|
+| Hang at "Starting background server" (Vista) | `recv` with MSG_PUSH_IMMEDIATE, which Vista refuses |
+| "EINVAL ... rm" (Vista, 7) | file classes 64, 65, 72 of Windows 10 (delete, rename, link) |
+| Screen library does not load (Vista) | `RtlReportSilentProcessExit` |
+| "Failed to create native clipboard service" (Vista) | a thread with an empty name, refused by Vista |
+| Codes printed as text | Windows 10's screen codes: translated now for programs that switch them on (`src/kernelvx/vt.c`) |
+
+Both answered a question to the free model on Vista; the command line also on 7. Limits: sixteen colours, no mouse in the
+console, no built-in terminal (pseudo consoles do not exist on these Windows), a program's children print codes as text unless
+they switch them on themselves. The desktop app draws without the graphics card (it needs DirectX 12).
 
 ## Released: Beta 1.9 (1.9.0), 2026-12-23, on `main`
 

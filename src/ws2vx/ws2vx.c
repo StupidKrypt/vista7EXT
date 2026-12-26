@@ -768,6 +768,28 @@ VX_EXPORT int WINAPI vx_closesocket(SOCKET s)
     return closesocket(s);
 }
 
+/* ---- recv ----------------------------------------------------------------------
+ * MSG_PUSH_IMMEDIATE, "a hint" to hand over what is there without waiting for more (Microsoft Learn,
+ * WSARecv): Windows 7 takes it, Vista refuses the call with WSAEOPNOTSUPP (measured). Bun looks with
+ * it whether a new connection stands, and gave up every one on Vista. Without it nothing is lost.
+ * Bun has recv from wsock32.dll (VX_FEW_NUMBERS, companions.h). */
+#if VX_OS < 601   /* Windows 7 and later: their .def forwards there */
+#ifndef MSG_PUSH_IMMEDIATE
+#define MSG_PUSH_IMMEDIATE 0x20
+#endif
+VX_EXPORT int WINAPI vx_recv(SOCKET s, char *buf, int len, int flags)
+{
+    return recv(s, buf, len, flags & ~MSG_PUSH_IMMEDIATE);
+}
+
+VX_EXPORT int WINAPI vx_WSARecv(SOCKET s, LPWSABUF bufs, DWORD n, LPDWORD got, LPDWORD flags, LPWSAOVERLAPPED ov,
+                                LPWSAOVERLAPPED_COMPLETION_ROUTINE done)
+{
+    if (flags && (*flags & MSG_PUSH_IMMEDIATE)) *flags &= ~MSG_PUSH_IMMEDIATE;     /* (it is written to anyway) */
+    return WSARecv(s, bufs, n, got, flags, ov, done);
+}
+#endif
+
 /* ---- WSAIoctl (SIO_LOOPBACK_FAST_PATH) & WSAPoll fix ----------------------- */
 #define VX_SIO_LOOPBACK_FAST_PATH 0x98000010u
 
