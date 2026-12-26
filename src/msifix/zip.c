@@ -138,8 +138,14 @@ typedef struct {
     BYTE len[NLIT + NDIST], in[65536], win[ZIP_CHUNK];
 } inflater;
 
-static void fill(inflater *s)           /* at least 25 bits */
+static void fill(inflater *s)           /* at least 24 bits */
 {
+    if (s->have <= 24 && s->in_n - s->in_at >= 4) {     /* four bytes at once; those that do not fit are read again next time, onto themselves */
+        s->bits |= *(const DWORD UNALIGNED *)(s->in + s->in_at) << s->have;
+        s->in_at += (31 - s->have) >> 3;
+        s->have |= 24;
+        return;
+    }
     while (s->have <= 24) {
         if (s->in_at == s->in_n) {
             s->in_n = s->left > sizeof(s->in) ? sizeof(s->in) : (DWORD)s->left;
@@ -242,6 +248,22 @@ static BOOL byte_out(inflater *s, BYTE b)
     return TRUE;
 }
 
+/* what was there <back> bytes ago, once more */
+static BOOL again(inflater *s, DWORD back, DWORD len)
+{
+    if (len > s->size - s->made) return FALSE;
+    while (len) {
+        DWORD to = (DWORD)(s->made % ZIP_CHUNK), from = (to - back) & (ZIP_CHUNK - 1), n = len, i;
+        if (n > ZIP_CHUNK - to) n = ZIP_CHUNK - to;
+        if (n > ZIP_CHUNK - from) n = ZIP_CHUNK - from;
+        if (n <= back) vx_memcpy(s->win + to, s->win + from, n);
+        else for (i = 0; i < n; i++) s->win[to + i] = s->win[from + i];     /* it runs into itself: a pattern */
+        s->made += n; len -= n;
+        if (to + n == ZIP_CHUNK && !s->out(s->ctx, s->win, ZIP_CHUNK)) { s->stopped = TRUE; return FALSE; }
+    }
+    return TRUE;
+}
+
 static BOOL inflate(inflater *s)
 {
     DWORD last, kind, sym, len, back;
@@ -265,7 +287,7 @@ static BOOL inflate(inflater *s)
             if ((sym = symbol(s, &s->dist)) > 29) return FALSE;
             back = sym < 4 ? sym + 1 : 1 + ((2 + (sym & 1)) << (sym / 2 - 1)) + take(s, sym / 2 - 1);
             if (past(s) || back > s->made) return FALSE;
-            for (; len; len--) if (!byte_out(s, s->win[(s->made - back) % ZIP_CHUNK])) return FALSE;
+            if (!again(s, back, len)) return FALSE;
         }
     } while (!last);
     return !past(s) && s->made == s->size;
