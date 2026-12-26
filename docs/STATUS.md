@@ -33,7 +33,7 @@ is now told the real version. The game itself is left alone (anti-cheat, `netc.d
 game starts without a crash and then refuses by itself: "a required system check failed" (CL59). Its own protection: it stops there.
 `IsProcessorFeaturePresent` answers for SSSE3 to AVX-512 (paint.net's setup: "SSE4.2 support is required"). paint.net 5.2.1 then stops
 at `DispatcherQueueController` (Windows 10, CoreMessaging): not there yet.
-Passwords and tokens on command lines are left out of error reports and crash logs.
+User and PC names, e-mail addresses, account numbers, passwords and tokens are taken out of every report and log; crash dumps stay on the PC.
 
 Browsers and Electron programs run with their own sandbox on; VistaExt no longer adds `--no-sandbox`.
 Results per program: `KNOWN_RISKS.md`. All of it in VMs, nothing on a real PC yet.
