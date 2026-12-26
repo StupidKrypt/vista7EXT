@@ -403,3 +403,27 @@ VX_EXPORT NTSTATUS NTAPI vx_ZwSetInformationFile(HANDLE h, IO_STATUS_BLOCK *io, 
 {
     return vx_NtSetInformationFile(h, io, info, len, cls);
 }
+
+#if VX_OS < 601
+/* ---- NtCreateThreadEx with an empty name ------------------------------------------------------------------
+ * Programs made with Zig (OpenTUI, opencode's screen) start their threads with object attributes whose name
+ * is an empty string. Windows 7 reads that as "no name"; Vista answers STATUS_OBJECT_NAME_INVALID (measured
+ * on both, 2026-12-25). Ask again without the name then; a real name stays refused as before. */
+VX_EXPORT NTSTATUS NTAPI vx_NtCreateThreadEx(HANDLE *h, ACCESS_MASK access, OBJECT_ATTRIBUTES *oa, HANDLE proc, PRTL_THREAD_START_ROUTINE start, void *arg,
+                                             ULONG flags, ULONG_PTR zero, SIZE_T commit, SIZE_T reserve, PS_ATTRIBUTE_LIST *attrs)
+{
+    NTSTATUS st = NtCreateThreadEx(h, access, oa, proc, start, arg, flags, zero, commit, reserve, attrs);
+    if (st == (NTSTATUS)0xC0000033 && oa && oa->ObjectName && !oa->ObjectName->Length) {
+        OBJECT_ATTRIBUTES o = *oa;
+        o.ObjectName = NULL;
+        VX_TRACE("NtCreateThreadEx: an empty name");
+        st = NtCreateThreadEx(h, access, &o, proc, start, arg, flags, zero, commit, reserve, attrs);
+    }
+    return st;
+}
+VX_EXPORT NTSTATUS NTAPI vx_ZwCreateThreadEx(HANDLE *h, ACCESS_MASK access, OBJECT_ATTRIBUTES *oa, HANDLE proc, PRTL_THREAD_START_ROUTINE start, void *arg,
+                                             ULONG flags, ULONG_PTR zero, SIZE_T commit, SIZE_T reserve, PS_ATTRIBUTE_LIST *attrs)
+{
+    return vx_NtCreateThreadEx(h, access, oa, proc, start, arg, flags, zero, commit, reserve, attrs);
+}
+#endif
