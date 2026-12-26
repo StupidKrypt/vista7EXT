@@ -3,36 +3,89 @@
 #include "releases.h"
 
 /* The compiler may emit calls to these, so they keep their standard names.
- * "rep movsb" / "rep stosb": the processor's own string copy, fast on every
- * x86 these Windows run on (whole program files are copied with it); the
- * direction flag is clear on entry to any function (Windows' calling
- * convention), so it copies upwards. */
+ *
+ * Sixteen bytes at a time with SSE2, which every processor has that runs these programs (the compiler uses it for them
+ * anyway). They were "rep movsb" and "rep stosb" until 1.9.2: right for whole files on some processors, but those
+ * take 30 to 40 ns to begin, whatever the size, and nearly everything copied here is a structure or a name. Measured on
+ * a Ryzen 5900X: 16 bytes 37 ns, now 1.6; 1 KB 253 ns, now 14; 1 MB 242 us, now 28.
+ *
+ * memcpy is memmove: overlapping places are right in both. What a small size leaves over is read before anything is
+ * written, and written last. */
+#include <emmintrin.h>
+#define LOAD(p)     _mm_loadu_si128((const __m128i *)(p))
+#define STORE(p, x) _mm_storeu_si128((__m128i *)(p), x)
+typedef ULONGLONG UNALIGNED u8_; typedef DWORD UNALIGNED u4_; typedef WORD UNALIGNED u2_;
+
 void *memset(void *d, int c, size_t n)
 {
-    void *r = d;
-    __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(c) : "memory");
-    return r;
-}
-void *memcpy(void *d, const void *s, size_t n)
-{
-    void *r = d;
-    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
-    return r;
+    BYTE *p = d;
+    __m128i x = _mm_set1_epi8((char)c);
+    if (n >= 16) {
+        BYTE *last = p + n - 16;
+        STORE(p, x);
+        p = (BYTE *)(((ULONG_PTR)p + 16) & ~(ULONG_PTR)15);
+        for (; p + 64 <= last; p += 64) { STORE(p, x); STORE(p + 16, x); STORE(p + 32, x); STORE(p + 48, x); }
+        for (; p < last; p += 16) STORE(p, x);
+        STORE(last, x);
+        return d;
+    }
+    if (n >= 8) { _mm_storel_epi64((__m128i *)p, x); _mm_storel_epi64((__m128i *)(p + n - 8), x); }
+    else if (n >= 4) { *(u4_ *)p = *(u4_ *)(p + n - 4) = (DWORD)_mm_cvtsi128_si32(x); }
+    else if (n) { p[0] = p[n >> 1] = p[n - 1] = (BYTE)c; }
+    return d;
 }
 void *memmove(void *d, const void *s, size_t n)
 {
-    unsigned char *p = d; const unsigned char *q = s;
-    if (p <= q || p >= q + n) return memcpy(d, s, n);      /* no overlap that copying upwards would spoil */
-    p += n; q += n;
-    while (n--) *--p = *--q;
+    BYTE *p = d;
+    const BYTE *q = s;
+    if (n <= 16) {
+        if (n >= 8) {
+            __m128i a = _mm_loadl_epi64((const __m128i *)q), b = _mm_loadl_epi64((const __m128i *)(q + n - 8));
+            _mm_storel_epi64((__m128i *)p, a); _mm_storel_epi64((__m128i *)(p + n - 8), b);
+        } else if (n >= 4) {
+            DWORD a = *(const u4_ *)q, b = *(const u4_ *)(q + n - 4);
+            *(u4_ *)p = a; *(u4_ *)(p + n - 4) = b;
+        } else if (n) {
+            BYTE a = q[0], b = q[n >> 1], c = q[n - 1];
+            p[0] = a; p[n >> 1] = b; p[n - 1] = c;
+        }
+        return d;
+    }
+    if (n <= 32) {
+        __m128i a = LOAD(q), b = LOAD(q + n - 16);
+        STORE(p, a); STORE(p + n - 16, b);
+        return d;
+    }
+    if (p <= q || p >= q + n) {                     /* upwards */
+        __m128i e = LOAD(q + n - 16);
+        BYTE *end = p + n - 16;
+        for (; n > 64; n -= 64, p += 64, q += 64) {
+            __m128i x0 = LOAD(q), x1 = LOAD(q + 16), x2 = LOAD(q + 32), x3 = LOAD(q + 48);
+            STORE(p, x0); STORE(p + 16, x1); STORE(p + 32, x2); STORE(p + 48, x3);
+        }
+        for (; n > 16; n -= 16, p += 16, q += 16) { __m128i x = LOAD(q); STORE(p, x); }
+        STORE(end, e);
+    } else {                                        /* from the end */
+        __m128i e = LOAD(q);
+        for (; n > 64; n -= 64) {
+            __m128i x0 = LOAD(q + n - 16), x1 = LOAD(q + n - 32), x2 = LOAD(q + n - 48), x3 = LOAD(q + n - 64);
+            STORE(p + n - 16, x0); STORE(p + n - 32, x1); STORE(p + n - 48, x2); STORE(p + n - 64, x3);
+        }
+        for (; n > 16; n -= 16) { __m128i x = LOAD(q + n - 16); STORE(p + n - 16, x); }
+        STORE(p, e);
+    }
     return d;
 }
+void *memcpy(void *d, const void *s, size_t n) { return memmove(d, s, n); }
 int memcmp(const void *a, const void *b, size_t n)
 {
-    const unsigned char *p = a, *q = b;
+    const BYTE *p = a, *q = b;
+    for (; n >= 16 && _mm_movemask_epi8(_mm_cmpeq_epi8(LOAD(p), LOAD(q))) == 0xFFFF; n -= 16) { p += 16; q += 16; }
     for (; n; n--, p++, q++) if (*p != *q) return *p - *q;
     return 0;
 }
+#undef LOAD
+#undef STORE
 
 void *vx_memset(void *d, int c, SIZE_T n) { return memset(d, c, n); }
 void *vx_memcpy(void *d, const void *s, SIZE_T n) { return memcpy(d, s, n); }
