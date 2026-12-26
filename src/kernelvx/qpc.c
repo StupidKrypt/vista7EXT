@@ -11,7 +11,9 @@
  *   - It never goes back: a new reading that lies behind what was told already is made up for by running a little slower.
  *   - The rate is measured (over 20 ms at first, then ever longer; until then the real counter answers). If it does not hold
  *     any more - after sleep, a move of a virtual machine -, everything begins again with the real counter.
- *   - No constant rate, or several processor sockets: the real counter, always. So where that is fast already (Windows 7 on
+ *   - Nobody waits for another thread: one that is stopped (a profiler, a garbage collector) or ended while it reads the
+ *     real counter only means that the others read it themselves until it goes on.
+ *   - No constant rate, several processor sockets, or cores whose counters turn out not to agree: the real counter, always. So where that is fast already (Windows 7 on
  *     many PCs). VX_NO_FAST_COUNTER=1 switches it off.
  *
  * Intel SDM vol. 3, 18.17 (time-stamp counter, invariant TSC: CPUID 80000007h EDX bit 8); Microsoft Learn, "Acquiring
@@ -45,8 +47,13 @@ static BOOL constant_tsc(void)
 #define NARROW (1u << 17)                   /* a reading that took longer (another thread ran) says nothing */
 enum { UNDECIDED, REAL, LEARNING, FAST };
 static volatile LONG g_state;
-static volatile LONG g_seq;                 /* odd: g_at is being written */
-static struct { ULONGLONG tsc; LONGLONG count; ULONGLONG rate; } g_at;           /* from here on */
+/* from here on: the last one is g_slot[g_gen & 1]. The next goes into the other, then g_gen counts on: whoever copies one and
+ * finds g_gen unchanged has it whole, and there is never a moment without one. Written under g_busy */
+typedef struct { ULONGLONG tsc; LONGLONG count; ULONGLONG rate; } point;
+static point g_slot[2];
+static volatile LONG g_gen;
+static volatile LONG g_stuck;               /* g_gen + 1 when a thread waited in vain for the one that has g_busy */
+static LONG g_odd;                          /* readings that say the cores' counters do not agree; under g_busy */
 static struct { ULONGLONG tsc; LONGLONG count; } g_first;                        /* what the rate is measured from; under g_busy */
 static ULONGLONG g_rate;                    /* the last one measured */
 static volatile LONG g_busy;
@@ -85,10 +92,36 @@ static BOOL both(ULONGLONG *tsc, LONGLONG *count, ULONGLONG *took)
 
 static ULONGLONG ahead(ULONGLONG cycles, ULONGLONG rate) { return cycles * rate >> SHIFT; }       /* cycles <= 2^25 */
 
+static void set_point(ULONGLONG tsc, LONGLONG count, ULONGLONG rate)
+{
+    point *p = &g_slot[(g_gen + 1) & 1];
+    p->tsc = tsc; p->count = count; p->rate = rate;
+    __asm__ volatile ("" ::: "memory");                       /* (these processors write in order) */
+    InterlockedIncrement(&g_gen);
+}
+
 static void begin_again(ULONGLONG tsc, LONGLONG count)
 {
     g_first.tsc = tsc; g_first.count = count; g_rate = 0;
     InterlockedExchange(&g_state, LEARNING);
+}
+
+/* The processor's counter should have gone on by as much as the real one did. If it is more than about 0.1 ms off, time and
+ * again, the thread moves between cores with counters of their own. (Only looked at over a short time: after sleep both
+ * may be anywhere.) TRUE: enough of that */
+static BOOL disagree(const point *at, ULONGLONG tsc, LONGLONG count)
+{
+    LONGLONG real = count - at->count, by;
+    BOOL back = tsc < at->tsc;
+    ULONGLONG c = back ? at->tsc - tsc : tsc - at->tsc;
+    if (real < 0 || real > (LONGLONG)ahead(1u << 27, at->rate)) return FALSE;
+    by = c > 1u << 27 ? (LONGLONG)ahead(1u << 27, at->rate) * 2 : (LONGLONG)ahead(c, at->rate);
+    if (back) by = -by;
+    by -= real;
+    if (by < 0) by = -by;
+    if (by > (LONGLONG)ahead(1u << 18, at->rate)) g_odd += 8;
+    else if (g_odd) g_odd--;
+    return g_odd >= 64;
 }
 
 /* the rate from g_first to here. 0: not known yet; TRUE in *broken: it is no longer what it was */
@@ -111,6 +144,7 @@ static BOOL renew(LONGLONG *out)
     ULONGLONG tsc, took, c, rate, late;
     LONGLONG count, low;
     BOOL broken, sound;
+    point at;
     if (InterlockedCompareExchange(&g_busy, 1, 0)) return FALSE;
     sound = both(&tsc, &count, &took);
     *out = count;
@@ -119,9 +153,8 @@ static BOOL renew(LONGLONG *out)
             rate = measure(tsc, count, &broken);
             if (broken) begin_again(tsc, count);
             else if (rate) {
-                InterlockedIncrement(&g_seq);
-                g_at.tsc = tsc; g_at.count = count + (LONGLONG)ahead(2 * took, rate) + 1; g_at.rate = g_rate = rate;     /* (not behind any value told before) */
-                InterlockedIncrement(&g_seq);
+                g_rate = rate;
+                set_point(tsc, count + (LONGLONG)ahead(2 * took, rate) + 1, rate);           /* (not behind any value told before) */
                 InterlockedExchange(&g_state, FAST);
             }
         }
@@ -129,17 +162,24 @@ static BOOL renew(LONGLONG *out)
         return TRUE;
     }
     /* what may have been told already */
-    c = tsc - g_at.tsc;
-    if (tsc < g_at.tsc) c = 0;
-    low = g_at.count + (LONGLONG)ahead(c < STRETCH ? c : STRETCH, g_at.rate) + 1;
+    at = g_slot[g_gen & 1];
+    c = tsc - at.tsc;
+    if (tsc < at.tsc) c = 0;
+    low = at.count + (LONGLONG)ahead(c < STRETCH ? c : STRETCH, at.rate) + 1;
     if (!sound) {                                                 /* later, then */
         if (*out < low) *out = low;
         InterlockedExchange(&g_busy, 0);
         return TRUE;
     }
+    if (disagree(&at, tsc, count)) {                              /* the real counter from now on, once it is not behind */
+        if (count < low) *out = low;
+        else InterlockedExchange(&g_state, REAL);
+        InterlockedExchange(&g_busy, 0);
+        return TRUE;
+    }
     rate = measure(tsc, count, &broken);
     count += (LONGLONG)ahead(took, rate);
-    if (broken || (tsc < g_at.tsc && g_at.tsc - tsc > 1u << 20) || low - count > 1 << 16) {
+    if (broken || (tsc < at.tsc && at.tsc - tsc > 1u << 20) || low - count > 1 << 16) {
         begin_again(tsc, count);
         InterlockedExchange(&g_busy, 0);
         return TRUE;
@@ -150,9 +190,7 @@ static BOOL renew(LONGLONG *out)
         rate -= late < rate >> 6 ? late : rate >> 6;
         count = low;
     }
-    InterlockedIncrement(&g_seq);
-    g_at.tsc = tsc; g_at.count = count; g_at.rate = rate;
-    InterlockedIncrement(&g_seq);
+    set_point(tsc, count, rate);
     *out = count;
     InterlockedExchange(&g_busy, 0);
     return TRUE;
@@ -183,26 +221,41 @@ static void decide(void)
 /* TRUE: reading it costs next to nothing (sysinfo.c) */
 BOOL counter_is_fast(void) { return g_state == FAST; }
 
+/* The time for a new reading, but another thread is at it and does not come to an end: the real counter, though never less
+ * than what may have been told already (renew has the same limit). */
+static BOOL without_waiting(const point *at, LARGE_INTEGER *q)
+{
+    LONGLONG low = at->count + (LONGLONG)ahead(STRETCH, at->rate) + 1;
+    if (!VX_REAL_COUNTER(q)) return FALSE;
+    if (q->QuadPart < low) q->QuadPart = low;
+    return TRUE;
+}
+
 VX_EXPORT BOOL WINAPI vx_QueryPerformanceCounter(LARGE_INTEGER *q)
 {
-    LONG s, seq, tries;
+    LONG s, gen;
+    ULONGLONG since = 0;
     if (!q) return VX_REAL_COUNTER(q);
-    for (tries = 0;; tries++) {
+    for (;;) {
         s = g_state;
         if (s == FAST) {
-            ULONGLONG tsc, from, rate;
+            ULONGLONG tsc;
             LONGLONG count;
-            seq = g_seq;
+            point at;
+            gen = g_gen;
             __asm__ volatile ("" ::: "memory");                   /* (these processors read in order) */
-            from = g_at.tsc; count = g_at.count; rate = g_at.rate;
+            at = g_slot[gen & 1];
             tsc = VX_TSC();                                       /* (lfence: after the reads above) */
             __asm__ volatile ("" ::: "memory");
-            if (!(seq & 1) && g_seq == seq) {
-                if (tsc - from < STRETCH) { q->QuadPart = count + (LONGLONG)ahead(tsc - from, rate); return TRUE; }
-                if (from - tsc < 1u << 20) { q->QuadPart = count; return TRUE; }        /* (another core's, a trace behind) */
-                if (renew(&count)) { q->QuadPart = count; return TRUE; }
-            }
-            if (tries > 50) SwitchToThread(); else __asm__ volatile ("pause");
+            if (g_gen != gen) continue;                           /* (another one has got further: no waiting) */
+            if (tsc - at.tsc < STRETCH) { q->QuadPart = at.count + (LONGLONG)ahead(tsc - at.tsc, at.rate); return TRUE; }
+            if (at.tsc - tsc < 1u << 20) { q->QuadPart = at.count; return TRUE; }           /* (another core's, a trace behind) */
+            if (renew(&count)) { q->QuadPart = count; return TRUE; }
+            /* another thread is at it. It takes some microseconds, unless it was stopped just there */
+            if (g_stuck == gen + 1) return without_waiting(&at, q);
+            if (!since) since = tsc;
+            if (tsc - since > NARROW) { g_stuck = gen + 1; return without_waiting(&at, q); }
+            __asm__ volatile ("pause");
             continue;
         }
         if (s == REAL) return VX_REAL_COUNTER(q);
