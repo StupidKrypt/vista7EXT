@@ -333,6 +333,16 @@ static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
     return rva && rva < img_sz && need <= img_sz - rva;
 }
 
+/* A library or program with nothing but .NET code: its one import is mscoree.dll, which Windows leaves out. In a 64-bit
+ * program the table cannot be read either: Windows makes the header of one "for any processor" a 64-bit one, and the
+ * table stays the 32-bit one of the file. (ShareX 21 on 8 and 8.1: what follows the table of Avalonia.HarfBuzz.dll led
+ * to a page that is not there. Windows went on after that fault, with rewrite's lock held for good.) */
+static BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz)
+{
+    return ndir > 14 && dir[14].Size >= sizeof(IMAGE_COR20_HEADER) && rva_ok(img_sz, dir[14].VirtualAddress, sizeof(IMAGE_COR20_HEADER)) &&
+           (((const IMAGE_COR20_HEADER *)(base + dir[14].VirtualAddress))->Flags & COMIMAGE_FLAGS_ILONLY);
+}
+
 static void rewrite_image(BYTE *base)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
@@ -345,6 +355,7 @@ static void rewrite_image(BYTE *base)
                   : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.SizeOfImage;
     ndir = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.NumberOfRvaAndSizes
                 : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.NumberOfRvaAndSizes;
+    if (only_dotnet(base, dir, ndir, img_sz)) return;
     if (ndir > 1 && rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
         for (; (ULONG_PTR)((BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {
