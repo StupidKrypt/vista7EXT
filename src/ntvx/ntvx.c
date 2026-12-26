@@ -22,6 +22,15 @@ VX_EXPORT NTSTATUS NTAPI vx_ZwOpenKeyEx(PHANDLE key, ACCESS_MASK access, POBJECT
     return vx_NtOpenKeyEx(key, access, attr, options);
 }
 
+/* RtlReportSilentProcessExit (Windows 7): tells Windows Error Reporting that a program ended, if somebody
+ * has asked for that (Microsoft Learn, "Monitoring Silent Process Exit"). Vista has no such monitoring:
+ * nobody can have asked. Programs made with Zig import it (OpenTUI, opencode's screen). */
+VX_EXPORT NTSTATUS NTAPI vx_RtlReportSilentProcessExit(HANDLE proc, NTSTATUS code)
+{
+    VX_TRACE("RtlReportSilentProcessExit");
+    return 0;
+}
+
 VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceCounter(LARGE_INTEGER *c)
 {
     VX_TRACE("RtlQueryPerformanceCounter");
