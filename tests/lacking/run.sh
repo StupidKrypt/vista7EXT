@@ -37,6 +37,7 @@ half() { local a=$1 FAILS=0
         [ -e "$sys/cldapi.dll" ] && mv "$sys/cldapi.dll" "$sys/cldapi.aside"           # (Wine has one, these Windows have not)
         got=$(cd "$D" && timeout 60 wine walk.exe 2>&1 | tr -d '\r' | tail -1)
         [ "$got" = ok ] && got=$(cd "$D" && timeout 60 wine walk.exe one-list 2>&1 | tr -d '\r' | tail -1)
+        [ "$got" = ok ] && got=$(cd "$D" && timeout 60 wine walk.exe managed 2>&1 | tr -d '\r' | tail -1)
         rm -f "${put[@]}"; [ -e "$sys/cldapi.aside" ] && mv "$sys/cldapi.aside" "$sys/cldapi.dll"
         if [ "$got" = ok ]; then echo "ok   $b"; else echo "FAIL $b: $got"; FAILS=$((FAILS + 1)); fi
     done

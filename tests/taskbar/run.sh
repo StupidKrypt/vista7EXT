@@ -12,7 +12,7 @@ for a in x64:x86_64:x86_64 x86:i686:i386; do
     entry=mainCRTStartup; [ $arch = i686 ] && entry=_mainCRTStartup
     clang --target=$arch-w64-windows-gnu -O2 -w -fno-builtin -ffreestanding -fno-stack-protector -mno-stack-arg-probe \
         -I/usr/include/wine/windows -I/usr/include/wine/msvcrt -fuse-ld=lld -nostdlib -L/usr/lib/wine/$wa-windows \
-        tests/taskbar/taskbartest.c -o "$T/$n/test.exe" -Wl,--entry=$entry -Wl,--subsystem,console:6.0 -lkernel32 -luser32 -lole32 || exit 1
+        tests/taskbar/taskbartest.c -o "$T/$n/test.exe" -Wl,--entry=$entry -Wl,--subsystem,console:6.0 -lkernel32 -luser32 -lole32 -luuid || exit 1
     cp out/vista-$n/olevx.dll "$T/$n/"
     echo "ITaskbarList4, $n:"; timeout 100 wine "$T/$n/test.exe" || rc=1
 done

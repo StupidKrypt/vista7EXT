@@ -66,6 +66,27 @@ void mainCRTStartup(void)
         check(SUCCEEDED(ITaskbarList4_MarkFullscreenWindow(t, w, FALSE)) || GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"), "MarkFullscreenWindow: Windows' own");
         check(ITaskbarList4_Release(t) == 0, "freed");
     }
+    {   /* .NET makes its objects through the class's factory, never with CoCreateInstance (ShareX 21) */
+        typedef HRESULT (WINAPI *cls_fn)(REFCLSID, DWORD, void *, REFIID, void **);
+        cls_fn get = (cls_fn)(void *)GetProcAddress(m, "CoGetClassObject");
+        IClassFactory *f = NULL; IUnknown *v = NULL;
+        u = NULL; t = NULL;
+        check(get && SUCCEEDED(get(&clsid, CLSCTX_INPROC_SERVER, NULL, &IID_IClassFactory, (void **)&f)) && f, "the class's factory");
+        check(f && SUCCEEDED(IClassFactory_CreateInstance(f, NULL, &iid[0], (void **)&u)) && u, "an object from the factory");
+        mk(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid[0], (void **)&v);
+        check(u && v && u->lpVtbl == v->lpVtbl, "the factory's object is the same kind as CoCreateInstance's");
+        check(u && SUCCEEDED(IUnknown_QueryInterface(u, &iid[4], (void **)&t)) && t && SUCCEEDED(ITaskbarList4_SetProgressState(t, w, TBPF_NORMAL)), "ITaskbarList4 from the factory's object");
+        if (t) ITaskbarList4_Release(t);
+        if (v) IUnknown_Release(v);
+        if (u) check(IUnknown_Release(u) == 0, "freed");
+        u = (IUnknown *)&u;
+        check(f && IClassFactory_CreateInstance(f, NULL, &other, (void **)&u) == E_NOINTERFACE && !u, "an unknown interface from the factory: E_NOINTERFACE");
+        u = (IUnknown *)&u;
+        check(get && get(&clsid, CLSCTX_INPROC_SERVER, NULL, &other, (void **)&u) == E_NOINTERFACE && !u, "an unknown interface of the factory: E_NOINTERFACE");
+        if (f) IClassFactory_Release(f);
+        f = NULL;
+        check(get && get(&other, CLSCTX_INPROC_SERVER, NULL, &IID_IClassFactory, (void **)&f) == REGDB_E_CLASSNOTREG && !f, "an unknown class: Windows' answer");
+    }
     wsprintfA(line, "%d passed, %d failed\r\n", good, bad); say(line);
     ExitProcess(bad != 0);
 }

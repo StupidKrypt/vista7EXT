@@ -90,8 +90,43 @@ static void t_classes(void)
     }
 }
 
+/* GDI+ 1.1: what a program without a wish in its manifest gets from Windows 7 on. Vista has it, but gives such a program 1.0,
+ * which refuses version 2 of GdiplusStartup's input (.NET 9's System.Drawing; ShareX 21) and lacks the effects */
+static void t_gdiplus(void)
+{
+    struct { UINT version; void *cb; BOOL thread, codecs; int more; } in = { 2 };
+    ULONG_PTR token = 0;
+    HMODULE m, n;
+    int (WINAPI *start)(ULONG_PTR *, void *, void *);
+    void (WINAPI *stop)(ULONG_PTR);
+    WCHAR p[MAX_PATH] = L"";
+    FN(k32, LoadLibraryExW, HMODULE, (LPCWSTR, HANDLE, DWORD));
+    FN(k32, LoadLibraryW, HMODULE, (LPCWSTR));
+    if (bp_wine || !pLoadLibraryExW || !pLoadLibraryW || (!bp_vx && bp_os() < 601)) return;
+    m = pLoadLibraryExW(L"gdiplus.dll", NULL, 0);
+    OK(m != NULL);
+    if (!m) return;
+    GetModuleFileNameW(m, p, MAX_PATH);
+    INFO(L"  %s\r\n", p);
+    OK(GetProcAddress(m, "GdipCreateEffect") != NULL);
+    start = (void *)GetProcAddress(m, "GdiplusStartup"); stop = (void *)GetProcAddress(m, "GdiplusShutdown");
+    if (start) EQ(start(&token, &in, NULL), 0);
+    if (stop && token) stop(token);
+    n = pLoadLibraryW(L"GdiPlus");
+    OK(n == m);
+    if (n) FreeLibrary(n);
+    n = pLoadLibraryExW(L"gdiplus.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);        /* only to be read: as before */
+    OK(n != NULL);
+    if (n) FreeLibrary(n);
+    n = pLoadLibraryExW(L"gdiplus.dll", NULL, 0x800 /* only from System32 */);
+    INFO(L"  only from System32: %p, %u\r\n", n, n ? 0 : GetLastError());
+    if (n) FreeLibrary(n);
+    FreeLibrary(m);
+}
+
 void t_system(void)
 {
+    t_gdiplus();
     t_clocks();
     t_processors();
     t_classes();

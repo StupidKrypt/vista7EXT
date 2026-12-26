@@ -359,6 +359,8 @@ if not "!APROB!"=="0" (
 call :sum "Finished: %DATE% %TIME%"
 call :sum "RESULT: !FAILS! failure(s), !WARNS! warning(s)"
 del "%R%\running.flag" 2>nul
+rem user names, addresses and passwords out of everything written (VistaExt 1.9.2 test 3 and newer)
+"%VX%\vxctl.exe" private "%R%" 2>nul
 echo.
 echo ==========================================================================
 type "%S%"

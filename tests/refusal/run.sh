@@ -64,6 +64,33 @@ wine "$AUTO" /refused 'C:\apps\old\app10.exe' 'x' >/dev/null 2>&1
 mkdir -p "$WINEPREFIX/drive_c/apps/b"; cp "$A/app.exe" "$WINEPREFIX/drive_c/apps/b/b.exe"
 wine "$AUTO" /refused 'C:\apps\b\b.exe' 'This program requires Windows 7 or later.' >/dev/null 2>&1
 check "no reported version set: Windows 10" [ "$(layer 'C:\apps\b\b.exe')" = WIN10 ]
+# what is private, out of files: vxctl private, and VistaExt's own log
+P=$WINEPREFIX/drive_c/priv; rm -rf "$P"; mkdir -p "$P/in"
+python3 -I - "$P" <<'PY'
+import sys,os
+p=sys.argv[1]; t='x C:\\Users\\Jane Doe\\a.log -token=abc \u00e9 jane@example.org\r\n'
+def put(f,b): open(p+'/'+f,'wb').write(b)
+put('u8.txt',t.encode()); put('in/u16.log',b'\xff\xfe'+t.encode('utf-16-le')); put('in/ansi.csv',t.encode('cp1252'))
+put('bin.txt',t.encode()+b'\0'); put('crash.dmp',t.encode()); put('clean.txt',b'nothing\r\n'); put('target.dat',t.encode())
+os.link(p+'/target.dat',p+'/linked.txt')
+os.utime(p+'/u8.txt',(1e9,1e9))
+PY
+wine "$ROOT/out/vista-x64/vxctl.exe" private 'C:\priv' >"$T/priv.txt" 2>&1
+python3 -I - "$P" <<'PY' > "$T/privcheck.txt"
+import sys,os
+p=sys.argv[1]; r=lambda f:open(p+'/'+f,'rb').read()
+w='x C:\\Users\\***\\a.log -token=*** \u00e9 ***\r\n'
+for n,ok in (('UTF-8',r('u8.txt')==w.encode()),('UTF-16',r('in/u16.log')==b'\xff\xfe'+w.encode('utf-16-le')),('the code page',r('in/ansi.csv')==w.encode('cp1252')),
+             ('a file that is not a text is left alone',b'Jane' in r('bin.txt') and b'Jane' in r('crash.dmp')),('a file with two names is left alone',b'Jane' in r('linked.txt')),
+             ('times stay',int(os.path.getmtime(p+'/u8.txt'))==10**9)): print(('ok  ' if ok else 'BAD ')+n)
+PY
+cat "$T/privcheck.txt"; tr -d '\r' <"$T/priv.txt" | tail -1
+check "vxctl private cleans files, and only texts" bash -c "! grep -q BAD '$T/privcheck.txt' && grep -q '3 file(s) changed' '$T/priv.txt'"
+mkdir -p "$WINEPREFIX/drive_c/users/janedoe/Downloads"; cp "$A/app.exe" "$WINEPREFIX/drive_c/users/janedoe/Downloads/app.exe"
+wine "$AUTO" /refused 'C:\users\janedoe\Downloads\app.exe' 'Windows Vista is not supported.' >/dev/null 2>&1
+find "$WINEPREFIX/drive_c/ProgramData" -name '*.log' -exec cat {} + > "$T/ownlogs.txt" 2>/dev/null
+check "VistaExt's own logs have no user names" bash -c "grep -q 'sers.[*][*][*].Downloads' '$T/ownlogs.txt' && ! grep -qi janedoe '$T/ownlogs.txt'"
+
 wineserver -k 2>/dev/null
 echo
 [ $fail = 0 ] && echo "all refusal checks passed" || echo "$fail refusal check(s) failed"

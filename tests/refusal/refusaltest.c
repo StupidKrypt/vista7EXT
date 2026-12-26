@@ -60,17 +60,37 @@ int wmain(int argc, WCHAR **argv)
     };
     /* vx_mask_secrets: reports are sent to others */
     static const struct { const WCHAR *t, *want; } masks[] = {
-        { L"\"C:\\g.exe\" -AUTH_LOGIN=unused -AUTH_PASSWORD=75ed9cda79bf -AUTH_TYPE=exchangecode", L"\"C:\\g.exe\" -AUTH_LOGIN=unused -AUTH_PASSWORD=*** -AUTH_TYPE=exchangecode" },
+        { L"\"C:\\g.exe\" -AUTH_LOGIN=unused -AUTH_PASSWORD=75ed9cda79bf -AUTH_TYPE=exchangecode", L"\"C:\\g.exe\" -AUTH_LOGIN=*** -AUTH_PASSWORD=*** -AUTH_TYPE=exchangecode" },
         { L"a.exe --access-token abc.def /x", L"a.exe --access-token *** /x" },
         { L"a.exe --token=\"a b c\" -y", L"a.exe --token=*** -y" },
         { L"a.exe /password:geheim", L"a.exe /password:***" },
         { L"a.exe \"--api_key=12 34\" z", L"a.exe \"--api_key=***\" z" },
-        { L"a.exe https://x.org/cb?code=1&access_token=abc&state=2", L"a.exe https://x.org/cb?code=1&access_token=***&state=2" },
+        { L"a.exe https://x.org/cb?code=1&access_token=abc&state=2", L"a.exe https://x.org/cb?code=*&access_token=***&state=2" },
         { L"C:\\password manager\\tokenizer.exe --tokenizer --no-password -x", L"C:\\password manager\\tokenizer.exe --tokenizer --no-password -x" },
         { L"chrome.exe --type=gpu-process --lang=en-US", L"chrome.exe --type=gpu-process --lang=en-US" },
         { L"a.exe --token", L"a.exe --token" },
         { L"a.exe --token=", L"a.exe --token=" },
+        /* who the user is: names, addresses and numbers of accounts */
+        { L"g.exe -epicusername=SomePlayer -epicuserid=0123abcd -epiclocale=en", L"g.exe -epicusername=*** -epicuserid=*** -epiclocale=en" },
+        { L"steam.exe -login some_user hunter2 -silent", L"steam.exe -login *** *** -silent" },
+        { L"w.exe \"-steamid=76561190000000001\" \"-steampid=42\"", L"w.exe \"-steamid=***\" \"-steampid=42\"" },
+        { L"found account 76561190000000001 twice", L"found account *** twice" },
+        { L"mail to jane.doe+x@example.co.uk now", L"mail to *** now" },
+        { L"icon@2x.png and react@18.2.0", L"icon@2x.png and react@18.2.0" },
+        { L"C:\\Users\\Jane Doe\\AppData\\a.log", L"C:\\Users\\***\\AppData\\a.log" },
+        { L"file:///C:/Users/jane/x and \"C:\\\\Users\\\\jane\\\\x\"", L"file:///C:/Users/***/x and \"C:\\\\Users\\\\***\\\\x\"" },
+        { L"C:\\Users\\JANE~1\\x D:\\Documents and Settings\\jane\\y", L"C:\\Users\\***\\x D:\\Documents and Settings\\***\\y" },
+        { L"C:\\Users\\Public\\x C:\\Users\\All Users\\y", L"C:\\Users\\Public\\x C:\\Users\\All Users\\y" },
+        { L"profile C:\\Users\\jane", L"profile C:\\Users\\***" },
+        { L"C:\\Users\\Al\\x", L"C:\\Users\\**\\x" },
+        { L"{\"access_token\": \"abc.def\", \"n\":1}", L"{\"access_token\": \"***\", \"n\":1}" },
+        { L"Authorization: Bearer abc.def-g", L"Authorization: Bearer ***" },
+        { L"System.Private.CoreLib, PublicKeyToken=7cec85d7bea7798e", L"System.Private.CoreLib, PublicKeyToken=7cec85d7bea7798e" },
+        { L"owner S-1-5-21-111-222-333-1001 and S-1-5-18", L"owner S-1-5-21-***-1001 and S-1-5-18" },
+        /* this PC's own names, wherever they stand (the test calls them "Janedoe" and "LAPTOP-J1") */
+        { L"LAPTOP-J1\\Janedoe ran janedoe.exe; hello JANEDOE, not janedoex", L"***\\*** ran janedoe.exe; hello ***, not janedoex" },
     };
+    static const WCHAR *const own[] = { L"Janedoe", L"LAPTOP-J1" };
     unsigned i;
     int bad = 0;
     (void)argc; (void)argv;
@@ -98,8 +118,10 @@ int wmain(int argc, WCHAR **argv)
         WCHAR b[400];
         BOOL ok;
         vx_wcscpyn(b, masks[i].t, 400);
-        vx_mask_secrets(b);
+        vx_mask_private(b, own, 2);
         ok = !lstrcmpW(b, masks[i].want);
+        vx_mask_private(b, own, 2);                                  /* (again: nothing more happens) */
+        ok = ok && !lstrcmpW(b, masks[i].want);
         con_print(L"%s masked: %s\r\n", ok ? L"ok  " : L"BAD ", b);
         bad += !ok;
     }

@@ -43,7 +43,7 @@ def sign(who, digests):
     sd = der(0x30, der(2, b'\1') + der(0x31, alg) + der(0x30, oid('1.3.6.1.4.1.311.2.1.4') + der(0xA0, spc)) + der(0xA0, c) + der(0x31, si))
     return b'PKCX' + der(0x30, oid('1.2.840.113549.1.7.2') + der(0xA0, sd))
 
-def package(out, files, who='maker', bundle=False, packed=True, change=None, last=None, drop_map=(), extra=(), block=65536, p7x=None, absent=()):
+def package(out, files, who='maker', bundle=False, packed=True, change=None, last=None, drop_map=(), extra=(), block=65536, p7x=None, absent=(), sigpacked=False):
     """files: {name: bytes}. change(name, bytes): what is really stored (not what the block map says); last(raw): the finished file"""
     esc = lambda n: ''.join('%%%02X' % ord(c) if c in ' %@#' else c for c in n)
     bm = '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\r\n<BlockMap xmlns="http://schemas.microsoft.com/appx/2010/blockmap" HashMethod="http://www.w3.org/2001/04/xmlenc#sha256">'
@@ -60,8 +60,11 @@ def package(out, files, who='maker', bundle=False, packed=True, change=None, las
     for k, (n, d) in enumerate((n, d) for n, d in files.items() if n not in absent): add(n, d, 8 if packed and k % 3 != 1 else 0)
     for n, d in extra: add(n, d, 0)
     add('AppxBlockMap.xml', bm, 8); add('[Content_Types].xml', ct, 8)
-    if who: s = sign(who, b'APPX' + b'AXPC' + bytes(32) + b'AXCD' + bytes(32) + b'AXCT' + sha(ct) + b'AXBM' + sha(bm)); add('AppxSignature.p7x', p7x(s, sha(bm)) if p7x else s, 0)
     z.close()
+    if who:
+        raw = open(out, 'rb').read(); cd = struct.unpack('<I', raw[-6:-2])[0]       # as it is without its signature
+        s = sign(who, b'APPX' + b'AXPC' + sha(raw[:cd]) + b'AXCD' + sha(raw[cd:]) + b'AXCT' + sha(ct) + b'AXBM' + sha(bm))
+        z = zipfile.ZipFile(out, 'a'); add('AppxSignature.p7x', p7x(s, sha(bm)) if p7x else s, 8 if sigpacked else 0); z.close()
     if last: raw = open(out, 'rb').read(); open(out, 'wb').write(last(raw))
 
 NS = ' '.join(f'xmlns:{p}="http://schemas.microsoft.com/appx/manifest/{u}"' for p, u in (('uap', 'uap/windows10'), ('uap3', 'uap/windows10/3'), ('uap5', 'uap/windows10/5'), ('uap10', 'uap/windows10/10'), ('desktop', 'desktop/windows10'), ('desktop6', 'desktop/windows10/6')))
@@ -126,6 +129,15 @@ P('badname.msix', files(name='..\\Test'))
 P('store.msix', files(entry='EntryPoint="App.App"'))
 P('arm.msix', files(arch='arm64'))
 P('framework.msix', files(props='<Framework>true</Framework>'))
+# for WinVerifyTrust (src/wintrvx/appx.c): one byte changed where only one of the signature's hashes sees it
+W = files(name='Test.Trust')
+cdir = lambda r: struct.unpack('<I', r[-6:-2])[0]
+flip = lambda r, i: r[:i] + bytes([r[i] ^ 1]) + r[i + 1:]
+P('w_good.msix', W); P('w_packed.msix', W, sigpacked=True)
+P('w_local.msix', W, last=lambda r: flip(r, 10)); P('w_dir.msix', W, last=lambda r: flip(r, cdir(r) + 12))
+P('w_note.msix', W, last=lambda r: r[:-2] + b'\1\0x'); P('w_after.msix', W, last=lambda r: r + b'x')
+P('w_gap.msix', W, last=lambda r: r[:cdir(r)] + b'evil' + r[cdir(r):-6] + struct.pack('<IH', cdir(r) + 4, 0))
+P('w_map.msix', W, p7x=lambda s, h: s.replace(h, sha(b'x'))); P('w_unsigned.msix', W, who=None)
 bad = files()['data/text @ 100%.txt']
 def broken(r):             # the packed data of the first text, not its header
     i = r.index(b'data/text'); i = r.index(b'data/noise') if i < 0 else i

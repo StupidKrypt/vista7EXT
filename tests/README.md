@@ -126,6 +126,9 @@ Besides the full suite on all eight, a release needs these:
 | `sandbox.cmd` | all | Chromium's sandbox is on and holds |
 | `mfwait.cmd` | vista64, win7x64, win81x64 | waiting work items, as Windows 8.1's own |
 | `sharex.cmd` | the 64-bit ones | ShareX: its setup, three pictures of the screen, a second start (`VX_VM_NET=1 VX_VM_MEM=6144`) |
+| `sharex-steam.cmd` | the 64-bit ones | ShareX 21 as Steam puts it on the disk: its window, three pictures, the same process afterwards, no error reports, a second start (`VX_VM_NET=1 VX_VM_MEM=6144`) |
+| `dotnet.cmd` | the 64-bit ones | exceptions and COM in .NET 8, 9 and 10 programs (`tests/vm/dotnet`, built with `dotnet publish`) |
+| `private.cmd` | any | private data in logs and reports: an older VistaExt writes them, the new one cleans them and writes none |
 | `msix.cmd` | the 64-bit ones, vista32 | Windows 10 packages, good and forged; Claude's own |
 | `lacking.cmd` | all | a program that imports a function nobody has starts |
 | `tlslocal.cmd` | 64-bit, win81x86 | long TLS transfers with VistaExt's TLS |
