@@ -765,6 +765,27 @@ static HMODULE gdiplus_11(LPCWSTR name, DWORD flags)
 }
 #endif
 
+#if VX_OS < 602
+/* .NET 9 stops itself (0xC0000409, no message) on Vista and 7 when a type's initializer throws an exception and it goes on through
+ * the runtime: its new way of handling exceptions loses count of its frames there. Windows 7 without VistaExt does the same;
+ * Windows 8, .NET 8 and 10 do not (tests/vm/dotnet). .NET 9 has the former way too, with a switch for it (Microsoft Learn,
+ * "New managed exception handling", DOTNET_LegacyExceptionHandling); other versions do not know the switch. */
+void dotnet_exceptions(void)
+{
+    if (!GetEnvironmentVariableW(L"DOTNET_LegacyExceptionHandling", NULL, 0) && GetLastError() == ERROR_ENVVAR_NOT_FOUND &&
+        !GetEnvironmentVariableW(L"COMPlus_LegacyExceptionHandling", NULL, 0)) {
+        VX_TRACE(".NET 9: the former handling of exceptions");
+        SetEnvironmentVariableW(L"DOTNET_LegacyExceptionHandling", L"1");
+    }
+}
+
+static BOOL is_coreclr(LPCWSTR name)
+{
+    SIZE_T n = vx_wcslen(name);
+    return n >= 11 && !vx_wcsicmp(name + n - 11, L"coreclr.dll") && (n == 11 || name[n - 12] == '\\' || name[n - 12] == '/');
+}
+#endif
+
 VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 {
     WCHAR alt[MAX_PATH];
@@ -774,6 +795,9 @@ VX_EXPORT HMODULE WINAPI vx_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flag
         rt_copy(name, alt) &&
         (h = LoadLibraryExW(alt, file, (flags & ~(VX_SEARCH_MASK | VX_REQUIRE_SIGNED | 0x2000u)) | LOAD_WITH_ALTERED_SEARCH_PATH)))
         return h;
+#if VX_OS < 602
+    if (name && is_coreclr(name)) dotnet_exceptions();
+#endif
 #if VX_OS == 600
     if (name && !(flags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | 0x40 | DONT_RESOLVE_DLL_REFERENCES)) &&
         (h = gdiplus_11(name, flags)))

@@ -412,6 +412,9 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (n && n < MAX_PATH) start_watch(exe);
         avx_start();
         std_handles();
+#if VX_OS < 602
+        if (GetProcAddress(GetModuleHandleW(NULL), "DotNetRuntimeInfo")) dotnet_exceptions();       /* .NET inside the program's own file */
+#endif
         if (n && n < MAX_PATH && (g_layer_ready = TRUE, vx_effective_layer(exe, &g_layer))) {
             if (g_layer.ver) apply_version();
             /* Chromium/Electron helper processes (same program, "--type=...")
