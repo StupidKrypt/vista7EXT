@@ -71,8 +71,8 @@ static const struct { const char *from, *to; int ordinals; } g_map[] = {
 
 /* DLLs Windows lacks, VistaExt's under its own names; state: 0 not yet
  * looked at, 1 VistaExt's copy is used, 2 Windows has the DLL itself */
-static struct { const char *from, *to; int state; } g_new[] = {
-#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll", 0 },
+static struct { const char *from, *to; int state, empty; } g_new[] = {
+#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll", 0, 0 },
     VX_NEWDLLS
 #undef VX_NEWDLL
 };
@@ -152,13 +152,35 @@ static BOOL in_system32(const char *name)
     return file_in(sys, n, name);
 }
 
+/* The program's own <name> may be a copy of newer Windows' file without any code: each of its names only
+ * points to another DLL of that Windows (Windows 10's icuuc.dll, to icu.dll: it lies beside Qt 6's DLLs in
+ * Audacity 4). Where that one is missing, such a file is as good as none. (Read whole, so only a small
+ * one; the real one is 36 KB, a DLL with ICU's code over a megabyte.) */
+static BOOL points_nowhere(const char *name)
+{
+    static xfile x;                                             /* (rewrite(): one at a time) */
+    const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
+    char other[40];
+    BOOL yes;
+    while (n > pre && img->Buffer[n - 1] != '\\') n--;
+    yes = xfile_open_at(&x, img->Buffer + pre, n - pre, name, 0x40000) && xfile_points_to(&x, other, sizeof(other)) &&
+          !ieq(other, name) && !in_system32(other) && !in_program_dir(other);
+    xfile_close(&x);
+    if (yes) trace("the program's own file only points to a DLL this Windows lacks: not used", name, NULL);
+    return yes;
+}
+
 static const char *newdll_target(const char *dll)
 {
     unsigned m;
     for (m = 0; m < sizeof(g_new) / sizeof(g_new[0]); m++) {
         if (!ieq(dll, g_new[m].from)) continue;
         if (!g_new[m].state) g_new[m].state = in_system32(g_new[m].from) ? 2 : 1;
-        return g_new[m].state == 2 || in_program_dir(g_new[m].from) ? NULL : g_new[m].to;
+        if (g_new[m].state == 2) return NULL;
+        if (!in_program_dir(g_new[m].from)) return g_new[m].to;
+        if (!g_new[m].empty) g_new[m].empty = points_nowhere(g_new[m].from) ? 1 : 2;
+        return g_new[m].empty == 1 ? g_new[m].to : NULL;
     }
     return NULL;
 }

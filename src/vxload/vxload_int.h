@@ -88,10 +88,16 @@ typedef struct {
     WORD nsec;
     const DWORD *names;                   /* the names' addresses, sorted by name */
     ULONG n;
+    const IMAGE_EXPORT_DIRECTORY *ed;
+    DWORD erva, esize;                    /* the export table: an address inside it is a text, "icu.ucnv_open" */
 } xfile;
 BOOL xfile_open(xfile *x, const char *dll);                    /* (the first time only; FALSE: it is not there) */
 BOOL xfile_has(const xfile *x, const char *name);
 void xfile_close(xfile *x);
+/* the DLL at <dir (count characters, with its "\")><dll>, up to <limit> bytes */
+BOOL xfile_open_at(xfile *x, const WCHAR *dir, SIZE_T count, const char *dll, SIZE_T limit);
+/* does every name of it only point to one other DLL? out: that one's name with ".dll" (cch characters) */
+BOOL xfile_points_to(const xfile *x, char *out, SIZE_T cch);
 /* what System32's vxapi.dll has */
 BOOL api_open(void);                      /* first: FALSE if it is not there */
 BOOL api_has(const char *name);           /* a function, or an API set's name (lower case, no ".dll") */
