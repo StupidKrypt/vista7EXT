@@ -111,7 +111,8 @@ static void update_icon(BOOL add)
     else if (!g_s.on && g_s.waiting) vx_wcscatn(tip, L"\nWaiting for changed programs to close", 128);
     vx_wcscpyn(g_nid.szTip, tip, sizeof(g_nid.szTip) / sizeof(WCHAR));
     if (add || !g_added) {
-        g_added = Shell_NotifyIconW(NIM_ADD, &g_nid);
+        /* (a busy Explorer can add it and still not answer in time: then it is there) */
+        g_added = Shell_NotifyIconW(NIM_ADD, &g_nid) || Shell_NotifyIconW(NIM_MODIFY, &g_nid);
         g_nid.uVersion = NOTIFYICON_VERSION_4;          /* (the keyboard works, and every message says where the icon is) */
         Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
     } else Shell_NotifyIconW(NIM_MODIFY, &g_nid);

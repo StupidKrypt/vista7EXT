@@ -330,11 +330,11 @@ static DWORD WINAPI shim_GetNetworkConnectivityHint(VX_NL_NETWORK_CONNECTIVITY_H
     hint->OverDataLimit = FALSE;
     hint->Roaming = FALSE;
     if (p_best && p_best(0x08080808u, &idx) == ERROR_SUCCESS && idx)
-        hint->ConnectivityLevel = 4; /* NetworkConnectivityLevelHintInternetAccess */
+        hint->ConnectivityLevel = 3; /* NetworkConnectivityLevelHintInternetAccess (4 is a network with a sign-in page) */
     else if (p_num && p_num(&nif) == ERROR_SUCCESS && nif > 1)
         hint->ConnectivityLevel = 2; /* NetworkConnectivityLevelHintLocalAccess */
     else
-        hint->ConnectivityLevel = p_best ? 1 : 4;
+        hint->ConnectivityLevel = p_best ? 1 : 3;
     return ERROR_SUCCESS;
 }
 
@@ -352,7 +352,7 @@ static DWORD WINAPI shim_GetNetworkConnectivityHintForInterface(DWORD idx, VX_NL
         HMODULE iph = GetModuleHandleW(L"iphlpapi.dll");
         best_if_fn p_best = iph ? (best_if_fn)(void *)GetProcAddress(iph, "GetBestInterface") : NULL;
         if (p_best && p_best(0x08080808u, &best) == ERROR_SUCCESS && best == idx)
-            hint->ConnectivityLevel = 4; /* InternetAccess */
+            hint->ConnectivityLevel = 3; /* InternetAccess */
         else
             hint->ConnectivityLevel = 2; /* LocalAccess */
     }

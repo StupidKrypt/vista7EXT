@@ -384,8 +384,8 @@ done
 big=0
 for f in $(for os in $OSES; do echo out/$os-x64/*.dll; [ "$ONLY" != dlls ] && echo out/$os-x64/*.exe; done); do      # (see CFLAGS)
     [ -f "$f" ] || continue
-    llvm-readobj --sections "$f" | grep -q 'Name: .pdata' && continue
-    llvm-objdump -d --no-show-raw-insn "$f" | grep -qE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' || continue        # nothing to unwind
+    llvm-readobj --sections "$f" | grep -c 'Name: .pdata' >/dev/null && continue
+    llvm-objdump -d --no-show-raw-insn "$f" | grep -cE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' >/dev/null || continue     # nothing to unwind (not grep -q: with pipefail, its early end reads as "none")
     echo "error: $f has no unwind data"; big=1
 done
 [ $big = 0 ] || exit 1
