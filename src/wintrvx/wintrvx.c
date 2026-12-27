@@ -156,11 +156,99 @@ VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
 #endif
 
 /* (packages: appx.c) */
+#if VX_OS < 602
+/* bcrypt opens an algorithm for each step of a check, and asks for the provider's function each time with its own lock held;
+ * GetProcAddress takes the loader's lock. A program that checks signatures inside LdrRegisterDllNotification's call (Zoom: each
+ * DLL it loads) has the loader's lock there and waits for bcrypt's: with another thread in a check, both wait for ever, and
+ * every other thread with them (seen on stock Vista: tests/vm/trustlock.c). In this process bcrypt therefore finds such a
+ * function in the provider's export table itself, without a lock. The providers' DLLs stay loaded: their algorithms are
+ * opened once, the loader's lock first as in that call, and kept. */
+static FARPROC WINAPI export_of(HMODULE m, LPCSTR name)
+{
+    const BYTE *b = (const BYTE *)m;
+    const IMAGE_NT_HEADERS *nt;
+    const IMAGE_DATA_DIRECTORY *d;
+    const IMAGE_EXPORT_DIRECTORY *ed;
+    const DWORD *names;
+    DWORD i;
+    if (m && !((ULONG_PTR)m & 0xFFFF) && !IS_INTRESOURCE(name) && *(const WORD *)b == IMAGE_DOS_SIGNATURE) {
+        nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+        d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+        if (nt->Signature == IMAGE_NT_SIGNATURE && d->VirtualAddress && d->Size) {
+            ed = (const IMAGE_EXPORT_DIRECTORY *)(b + d->VirtualAddress);
+            names = (const DWORD *)(b + ed->AddressOfNames);
+            for (i = 0; i < ed->NumberOfNames; i++) {
+                const char *a = (const char *)(b + names[i]), *n = name;
+                DWORD at;
+                while (*a && *a == *n) a++, n++;
+                if (*a != *n) continue;
+                at = ((const DWORD *)(b + ed->AddressOfFunctions))[((const WORD *)(b + ed->AddressOfNameOrdinals))[i]];
+                if (at - d->VirtualAddress < d->Size) break;          /* (another DLL's: Windows knows how) */
+                return (FARPROC)(b + at);
+            }
+        }
+    }
+    return GetProcAddress(m, name);
+}
+
+static void own_lookup(HMODULE m)
+{
+    BYTE *b = (BYTE *)m;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY *d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    IMAGE_IMPORT_DESCRIPTOR *id = (IMAGE_IMPORT_DESCRIPTOR *)(b + d->VirtualAddress);
+    void *was = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcAddress");
+    DWORD old;
+    if (!d->VirtualAddress || !was) return;
+    for (; id->Name; id++) {
+        void **f = (void **)(b + id->FirstThunk);
+        for (; *f; f++) if (*f == was && VirtualProtect(f, sizeof(*f), PAGE_READWRITE, &old)) {
+            InterlockedExchangePointer(f, (void *)export_of);
+            VirtualProtect(f, sizeof(*f), old, &old);
+        }
+    }
+}
+
+static void crypto_ready(void)
+{
+    static const WCHAR *const need[] = { L"MD5", L"SHA1", L"SHA256", L"SHA384", L"SHA512", L"RSA", L"ECDSA_P256", L"ECDSA_P384", L"ECDSA_P521" };
+    static volatile LONG done;
+    typedef LONG (WINAPI *open_fn)(void **, LPCWSTR, LPCWSTR, ULONG);
+    typedef LONG (WINAPI *lock_fn)(ULONG, ULONG *, ULONG_PTR *);
+    typedef LONG (WINAPI *unlock_fn)(ULONG, ULONG_PTR);
+    HMODULE nt, b, self;
+    lock_fn lock;
+    unlock_fn unlock;
+    open_fn open;
+    ULONG_PTR cookie;
+    ULONG how;
+    void *h;
+    int i;
+    if (done) return;
+    nt = GetModuleHandleW(L"ntdll.dll");
+    lock = (lock_fn)(void *)GetProcAddress(nt, "LdrLockLoaderLock");
+    unlock = (unlock_fn)(void *)GetProcAddress(nt, "LdrUnlockLoaderLock");
+    if (!lock || !unlock || lock(0, &how, &cookie) < 0) return;
+    if (!done) {
+        if ((b = LoadLibraryW(L"bcrypt.dll")) && (open = (open_fn)(void *)GetProcAddress(b, "BCryptOpenAlgorithmProvider")) &&
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)export_of, &self)) {
+            own_lookup(b);
+            for (i = 0; i < (int)(sizeof(need) / sizeof(need[0])); i++) open(&h, need[i], NULL, 0);      /* (kept) */
+        }
+        done = 1;
+    }
+    unlock(0, cookie);
+}
+#endif
+
 VX_EXPORT LONG WINAPI vx_WinVerifyTrust(HWND w, GUID *action, LPVOID data)
 {
     BOOL p = appx_begin(data);
     LONG r;
     DWORD e;
+#if VX_OS < 602
+    crypto_ready();
+#endif
 #if VX_OS < 601
     sha2();
 #endif
@@ -176,6 +264,9 @@ VX_EXPORT HRESULT WINAPI vx_WinVerifyTrustEx(HWND w, GUID *action, WINTRUST_DATA
     BOOL p = appx_begin(data);
     HRESULT r;
     DWORD e;
+#if VX_OS < 602
+    crypto_ready();
+#endif
 #if VX_OS < 601
     sha2();
 #endif
