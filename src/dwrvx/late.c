@@ -18,6 +18,7 @@
  * methods get Windows' own in its place. That includes Direct2D, which hands the
  * program's glyph runs to DirectWrite's factory. */
 #include "dwrvx_int.h"
+#include "../common/vtable.h"
 
 /* ---- Replaced methods ----------------------------------------------------- */
 typedef HRESULT (STDMETHODCALLTYPE *query_fn)(IUnknown *, REFIID, void **);
@@ -36,21 +37,18 @@ static int find_hook(void *const *vt, int slot)
 static void *replace(void *obj, int slot, int kind, void *fn)
 {
     void *const *vt = *(void *const **)obj;
-    void **at = (void **)&vt[slot], *orig = NULL;
-    DWORD old;
+    void *orig = NULL;
     int i;
     AcquireSRWLockExclusive(&g_hook_lock);
     if ((i = find_hook(vt, slot)) >= 0) orig = g_hooks[i].orig;
-    else if (g_nhooks < MAX_HOOKS && *at != fn &&
-             (VirtualProtect(at, sizeof(*at), PAGE_READWRITE, &old) || VirtualProtect(at, sizeof(*at), PAGE_EXECUTE_READWRITE, &old))) {
+    else if (g_nhooks < MAX_HOOKS && vt[slot] != fn) {
         i = g_nhooks;
         g_hooks[i].vt = vt;
         g_hooks[i].slot = slot;
         g_hooks[i].kind = kind;
-        g_hooks[i].orig = orig = *at;
-        InterlockedIncrement(&g_nhooks);
-        InterlockedExchangePointer(at, fn);
-        VirtualProtect(at, sizeof(*at), old, &old);
+        g_hooks[i].orig = orig = vt[slot];
+        InterlockedIncrement(&g_nhooks);     /* (before a call can come through it) */
+        if (!vx_table_entry(&vt[slot], fn)) { InterlockedDecrement(&g_nhooks); orig = NULL; }
     }
     ReleaseSRWLockExclusive(&g_hook_lock);
     return orig;
@@ -152,6 +150,8 @@ static void take(void *obj, int slot, void *fn, void **orig)
     if (!replace(obj, slot, LATE_NONE, fn)) *orig = NULL;
 }
 #define TAKE(obj, slot, name) take(obj, slot, (void *)name, &o_##name)
+/* the method's number from the interface's declaration */
+#define SLOT(iface, method) ((int)(offsetof(iface##Vtbl, method) / sizeof(void *)))
 
 static HRESULT (STDMETHODCALLTYPE *o_draw_run)(IDWriteBitmapRenderTarget *, FLOAT, FLOAT, DWRITE_MEASURING_MODE, const DWRITE_GLYPH_RUN *,
                                                IDWriteRenderingParams *, COLORREF, RECT *);
@@ -178,19 +178,19 @@ void dwr_see_gdi(IDWriteGdiInterop *g)
 void dwr_see_analyzer(IDWriteTextAnalyzer *a)
 {
     IUnknown *u;
-    TAKE(a, 7, get_glyphs);
-    TAKE(a, 8, get_placements);
-    TAKE(a, 9, get_gdi_placements);
+    TAKE(a, SLOT(IDWriteTextAnalyzer, GetGlyphs), get_glyphs);
+    TAKE(a, SLOT(IDWriteTextAnalyzer, GetGlyphPlacements), get_placements);
+    TAKE(a, SLOT(IDWriteTextAnalyzer, GetGdiCompatibleGlyphPlacements), get_gdi_placements);
     if (SUCCEEDED(dwr_qi(a, &g_iid_analyzer1, (void **)&u)) && u) {
-        TAKE(u, 12, get_baseline);
-        TAKE(u, 16, get_complexity);
-        TAKE(u, 17, get_opportunities);
-        TAKE(u, 19, get_justified);
+        TAKE(u, SLOT(IDWriteTextAnalyzer1, GetBaseline), get_baseline);
+        TAKE(u, SLOT(IDWriteTextAnalyzer1, GetTextComplexity), get_complexity);
+        TAKE(u, SLOT(IDWriteTextAnalyzer1, GetJustificationOpportunities), get_opportunities);
+        TAKE(u, SLOT(IDWriteTextAnalyzer1, GetJustifiedGlyphs), get_justified);
         DW_RELEASE(u);
     }
     if (SUCCEEDED(dwr_qi(a, &g_iid_analyzer2, (void **)&u)) && u) {
-        TAKE(u, 21, get_features);
-        TAKE(u, 22, check_feature);
+        TAKE(u, SLOT(IDWriteTextAnalyzer2, GetTypographicFeatures), get_features);
+        TAKE(u, SLOT(IDWriteTextAnalyzer2, CheckTypographicFeature), check_feature);
         DW_RELEASE(u);
     }
 }
