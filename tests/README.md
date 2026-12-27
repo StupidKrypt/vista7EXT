@@ -150,6 +150,7 @@ Besides the full suite on all eight, a release needs these:
 | `apps.cmd`, `setups.cmd` | the 64-bit ones | a folder of programs, or of their installers, with a `list.txt`: installed, started, a picture and the texts of the windows. Look at the pictures: a window that hangs or shows an error counts as a window |
 | `ffinst.cmd` | the 64-bit ones, vista32 | Mozilla's installers, online and full, from Downloads (network) |
 | `upx.cmd` | vista64, win7x64 | programs packed with UPX (Rufus) |
+| `anticheat.cmd` | vista64, win7x86 | a program that stops inside a (made-up) anti-cheat: the report and the crash window say so and advise no other version (`tests/vm/gamestop.c`) |
 | `hang.cmd` | vista64 | a program whose window does not answer: where every thread stands, who has the loader's lock and what that one waits for (`tests/hw/vxhang.c`) |
 | `trustlock.cmd` | vista64, win7x64 | signatures checked while a DLL is loaded and on another thread at once: Windows alone stands still on Vista and 7, with VistaExt it goes on |
 | `pipe.cmd` | any | who may ask the service for what |
