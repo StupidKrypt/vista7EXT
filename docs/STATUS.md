@@ -20,7 +20,9 @@ Updated 2026-12-26. Keep this current: a new session starts here.
 | `QueryPerformanceCounter` on Vista and 7: 6 microseconds a call, now under 20 ns | VMs of Vista (both) and 7 x64; real PC open (`KNOWN_RISKS.md` 8b) |
 | AVX in software: one exception for a loop, not one each round | VMs of Vista; six to nine times faster |
 | VistaExt's own copying of memory; unpacking packages | under Wine |
-| Setups that ask for Windows 10 are told so before they refuse: LZMA-packed NSIS (qBittorrent), Inno Setup's header (GIMP, VS Code), WiX bundles (Python), Signal | qBittorrent and GIMP open on Vista x64 (VM); 7 x64: see the table of programs |
+| Setups that ask for Windows 10 are told so before they refuse: LZMA-packed NSIS (qBittorrent), Inno Setup's header (GIMP, VS Code), WiX bundles (Python), Signal | qBittorrent and GIMP open on Vista and 7 x64 (VMs) |
+| Zoom: window that did not answer (signature checks inside a DLL load wait for each other on Vista and 7) | opens and answers on Vista x64 (VM); joining a meeting not tried. The test for it: Vista, 7 x64 |
+| Anki (.NET start: "CLR error 80004005") on Vista | open |
 | Programs packed with UPX (LZMA; Rufus 4.16) | starts on Vista and 7 x64 (VMs); writing a stick not tried. UPX's NRV methods are not read |
 | Rarely, `QueryPerformanceCounter` stepped back by microseconds when a thread was stopped just while it read the time | corrected; 160 runs under load |
 
