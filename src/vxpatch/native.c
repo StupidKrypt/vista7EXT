@@ -13,6 +13,7 @@
 
 #include "../common/companions.h"
 #include "../common/runtimes.h"
+#include "../common/inflate.h"
 
 static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 
@@ -504,15 +505,83 @@ static BOOL around_has(const char *t, const char *const *words)
     return FALSE;
 }
 
+/* Such a sentence in d; <older>: one that asks for Windows 7 or 8 counts too, where this Windows is older than that. */
+static BOOL sentence(const BYTE *d, DWORD end, BOOL older, WCHAR *text, SIZE_T cch)
+{
+    static const char win[] = "Windows ";
+    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
+    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "and above", "or greater", "at least", NULL };
+    DWORD i;
+    for (i = 0; i + 40 < end; i++) {
+        char t[128];
+        DWORD step, k, a, n = 0;
+        BYTE c;
+        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
+        step = d[i + 1] ? 1 : 2;
+        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
+        if (k < sizeof(win) - 1) continue;
+        c = d[i + k * step];
+        if (!(c == '1' && (d[i + (k + 1) * step] == '0' || d[i + (k + 1) * step] == '1')) &&
+            !(older && ((c == '7' && VX_OS < 601) || (c == '8' && VX_OS < 602)))) continue;
+        /* the sentence: from up to 60 characters before it, to 60 after */
+#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
+        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
+        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
+#undef CH
+        t[n] = 0;
+        if (!around_has(t, need) || !around_has(t, later)) continue;
+        if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* An installer made with NSIS has its script, with all it can say, behind the program: a header at a multiple of 512
+ * (its Source/exehead/fileform.h: flags, "NullsoftInst", the script's size), then the script, mostly packed with
+ * Deflate, then the files. (One that is packed as a whole is not looked into: its box tells, reports.c.)
+ * electron-builder's installers (opencode, Signal, Obsidian, Notion and most Electron programs: a 7-Zip archive
+ * lies among their files as it is) say "Windows 7 and above is required", or 10, and end. The programs in them do run
+ * with VistaExt. In other installers a sentence about Windows 7 may be about a part of the program only. */
+static BOOL nsis_sentence(const BYTE *d, DWORD size, DWORD end, WCHAR *text, SIZE_T cch)
+{
+    static const char mark[] = "\xef\xbe\xad\xdeNullsoftInst";
+    static const BYTE zip7[] = { '7', 'z', 0xBC, 0xAF, 0x27, 0x1C };
+    DWORD at, k, n, left, len, files;
+    BOOL electron = FALSE, yes = FALSE;
+    BYTE *script;
+#define D4(p) (*(const DWORD UNALIGNED *)(d + (p)))
+    end = (end + 511) & ~511u;
+    for (at = end; at < size && size - at >= 64 && at - end < 1u << 20; at += 512) {
+        for (k = 0; k < sizeof(mark) - 1 && d[at + 4 + k] == (BYTE)mark[k]; k++) ;
+        if (k == sizeof(mark) - 1) break;
+    }
+    if (at >= size || size - at < 64 || at - end >= 1u << 20) return FALSE;
+    len = D4(at + 20);
+    n = D4(at + 28);
+    at += 32;
+    left = size - at;
+    if (len < 64 || len > 8u << 20 || (n & 0x7FFFFFFF) > left) return FALSE;
+    files = at + (n & 0x7FFFFFFF);
+    for (k = 0; k < 64 && files < size && size - files >= 10 && !electron; k++) {      /* each file: its size, then what it is */
+        DWORD f = D4(files) & 0x7FFFFFFF;
+        electron = has_bytes(d + files + 4, sizeof(zip7), (const char *)zip7, sizeof(zip7));
+        if (f > size - files - 4) break;
+        files += 4 + f;
+    }
+    if (!(n >> 31)) return n == len && sentence(d + at, len, electron, text, cch);
+    if (!(script = xalloc(len))) return FALSE;
+    yes = vx_inflate_memory(d + at, n & 0x7FFFFFFF, script, len) && sentence(script, len, electron, text, cch);
+    xfree(script);
+    return yes;
+#undef D4
+}
+
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
 {
-    static const char win[] = "Windows 1";
-    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
-    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "or greater", "at least", NULL };
     DWORD size, end = 0, i;
     BYTE *d = read_file(exe, &size);
     pe p;
-    BOOL yes = FALSE;
+    BOOL yes;
     if (text && cch) text[0] = 0;
     if (!d) return FALSE;
     if (pe_open(&p, d, size)) {
@@ -521,25 +590,7 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
             if (s[i].PointerToRawData < size && s[i].SizeOfRawData <= size - s[i].PointerToRawData &&
                 s[i].PointerToRawData + s[i].SizeOfRawData > end) end = s[i].PointerToRawData + s[i].SizeOfRawData;
     }
-    if (end > 32u << 20) end = 32u << 20;
-    for (i = 0; i + 40 < end && !yes; i++) {
-        char t[128];
-        DWORD step, k, a, n = 0;
-        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
-        step = d[i + 1] ? 1 : 2;
-        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
-        if (k < sizeof(win) - 1 || (d[i + k * step] != '0' && d[i + k * step] != '1')) continue;
-        /* the sentence: from up to 60 characters before it, to 60 after */
-#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
-        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
-        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
-#undef CH
-        t[n] = 0;
-        if (around_has(t, need) && around_has(t, later)) {
-            yes = TRUE;
-            if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
-        }
-    }
+    yes = sentence(d, end > 32u << 20 ? 32u << 20 : end, FALSE, text, cch) || (end && nsis_sentence(d, size, end, text, cch));
     release_file(d);
     return yes;
 }

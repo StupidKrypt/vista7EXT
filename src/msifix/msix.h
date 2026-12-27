@@ -2,6 +2,7 @@
 #ifndef MSIX_H
 #define MSIX_H
 #include "../vxpatch/patchlib.h"
+#include "../common/inflate.h"
 
 /* ---- the file itself (zip.c) ------------------------------------------------------- */
 typedef struct { ULONGLONG at, packed, size; SIZE_T name; DWORD method; } zip_entry;
@@ -12,8 +13,8 @@ typedef struct {
     DWORD n;
     WCHAR *names;
 } zip;
-enum { ZIP_OK, ZIP_DAMAGED, ZIP_STOPPED };
-#define ZIP_CHUNK 65536         /* what an out function is given each time (the last one: the rest): a block of the block map */
+enum { ZIP_OK = VX_INFLATE_OK, ZIP_DAMAGED = VX_INFLATE_DAMAGED, ZIP_STOPPED = VX_INFLATE_STOPPED };
+#define ZIP_CHUNK VX_INFLATE_CHUNK         /* what an out function is given each time (the last one: the rest): a block of the block map */
 typedef BOOL (*zip_out)(void *ctx, const BYTE *d, DWORD n);
 BOOL zip_open(zip *z, HANDLE file, ULONGLONG base, ULONGLONG size);
 const WCHAR *zip_name(const zip *z, DWORD i);               /* with backslashes, %20 and such undone */
