@@ -617,7 +617,7 @@ static void judge(proc *p)
     if (p->kind == 'w' && refuses_windows(p->said, &p->refused) && !quiet_code(p->code)) p->refused = TRUE;
     /* (it started something other than a web page: it went on after that message) */
     for (q = g_procs; q && p->refused; q = q->next) if (q->parent == p && !opens_page(q)) p->refused = FALSE;
-    if (p->kind == 'w' && refused_without_words(p)) p->refused = TRUE;
+    if (p->kind == 'w' && (refused_without_words(p) || (p->ended && vx_code_refuses(p->code)))) p->refused = TRUE;
     /* It said it needs Windows 10 or 11 and ended within ten minutes, having
      * started nothing but web pages: told that Windows from now on
      * (tell_newer), also when VistaExt runs it already, told an older one. */

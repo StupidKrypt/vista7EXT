@@ -522,7 +522,7 @@ static BOOL sentence(const BYTE *d, DWORD end, BOOL older, WCHAR *text, SIZE_T c
         if (k < sizeof(win) - 1) continue;
         c = d[i + k * step];
         if (!(c == '1' && (d[i + (k + 1) * step] == '0' || d[i + (k + 1) * step] == '1')) &&
-            !(older && ((c == '7' && VX_OS < 601) || (c == '8' && VX_OS < 602)))) continue;
+            !(older && ((c == '7' && VX_OS < 601) || (c == '8' && (VX_OS < 602 || (VX_KUSER_NT_MINOR == 2 && d[i + (k + 1) * step] == '.')))))) continue;
         /* the sentence: from up to 60 characters before it, to 60 after */
 #define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
         for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
@@ -530,6 +530,28 @@ static BOOL sentence(const BYTE *d, DWORD end, BOOL older, WCHAR *text, SIZE_T c
 #undef CH
         t[n] = 0;
         if (!around_has(t, need) || !around_has(t, later)) continue;
+        if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* An Electron installer's own refusal without a number (Signal's on 7 and 8: "no longer works on this computer. To use
+ * Signal Desktop again, update your computer's version of Windows"): d, UTF-16 */
+static BOOL other_refusal(const BYTE *d, DWORD end, WCHAR *text, SIZE_T cch)
+{
+    static const char what[] = "version of Windows";
+    static const char *const no[] = { "no longer", "not supported", "not support ", "does not work", "newer version", NULL };
+    DWORD i, k, a, n;
+    char t[260];
+    for (i = 0; i + 2 * sizeof(what) < end; i++) {
+        if (d[i] != 'v') continue;
+        for (k = 0; k < sizeof(what) - 1 && d[i + 2 * k] == (BYTE)what[k] && !d[i + 2 * k + 1]; k++) ;
+        if (k < sizeof(what) - 1) continue;
+        for (a = i, k = 0; k < 170 && a >= 2 && (d[a - 2] || d[a - 1]); k++) a -= 2;       /* (from the text's start on) */
+        for (n = 0; n < sizeof(t) - 1 && a + 2 <= end && (d[a] || d[a + 1]); a += 2) t[n++] = d[a + 1] || d[a] < 0x20 || d[a] > 0x7E ? ' ' : (char)d[a];
+        t[n] = 0;
+        if (!around_has(t, no)) continue;
         if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
         return TRUE;
     }
@@ -568,12 +590,41 @@ static BOOL nsis_sentence(const BYTE *d, DWORD size, DWORD end, WCHAR *text, SIZ
         if (f > size - files - 4) break;
         files += 4 + f;
     }
-    if (!(n >> 31)) return n == len && sentence(d + at, len, electron, text, cch);
+    if (!(n >> 31)) return n == len && (sentence(d + at, len, electron, text, cch) || (electron && other_refusal(d + at, len, text, cch)));
     if (!(script = xalloc(len))) return FALSE;
-    yes = vx_inflate_memory(d + at, n & 0x7FFFFFFF, script, len) && sentence(script, len, electron, text, cch);
+    yes = vx_inflate_memory(d + at, n & 0x7FFFFFFF, script, len) &&
+          (sentence(script, len, electron, text, cch) || (electron && other_refusal(script, len, text, cch)));
     xfree(script);
     return yes;
 #undef D4
+}
+
+/* A bundle made with WiX (Burn): its own part, a cabinet, holds what it checks and says (Python 3.12's: "Windows 8.1 or
+ * later is required to continue installation"). Run without questions such a setup says it in its log only. */
+static BOOL burn_sentence(const BYTE *d, DWORD size, const pe *p, WCHAR *text, SIZE_T cch)
+{
+    DWORD i, at, first, blocks, n, len = 4u << 20;
+    BYTE *own;
+    BOOL yes;
+#define D4(q) (*(const DWORD UNALIGNED *)(d + (q)))
+#define D2(q) (*(const USHORT UNALIGNED *)(d + (q)))
+    for (i = 0; i < p->nsec && !has_bytes(p->sec[i].Name, 8, ".wixburn", 8); i++) ;
+    if (i == p->nsec) return FALSE;
+    at = p->sec[i].PointerToRawData;
+    if (at > size || size - at < 32 || D4(at) != 0x00F14300) return FALSE;
+    at = D4(at + 24);                                       /* (the end of the program, where the cabinet is) */
+    if (at > size || size - at < 44 || D4(at) != 0x4643534D /* "MSCF" */ || (D2(at + 30) & 7)) return FALSE;
+    n = D4(at + 8);
+    if (n > size - at) n = size - at;
+    first = D4(at + 36);
+    blocks = D2(at + 40);
+    if (!D2(at + 26) || (D2(at + 42) & 15) != 1 /* MSZIP */ || first >= n || !(own = xalloc(len))) return FALSE;
+#undef D4
+#undef D2
+    n = vx_inflate_cabinet(d + at + first, n - first, blocks, own, len);
+    yes = sentence(own, n, TRUE, text, cch);
+    xfree(own);
+    return yes;
 }
 
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
@@ -590,7 +641,7 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
             if (s[i].PointerToRawData < size && s[i].SizeOfRawData <= size - s[i].PointerToRawData &&
                 s[i].PointerToRawData + s[i].SizeOfRawData > end) end = s[i].PointerToRawData + s[i].SizeOfRawData;
     }
-    yes = sentence(d, end > 32u << 20 ? 32u << 20 : end, FALSE, text, cch) || (end && nsis_sentence(d, size, end, text, cch));
+    yes = sentence(d, end > 32u << 20 ? 32u << 20 : end, FALSE, text, cch) || (end && (nsis_sentence(d, size, end, text, cch) || burn_sentence(d, size, &p, text, cch)));
     release_file(d);
     return yes;
 }

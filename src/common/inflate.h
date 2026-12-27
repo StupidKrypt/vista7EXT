@@ -8,4 +8,7 @@ typedef BOOL (*vx_inflate_write)(void *to, const BYTE *d, DWORD n);     /* FALSE
 /* <packed> bytes from <at> on, which must become exactly <size> */
 int vx_inflate(vx_inflate_read read, void *from, ULONGLONG at, ULONGLONG packed, ULONGLONG size, vx_inflate_write out, void *to);
 BOOL vx_inflate_memory(const BYTE *packed, DWORD n, BYTE *out, DWORD size);
+/* the blocks of a cabinet's folder (MSZIP; cabinets that keep something of their own in each block excepted): how much
+ * was unpacked, at most <size>; a damaged block ends it */
+DWORD vx_inflate_cabinet(const BYTE *d, DWORD n, DWORD blocks, BYTE *out, DWORD size);
 #endif

@@ -1,5 +1,5 @@
 /* inflate.c - unpacks Deflate data (RFC 1951): .msix packages (msifix's zip.c), the script of NSIS installers
- * (vxpatch's native.c). What is read may be anybody's: every length and distance is checked. */
+ * and what a WiX bundle says (vxpatch's native.c). What is read may be anybody's: every length and distance is checked. */
 #include "vx.h"
 #include "inflate.h"
 
@@ -212,4 +212,27 @@ BOOL vx_inflate_memory(const BYTE *packed, DWORD n, BYTE *out, DWORD size)
 {
     memory m = { packed, out, 0 };
     return vx_inflate(from_memory, &m, 0, n, size, to_memory, &m) == VX_INFLATE_OK;
+}
+
+DWORD vx_inflate_cabinet(const BYTE *d, DWORD n, DWORD blocks, BYTE *out, DWORD size)
+{
+    inflater *s = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s));
+    memory m = { d, out, 0 };
+    DWORD at = 0, packed, whole;
+    if (!s) return 0;
+    s->read = from_memory; s->from = &m;
+    s->out = to_memory; s->ctx = &m;
+    /* each: a sum (4 bytes), the packed size, the size, "CK", Deflate data that looks back into the blocks before it */
+    for (; blocks && n - at >= 10; blocks--, at += 8 + packed) {
+        packed = *(const USHORT UNALIGNED *)(d + at + 4);
+        whole = *(const USHORT UNALIGNED *)(d + at + 6);
+        if (packed < 2 || packed > n - at - 8 || d[at + 8] != 'C' || d[at + 9] != 'K' || whole > size - s->made) break;
+        s->at = at + 10; s->left = packed - 2;
+        s->in_n = s->in_at = s->bits = s->have = s->spare = 0;
+        s->size = s->made + whole;
+        if (!inflate(s)) break;
+    }
+    if (m.n < s->made && s->made - m.n < VX_INFLATE_CHUNK) to_memory(&m, s->win, (DWORD)(s->made - m.n));
+    HeapFree(GetProcessHeap(), 0, s);
+    return m.n;
 }
