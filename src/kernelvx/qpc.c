@@ -71,11 +71,11 @@ static ULONGLONG divide(ULONGLONG n, ULONGLONG d)
 }
 
 /* the real counter and the processor's at the same moment. FALSE: never undisturbed */
+static ULONGLONG g_best = NARROW;           /* the shortest reading so far; under g_busy */
 static BOOL both(ULONGLONG *tsc, LONGLONG *count, ULONGLONG *took)
 {
     LARGE_INTEGER q;
     ULONGLONG a, b;
-    static ULONGLONG best = NARROW;         /* the shortest so far; under g_busy */
     int i;
     for (i = 0; i < 4; i++) {
         a = VX_TSC();
@@ -84,16 +84,17 @@ static BOOL both(ULONGLONG *tsc, LONGLONG *count, ULONGLONG *took)
         *count = q.QuadPart;
         *tsc = b;
         *took = (b - a) / 2;                /* it was read about in the middle */
-        if (b - a < best) best = b - a;
-        if (b - a <= best + (best >> 1)) return TRUE;
+        if (b - a < g_best) g_best = b - a;
+        if (b - a <= g_best + (g_best >> 1)) return TRUE;
     }
+    *took = b - a;                          /* (disturbed: it may have been read right at the start, and no point may lie behind) */
     return b - a < NARROW;
 }
 
 static ULONGLONG ahead(ULONGLONG cycles, ULONGLONG rate) { return cycles * rate >> SHIFT; }       /* cycles <= 2^25 */
 
 /* What the real counter says, for a caller who gets it while the time runs from a point: a later point may lie behind the
- * real counter by as much as its reading and the rate are uncertain (each less than NARROW), so that much less is told;
+ * real counter by as much as its reading (half of one and a half) and the rate are uncertain, so that much less is told;
  * and never less than <low>, what may have been told already. */
 static LONG g_margin;                       /* (one number for all points; written before g_state is FAST) */
 static LONGLONG told_raw(LONGLONG count, LONGLONG low)
@@ -164,7 +165,7 @@ static BOOL renew(LONGLONG *out)
             if (broken) begin_again(tsc, count);
             else if (rate) {
                 g_rate = rate;
-                g_margin = (LONG)ahead(2 * NARROW, rate);
+                g_margin = (LONG)ahead(g_best + (1u << 13), rate) + 1;
                 set_point(tsc, count + (LONGLONG)ahead(2 * took, rate) + 1, rate);           /* (not behind any value told before) */
                 InterlockedExchange(&g_state, FAST);
             }
