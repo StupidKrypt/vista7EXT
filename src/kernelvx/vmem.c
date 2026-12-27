@@ -130,6 +130,51 @@ VX_EXPORT DWORD WINAPI vx_DiscardVirtualMemory(PVOID a, SIZE_T s)
     return VirtualAlloc(a, s, MEM_RESET, PAGE_READWRITE) ? ERROR_SUCCESS : GetLastError();
 }
 
+/* ---- PAGE_TARGETS_INVALID, PAGE_TARGETS_NO_UPDATE (Windows 10; 8.1 with its update 3) ----
+ * One bit beside the protection of code pages: "no function of these pages may be called through a
+ * pointer until SetProcessValidCallTargets says so" (Control Flow Guard). V8 asks for it whenever it
+ * believes to be on Windows 10, and ends itself when the pages are refused (Node.js 22, on Vista and
+ * 7). A Windows without the guard checks no such calls: without the bit the pages are the same. */
+#define TARGETS_BIT 0x40000000u
+#define RETRY(prot) (((prot) & TARGETS_BIT) && GetLastError() == ERROR_INVALID_PARAMETER)
+
+VX_EXPORT PVOID WINAPI vx_VirtualAllocEx(HANDLE proc, PVOID base, SIZE_T size, DWORD type, DWORD prot)
+{
+    PVOID r = VirtualAllocEx(proc, base, size, type, prot);
+    if (!r && RETRY(prot) && (r = VirtualAllocEx(proc, base, size, type, prot & ~TARGETS_BIT))) SetLastError(ERROR_SUCCESS);
+    return r;
+}
+
+VX_EXPORT PVOID WINAPI vx_VirtualAlloc(PVOID base, SIZE_T size, DWORD type, DWORD prot)
+{
+    PVOID r = VirtualAlloc(base, size, type, prot);
+    if (!r && RETRY(prot) && (r = VirtualAlloc(base, size, type, prot & ~TARGETS_BIT))) SetLastError(ERROR_SUCCESS);
+    return r;
+}
+
+VX_EXPORT PVOID WINAPI vx_VirtualAllocExNuma(HANDLE proc, PVOID base, SIZE_T size, DWORD type, DWORD prot, DWORD node)
+{
+    PVOID r = VirtualAllocExNuma(proc, base, size, type, prot, node);
+    if (!r && RETRY(prot) && (r = VirtualAllocExNuma(proc, base, size, type, prot & ~TARGETS_BIT, node))) SetLastError(ERROR_SUCCESS);
+    return r;
+}
+
+VX_EXPORT BOOL WINAPI vx_VirtualProtectEx(HANDLE proc, PVOID base, SIZE_T size, DWORD prot, PDWORD old)
+{
+    if (VirtualProtectEx(proc, base, size, prot, old)) return TRUE;
+    if (!RETRY(prot) || !VirtualProtectEx(proc, base, size, prot & ~TARGETS_BIT, old)) return FALSE;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+VX_EXPORT BOOL WINAPI vx_VirtualProtect(PVOID base, SIZE_T size, DWORD prot, PDWORD old)
+{
+    if (VirtualProtect(base, size, prot, old)) return TRUE;
+    if (!RETRY(prot) || !VirtualProtect(base, size, prot & ~TARGETS_BIT, old)) return FALSE;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
 /* ---- VirtualAlloc2, MapViewOfFile3 (Windows 10) ------------------------------
  * The extended parameters, as Windows 10 checks them (Microsoft Learn,
  * MEM_EXTENDED_PARAMETER; Wine's dlls/ntdll/unix/virtual.c agrees):
@@ -242,8 +287,8 @@ static ULONG_PTR find_place(HANDLE proc, SIZE_T size, const vm_wish *w, ULONG_PT
 
 static PVOID alloc_ex(HANDLE proc, PVOID base, SIZE_T size, ULONG type, ULONG prot, DWORD node)
 {
-    if (node != NO_NODE) return VirtualAllocExNuma(proc, base, size, type, prot, node);
-    return VirtualAllocEx(proc, base, size, type, prot);
+    if (node != NO_NODE) return vx_VirtualAllocExNuma(proc, base, size, type, prot, node);
+    return vx_VirtualAllocEx(proc, base, size, type, prot);
 }
 
 static PVOID alloc2(HANDLE proc, PVOID base, SIZE_T size, ULONG type, ULONG prot, const VX_MEM_EXTENDED_PARAMETER *ext, ULONG n)
@@ -294,13 +339,13 @@ VX_EXPORT PVOID WINAPI vx_VirtualAllocFromApp(PVOID base, SIZE_T size, ULONG typ
 {
     VX_TRACE("VirtualAllocFromApp");
     if (type & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER)) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-    return VirtualAlloc(base, size, type, prot);
+    return vx_VirtualAlloc(base, size, type, prot);
 }
 
 VX_EXPORT BOOL WINAPI vx_VirtualProtectFromApp(PVOID base, SIZE_T size, ULONG prot, PULONG old)
 {
     VX_TRACE("VirtualProtectFromApp");
-    return VirtualProtect(base, size, prot, old);
+    return vx_VirtualProtect(base, size, prot, old);
 }
 
 VX_EXPORT PVOID WINAPI vx_MapViewOfFileFromApp(HANDLE h, ULONG access, ULONG64 off, SIZE_T bytes)
