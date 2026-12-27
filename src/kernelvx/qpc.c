@@ -92,6 +92,16 @@ static BOOL both(ULONGLONG *tsc, LONGLONG *count, ULONGLONG *took)
 
 static ULONGLONG ahead(ULONGLONG cycles, ULONGLONG rate) { return cycles * rate >> SHIFT; }       /* cycles <= 2^25 */
 
+/* What the real counter says, for a caller who gets it while the time runs from a point: a later point may lie behind the
+ * real counter by as much as its reading and the rate are uncertain (each less than NARROW), so that much less is told;
+ * and never less than <low>, what may have been told already. */
+static LONG g_margin;                       /* (one number for all points; written before g_state is FAST) */
+static LONGLONG told_raw(LONGLONG count, LONGLONG low)
+{
+    count -= g_margin;
+    return count < low ? low : count;
+}
+
 static void set_point(ULONGLONG tsc, LONGLONG count, ULONGLONG rate)
 {
     point *p = &g_slot[(g_gen + 1) & 1];
@@ -154,6 +164,7 @@ static BOOL renew(LONGLONG *out)
             if (broken) begin_again(tsc, count);
             else if (rate) {
                 g_rate = rate;
+                g_margin = (LONG)ahead(2 * NARROW, rate);
                 set_point(tsc, count + (LONGLONG)ahead(2 * took, rate) + 1, rate);           /* (not behind any value told before) */
                 InterlockedExchange(&g_state, FAST);
             }
@@ -167,7 +178,7 @@ static BOOL renew(LONGLONG *out)
     if (tsc < at.tsc) c = 0;
     low = at.count + (LONGLONG)ahead(c < STRETCH ? c : STRETCH, at.rate) + 1;
     if (!sound) {                                                 /* later, then */
-        if (*out < low) *out = low;
+        *out = told_raw(*out, low);
         InterlockedExchange(&g_busy, 0);
         return TRUE;
     }
@@ -180,7 +191,10 @@ static BOOL renew(LONGLONG *out)
     rate = measure(tsc, count, &broken);
     count += (LONGLONG)ahead(took, rate);
     if (broken || (tsc < at.tsc && at.tsc - tsc > 1u << 20) || low - count > 1 << 16) {
-        begin_again(tsc, count);
+        /* The real counter from now on, once it is not behind what was told: until then the time stands still, and each call
+         * comes here again. (Seconds behind, it is another counter: a virtual machine that was put back.) */
+        if (*out < low && low - *out < 1 << 24) *out = low;
+        else begin_again(tsc, count);
         InterlockedExchange(&g_busy, 0);
         return TRUE;
     }
@@ -227,7 +241,7 @@ static BOOL without_waiting(const point *at, LARGE_INTEGER *q)
 {
     LONGLONG low = at->count + (LONGLONG)ahead(STRETCH, at->rate) + 1;
     if (!VX_REAL_COUNTER(q)) return FALSE;
-    if (q->QuadPart < low) q->QuadPart = low;
+    q->QuadPart = told_raw(q->QuadPart, low);
     return TRUE;
 }
 
@@ -265,6 +279,9 @@ VX_EXPORT BOOL WINAPI vx_QueryPerformanceCounter(LARGE_INTEGER *q)
             LONGLONG count;
             ULONGLONG c = VX_TSC() - g_first.tsc;
             if (c >= LEARN && renew(&count)) { q->QuadPart = count; return TRUE; }
+            if (!VX_REAL_COUNTER(q)) return FALSE;
+            if (g_state == FAST) continue;                        /* (it was stopped here; the others are further) */
+            return TRUE;
         }
         return VX_REAL_COUNTER(q);
     }
