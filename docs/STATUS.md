@@ -20,6 +20,9 @@ Updated 2026-12-26. Keep this current: a new session starts here.
 | `QueryPerformanceCounter` on Vista and 7: 6 microseconds a call, now under 20 ns | VMs of Vista (both) and 7 x64; real PC open (`KNOWN_RISKS.md` 8b) |
 | AVX in software: one exception for a loop, not one each round | VMs of Vista; six to nine times faster |
 | VistaExt's own copying of memory; unpacking packages | under Wine |
+| Setups that ask for Windows 10 are told so before they refuse: LZMA-packed NSIS (qBittorrent), Inno Setup's header (GIMP, VS Code), WiX bundles (Python), Signal | qBittorrent and GIMP open on Vista x64 (VM); 7 x64: see the table of programs |
+| Programs packed with UPX (LZMA; Rufus 4.16) | starts on Vista and 7 x64 (VMs); writing a stick not tried. UPX's NRV methods are not read |
+| Rarely, `QueryPerformanceCounter` stepped back by microseconds when a thread was stopped just while it read the time | corrected; 160 runs under load |
 
 ## Released: Beta 1.9.1 (1.9.1), 2026-12-25, on `main`
 

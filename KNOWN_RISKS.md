@@ -85,7 +85,7 @@ These were found by running real programs. They show the *kind* of failure to ex
 - **Network security is the operating system's, except on Vista.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
 - **TLS 1.2 on Vista is VistaExt's own (`secvx.dll`), for the programs it runs only.** No update gives Vista's WinHTTP and WinINet TLS 1.2 with AES-GCM, the only thing many servers accept. `secvx` answers the SChannel calls of such a program with BearSSL (Thomas Pornin's library, MIT licence, `third_party/bearssl`). The server's certificate is still checked by Windows, with its certificate store and the program's own rules; expired, wrong-name, self-signed and untrusted ones are refused as before (tested).
   - It is security code in VistaExt's hands now: when BearSSL publishes a fix, VistaExt has to be updated too. `VX_NO_TLS=1` (environment variable) leaves Windows' own TLS in place.
-  - It does TLS 1.0 to 1.2, not 1.3. It sends no client certificate (a server that insists on one refuses), keeps no sessions and offers no ALPN (so no HTTP/2).
+  - It does TLS 1.0 to 1.2, not 1.3. It sends no client certificate (a server that insists on one refuses), resumes sessions only within the program that made them, and offers the protocol names (ALPN) the program gives it. A program that allows only TLS 1.3 is told that this does not work.
   - Windows' own programs (Internet Explorer, Windows Update) are not changed and still cannot open such sites.
 - **Signatures on Vista.** Vista's `wintrust` hashes program files with SHA-1 and older only, so every file signed since 2016 "did not verify", and programs that check themselves stopped (Spotify). For the programs VistaExt runs, `wintrvx` computes the SHA-256 (384, 512) file hash; who signed, and whether Windows trusts them, is still Windows' own check. Changed files are refused exactly as on Windows 7 (six ways of changing one compared).
 - **Jobs within jobs.** Before Windows 8 a process can be in one job only. A second one that restricts nothing is said to have worked (`AssignProcessToJobObject`, Vista and 7): a child then may outlive the program that started it. One that restricts (a sandbox) still fails.
@@ -760,3 +760,9 @@ Vista to 8.1. A program that switches ENABLE_VIRTUAL_TERMINAL_PROCESSING on gets
 Checked in VMs (Vista, 7, 8.1) and with opencode, also on a real Vista PC. Limits: sixteen colours, no mouse, only the
 program that switched it on (not its children), no pseudo consoles. A program that had its own way for old Windows now
 uses the codes instead.
+
+## opencode: "Managed service port ... is already in use by another process" (Vista, 2026-12-26)
+
+Reported once on a real Vista PC; not reproduced in VMs, and not caused by a port VistaExt keeps open. An opencode server that is still
+running from before has it. Way out: end `opencode.exe`, `opencode-cli.exe` and `bun.exe` in Task Manager (or restart the PC), then
+"Restart" in opencode. If it comes back: `netstat -ano | find "28894"` and `tasklist` show whose it is.
