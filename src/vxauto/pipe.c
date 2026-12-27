@@ -1,5 +1,6 @@
 /* pipe.c - the named pipe: requests of the tray icon, and of programs VistaExt runs
  * that are about to start another one. */
+#include "../common/pipename.h"
 #include "vxauto_int.h"
 #include <sddl.h>
 
@@ -262,8 +263,9 @@ DWORD WINAPI pipe_server(LPVOID unused)
     /* owned by SYSTEM (clients check that before they send anything, see
      * src/common/pipeclient.c); SYSTEM and administrators; any signed-in
      * user may ask (the requests check who is asking), including low-integrity
-     * Chromium/Electron children via S:(ML;;NW;;;LW). */
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;LW)", SDDL_REVISION_1,
+     * Chromium/Electron children via S:(ML;;NW;;;LW). Ask, not answer: users
+     * cannot add an instance (pipename.h). */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;" VX_PIPE_ASK_SDDL L";;;AU)S:(ML;;NW;;;LW)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL)) return 0;
     vx_memset(l, 0, sizeof(l));
     hs[LISTENING] = g_stop;

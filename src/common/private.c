@@ -3,11 +3,11 @@
 #include "private.h"
 #include "secrets.h"
 
-#define MAX_NAMES 24
+#define MAX_NAMES 200
 #define MAX_TEXT (16u * 1024 * 1024)
 static WCHAR g_names[MAX_NAMES][64];
 static const WCHAR *g_list[MAX_NAMES];
-static int g_n;
+static volatile LONG g_n;              /* (grows only, after the name is written: read without a lock) */
 
 /* words that say nothing about anybody, and stand in every report */
 static BOOL common_word(const WCHAR *s)
@@ -23,16 +23,16 @@ static BOOL common_word(const WCHAR *s)
 
 static void name_add(const WCHAR *s)
 {
-    int i;
+    LONG i;
     if (g_n == MAX_NAMES || common_word(s) || vx_wcslen(s) > 63) return;
     for (i = 0; i < g_n; i++) if (!vx_wcsicmp(g_names[i], s)) return;
     vx_wcscpyn(g_names[g_n], s, 64);
     g_list[g_n] = g_names[g_n];
-    g_n++;
+    InterlockedIncrement(&g_n);
 }
 
 /* the PC, who is signed in, and everybody with a profile here */
-static BOOL CALLBACK names_init(PINIT_ONCE once, PVOID unused, PVOID *ctx)
+static void names_read(void)
 {
     static const WCHAR list[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
     WCHAR b[MAX_PATH], sid[200];
@@ -41,7 +41,7 @@ static BOOL CALLBACK names_init(PINIT_ONCE once, PVOID unused, PVOID *ctx)
     if (GetComputerNameW(b, &n)) name_add(b);
     n = MAX_PATH;
     if (GetUserNameW(b, &n)) name_add(b);
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, list, 0, KEY_READ | KEY_WOW64_64KEY, &k)) return TRUE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, list, 0, KEY_READ | KEY_WOW64_64KEY, &k)) return;
     for (i = 0; n = 200, !RegEnumKeyExW(k, i, sid, &n, NULL, NULL, NULL, NULL); i++) {
         const WCHAR *s, *base = b;
         if (vx_wcsnicmp(sid, L"S-1-5-21-", 9) || RegOpenKeyExW(k, sid, 0, KEY_QUERY_VALUE, &u)) continue;
@@ -54,14 +54,24 @@ static BOOL CALLBACK names_init(PINIT_ONCE once, PVOID unused, PVOID *ctx)
         RegCloseKey(u);
     }
     RegCloseKey(k);
-    return TRUE;
+}
+
+static BOOL CALLBACK names_init(PINIT_ONCE once, PVOID unused, PVOID *ctx) { names_read(); return TRUE; }
+
+void vx_private_again(void)
+{
+    static SRWLOCK one = SRWLOCK_INIT;
+    vx_private((WCHAR[]){ 0 });             /* (the first time, if that is now) */
+    AcquireSRWLockExclusive(&one);
+    names_read();
+    ReleaseSRWLockExclusive(&one);
 }
 
 void vx_private(WCHAR *t)
 {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
     InitOnceExecuteOnce(&once, names_init, NULL, NULL);
-    vx_mask_private(t, g_list, g_n);
+    vx_mask_private(t, g_list, (int)g_n);
 }
 
 WCHAR *vx_private_copy(const WCHAR *t)

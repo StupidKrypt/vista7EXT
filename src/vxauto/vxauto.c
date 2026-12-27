@@ -56,6 +56,7 @@
  * Every change is logged to %ProgramData%\VistaExt\VistaExt.log. */
 #include "vxauto_int.h"
 #include "../common/console.h"
+#include "../common/private.h"
 #include <wtsapi32.h>
 #include <stdarg.h>
 #ifndef WTS_SESSION_LOGON
@@ -225,6 +226,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     hs[0] = g_stop; hs[1] = g_logon;
     /* a user signed in: their real folders (a new profile, a moved Downloads) */
     while (WaitForMultipleObjects(2, hs, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        vx_private_again();                         /* (their name is not for logs and reports) */
         find_session_roots();
         watch_new(th, &nth, 63);
     }

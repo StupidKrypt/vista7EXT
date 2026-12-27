@@ -16,6 +16,7 @@
  * Microsoft Learn: CreateFile (SECURITY_SQOS_PRESENT), GetSecurityInfo,
  * "Named Pipe Security and Access Rights", ImpersonateNamedPipeClient. */
 #include "vx.h"
+#include "pipename.h"
 #include <aclapi.h>
 
 #define VX_PIPE L"\\\\.\\pipe\\VistaExt"
@@ -75,7 +76,7 @@ BOOL vx_pipe_call(const WCHAR *req, WCHAR *rep, DWORD cch, DWORD timeout_ms, BOO
     if (rep && cch) rep[0] = 0;
     for (;;) {
         LONG left;
-        h = CreateFileW(VX_PIPE, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+        h = CreateFileW(VX_PIPE, VX_PIPE_ASK, 0, NULL, OPEN_EXISTING,
                         FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT |
                         (impersonate ? SECURITY_IMPERSONATION : SECURITY_IDENTIFICATION), NULL);
         if (h != INVALID_HANDLE_VALUE) break;
