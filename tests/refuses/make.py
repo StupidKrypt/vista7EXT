@@ -14,6 +14,9 @@ def lz(d, end=True):     # as NSIS writes it: the settings, the dictionary's siz
     c = lzma.LZMACompressor(format=lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_LZMA1, 'dict_size': 1 << 23, 'lc': 3, 'lp': 0, 'pb': 2}])
     return b'\x5d\0\0\x80\0' + c.compress(d) + c.flush()
 def raw(d): c = zlib.compressobj(9, zlib.DEFLATED, -15); return c.compress(d) + c.flush()
+def unpacks(p):
+    try: zlib.decompress(bytes(p), -15); return True
+    except zlib.error: return False
 def nsis(words, electron=True, how='deflate', size=None, cut=None, before=0, wide=True):
     strs = b''.join(((w + '\0').encode('utf-16le' if wide else 'latin1')) for w in ['$PLUGINSDIR', 'ProgramFilesDir'] + words + ['Installing'])
     h = os.urandom(300) + strs + bytes(4000)
@@ -25,7 +28,9 @@ def nsis(words, electron=True, how='deflate', size=None, cut=None, before=0, wid
         if how == 'filter': first = b'\1' + first
         if how == 'torn': first = first[:900]
     elif how == 'solid': first = b'\x5d\0\0\x80\0' + os.urandom(len(h) // 2)
-    elif how == 'damaged': p = bytearray(raw(h)); p[len(p) // 2] ^= 0x55; p[40] ^= 0xff; first = struct.pack('<I', len(p) | 1 << 31) + bytes(p)
+    elif how == 'damaged':
+        p = bytearray(raw(h)); p[len(p) // 2] ^= 0x55; p[40] ^= 0xff; first = struct.pack('<I', len(p) | 1 << 31) + bytes(p)
+        if unpacks(p): return nsis(words, electron, how, size, cut, before, wide)      # (one in four: only other letters)
     elif how == 'liar': p = raw(h); first = struct.pack('<I', 0xfffffff0) + p
     files = b''
     for f in ([b'MZ' + os.urandom(3000)] + ([b"7z\xbc\xaf\x27\x1c" + os.urandom(20000)] if electron else [os.urandom(20000)])):

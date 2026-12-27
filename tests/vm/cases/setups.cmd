@@ -13,13 +13,14 @@ set "T=%USERPROFILE%\Downloads"
 set /a OK=0, BAD=0
 > "%LOG%" ver
 "%UI%" res 1280 1024 >nul 2>&1
-rem (Windows 8.0 starts with its Start screen: a folder window brings the desktop)
-ver | find "6.2." >nul && start "" explorer.exe C:\
 start "" /wait "%S%\VistaExtSetup.exe" /quiet
 taskkill /f /im EOSNotify.exe >nul 2>&1
 if not exist "%T%" md "%T%"
 "%ProgramFiles%\VistaExt\vxctl.exe" runtimes get > "%R%\runtimes.txt" 2>&1
 call :wait 20
+rem (Windows 8.0 starts with its Start screen: Windows key and D bring the desktop; right after logon is too early)
+ver | find "6.2." >nul && (echo KEYS meta_l-d>COM1)
+call :wait 4
 for /f "usebackq tokens=1-6 delims=;" %%a in ("%S%\setups\list.txt") do call :one "%%a" "%%b" "%%c" "%%d" "%%e" "%%f"
 xcopy "%ProgramData%\VistaExt\*.log" "%R%\vxlogs\" /e /i /q /y >nul 2>&1
 xcopy "%ProgramData%\VistaExt Diagnostics" "%R%\vxdiag\" /e /i /q /y >nul 2>&1
