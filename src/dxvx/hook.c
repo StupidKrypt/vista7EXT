@@ -128,6 +128,13 @@ dx_tear *dx_find(void *real)
     return t;
 }
 
+void dx_no_tear(void *real);
+void dx_no_tear(void *real)
+{
+    IDXGIObject *o = (IDXGIObject *)real;
+    if (dx_find(real)) o->lpVtbl->SetPrivateDataInterface(o, &g_hold_key, NULL);
+}
+
 dx_tear *dx_tear_of(void *real, SIZE_T size, void (*init)(dx_tear *))
 {
     IDXGIObject *o = (IDXGIObject *)real;

@@ -229,6 +229,46 @@ static const WCHAR *resolve_gdi_font(const WCHAR *face)
     return res ? res : face;
 }
 
+/* a program that brings its fonts: a name that had another font put in its place may be there now */
+static void fonts_added(void)
+{
+    UINT i;
+    AcquireSRWLockExclusive(&g_font_cache_lock);
+    for (i = 0; i < sizeof(g_font_checked); i++)
+        if (g_font_checked[i] && g_font_resolved[i] != g_vx_font_aliases[i].want) g_font_checked[i] = 0;
+    ReleaseSRWLockExclusive(&g_font_cache_lock);
+}
+VX_EXPORT int WINAPI vx_AddFontResourceExW(LPCWSTR file, DWORD fl, PVOID res)
+{
+    int n = AddFontResourceExW(file, fl, res);
+    if (n) fonts_added();
+    return n;
+}
+VX_EXPORT int WINAPI vx_AddFontResourceExA(LPCSTR file, DWORD fl, PVOID res)
+{
+    int n = AddFontResourceExA(file, fl, res);
+    if (n) fonts_added();
+    return n;
+}
+VX_EXPORT int WINAPI vx_AddFontResourceW(LPCWSTR file)
+{
+    int n = AddFontResourceW(file);
+    if (n) fonts_added();
+    return n;
+}
+VX_EXPORT int WINAPI vx_AddFontResourceA(LPCSTR file)
+{
+    int n = AddFontResourceA(file);
+    if (n) fonts_added();
+    return n;
+}
+VX_EXPORT HANDLE WINAPI vx_AddFontMemResourceEx(PVOID font, DWORD cb, PVOID res, DWORD *n)
+{
+    HANDLE h = AddFontMemResourceEx(font, cb, res, n);
+    if (h) fonts_added();
+    return h;
+}
+
 VX_EXPORT HFONT WINAPI vx_CreateFontIndirectW(const LOGFONTW *lf)
 {
     LOGFONTW copy;

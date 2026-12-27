@@ -18,6 +18,7 @@
 #include "../common/vx.h"
 #include "../common/compchain.h"
 #include "compchain.h"
+void dx_no_tear(void *real);     /* hook.c: the object ends now; its private data lies in something that may outlive it */
 #include <d3d11.h>
 #include <dwmapi.h>
 
@@ -290,6 +291,7 @@ static ULONG STDMETHODCALLTYPE cc_Release(IDXGISwapChain1 *p)
     chain *c = (chain *)p;
     LONG n = InterlockedDecrement(&c->refs);
     if (!n) {
+        if (c->data) dx_no_tear(c);     /* (Direct3D may keep the query, which holds it, for a while) */
         REL(c->win); REL(c->buf); REL(c->data); REL(c->ctx); REL(c->dev); REL(c->fac);
         DeleteCriticalSection(&c->show);
         DeleteCriticalSection(&c->where);
