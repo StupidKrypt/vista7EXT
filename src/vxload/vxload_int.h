@@ -12,7 +12,7 @@
  *   tls.c                      TLS goes to secvx.dll
  *   start.c                    the programs this one starts; reports
  * and only in some builds (build.sh):
- *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest
+ *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest; GDI+ 1.1
  *   os_vista_loadlib.c         Vista: LoadLibraryEx after SetDefaultDllDirectories
  *   os_vista_openkeyex.c       Vista: NtOpenKeyEx in ntdll's export table
  *   os_vista_win7_token.c      Vista, 7: token questions from Windows 8
@@ -130,6 +130,7 @@ void reports_begin(void);                 /* "this program runs", to the service
 
 /* the per-Windows parts */
 void correct_load_from(void);             /* os_vista_actctx.c */
+void newer_gdiplus(void);
 void kernel32_loaded(BYTE *base, const UNICODE_STRING *full);  /* os_vista_loadlib.c */
 void list_open_key_ex(void);              /* os_vista_openkeyex.c */
 void token_hook(void);                    /* os_vista_win7_token.c */

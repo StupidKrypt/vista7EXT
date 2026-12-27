@@ -80,13 +80,15 @@ static struct { const char *from, *to; int state, empty; } g_new[] = {
 /* does <dir (count characters)><name> exist? dir: a Win32 path with its "\" */
 static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
 {
-    static const WCHAR pre[] = L"\\??\\";
+    static const WCHAR local[] = L"\\??\\", share[] = L"\\??\\UNC\\";
+    const WCHAR *pre = local;
     WCHAR path[MAX_PATH + 128];
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     FILE_BASIC_INFORMATION fbi;
     SIZE_T n = 0, i;
     if (count > MAX_PATH || slen(name) > 100) return FALSE;
+    if (count > 2 && dir[0] == '\\' && dir[1] == '\\') { pre = share; dir += 2; count -= 2; }      /* \\server\share\... */
     for (i = 0; pre[i]; i++) path[n++] = pre[i];
     for (i = 0; i < count; i++) path[n++] = dir[i];
     for (i = 0; name[i]; i++) path[n++] = (unsigned char)name[i];
@@ -134,7 +136,8 @@ BOOL planted(const char *name)
     BOOL yes;
     for (i = 0; i < sizeof(seen) / sizeof(seen[0]) && seen[i].name; i++) if (seen[i].name == name) return seen[i].yes;
     while (n > pre && img->Buffer[n - 1] != '\\') n--;
-    yes = in_program_dir(name) && !is_system_dir(img->Buffer + pre, n - pre);
+    /* (a folder too long to look into: it may be there) */
+    yes = (n - pre > MAX_PATH || in_program_dir(name)) && !is_system_dir(img->Buffer + pre, n - pre);
     if (yes) trace("a file with the name of a VistaExt DLL is in the program's folder: not used", name, NULL);
     if (i < sizeof(seen) / sizeof(seen[0])) { seen[i].yes = yes; seen[i].name = name; }
     return yes;
@@ -284,7 +287,7 @@ static const char *new_name(const char *dll, const thunks *t)
     for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (!ieq(dll, g_map[m].from)) continue;
         if (!vx_companion_here(g_map[m].ordinals)) return NULL;
-        if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(dll, t))) return NULL;
+        if ((g_map[m].ordinals & VX_FEW) && (!wants_added(dll, t) || in_program_dir(dll))) return NULL;
         if ((g_map[m].ordinals & VX_OWN) && in_program_dir("dxgi.dll") && in_program_dir(dll)) return NULL;
         if (!(g_map[m].ordinals & VX_NUMBERS))
             for (k = 0; thunk_at(t, k, &nm); k++)
@@ -414,6 +417,9 @@ static void rewrite_image(BYTE *base)
             DWORD trva = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
             thunks t = { base, trva, img_sz, is64, FALSE, 0 };
             const char *to;
+#if VX_OS < 601
+            if (rva_ok(img_sz, id->Name, 12) && ieq((const char *)base + id->Name, "gdiplus.dll")) newer_gdiplus();
+#endif
             if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
             if (!rva_ok(img_sz, id->Name, 2) || !rva_ok(img_sz, trva, is64 ? 8 : 4) ||
                 !(to = target((const char *)base + id->Name, &t))) continue;
@@ -450,6 +456,9 @@ static void rewrite_image(BYTE *base)
             t.base = base; t.rva = int_rva; t.img_sz = img_sz;
             t.is64 = is64; t.is_va = !is_rva; t.va_base = vbase;
             if (!rva_ok(img_sz, name_rva, 2) || !rva_ok(img_sz, int_rva, is64 ? 8 : 4)) continue;
+#if VX_OS < 601
+            if (rva_ok(img_sz, name_rva, 12) && ieq((const char *)base + name_rva, "gdiplus.dll")) newer_gdiplus();
+#endif
             if ((to = target((const char *)base + name_rva, &t))) {
                 rename_import(base, name_rva, to);
                 if (dd[7]) { DWORD zero = 0; poke_batch(&dd[7], &zero, sizeof(zero)); }
