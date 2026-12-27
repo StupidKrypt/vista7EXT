@@ -78,9 +78,16 @@ Some parts have a script of their own, called by `run_wine.sh` and quick to run 
 | `tests/xaudio2/run.sh` | XAudio2 on a sound device in the test's own memory (nothing is heard) |
 | `tests/backport/run.sh [section...]` | the functions added from newer Windows; `bpmain.c` lists the sections |
 | `tests/lacking/run.sh` | a program that imports a function nobody has starts, and is told "not supported" |
+| `tests/ownicu/run.sh` | A program's own `icuuc.dll` is used, unless it is Windows 10's, which only points to `icu.dll` |
 | `tests/d3d12/run.sh`, `tests/owndx/run.sh` | Direct3D 12 is not claimed without one that works; a game's own graphics DLLs are used |
 | `tests/runtimes/prereq.sh` | the "Missing updates" list |
 | `tests/avx/run.sh` | AVX in software |
+| `tests/avx` loops (`plain.h`) | the ordinary instructions between AVX ones |
+| `tests/clock/run.sh` | the fast counter against a made-up timer: steps, sleep, several threads |
+| `tests/tls/run.sh` | `src/secvx/tls.c` against a server in the same process: closed by the server, no TLS, order of ciphers, sessions |
+| `tests/copy/run.sh` | copying and filling memory: every length and alignment, overlaps |
+| `tests/msix/unpack.sh` | unpacking against zlib, damaged data |
+| `tests/deploy/run.sh` | Windows' package manager, `Uri`, a package's signature, starting by a package's name |
 
 Under `gamescope --backend headless --` none of them shows a window.
 
@@ -130,6 +137,8 @@ Besides the full suite on all eight, a release needs these:
 | `dotnet.cmd` | the 64-bit ones | exceptions and COM in .NET 8, 9 and 10 programs (`tests/vm/dotnet`, built with `dotnet publish`) |
 | `private.cmd` | any | private data in logs and reports: an older VistaExt writes them, the new one cleans them and writes none |
 | `msix.cmd` | the 64-bit ones, vista32 | Windows 10 packages, good and forged; Claude's own |
+| `claudesetup.cmd` | the 64-bit ones | Claude's own setup from the download to its window (network) |
+| `counter.cmd` | vista32, vista64, win7x64 | the fast counter against Windows' own; `VX_VM_CPU=host,migratable=no,+invtsc`, or the VM hides the processor's constant counter |
 | `lacking.cmd` | all | a program that imports a function nobody has starts |
 | `tlslocal.cmd` | 64-bit, win81x86 | long TLS transfers with VistaExt's TLS |
 | `ws.cmd` | vista32, win7x86 | WebSockets |
@@ -138,6 +147,16 @@ Besides the full suite on all eight, a release needs these:
 | `opwin.cmd`, `opdesk.cmd` | vista64, win7x64 | opencode's desktop app: started from a folder and asked "hi"; installed from Downloads |
 | `opprobe.cmd` | vista64, win7x64 | what a program made with Bun does at start, one step at a time (`opprobe.js` as `opprobe\p.js`) |
 | `backport.cmd` with `memory vt` in `cd\sections.txt` | all | Windows 10's screen codes in the command window |
+| `apps.cmd`, `setups.cmd` | the 64-bit ones | a folder of programs, or of their installers, with a `list.txt`: installed, started, a picture and the texts of the windows. Look at the pictures: a window that hangs or shows an error counts as a window |
+| `ffinst.cmd` | the 64-bit ones, vista32 | Mozilla's installers, online and full, from Downloads (network) |
+| `upx.cmd` | vista64, win7x64 | programs packed with UPX (Rufus) |
+| `hang.cmd` | vista64 | a program whose window does not answer: where every thread stands, who has the loader's lock and what that one waits for (`tests/hw/vxhang.c`) |
+| `trustlock.cmd` | vista64, win7x64 | signatures checked while a DLL is loaded and on another thread at once: Windows alone stands still on Vista and 7, with VistaExt it goes on |
+| `pipe.cmd` | any | who may ask the service for what |
+| `looks.cmd` | any | a picture of each window of VistaExt |
+| `gdipstart.cmd` | vista32, vista64 | GDI+ 1.1 for a program that links to it |
+| `ocinst.cmd`, `ocport.cmd` | vista64, win7x64 | opencode's setup from Downloads; its desktop app opened again after it was closed or ended |
+| `conlist.cmd`, `bunport.cmd`, `bunquit.cmd`, `pwsh.cmd` | 64-bit | programs in a command window that start others; Bun's servers and its end; PowerShell 7 |
 
 ## 3. The hardware kit: hours of testing on a real PC
 

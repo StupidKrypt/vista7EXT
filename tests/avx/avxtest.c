@@ -5,6 +5,7 @@
  * the handler is called by RaiseException's record). */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
+BOOL in_sandbox(void) { return FALSE; }
 #include "../../src/kernelvx/avxemu.c"
 
 typedef struct { BYTE y[16][32]; ULONGLONG g[16]; DWORD mx, pad; ULONGLONG fl; } state;
@@ -311,7 +312,7 @@ static void guards(void)
     vx_memset(c, 0, sizeof(*c));
     c->ContextFlags = CONTEXT_ALL;
     vx_memcpy(g_code, one_, sizeof(one_));
-    ok_(!notify(0, (void *)on_dll, NULL, &cookie) && !guard_near(), L"nothing protected here", 0);
+    ok_(!notify(0, (void *)on_dll, NULL, &cookie) && !guard_loaded() && !guard_folder(), L"nothing protected here", 0);
     ok_(!file_guarded(GetModuleHandleW(NULL)) && !file_guarded(GetModuleHandleW(L"kernel32.dll")) && !file_guarded(GetModuleHandleW(L"ntdll.dll")), L"ordinary code is not taken for encrypted", 0);
     enc = LoadLibraryW(DLLS L"enc" ARCH);
     ok_(enc && file_guarded(enc) && guarded((ULONG_PTR)enc + 0x1010) && !guarded((ULONG_PTR)g_code), L"encrypted code is seen, other code goes on", GetLastError());
@@ -335,9 +336,11 @@ static void guards(void)
     ok_(FreeLibrary(plain) && !GetModuleHandleW(L"cabinet.dll") && !known_fine(end), L"and forgotten when it is unloaded", 0);
     plain = LoadLibraryW(DLLS L"BEClient_test" ARCH);
     *ip_of(c) = (ULONG_PTR)g_code;
-    ok_(plain && raise(c, &e) == EXCEPTION_CONTINUE_SEARCH && *ip_of(c) == (ULONG_PTR)g_code && e.ExceptionCode == 0xC000001D && guard_near() /* sees it among the loaded ones */,
+    ok_(plain && raise(c, &e) == EXCEPTION_CONTINUE_SEARCH && *ip_of(c) == (ULONG_PTR)g_code && e.ExceptionCode == 0xC000001D && (guard_loaded() || guard_folder()) /* sees it among the loaded ones */,
         L"an anti-cheat's DLL is loaded: passed on from then on", GetLastError());
 }
+
+#include "plain.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -357,6 +360,7 @@ int wmain(int argc, WCHAR **argv)
     ok_(g_tried > 100000 && done > 250 && !g_bad, L"the same as the processor; different", g_bad);
     con_print(L"        (%d instructions tried, %d opcodes of this processor's %d; %d exceptions, %d passed on)\r\n", g_tried, done, ops, g_traps, g_passed);
     in_a_program();
+    plains();
     guards();
     return g_bad != 0;
 }

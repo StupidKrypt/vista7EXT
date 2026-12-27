@@ -25,7 +25,7 @@ for a in $1; do
         "${cc[@]}" -shared "$O/old.c" "$O/old.def" -o "$F/$d.dll" -Wl,--entry=${u}DllMain$([ $a = x86 ] && echo @12) || { echo "FAIL: old $d"; exit 1; }; done
     for os in vista:600 win7:601 win8:602; do
         b=${os%:*}-$a
-        "${cc[@]}" -DVX_OS=${os#*:} tests/owndx/names.c src/vxload/{imports,apisets,util,lacking}.c -o "$O/names.exe" -Wl,--entry=${u}main -Wl,--subsystem,console -lntdll -lkernel32 -lmsvcrt &&
+        "${cc[@]}" -DVX_OS=${os#*:} tests/owndx/names.c src/vxload/{imports,apisets,util,lacking}.c $([ ${os#*:} = 600 ] && echo src/vxload/os_vista_actctx.c) -o "$O/names.exe" -Wl,--entry=${u}main -Wl,--subsystem,console -lntdll -lkernel32 -lmsvcrt &&
         "${cc[@]}" tests/owndx/ask.c -o "$O/ask.exe" -Wl,--entry=${u}main -Wl,--subsystem,console -lkernel32 -lmsvcrt || { echo "FAIL: does not build"; exit 1; }
         cp out/$b/*.dll "$S/" 2>/dev/null; cp out/$b/*.dll "$F/"
         for own in none dxgi d3d11 both; do

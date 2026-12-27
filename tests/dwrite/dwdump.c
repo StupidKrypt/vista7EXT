@@ -493,6 +493,40 @@ static void t_native(void)
         hr = IDWriteTextAnalyzer_GetGdiCompatibleGlyphPlacements(an, text, map, tp, 11, g, gp, n, (IDWriteFontFace *)f, 16.0f, 1.0f, NULL, FALSE, FALSE, FALSE, &sa, L"en-us", NULL, NULL, 0, adv, off);
         P("NUM gdi placements %d", (int)hr); for (i = 0; !hr && i < n; i++) P(" %.3f", adv[i]); end_line();
     }
+    {   /* the newer analyzer's (7 with its platform update, 8 and later) with VistaExt's face and Windows' own: the same answers */
+        IDWriteTextAnalyzer1 *a1 = NULL; IDWriteTextAnalyzer2 *a2 = NULL; IDWriteFontFace *two[2] = { (IDWriteFontFace *)f, NULL };
+        IDWriteFontFile *ff = file_of(L"LiberationSans-Regular.ttf"); int w;
+        IDWriteFactory_CreateFontFace(f0, DWRITE_FONT_FACE_TYPE_TRUETYPE, 1, &ff, 0, 0, &two[1]);
+        IDWriteTextAnalyzer_QueryInterface(an, &IID_IDWriteTextAnalyzer1, (void **)&a1);
+        IDWriteTextAnalyzer_QueryInterface(an, &IID_IDWriteTextAnalyzer2, (void **)&a2);
+        P("INFO analyzer1 %d analyzer2 %d", a1 != NULL, a2 != NULL); end_line();
+        if (a1 && two[1]) {
+            static struct { HRESULT h[8]; DWRITE_JUSTIFICATION_OPPORTUNITY jo[32]; FLOAT ja[32]; DWRITE_GLYPH_OFFSET jo2[32]; INT32 base; BOOL there, simple; UINT32 upto; UINT16 ix[32];
+                            FLOAT aa[32]; DWRITE_GLYPH_OFFSET ao[32]; UINT32 jn, tags; UINT16 cl[32], jg[32]; DWRITE_FONT_FEATURE_TAG tag[64]; UINT8 on[32]; } r[2];
+            static DWRITE_SCRIPT_ANALYSIS latin;
+            static DWRITE_GLYPH_OFFSET zero[32]; static FLOAT ten[32];
+            memset(r, 0, sizeof(r));
+            for (i = 0; i < 32; i++) ten[i] = 10.0f;
+            latin.script = 49;                                /* (any that is not 0: read as an address when the wrong method is taken) */
+            for (w = 0; w < 2; w++) {
+                r[w].h[0] = a1->lpVtbl->GetBaseline(a1, two[w], DWRITE_BASELINE_ROMAN, FALSE, TRUE, latin, L"en-us", &r[w].base, &r[w].there);
+                r[w].h[1] = a1->lpVtbl->GetTextComplexity(a1, text, 11, two[w], &r[w].simple, &r[w].upto, r[w].ix);
+                r[w].h[2] = a1->lpVtbl->GetJustificationOpportunities(a1, two[w], 16.0f, latin, 11, n, text, map, gp, r[w].jo);
+                r[w].h[3] = a1->lpVtbl->JustifyGlyphAdvances(a1, 200.0f, n, r[w].jo, ten, zero, r[w].ja, r[w].jo2);
+                r[w].h[4] = a1->lpVtbl->GetJustifiedGlyphs(a1, two[w], 16.0f, latin, 11, n, 32, map, g, ten, r[w].ja, zero, gp, &r[w].jn, r[w].cl, r[w].jg, r[w].aa, r[w].ao);
+                if (a2) {
+                    r[w].h[5] = a2->lpVtbl->GetTypographicFeatures(a2, two[w], latin, L"en-us", 64, &r[w].tags, r[w].tag);
+                    r[w].h[6] = a2->lpVtbl->CheckTypographicFeature(a2, two[w], latin, L"en-us", DWRITE_FONT_FEATURE_TAG_KERNING, n, g, r[w].on);
+                }
+            }
+            P("INFO analyzer answers"); for (i = 0; i < 7; i++) P(" %08lx", (long)r[0].h[i]); P(" simple %d %u baseline %d", r[0].simple, r[0].upto, r[0].base); end_line();
+            check("the newer analyzer with VistaExt's face: as with Windows' own", !memcmp(&r[0], &r[1], sizeof(r[0])));
+            check("... and GetTextComplexity answers", r[0].h[1] == S_OK && r[0].upto > 0);
+        }
+        if (a1) IDWriteTextAnalyzer1_Release(a1);
+        if (a2) IDWriteTextAnalyzer2_Release(a2);
+        if (two[1]) IDWriteFontFace_Release(two[1]);
+    }
     IDWriteFactory_GetGdiInterop(f0, &gdi);
     memset(&lf, 0, sizeof(lf));
     hr = IDWriteGdiInterop_ConvertFontFaceToLOGFONT(gdi, (IDWriteFontFace *)f, &lf); P("logfont %08lx %ld ", (long)hr, lf.lfWeight); wide(lf.lfFaceName); end_line();

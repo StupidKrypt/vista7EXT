@@ -35,7 +35,9 @@ start "" /wait "%VX%\VistaExtSetup.exe" /uninstall /quiet
 ping -n 8 127.0.0.1 >nul
 if exist "%SystemRoot%\System32\mscpvx.dll" (call :bad "uninstalling leaves them") else call :ok "uninstalling takes them away"
 reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\VC_redist.%A%.exe" >nul 2>&1 && call :bad "its entry stays" || call :ok "and their entry"
->> "%LOG%" echo RESULT: %OKN% ok, %BAD% failed
+>> "%LOG%" echo RESULT: %OKN% passed, %BAD% failed
+(echo done)>COM1
+shutdown /s /t 5 /f
 exit /b
 :ok
 set /a OKN+=1

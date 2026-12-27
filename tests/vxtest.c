@@ -795,6 +795,15 @@ static void test_program_imports(void)
                   L"AES-ECB key by pseudo-handle, without a buffer of its own");
             if (key) CHECK(!delkey(key), L"BCryptDestroyKey");
             CHECK(!pbk(0xA1, (BYTE *)"password", 8, (BYTE *)"salt", 4, 4096, a, 20, 0) && !memcmp(a, pbo, 20), L"BCryptDeriveKeyPBKDF2 (HMAC-SHA-1)");
+            {   /* the same with a provider for hashes that are used again (Windows 8's flag) */
+                NTSTATUS (WINAPI *open)(void **, LPCWSTR, LPCWSTR, ULONG) = (void *)any(L"bcrypt.dll", "BCryptOpenAlgorithmProvider");
+                NTSTATUS (WINAPI *shut)(void *, ULONG) = (void *)any(L"bcrypt.dll", "BCryptCloseAlgorithmProvider");
+                void *alg = NULL;
+                memset(a, 0, sizeof(a));
+                CHECK(open && shut && !open(&alg, L"SHA1", NULL, 0x28) && !pbk((ULONG_PTR)alg, (BYTE *)"password", 8, (BYTE *)"salt", 4, 4096, a, 20, 0) &&
+                      !memcmp(a, pbo, 20), L"... and with a provider opened for reusable hashes");
+                if (alg) shut(alg, 0);
+            }
             key = NULL;
             CHECK(!pair(0xF1, &key, 256, 0) && key, L"an ECDSA key pair by the pseudo-handle without a curve");
             if (key) delkey(key);
@@ -1329,6 +1338,26 @@ static void behaviour_checks(void)
             CHECK(!psr(r, 9) && GetLastError() == ERROR_INVALID_PARAMETER, L"PowerSetRequest: unknown type refused");
             CHECK(!psr((HANDLE)(ULONG_PTR)0x1234, 0) && GetLastError() == ERROR_INVALID_HANDLE, L"PowerSetRequest: not a request handle");
             CloseHandle(r);
+            {   /* one request after another for hours, as a browser makes them for videos: the closed ones make room */
+                HANDLE keep[200];
+                int i, bad = 0;
+                for (i = 0; i < 200; i++) {
+                    HANDLE q = pcr(&rc);
+                    if (q == INVALID_HANDLE_VALUE || !psr(q, 0) || !pcl(q, 0)) bad++;
+                    if (q != INVALID_HANDLE_VALUE) CloseHandle(q);
+                    keep[i] = CreateEventW(NULL, FALSE, FALSE, NULL);      /* (the number is taken by something else) */
+                }
+                CHECK(!bad, L"PowerCreateRequest: 200 requests one after another");
+                for (i = 0; i < 200; i++) CloseHandle(keep[i]);
+                {   /* 100 open at once, set and cleared after others came */
+                    HANDLE q[100];
+                    for (i = 0; i < 100; i++) q[i] = pcr(&rc);
+                    for (bad = 0, i = 0; i < 60; i++) if (!psr(q[i], 1)) bad++;
+                    for (i = 0; i < 60; i++) if (!pcl(q[i], 1)) bad++;
+                    CHECK(!bad, L"PowerCreateRequest: 100 open requests");
+                    for (i = 0; i < 100; i++) CloseHandle(q[i]);
+                }
+            }
         }
     }
 

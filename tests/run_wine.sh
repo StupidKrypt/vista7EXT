@@ -236,6 +236,9 @@ tests/update/run.sh; expect "Check for updates" 0 $?
 note "A folder the user registered gets VistaExt, also a game's"
 tests/userfolder/run.sh; expect "User-registered folders override VistaExt's own exclusions" 0 $?
 tests/refusal/run.sh; expect "Programs that say this Windows is too old are told a newer one" 0 $?
+tests/refuses/run.sh; expect "Installers that would only refuse this Windows are seen before they start" 0 $?
+tests/private/run.sh; expect "Reports and logs keep names and passwords out" 0 $?
+tests/ifeo/run.sh; expect "Registrations that were stopped half-way are put right" 0 $?
 note "vxrun: which program a name alone starts"
 tests/vxrun/run.sh; expect "vxrun never starts another folder's program of the same name" 0 $?
 note "Windows 8: a child whose ntdll a browser's sandbox has changed gets VistaExt too"
@@ -259,6 +262,8 @@ tests/uses/run.sh; expect "The lists of what a program uses and what VistaExt la
 
 note "Windows 10's packages (.msix, .appx, bundles)"
 tests/msix/run.sh; expect "Packages are installed, updated, removed; bad ones refused" 0 $?
+tests/msix/unpack.sh; expect "Packages are unpacked as others unpack them" 0 $?
+tests/deploy/run.sh; expect "Setups that install a package themselves (PackageManager)" 0 $?
 
 note "Every file for the system folders carries VistaExt's marker"
 tests/package/run.sh; expect "Files for System32/SysWOW64 carry the ownership marker" 0 $?
@@ -279,9 +284,15 @@ note "XAudio2 2.8 and 2.9 (on a sound device in memory: nothing is heard)"
 tests/xaudio2/run.sh; expect "XAudio2 plays, mixes and survives a lost device" 0 $?
 note "Games with graphics DLLs of their own (DXVK, ReShade)"
 tests/owndx/run.sh; expect "A game's own dxgi.dll and d3d11.dll are used" 0 $?
+tests/ownfwd/run.sh; expect "A program's own DLL that passes functions on gets VistaExt's" 0 $?
+tests/gdifont/run.sh; expect "Fonts a program adds itself are used" 0 $?
+tests/ownicu/run.sh; expect "A program's own icuuc.dll is used, unless it is an empty one from Windows 10" 0 $?
 note "Direct2D without a 3D driver, its newer functions, WIC's class of Windows 8"
 tests/d2d/run.sh; expect "Direct2D and WIC answer as on Windows 8 and later" 0 $?
 tests/avx/run.sh; expect "AVX in software gives the processor's results" 0 $?
+tests/clock/run.sh; expect "The performance counter from the processor: right, never back, fast" 0 $?
+tests/tls/run.sh; expect "TLS: after the server has closed, answers that are not TLS, ciphers, how long a session is kept" 0 $?
+tests/copy/run.sh; expect "copying, filling and comparing memory: right for every size and place" 0 $?
 tests/stdhandles/run.sh; expect "Standard handles that are none are cleared" 0 $?
 
 note "PathCch against Windows 8's answers"

@@ -85,6 +85,20 @@ int wmain(int argc, WCHAR **argv)
         { L"C:\\Users\\Al\\x", L"C:\\Users\\**\\x" },
         { L"{\"access_token\": \"abc.def\", \"n\":1}", L"{\"access_token\": \"***\", \"n\":1}" },
         { L"Authorization: Bearer abc.def-g", L"Authorization: Bearer ***" },
+        /* the ways logs and settings write them */
+        { L"password = geheim x", L"password = *** x" },
+        { L"password = \"a b\" x", L"password = *** x" },
+        { L"a.exe --token = abc", L"a.exe --token = ***" },
+        { L"Password: geheim\nnext", L"Password: ***\nnext" },
+        { L"token:abcd", L"token:***" },
+        { L"{\"password\" : \"geheim\"}", L"{\"password\" : \"***\"}" },
+        { L"{'password': 'it is', 'n': 'x'}", L"{'password': '***', 'n': 'x'}" },
+        { L"<password>geheim</password><n>x</n>", L"<password>***</password><n>x</n>" },
+        { L"Authorization: Basic dXNlcjpw\r\nHost: x", L"Authorization: Basic ***\r\nHost: x" },
+        { L"proxy-authorization: abcdef", L"proxy-authorization: ***" },
+        { L"{\"Authorization\": \"Basic dXNl\"}", L"{\"Authorization\": \"***\"}" },
+        { L"Login: failed; if (token == null) std::token::x <token> y", L"Login: failed; if (token == null) std::token::x <token> y" },
+        { L"password: ", L"password: " },
         { L"System.Private.CoreLib, PublicKeyToken=7cec85d7bea7798e", L"System.Private.CoreLib, PublicKeyToken=7cec85d7bea7798e" },
         { L"owner S-1-5-21-111-222-333-1001 and S-1-5-18", L"owner S-1-5-21-***-1001 and S-1-5-18" },
         /* this PC's own names, wherever they stand (the test calls them "Janedoe" and "LAPTOP-J1") */
@@ -98,6 +112,9 @@ int wmain(int argc, WCHAR **argv)
         int got = vx_refusal_asks(cases[i].t);
         con_print(L"%s %d (want %d): %s\r\n", got == cases[i].want ? L"ok  " : L"BAD ", got, cases[i].want, cases[i].t);
         bad += got != cases[i].want;
+    }
+    if (!vx_code_refuses(1654) || vx_code_refuses(0) || vx_code_refuses(1) || vx_code_refuses(1602) || vx_code_refuses(1603) || vx_code_refuses(3010)) {
+        con_print(L"BAD: the exit code of a refusal\r\n"); bad++;
     }
     for (i = 0; i < sizeof(quits) / sizeof(quits[0]); i++) {
         BOOL got = vx_closed_over_version(quits[i].gui, quits[i].read, quits[i].said, quits[i].other, quits[i].ran, quits[i].code);

@@ -249,6 +249,9 @@ sc query VistaExtAuto | find "RUNNING" >nul
 call :expect "VistaExt's service runs (hidden, no window)" 0 !errorlevel!
 sc qc VistaExtAuto | find "DELAYED" >nul
 call :expect "the service starts with Windows, not delayed (programs started at sign-in need it)" 1 !errorlevel!
+rem Whoever can add an instance of the service's pipe answers other people's requests
+"%B%\pipetest.exe" > "%R%\pipetest.txt" 2>&1
+call :expect "an ordinary user can ask the service, but not answer in its name" 0 !errorlevel!
 rem Windows 8 starts with its Start screen: to the desktop
 if "%CV%"=="6.2" (
     2>nul >COM1 echo KEYS meta_l-d
@@ -1243,6 +1246,18 @@ ping -n 3 127.0.0.1 >nul
 reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%DL%\vxomaha-setup.exe" 2>nul | findstr /r /c:"REG_SZ *setup$" >nul
 call :expect "an online setup of Google's Omaha (it runs by itself) is told the version, not only watched" 0 !errorlevel!
 del /f /q "%DL%\vxomaha-setup.exe" >nul 2>&1
+rem (Firefox's and Thunderbird's installers: compressed, so nothing in them says that they refuse this Windows)
+> "%T%\mozilla.txt" echo ;^^!@Install@^^!UTF-8^^!
+>> "%T%\mozilla.txt" echo Title="Mozilla Firefox"
+copy /y /b "%B%\spawnnative.exe" + "%T%\mozilla.txt" "%DL%\vxmoz-setup.exe" >nul
+for /l %%w in (1,1,20) do (reg query "%IFEO%\vxmoz-setup.exe" /v VistaExt >nul 2>&1 || ping -n 2 127.0.0.1 >nul)
+ping -n 3 127.0.0.1 >nul
+rem (no exclamation mark in the pattern: cmd took the file name for a part of a variable, and find waited for the keyboard)
+find "@Install@" "%T%\mozilla.txt" >nul <nul
+call :expect "(the mark is in the file)" 0 !errorlevel!
+reg query "HKLM\SOFTWARE\VistaExt\Memory" /v "%DL%\vxmoz-setup.exe" 2>nul | findstr /r /c:"REG_SZ *setup$" >nul
+call :expect "Mozilla's installer is told the version, not only watched" 0 !errorlevel!
+del /f /q "%DL%\vxmoz-setup.exe" >nul 2>&1
 call :run 60 "%DL%\vxnative-setup.exe"
 call :expect "... and it runs unchanged" 2 !RC!
 call :run 90 "%DL%\vxnative-setup.exe" "%B%\vxtest.exe" /squirrel

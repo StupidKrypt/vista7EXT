@@ -143,6 +143,28 @@ void t_files11(void)
 static volatile LONG g_apc;
 static void CALLBACK apc(ULONG_PTR v) { g_apc += (LONG)v; }
 
+/* the places and time zones Windows lists */
+static BOOL (WINAPI *g_geo)(DWORD, void *, LPARAM);
+static int g_geos, g_inner;
+static BOOL CALLBACK geo_in(PWSTR n, LPARAM lp) { return ++g_inner < 3; }
+static BOOL CALLBACK geo_out(PWSTR n, LPARAM lp) { if (!g_geos++) OK(g_geo(16, (void *)geo_in, 0)); return g_geos < 5; }
+static void lists(void)
+{
+    FN(L"kernel32.dll", EnumSystemGeoNames, BOOL, (DWORD, void *, LPARAM));
+    FN(L"advapi32.dll", EnumDynamicTimeZoneInformation, DWORD, (DWORD, void *));
+    if (pEnumSystemGeoNames && !bp_wine) {                  /* (a call inside a call) */
+        g_geo = pEnumSystemGeoNames;
+        OK(pEnumSystemGeoNames(16, (void *)geo_out, 0)); EQ(g_inner, 3); EQ(g_geos, 5);
+    }
+    if (pEnumDynamicTimeZoneInformation) {                  /* none without its name, however long that is */
+        DYNAMIC_TIME_ZONE_INFORMATION z;
+        DWORD i;
+        for (i = 0; !pEnumDynamicTimeZoneInformation(i, &z); i++)
+            if (!z.StandardName[0] || !z.DaylightName[0]) { INFO(L"  %s has no name\r\n", z.TimeZoneKeyName); OK(!"a time zone has its name"); }
+        OK(i > 50);
+    }
+}
+
 void t_new11(void)
 {
     FN(k32, QueryVirtualMemoryInformation, BOOL, (HANDLE, PVOID, INT, PVOID, SIZE_T, SIZE_T *));
@@ -233,6 +255,7 @@ void t_new11(void)
         FAILS(pQueryOptionalDelayLoadedAPI(GetModuleHandleW(NULL), "version.dll", "NoSuchFunction", 0), ERROR_PROC_NOT_FOUND);
         OK(!pQueryOptionalDelayLoadedAPI(GetModuleHandleW(NULL), "vxnone.dll", "X", 0));
     }
+    lists();
 }
 
 /* packages: no desktop program is in one */

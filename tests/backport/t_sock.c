@@ -92,6 +92,8 @@ void t_sock(void)
     FN(ws, accept, SOCKET, (SOCKET, void *, int *));
     FN(ws, setsockopt, int, (SOCKET, int, int, const char *, int));
     FN(ws, closesocket, int, (SOCKET));
+    FN(ws, getpeername, int, (SOCKET, void *, int *));
+    FN(ws, getsockname, int, (SOCKET, void *, int *));
     WSADATA wd;
     un_t a, b;
     WCHAR file[MAX_PATH];
@@ -117,6 +119,18 @@ void t_sock(void)
     EQ(pbind(y, &a, sizeof(a)), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEADDRINUSE);
     pclosesocket(y);
 
+    /* who is at the other end: nobody yet; then the listener's file */
+    c = psocket(1, SOCK_STREAM, 0);
+    n = sizeof(b);
+    EQ(pgetpeername(c, &b, &n), SOCKET_ERROR); EQ(WSAGetLastError(), WSAENOTCONN);
+    EQ(pconnect(c, &a, sizeof(a)), 0);
+    d = paccept(l, NULL, NULL);
+    vx_memset(&b, 0, sizeof(b)); n = sizeof(b);
+    EQ(pgetpeername(c, &b, &n), 0); EQ(b.af, 1);
+    n = 4;
+    EQ(pgetsockname(l, &b, &n), SOCKET_ERROR); EQ(WSAGetLastError(), WSAEFAULT);
+    pclosesocket(c); pclosesocket(d);
+
     /* its own people: twice, and one who has said all and gone before the door is opened */
     for (i = 0; i < 2; i++) {
         c = psocket(1, SOCK_STREAM, 0);
@@ -136,6 +150,28 @@ void t_sock(void)
     OK(d != INVALID_SOCKET); EQ(recv(d, buf, 3, MSG_WAITALL), 3); EQ(buf[0], 'b');
     pclosesocket(d);
 
+    /* a listener by a name without a folder: it is found after the program has changed its folder too */
+    {
+        un_t rel, abs;
+        WCHAR was[MAX_PATH], f2[MAX_PATH], win[MAX_PATH];
+        SOCKET l2 = psocket(1, SOCK_STREAM, 0);
+        GetCurrentDirectoryW(MAX_PATH, was); GetWindowsDirectoryW(win, MAX_PATH);
+        vx_memset(&rel, 0, sizeof(rel)); vx_memset(&abs, 0, sizeof(abs)); rel.af = abs.af = 1;
+        vx_memcpy(rel.path, "rel.sock", 9);
+        vx_wcscpyn(f2, bp_tmp, MAX_PATH); vx_wcscatn(f2, L"rel.sock", MAX_PATH);
+        WideCharToMultiByte(CP_UTF8, 0, f2, -1, abs.path, sizeof(abs.path), NULL, NULL);
+        DeleteFileW(f2);
+        SetCurrentDirectoryW(bp_tmp);
+        EQ(pbind(l2, &rel, sizeof(rel)), 0); EQ(listen(l2, 8), 0);
+        SetCurrentDirectoryW(win);
+        c = psocket(1, SOCK_STREAM, 0);
+        EQ(pconnect(c, &abs, sizeof(abs)), 0);
+        on = 1; ioctlsocket(l2, FIONBIO, &on); Sleep(50);
+        d = paccept(l2, NULL, NULL);
+        OK(d != INVALID_SOCKET);
+        pclosesocket(d); pclosesocket(c); pclosesocket(l2);
+        SetCurrentDirectoryW(was); DeleteFileW(f2);
+    }
     if (!bp_vx) { INFO(L"  (Windows' own: no TCP port to look for)\r\n"); goto done; }
     port = port_of(l);
     OK(port != 0);

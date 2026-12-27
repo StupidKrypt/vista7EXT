@@ -73,6 +73,7 @@ static int by_winhttp(WORD port, const WCHAR *path, BOOL post, BOOL cert)
         n = GetLastError();
         con_print(L"  WinHTTP: error %u\r\n", n);
         /* as programs do: the certificate only when it is asked for */
+        if (!cc && !tries && n == ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED) { WinHttpSetOption(r, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, NULL /* WINHTTP_NO_CLIENT_CERT_CONTEXT */, 0); continue; }
         if (cc && tries < 2) { if (n == ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED) WinHttpSetOption(r, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, (void *)cc, sizeof(CERT_CONTEXT)); continue; }
         return 3;
     }
@@ -288,6 +289,57 @@ static int issuers(void)
     return 0;
 }
 
+/* The server asks for a certificate, the program has none: it is told so (once, before anything is sent) and calls again
+ * with the same bytes to go on without one (Microsoft's sample client, libcurl, .NET). With ISC_REQ_USE_SUPPLIED_CREDS it
+ * is not told. */
+static int asked(WORD port, BOOL supplied)
+{
+    SCHANNEL_CRED sc;
+    CredHandle cred;
+    CtxtHandle ctx;
+    BOOL have = FALSE;
+    TimeStamp ts;
+    ULONG attr;
+    DWORD n = 0, told = 0;
+    int k;
+    SECURITY_STATUS st;
+    SOCKET s = dial(port);
+    if (s == INVALID_SOCKET) return 21;
+    vx_memset(&sc, 0, sizeof(sc));
+    sc.dwVersion = SCHANNEL_CRED_VERSION;
+    sc.grbitEnabledProtocols = port == 8450 ? 0x80 : 0x800;
+    sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS;
+    if ((st = AcquireCredentialsHandleW(NULL, (LPWSTR)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &cred, &ts))) return 22;
+    for (;;) {
+        SecBuffer ob = { 0, SECBUFFER_TOKEN, NULL }, ib[2] = { { n, SECBUFFER_TOKEN, g_buf }, { 0, SECBUFFER_EMPTY, NULL } };
+        SecBufferDesc od = { SECBUFFER_VERSION, 1, &ob }, id = { SECBUFFER_VERSION, 2, ib };
+        st = InitializeSecurityContextW(&cred, have ? &ctx : NULL, (LPWSTR)HOST, ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_CONFIDENTIALITY | ISC_REQ_STREAM | ISC_REQ_REPLAY_DETECT |
+                                        ISC_REQ_SEQUENCE_DETECT | ISC_REQ_MANUAL_CRED_VALIDATION | (supplied ? ISC_REQ_USE_SUPPLIED_CREDS : 0), 0, 0, have ? &id : NULL, 0, &ctx, &od, &attr, &ts);
+        con_print(L"  in %u: 0x%08X, out %u, second buffer type %u with %u\r\n", n, st, ob.cbBuffer, ib[1].BufferType, ib[1].cbBuffer);
+        if (st < 0 && st != SEC_E_INCOMPLETE_MESSAGE) return 23;
+        have = TRUE;
+        if (ob.cbBuffer && ob.pvBuffer) { send(s, ob.pvBuffer, (int)ob.cbBuffer, 0); FreeContextBuffer(ob.pvBuffer); }
+        if (st == SEC_I_INCOMPLETE_CREDENTIALS) {
+            if (ob.cbBuffer) return 40;                   /* it must not have gone on by itself */
+            if (++told > 1) return 41;
+            continue;                                     /* the same bytes again */
+        }
+        if (!st) break;
+        if (st != SEC_E_INCOMPLETE_MESSAGE) {
+            DWORD x = n && ib[1].BufferType == SECBUFFER_EXTRA ? ib[1].cbBuffer : 0;
+            memmove(g_buf, g_buf + n - x, x);
+            n = x;
+            if (n) continue;
+        }
+        if ((k = recv(s, (char *)g_buf + n, (int)(sizeof(g_buf) - n), 0)) <= 0) return 24;
+        n += (DWORD)k;
+    }
+    DeleteSecurityContext(&ctx);
+    FreeCredentialsHandle(&cred);
+    closesocket(s);
+    return told == (supplied ? 0u : 1u) ? 0 : 42;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     const WCHAR *w = argc > 1 ? argv[1] : L"";
@@ -311,6 +363,12 @@ int wmain(int argc, WCHAR **argv)
     if (IS("sspi-nodata")) r = by_itself(8445, 0, TRUE, FALSE, FALSE);
     if (IS("sspi-alpn")) r = by_itself(8443, 0x800, FALSE, TRUE, FALSE);
     if (IS("sspi-issuers")) r = issuers();
+    if (IS("winhttp-optional-older")) r = by_winhttp(8449, L"/", FALSE, FALSE);
+    if (IS("wininet-optional-older")) r = by_wininet(8449, L"/", FALSE, FALSE);
+    if (IS("sspi-asked")) r = asked(8447, FALSE);
+    if (IS("sspi-asked-older")) r = asked(8449, FALSE);
+    if (IS("sspi-supplied")) r = asked(8447, TRUE);
+    if (IS("sspi-supplied-older")) r = asked(8449, TRUE);
     if (IS("sspi-cert")) r = by_itself(8444, 0x800, FALSE, FALSE, TRUE);
     con_print(L"  secvx.dll %s\r\n", GetModuleHandleW(L"secvx.dll") ? L"in use" : L"not loaded");
     return r;

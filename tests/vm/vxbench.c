@@ -217,6 +217,32 @@ static void bench_dpi(void)
     report(L"GetDpiForWindow", per_op(now() - t, 200000, 1000000000), L"ns");
 }
 
+static void bench_counter(void)
+{
+    LARGE_INTEGER q;
+    LONGLONG t, last = 0, back = 0;
+    int i;
+    QueryPerformanceCounter(&q); Sleep(200); QueryPerformanceCounter(&q);
+    t = now();
+    for (i = 0; i < 200000; i++) { QueryPerformanceCounter(&q); if (q.QuadPart < last) back++; last = q.QuadPart; }
+    report(L"QueryPerformanceCounter", per_op(now() - t, 200000, 1000000000), L"ns");
+    report(L"QueryPerformanceCounter went back", (DWORD)back, L"times");
+    {   /* against the kernel's, for 3 s: the furthest it was outside of what the kernel said before and after */
+        LONG (NTAPI *real)(LARGE_INTEGER *, LARGE_INTEGER *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryPerformanceCounter");
+        LARGE_INTEGER a, b, f;
+        LONGLONG worst = 0, d, cost = 0;
+        DWORD end = GetTickCount() + 3000, n = 0;
+        while (real && GetTickCount() < end) {
+            real(&a, NULL); QueryPerformanceCounter(&q); real(&b, &f);
+            d = q.QuadPart < a.QuadPart ? a.QuadPart - q.QuadPart : q.QuadPart > b.QuadPart ? q.QuadPart - b.QuadPart : 0;
+            if (d > worst) worst = d;
+            if (n++ < 1000) cost += b.QuadPart - a.QuadPart;
+            if (!(n % 1000)) Sleep(7);
+        }
+        report(L"QueryPerformanceCounter off the kernel's by at most", (DWORD)udiv((ULONGLONG)worst * 1000000000, (ULONGLONG)f.QuadPart), L"ns");
+    }
+}
+
 static void bench_start(void)
 {
     WCHAR exe[MAX_PATH], cmd[MAX_PATH + 20];
@@ -453,6 +479,7 @@ int wmain(int argc, WCHAR **argv)
 #endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     diagnostics();
+    bench_counter();
     bench_start();
     bench_heap();
     bench_heap4();

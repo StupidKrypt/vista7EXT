@@ -124,6 +124,12 @@ void t_iph(void)
                 EQ(ex(&ctx, SECPKG_ATTR_SIZES, &z2, sizeof(z2)), st); EQ(z2.cbMaxToken, z1.cbMaxToken);
                 EQ(exa(&ctx, SECPKG_ATTR_SIZES, &z2, sizeof(z2)), st);
                 OK(ex(&ctx, SECPKG_ATTR_SIZES, &z2, 4) != 0);
+                {   /* what a TLS connection has: too small a place is said to be that, before anything is written */
+                    static const ULONG kinds[] = { 26 /* endpoint bindings */, 35 /* ALPN */, 0x64 /* the cipher */ };
+                    BYTE one[4] = { 0xAA, 0xAA, 0xAA, 0xAA };
+                    unsigned q;
+                    if (bp_vx) for (q = 0; q < 3; q++) { EQ(ex(&ctx, kinds[q], one, 4), SEC_E_BUFFER_TOO_SMALL); EQ(exa(&ctx, kinds[q], one, 4), SEC_E_BUFFER_TOO_SMALL); }
+                }
                 f->DeleteSecurityContext(&ctx);
             }
             f->FreeCredentialsHandle(&cred);

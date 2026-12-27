@@ -212,12 +212,12 @@ build_tools() {   # the in-VM helpers, both architectures, into $VMS/bin
         [ "$arch" = x86_64 ] && CF+=(-fasynchronous-unwind-tables)
         local LF=(--target=$arch-w64-windows-gnu -fuse-ld=lld -nostdlib -L/usr/lib/wine/$winarch-windows
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 -Xlinker --stack -Xlinker 0x100000,0x40000)
-        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/mitigtest.c tests/vm/dbwin.c tests/vm/dllplace.c tests/vm/asuser.c tests/vm/mfwait.c tests/d2d/real.c tests/avx/prog.c; do
+        for c in src/common/console.c src/common/common.c src/common/trace.c src/common/pin.c src/common/format.c tests/vm/nofault.c tests/vm/vmui.c tests/guishot.c tests/msitest.c tests/vm/apitest.c tests/vm/vxdbg.c tests/vm/probe.c tests/vm/pipetest.c tests/vm/conlist.c tests/vm/mitigtest.c tests/vm/dbwin.c tests/vm/dllplace.c tests/vm/asuser.c tests/vm/mfwait.c tests/d2d/real.c tests/avx/prog.c; do
             clang "${CF[@]}" -c "$c" -o "$O/obj/$(basename "${c%.c}").o" || return 1
         done
-        for t in nofault vmui guishot msitest vxdbg probe mitigtest dbwin dllplace asuser mfwait real prog; do
+        for t in nofault vmui guishot msitest vxdbg probe pipetest conlist mitigtest dbwin dllplace asuser mfwait real prog; do
             clang "${LF[@]}" -o "$O/$t.exe" "$O/obj/$t.o" "$O/obj/console.o" "$O/obj/common.o" "$O/obj/trace.o" "$O/obj/pin.o" "$O/obj/format.o" \
-                -lmsi -lkernel32 -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luuid -lnetapi32 || return 1
+                -lmsi -ladvapi32 -lkernel32 -luser32 -lgdi32 -lshell32 -lole32 -luuid -lnetapi32 || return 1
         done
         # apitest imports through API-set DLL names: import libraries for them
         # (SetThreadDescription is Windows 10's, through a contract Vista, 7 and
@@ -608,7 +608,7 @@ cmd_deps() {
     [ -f "$D/base.qcow2" ] || die "no VM $name: run '$0 install $name ...' first"
     arch=$(cat "$D/arch"); case $name in vista*) os=vista ;; win81*) os=win81 ;; win8*) os=win8 ;; *) os=win7 ;; esac
     ( flock 9
-      build_tools >/dev/null || exit 1
+      build_tools >&2 || exit 1
       rm -rf "$S"; mkdir -p "$S/vxvm/bin"
       crlf "$H/deps.cmd" "$S/vxvm/run.cmd"
       cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"; rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"
@@ -659,7 +659,7 @@ cmd_run() {
     [ -f "$D/base.qcow2" ] || die "no VM $name"
     [ -f "$script" ] || die "no $script"
     ( flock 9
-      build_tools >/dev/null || exit 1
+      build_tools >&2 || exit 1
       rm -rf "$S"; mkdir -p "$S/vxvm/bin"
       crlf "$script" "$S/vxvm/run.cmd"
       cp -r "$VMS/bin/x64" "$VMS/bin/x86" "$S/vxvm/bin/"; rm -rf "$S/vxvm/bin/x64/obj" "$S/vxvm/bin/x86/obj"

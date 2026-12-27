@@ -1,8 +1,44 @@
 /* mfplat: the video functions that Windows 7 moved there from Vista's evr.dll
  * (SDL3 looks MFGetStrideForBitmapInfoHeader up for cameras) */
 #include "bp.h"
+#include <mfapi.h>
+#include <mfidl.h>
 #define mf L"mfplat.dll"
 #define FCC(a, b, c, d) ((DWORD)(a) | (DWORD)(b) << 8 | (DWORD)(c) << 16 | (DWORD)(d) << 24)
+
+/* an item on Windows 8's queue for work side by side (5): it has to run (an event-driven capture stops without a word otherwise) */
+typedef struct { IMFAsyncCallback i; HANDLE ran; DWORD queue; } back;
+static HRESULT STDMETHODCALLTYPE b_qi(IMFAsyncCallback *t, REFIID iid, void **o) { *o = t; return S_OK; }
+static ULONG STDMETHODCALLTYPE b_ref(IMFAsyncCallback *t) { return 2; }
+static HRESULT STDMETHODCALLTYPE b_par(IMFAsyncCallback *t, DWORD *f, DWORD *q) { *f = 0; *q = ((back *)t)->queue; return S_OK; }
+static HRESULT STDMETHODCALLTYPE b_run(IMFAsyncCallback *t, IMFAsyncResult *r) { SetEvent(((back *)t)->ran); return S_OK; }
+static void t_queue(void)
+{
+    static IMFAsyncCallbackVtbl vt = { b_qi, b_ref, b_ref, b_par, b_run };
+    FN(mf, MFStartup, HRESULT, (ULONG, DWORD));
+    FN(mf, MFShutdown, HRESULT, (void));
+    FN(mf, MFPutWorkItem2, HRESULT, (DWORD, LONG, IMFAsyncCallback *, IUnknown *));
+    FN(mf, MFPutWorkItemEx2, HRESULT, (DWORD, LONG, IMFAsyncResult *));
+    FN(mf, MFPutWaitingWorkItem, HRESULT, (HANDLE, LONG, IMFAsyncResult *, unsigned __int64 *));
+    FN(mf, MFCreateAsyncResult, HRESULT, (IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **));
+    back b = { { &vt }, CreateEventW(NULL, FALSE, FALSE, NULL), 5 };
+    IMFAsyncResult *r = NULL;
+    HANDLE ev;
+    unsigned __int64 key;
+    if (!pMFStartup || !pMFPutWorkItem2 || !pMFPutWorkItemEx2 || !pMFPutWaitingWorkItem || !pMFCreateAsyncResult) return;
+    if (pMFStartup(bp_os() >= 601 ? 0x20070 : 0x10070, 0)) return;
+    EQ(pMFPutWorkItem2(5, 0, &b.i, NULL), 0); EQ(WaitForSingleObject(b.ran, 3000), WAIT_OBJECT_0);
+    EQ(pMFCreateAsyncResult(NULL, &b.i, NULL, &r), 0);
+    if (r) {
+        EQ(pMFPutWorkItemEx2(5, 0, r), 0); EQ(WaitForSingleObject(b.ran, 3000), WAIT_OBJECT_0);
+        ev = CreateEventW(NULL, FALSE, TRUE, NULL);
+        EQ(pMFPutWaitingWorkItem(ev, 0, r, &key), 0); EQ(WaitForSingleObject(b.ran, 3000), WAIT_OBJECT_0);
+        r->lpVtbl->Release(r);
+        CloseHandle(ev);
+    }
+    pMFShutdown();
+    CloseHandle(b.ran);
+}
 
 void t_mf(void)
 {
@@ -29,6 +65,7 @@ void t_mf(void)
         EQ(pMFCopyImage(to, 16, from, 8, 5, 2), 0);
         OK(to[0] == 0 && to[4] == 4 && to[5] == 0xEE && to[16] == 8 && to[20] == 12 && to[21] == 0xEE);
     }
+    t_queue();
 }
 
 /* mf: Windows 7's transcode profile (Zoom's mfAdapter.dll does not load without it) */

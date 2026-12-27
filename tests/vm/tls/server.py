@@ -5,6 +5,7 @@
   8444  asks for a client certificate and ends the connection without one (older suites, too)
   8445  TLS 1.2 with older suites, too, no TLS 1.0
   8447  as 8443, asks for a client certificate, but goes on without one
+  8449  the same with the older suites, too (Windows' own TLS on 7 can do them)
   server.py <dir with ca.pem server.pem server.key>"""
 import http.server, ssl, sys, threading
 D = sys.argv[1]
@@ -38,6 +39,7 @@ class S(http.server.ThreadingHTTPServer):
 def serve(port, ciphers, verify):
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     c.minimum_version = c.maximum_version = ssl.TLSVersion.TLSv1_2
+    if port == 8449: c.minimum_version = ssl.TLSVersion.TLSv1
     c.set_ciphers(ciphers + ":@SECLEVEL=0")
     c.load_cert_chain(D + "/server.pem", D + "/server.key")
     c.load_verify_locations(D + "/ca.pem")
@@ -47,7 +49,7 @@ def serve(port, ciphers, verify):
     threading.Thread(target=s.serve_forever, daemon=True).start()
 
 new, old = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384", "ECDHE-RSA-AES128-GCM-SHA256:ECDHE+AES:AES"
-serve(8443, new, ssl.CERT_NONE); serve(8444, old, ssl.CERT_REQUIRED); serve(8445, old, ssl.CERT_NONE); serve(8447, new, ssl.CERT_OPTIONAL)
+serve(8443, new, ssl.CERT_NONE); serve(8444, old, ssl.CERT_REQUIRED); serve(8445, old, ssl.CERT_NONE); serve(8447, new, ssl.CERT_OPTIONAL); serve(8449, old, ssl.CERT_OPTIONAL)
 # (Python's server never says whose certificates it takes; openssl's does, from -CAfile)
 import atexit, signal, subprocess
 signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))

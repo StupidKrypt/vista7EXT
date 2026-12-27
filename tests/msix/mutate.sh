@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deliberate faults in src/msifix/msix*.c, zip.c: run.sh must notice every one. (out/mfb.sh builds msifix alone.)
+# Deliberate faults in src/msifix/msix*.c (unpacking: src/common/inflate.c, unpack.sh): run.sh must notice every one. (out/mfb.sh builds msifix alone.)
 cd "$(dirname "$0")/../.."; M=$PWD/out/test/msixmut-$$; rm -rf "$M"; mkdir -p "$M"
 one() { # number, file, from, to
     local d=$M/$1; mkdir -p $d; cp src/msifix/* $d/
@@ -27,7 +27,6 @@ T=(
  'msix.c|\|\| windows_has(e->name)) break;|) break;'
  'msix.c|    undo_saved(entry);
     delete_folder(old);|    delete_folder(old);'
- 'zip.c|back = sym < 4 ? sym + 1|back = sym < 4 ? sym + 2'
  'msix.c|a->hidden) continue;|0) continue;'
  'msix.c|get_text(key, NULL, old, 300) \&\& old[0]|0'
  'msixsign.c|return e == CERT_TRUST_IS_NOT_TIME_VALID ? SIGNED_EXPIRED : SIGNED_UNKNOWN;|return SIGNED_WELL;'

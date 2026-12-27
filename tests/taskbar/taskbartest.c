@@ -84,6 +84,25 @@ void mainCRTStartup(void)
         u = (IUnknown *)&u;
         check(get && get(&clsid, CLSCTX_INPROC_SERVER, NULL, &other, (void **)&u) == E_NOINTERFACE && !u, "an unknown interface of the factory: E_NOINTERFACE");
         if (f) IClassFactory_Release(f);
+        {   /* the sound devices, as NAudio's programs get them; and what starts Store programs */
+            static const GUID snd = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
+            static const GUID isnd = { 0xa95664d2, 0x9614, 0x4f35, { 0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6 } };
+            static const GUID act = { 0x45BA127D, 0x10A8, 0x46EA, { 0x8A, 0xB7, 0x56, 0xEA, 0x90, 0x78, 0x94, 0x3C } };
+            f = NULL; u = v = NULL;
+            if (get && SUCCEEDED(get(&snd, CLSCTX_INPROC_SERVER, NULL, &IID_IClassFactory, (void **)&f)) && f) {
+                IClassFactory_CreateInstance(f, NULL, &isnd, (void **)&u);
+                mk(&snd, NULL, CLSCTX_INPROC_SERVER, &isnd, (void **)&v);
+                check(u && v && u->lpVtbl == v->lpVtbl, "sound devices from the factory: the same kind as CoCreateInstance's");
+                if (u) IUnknown_Release(u);
+                if (v) IUnknown_Release(v);
+                IClassFactory_Release(f);
+            } else say("(no sound devices on this Windows)\r\n");
+            f = NULL; u = NULL;
+            check(get && SUCCEEDED(get(&act, CLSCTX_ALL, NULL, &IID_IClassFactory, (void **)&f)) && f &&
+                  SUCCEEDED(IClassFactory_CreateInstance(f, NULL, &iid[0], (void **)&u)) && u, "ApplicationActivationManager from its factory");
+            if (u) IUnknown_Release(u);
+            if (f) IClassFactory_Release(f);
+        }
         f = NULL;
         check(get && get(&other, CLSCTX_INPROC_SERVER, NULL, &IID_IClassFactory, (void **)&f) == REGDB_E_CLASSNOTREG && !f, "an unknown class: Windows' answer");
     }

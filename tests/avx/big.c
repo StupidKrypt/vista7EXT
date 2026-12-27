@@ -2,6 +2,7 @@
  * AVX: Vista). 2026-12-23: Counter-Strike 2 stood at its logo, all its time in VirtualQuery for phonon.dll. */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
+BOOL in_sandbox(void) { return FALSE; }
 #include "../../src/kernelvx/avxemu.c"
 
 typedef float (*work_fn)(const float *, int);

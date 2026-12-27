@@ -28,7 +28,7 @@ for %%a in (%ARCH%) do (
   copy /y "%S%\%%a\*.*" C:\%%a\own >nul
   copy /y "%S%\%%a\*.*" C:\%%a\with >nul
   "%ProgramFiles%\VistaExt\vxctl.exe" add C:\%%a\with\modtls.exe >> "%LOG%" 2>&1
-  for %%t in (winhttp winhttp-big winhttp-post winhttp-older winhttp-cert winhttp-cert-optional wininet wininet-big wininet-post wininet-older wininet-cert sspi-12 sspi-none sspi-nodata sspi-alpn sspi-issuers sspi-cert) do (
+  for %%t in (winhttp winhttp-big winhttp-post winhttp-older winhttp-cert winhttp-cert-optional wininet wininet-big wininet-post wininet-older wininet-cert sspi-12 sspi-none sspi-nodata sspi-alpn sspi-issuers sspi-cert sspi-asked sspi-asked-older sspi-supplied sspi-supplied-older winhttp-optional-older) do (
     C:\%%a\own\modtls.exe %%t > C:\o.txt 2>&1
     >> "%LOG%" echo info %%a %%t, Windows' own: !errorlevel!
     type C:\o.txt >> "%LOG%"
@@ -36,6 +36,13 @@ for %%a in (%ARCH%) do (
     if !errorlevel!==0 (call :ok "%%a %%t") else call :bad "%%a %%t (!errorlevel!)"
     type C:\o.txt >> "%LOG%"
   )
+  rem (told of it only after the server's refusal, one program in five saw nothing but a broken connection)
+  set /a N=0
+  for /l %%n in (1,1,40) do (
+    C:\%%a\with\modtls.exe winhttp-cert > C:\o.txt 2>&1
+    if !errorlevel!==0 set /a N+=1
+  )
+  if !N!==40 (call :ok "%%a winhttp-cert, 40 times") else call :bad "%%a winhttp-cert: right only !N! of 40 times"
 )
 >> "%LOG%" echo RESULT: !OKN! passed, !BAD! failed
 (echo done)>COM1

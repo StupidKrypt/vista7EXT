@@ -321,8 +321,43 @@ static void t_nt_alloc_ex(void)
 #undef ST
 }
 
+/* PAGE_TARGETS_INVALID, as V8 asks for it (Node.js 22); a Windows without Control Flow Guard refuses the bit */
+static void t_targets(void)
+{
+    FN(k32, VirtualAlloc, LPVOID, (LPVOID, SIZE_T, DWORD, DWORD));
+    FN(k32, VirtualAllocEx, LPVOID, (HANDLE, LPVOID, SIZE_T, DWORD, DWORD));
+    FN(k32, VirtualProtect, BOOL, (LPVOID, SIZE_T, DWORD, PDWORD));
+    FN(k32, VirtualProtectEx, BOOL, (HANDLE, LPVOID, SIZE_T, DWORD, PDWORD));
+    MEMORY_BASIC_INFORMATION m;
+    HANDLE me = GetCurrentProcess();
+    DWORD old = 0;
+    BYTE *a, *b;
+    if (!pVirtualAlloc || !pVirtualAllocEx || !pVirtualProtect || !pVirtualProtectEx) return;
+    if (!bp_vx && (bp_wine || bp_os() < 603)) { INFO(L"  the guard's bit: not in this Windows\r\n"); return; }
+    if (bp_vx && bp_wine && bp_get(k32, "VirtualAlloc") == GetProcAddress(GetModuleHandleW(k32), "VirtualAlloc")) return;
+    a = pVirtualAlloc(NULL, 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+    OK(a != NULL);
+    if (!a) return;
+    OK(pVirtualAlloc(a, 0x2000, MEM_COMMIT, PAGE_EXECUTE_READWRITE | 0x40000000) == a);
+    OK(VirtualQuery(a, &m, sizeof(m)) && m.State == MEM_COMMIT); EQ(m.Protect & 0xFF, PAGE_EXECUTE_READWRITE);
+    a[0] = 0xC3;
+    ((void (*)(void))a)();
+    OK(pVirtualProtect(a, 0x1000, PAGE_EXECUTE_READ | 0x40000000, &old)); EQ(old & 0xFF, PAGE_EXECUTE_READWRITE);
+    OK(VirtualQuery(a, &m, sizeof(m))); EQ(m.Protect & 0xFF, PAGE_EXECUTE_READ);
+    OK(pVirtualProtectEx(me, a, 0x1000, PAGE_EXECUTE_READWRITE | 0x40000000, &old)); EQ(old & 0xFF, PAGE_EXECUTE_READ);
+    OK((b = pVirtualAllocEx(me, NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READ | 0x40000000)) != NULL);
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    /* what is wrong besides stays wrong */
+    FAILS(pVirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, 0x12345 | 0x40000000), ERROR_INVALID_PARAMETER);
+    FAILS(pVirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, 0x12345), ERROR_INVALID_PARAMETER);
+    FAILS(pVirtualProtect(a, 0x1000, 0x12345 | 0x40000000, &old), ERROR_INVALID_PARAMETER);
+    FAILS(pVirtualProtect(a + 0x8000, 0x1000, PAGE_EXECUTE_READ | 0x40000000, &old), ERROR_INVALID_ADDRESS);
+    VirtualFree(a, 0, MEM_RELEASE);
+}
+
 void t_memory(void)
 {
+    t_targets();
     t_nt_alloc_ex();
     t_hints();
     t_alloc2();

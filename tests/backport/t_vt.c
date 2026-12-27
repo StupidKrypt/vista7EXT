@@ -105,6 +105,16 @@ void t_vt(void)
     put(L"\x1b[2J\x1b[1;1Hmain\x1b[?1049h\x1b[2J\x1b[1;1Halt");
     OK(pGetConsoleScreenBufferInfo(g_out, &b)); EQ(b.srWindow.Right - b.srWindow.Left, 79); EQ(b.srWindow.Bottom - b.srWindow.Top, 24);
     put(L"\x1b[?1049l"); EQ(at(0, 0), 'm'); EQ(at(3, 0), 'n'); EQ(cur(), 4);
+    /* a letter of two bytes in two writes (Shift-JIS), and one whose second byte looks like a first */
+    cp = pGetConsoleOutputCP();
+    if (pSetConsoleOutputCP(932)) {
+        FN(k32, WriteConsoleA, BOOL, (HANDLE, const void *, DWORD, DWORD *, void *));
+        put(L"\x1b[2J\x1b[1;1H");
+        OK(pWriteConsoleA(g_out, "a\x82", 2, &n, NULL)); EQ(n, 2); EQ(cur(), 1);
+        OK(pWriteConsoleA(g_out, "\xA0", 1, &n, NULL)); EQ(cur(), 3);
+        OK(pWriteConsoleA(g_out, "\x82\x9F", 2, &n, NULL)); EQ(cur(), 5);
+        pSetConsoleOutputCP(cp);
+    }
     /* switched off: the codes are text again, a file is a file */
     OK(pSetConsoleMode(g_out, 3)); OK(pGetConsoleMode(g_out, &m)); EQ(m, 3);
     put(L"\r\x1b[31mZ"); EQ(at(1, 0), '[');
@@ -115,6 +125,16 @@ void t_vt(void)
         h = CreateFileW(f, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
         OK(pWriteFile(h, "\x1b[31m", 5, &n, NULL)); EQ(n, 5);
         SetFilePointer(h, 0, NULL, FILE_BEGIN); ReadFile(h, back, 7, &n, NULL); EQ(n, 5); OK(back[0] == 0x1b && back[4] == 'm');
+        {   /* "standard output" by its number, while that is a file */
+            HANDLE std = GetStdHandle(STD_OUTPUT_HANDLE);
+            SetFilePointer(h, 0, NULL, FILE_BEGIN); SetEndOfFile(h);
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+            if (WriteFile((HANDLE)(LONG_PTR)-11, "a", 1, &n, NULL)) {      /* (Windows 8 and later take no such handle) */
+                OK(pWriteFile((HANDLE)(LONG_PTR)-11, "bc", 2, &n, NULL)); EQ(n, 2);
+                EQ(GetFileSize(h, NULL), 3);
+            }
+            SetStdHandle(STD_OUTPUT_HANDLE, std);
+        }
         CloseHandle(h);
         pSetConsoleMode(g_out, 3);
     }

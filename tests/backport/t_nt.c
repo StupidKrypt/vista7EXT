@@ -1,5 +1,6 @@
 /* ntdll: thread alerts, wait completion packets */
 #include "bp.h"
+WINBASEAPI BOOL WINAPI GetProcessHandleCount(HANDLE, PDWORD);
 #define nt L"ntdll.dll"
 typedef NTSTATUS (NTAPI *wait_t)(const void *, const LARGE_INTEGER *);
 typedef NTSTATUS (NTAPI *wake_t)(HANDLE);
@@ -91,6 +92,35 @@ static void t_packets(void)
     CloseHandle(p);
     SetEvent(ev);
     OK(!GetQueuedCompletionStatus(port, &n, &key, &ov, 50));
+    /* the program closes the event and the port's handle it gave, and their numbers come back for something else: the packet
+     * holds the objects themselves */
+    {
+        HANDLE ev1 = CreateEventW(NULL, FALSE, FALSE, NULL), ev2, port1, other[64];
+        DuplicateHandle(GetCurrentProcess(), ev1, GetCurrentProcess(), &ev2, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        DuplicateHandle(GetCurrentProcess(), port, GetCurrentProcess(), &port1, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        EQ(pNtCreateWaitCompletionPacket(&p, GENERIC_ALL, NULL), 0);
+        EQ(pNtAssociateWaitCompletionPacket(p, port1, ev1, (PVOID)15, NULL, 0, 0, NULL), 0);
+        CloseHandle(ev1); CloseHandle(port1);
+        for (i = 0; i < 64; i++) other[i] = CreateEventW(NULL, FALSE, FALSE, NULL);
+        SetEvent(ev2);
+        key = 0;
+        OK(GetQueuedCompletionStatus(port, &n, &key, &ov, 3000)); EQ(key, 15);
+        for (i = 0; i < 64; i++) CloseHandle(other[i]);
+        CloseHandle(p); CloseHandle(ev2);
+    }
+    {   /* and gives them back: no handle more after many of each kind */
+        DWORD h0 = 0, h1 = 0;
+        EQ(pNtCreateWaitCompletionPacket(&p, GENERIC_ALL, NULL), 0);
+        for (i = 0; i < 300; i++) {
+            if (i == 100) { Sleep(100); GetProcessHandleCount(GetCurrentProcess(), &h0); }
+            if (pNtAssociateWaitCompletionPacket(p, port, ev, (PVOID)16, NULL, 0, 0, NULL)) bad++;
+            if (i & 1) { pNtCancelWaitCompletionPacket(p, FALSE); if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) Sleep(5); }   /* (as above) */
+            else { SetEvent(ev); GetQueuedCompletionStatus(port, &n, &key, &ov, 3000); }
+        }
+        Sleep(100); GetProcessHandleCount(GetCurrentProcess(), &h1);
+        EQ(bad, 0); OK(h1 < h0 + 20);
+        CloseHandle(p);
+    }
     /* many, and what is no packet */
     for (i = 0; i < N; i++) if (pNtCreateWaitCompletionPacket(&many[i], GENERIC_ALL, NULL)) bad++;
     EQ(bad, 0);

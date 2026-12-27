@@ -7,6 +7,7 @@
  * The processor or Windows lacks AVX: Vista on every processor; the others with VX_VM_CPU=Nehalem-v1. */
 #include "../../src/common/vx.h"
 #include "../../src/common/console.h"
+BOOL in_sandbox(void) { return FALSE; }
 #include "../../src/kernelvx/avxemu.c"
 
 static int g_bad;
@@ -91,6 +92,15 @@ static DWORD WINAPI keep(void *arg)
     return 0;
 }
 
+/* a loop as compilers make them: AVX, a counter, a jump */
+typedef float f8 __attribute__((vector_size(32), aligned(4)));
+__attribute__((target("avx2,fma"), noinline)) static void saxpy(float *y, const float *x, int n, const float *a)
+{
+    int i;
+    f8 k = { *a, *a, *a, *a, *a, *a, *a, *a };
+    for (i = 0; i + 8 <= n; i += 8) *(f8 *)(y + i) += k * *(const f8 *)(x + i);
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     DWORD before[4], r[4], lo = 0, hi, bad = 0, t;
@@ -139,6 +149,17 @@ int wmain(int argc, WCHAR **argv)
     QueryPerformanceCounter(&t1);
     con_print(L"  time: 100 in a row %u ns each\r\n", ns(&t0, &t1, &f, 200000));
     ok(sum[0] == 98 && sum[7] == 98, L"98 additions", (DWORD)sum[7]);
+    {
+        static float x[4096], y[4096];
+        float k = 0.5f;
+        for (i = 0; i < 4096; i++) x[i] = (float)(i & 63);
+        QueryPerformanceCounter(&t0);
+        for (i = 0; i < 20; i++) saxpy(y, x, 4096, &k);
+        QueryPerformanceCounter(&t1);
+        con_print(L"  time: a loop       %u ns a round (8 numbers)\r\n", ns(&t0, &t1, &f, 20 * 512));
+        for (i = 0, bad = 0; i < 4096; i++) bad += y[i] != (float)(i & 63) * 10;
+        ok(!bad, L"the loop's results; wrong", bad);
+    }
     con_print(L"%d failed\r\n", g_bad);
     return g_bad;
 }

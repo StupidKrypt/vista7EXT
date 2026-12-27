@@ -28,7 +28,7 @@ half() { local a=$1 FAILS=0
     [ "$ONLY" = only-build ] && return 0
     for os in ${VX_ONLY_OS:-vista:600 win7:601 win8:602}; do
         b=${os%:*}-$a; D=$O/$b; rm -rf "$D"; mkdir -p "$D"
-        src=(src/vxload/imports.c src/vxload/apisets.c src/vxload/util.c); [ -f src/vxload/lacking.c ] && src+=(src/vxload/lacking.c)
+        src=(src/vxload/imports.c src/vxload/apisets.c src/vxload/util.c $([ "${os%%:*}" = vista ] && echo src/vxload/os_vista_actctx.c)); [ -f src/vxload/lacking.c ] && src+=(src/vxload/lacking.c)
         "${cc[@]}" -DVX_OS=${os#*:} tests/lacking/walk.c "${src[@]}" -o "$D/walk.exe" -Wl,--entry=main -Wl,--subsystem,console -lntdll -lkernel32 -lmsvcrt ||
             { echo "FAIL $b: walk.c does not build"; FAILS=$((FAILS + 1)); continue; }
         cp "$O/victim.dll" "$D/"

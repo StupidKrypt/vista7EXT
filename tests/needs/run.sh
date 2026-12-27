@@ -57,6 +57,13 @@ for a in x64 x86; do
     printf 'LIBRARY jli.dll\nEXPORTS\n  JLI_Launch=Something%s\n' "$([ $a = x86 ] && echo @0)" > "$O/jli.def"
     for d in java javaok; do dll $d/jli.dll "$O/jli.def"; done
     dll java/server/jvm.dll -DLACKS "$O/liblacks.a"; dll javaok/server/jvm.dll
+    mkdir -p "$O/upx"; up() { python3 tests/needs/upx.py "$O/upx/$1.exe" $a "${@:2}"; }
+    up has ok kernel32.dll:CreateFileW,CloseHandle nowhere.dll:Whatever
+    up lacks ok kernel32.dll:CreateFileW,VxNoSuchFunction nowhere.dll:Whatever
+    up later ok nowhere.dll:#17,Whatever kernel32.dll:CloseHandle ntdll.dll:VxNoSuchFunction
+    up helped ok kernel32.dll:VxNoSuchFunction,VxEffectiveLayer
+    up torn torn kernel32.dll:VxNoSuchFunction
+    up wild wild kernel32.dll:VxNoSuchFunction
     } || { echo "FAIL: the test programs were not built ($a)"; exit 1; }
     prng() { printf 'LIBRARY bcryptprimitives.dll\nEXPORTS\n  %s=Something%s\n' $1 "$([ $a = x86 ] && echo @0)" > "$O/b.def"
              "${cc[@]}" -shared "$T/p.c" "$O/b.def" -o "$F/bcryptprimitives.dll" -lkernel32 -Wl,--entry=start$e; }
@@ -78,6 +85,16 @@ for a in x64 x86; do
         is 0 netok/app.exe ".NET brought along that has all it needs"
         is 1 java/java.exe "Java whose jvm.dll needs more"
         is 0 java/keytool.exe "a program there that does not start Java"
+        is 0 upx/has.exe "a program packed with UPX that has all it needs"
+        is 1 upx/lacks.exe "one that needs more, inside"
+        is 1 upx/later.exe "one that needs more from its last DLL"
+        cp out/$b/kernelvx.dll "$F/"
+        plan() { timeout 60 wine out/$b/vxpatch.exe /check "$(winepath -w "$O/upx/$1.exe" 2>/dev/null)" 2>/dev/null | grep -c "packed; what it unpacks needs VistaExt (.*VxEffectiveLayer"; }
+        [ "$(plan helped)" = 1 ] && echo "PASS: $b: VistaExt has what it needs" || { echo "FAIL: $b: VistaExt has what it needs"; fail=$((fail+1)); }
+        [ "$(plan lacks)" = 0 ] && echo "PASS: $b: VistaExt does not have it" || { echo "FAIL: $b: VistaExt does not have it"; fail=$((fail+1)); }
+        rm "$F/kernelvx.dll"
+        is 0 upx/torn.exe "one that is damaged"
+        is 0 upx/wild.exe "one whose list points nowhere"
         is 0 javaok/java.exe "Java that has all it needs"
     done
 done

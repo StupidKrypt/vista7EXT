@@ -28,6 +28,24 @@ static BOOL WINAPI old_SetFileInformationByHandle(HANDLE h, FILE_INFO_BY_HANDLE_
 }
 void *const imp2 IMP(SetFileInformationByHandle, 16) = (void *)old_SetFileInformationByHandle;
 
+/* no Control Flow Guard: its bit beside a protection is refused */
+static LPVOID WINAPI old_VirtualAllocEx(HANDLE h, LPVOID a, SIZE_T n, DWORD t, DWORD p)
+{
+    if (p & 0x40000000) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return ((LPVOID (WINAPI *)(HANDLE, LPVOID, SIZE_T, DWORD, DWORD))real("VirtualAllocEx"))(h, a, n, t, p);
+}
+void *const impv1 IMP(VirtualAllocEx, 20) = (void *)old_VirtualAllocEx;
+static LPVOID WINAPI old_VirtualAlloc(LPVOID a, SIZE_T n, DWORD t, DWORD p) { return old_VirtualAllocEx(GetCurrentProcess(), a, n, t, p); }
+void *const impv2 IMP(VirtualAlloc, 16) = (void *)old_VirtualAlloc;
+static BOOL WINAPI old_VirtualProtectEx(HANDLE h, LPVOID a, SIZE_T n, DWORD p, PDWORD o)
+{
+    if (p & 0x40000000) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return ((BOOL (WINAPI *)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD))real("VirtualProtectEx"))(h, a, n, p, o);
+}
+void *const impv3 IMP(VirtualProtectEx, 20) = (void *)old_VirtualProtectEx;
+static BOOL WINAPI old_VirtualProtect(LPVOID a, SIZE_T n, DWORD p, PDWORD o) { return old_VirtualProtectEx(GetCurrentProcess(), a, n, p, o); }
+void *const impv4 IMP(VirtualProtect, 16) = (void *)old_VirtualProtect;
+
 #if VX_OS < 601
 /* Vista's languages: no plain ones ("en"), none of Windows 7's questions (measured: tests/backport/t_locale.c) */
 static BOOL plain_name(LPCWSTR n) { int i, k = 0; if (!n || !n[0]) return FALSE; for (i = 0; n[i]; i++) if (n[i] == '-') k = i + 1; return !k || lstrlenW(n + k) == 4; }

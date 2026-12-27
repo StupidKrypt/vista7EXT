@@ -98,6 +98,69 @@ static void threads(void)
     CloseHandle(s);
 }
 
+/* Who has the lock that loading and freeing DLLs takes? With all threads waiting for it, that one is the culprit. */
+#include <winternl.h>
+/* the locks a stopped thread's registers point to (ntdll keeps the one it waits for in one), and what lies on its stack that
+ * is an address in a module: for stacks that cannot be walked */
+static BOOL context(HANDLE h, CONTEXT *c, BOOL keep);
+static void raw_look(thr *t)
+{
+#ifdef _WIN64
+    static CONTEXT c;
+    static ULONG_PTR st[2048];
+    static WCHAR at[420];
+    ULONG_PTR r[8];
+    SIZE_T got = 0;
+    int i, j, n = 0;
+    if (!context(t->h, &c, TRUE)) return;
+    r[0] = c.Rbx; r[1] = c.Rsi; r[2] = c.Rdi; r[3] = c.Rbp; r[4] = c.R12; r[5] = c.R13; r[6] = c.R14; r[7] = c.R15;
+    ReadProcessMemory(g_proc, (void *)c.Rsp, st, sizeof(st), &got);
+    if (!got) ReadProcessMemory(g_proc, (void *)c.Rsp, st, 0x1000 - (c.Rsp & 0xFFF), &got);
+    ResumeThread(t->h);
+    for (i = 0; i < 8 + 64; i++) {
+        CRITICAL_SECTION cs;
+        SIZE_T g;
+        ULONG_PTR v = i < 8 ? r[i] : (SIZE_T)(i - 8) < got / 8 ? st[i - 8] : 0;
+        if (!v || (v & 7) || !ReadProcessMemory(g_proc, (void *)v, &cs, sizeof(cs), &g) || cs.RecursionCount <= 0 || cs.RecursionCount > 99) continue;
+        for (j = 0; j < g_n && g_t[j].id != (DWORD)(ULONG_PTR)cs.OwningThread; j++) ;
+        if (j == g_n) continue;
+        place(v, at, 420);
+        SAY(L"  a lock at %p (%s) belongs to thread %u\r\n", (void *)v, at, g_t[j].id);
+    }
+    out(L"  on its stack:\r\n");
+    for (i = 0; i < (int)(got / 8) && n < 90; i++) {
+        for (j = 0; j < g_nmod && !(st[i] > g_mod[j].base && st[i] < g_mod[j].base + g_mod[j].size); j++) ;
+        if (j == g_nmod) continue;
+        place(st[i], at, 420);
+        SAY(L"    +%x  %s\r\n", i * 8, at);
+        n++;
+    }
+#else
+    (void)t;
+#endif
+}
+
+static void loader_lock(void)
+{
+    typedef LONG (WINAPI *qip)(HANDLE, ULONG, void *, ULONG, ULONG *);
+    qip q = (qip)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    PROCESS_BASIC_INFORMATION bi;
+    CRITICAL_SECTION cs;
+    void *at = NULL;
+    SIZE_T got;
+    DWORD owner;
+    int i;
+    if (!q || q(g_proc, 0, &bi, sizeof(bi), NULL)) return;
+    if (!ReadProcessMemory(g_proc, (BYTE *)bi.PebBaseAddress + (sizeof(void *) == 8 ? 0x110 : 0xA0), &at, sizeof(at), &got) ||
+        !ReadProcessMemory(g_proc, at, &cs, sizeof(cs), &got)) return;
+    owner = (DWORD)(ULONG_PTR)cs.OwningThread;
+    for (i = 0; i < g_n && g_t[i].id != owner; i++) ;
+    if (!owner) out(L"\r\nThe loader's lock is free\r\n");
+    else SAY(L"\r\nThe loader's lock (%p) belongs to thread %u%s, taken %d times, count %d\r\n", at, owner,
+             i < g_n ? L"" : L", WHICH IS GONE", (int)cs.RecursionCount, (int)cs.LockCount);
+    if (owner && i < g_n) raw_look(&g_t[i]);
+}
+
 /* the window's thread first, then the busiest */
 static void sort(void)
 {
@@ -251,6 +314,7 @@ int wmain(int argc, WCHAR **argv)
         for (i = 0; i < g_n; i++) { g_t[i].t1 = used(g_t[i].h); g_t[i].ms = (DWORD)((g_t[i].t1 - g_t[i].t0) / 10000); busy += g_t[i].ms; }
         sort();
         SAY(L"\r\n==== Look %d of 3: %d threads, %u ms of processor time in 5 seconds ====\r\n", round, g_n, busy);
+        loader_lock();
         for (i = 0; i < g_n; i++)
             if (round == 1 || g_t[i].window || g_t[i].ms > 50) stack(&g_t[i], round == 1 && !g_t[i].window ? 24 : 48);
         con_print(L"  %d of 3\r\n", round);
