@@ -1040,6 +1040,14 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
         walk_imports(&j);
     }
 
+    if (!j.changed && !is_dll && !(flags & VXP_REWRITE)) {
+        WCHAR what[400];
+        if (upx_lacks(&j, TRUE, what, 400)) {
+            header(&j);
+            vxlog(&lg, L"  packed; what it unpacks needs VistaExt (%s)", what);
+            j.changed = TRUE;
+        }
+    }
     if (newer) {
         const WORD *ss = (const WORD *)(d + p.opt + 48);
         header(&j);
