@@ -43,13 +43,12 @@ typedef struct {
     char alpn_buf[256];
     const char *alpn_ptrs[16];
     int alpn_count;
-    char selected_alpn[64];         /* retained across resumed sessions */
     DWORD lowest, flags;
     BOOL done, closing, resumed;
     const br_ssl_client_certificate_class *asker;     /* (tls.c: the server wants the user's certificate) */
     enum { NOT_ASKED, ASKED, TOLD } asked;            /* ... and whether the program knows of it */
     BYTE *names;                    /* whose certificates it takes: DWORD length, name, and so on */
-    DWORD names_len, names_n;
+    DWORD names_len, names_n, names_last;             /* (last: where the newest one begins) */
     SECURITY_STATUS failed;
     DWORD header, trailer, most;    /* SecPkgContext_StreamSizes */
     /* (16 more for sending: with AES-CBC and SHA-384 the library is one byte short of the 16384 Windows always offers) */

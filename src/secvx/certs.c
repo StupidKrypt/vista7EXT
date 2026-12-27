@@ -72,6 +72,8 @@ static SECURITY_STATUS check(certs *x)
     if (x->flags & SCH_CRED_REVOCATION_CHECK_END_CERT) f |= CERT_CHAIN_REVOCATION_CHECK_END_CERT;
     if (x->flags & SCH_CRED_REVOCATION_CHECK_CHAIN) f |= CERT_CHAIN_REVOCATION_CHECK_CHAIN;
     if (x->flags & SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT) f |= CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+    if (x->flags & 0x4000) f |= CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY;          /* SCH_CRED_REVOCATION_CHECK_CACHE_ONLY */
+    if (x->flags & 0x8000) f |= CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL;             /* SCH_CRED_CACHE_ONLY_URL_RETRIEVAL */
     if (!CertGetCertificateChain(NULL, x->leaf, NULL, x->store, &cp, f, NULL, &chain)) return SEC_E_CERT_UNKNOWN;
     vx_memset(&ssl, 0, sizeof(ssl));
     ssl.cbSize = sizeof(ssl);

@@ -121,7 +121,10 @@ static BOOL acquire(const void *package, BOOL wide, ULONG use, void *auth, PCred
         } else if (a->dwVersion == 5) {
             if (b->creds) return FALSE;
             flags = b->flags;
-            if (b->tlss && b->tls) on = ~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000);
+            if (b->tlss && b->tls) {
+                on = ~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000);
+                if (!on) { *st = SEC_E_ALGORITHM_MISMATCH; return TRUE; }          /* (every version forbidden is not "no choice") */
+            }
         } else return FALSE;
         /* only versions VistaExt has not (TLS 1.3 only): Windows refuses them,
          * as it does on 7 and 8 (newcred.c), instead of a silent TLS 1.2 */
@@ -456,8 +459,7 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
         return SEC_E_OK; }
     case 35: {                                            /* SECPKG_ATTR_APPLICATION_PROTOCOL */
         alpn_answer *a = out;
-        const char *sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);
-        if (!sel && t->selected_alpn[0]) sel = t->selected_alpn;
+        const char *sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);      /* (this handshake's answer, also of a continued one: RFC 7301) */
         vx_memset(a, 0, sizeof(*a));
         if (sel && sel[0]) {
             SIZE_T sl = vx_strlen(sel);

@@ -360,13 +360,13 @@ static SRWLOCK g_ulock = SRWLOCK_INIT;
 
 static BOOL unix_to_wide(const char *path, WCHAR *out, DWORD cap)
 {
-    int n;
+    WCHAR w[108];                                         /* (sun_path has 108 characters at most) */
+    DWORD k;
     if (!path || !path[0]) return FALSE;
-    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, (int)cap);
-    if (!n) n = MultiByteToWideChar(CP_ACP, 0, path, -1, out, (int)cap);
-    if (n <= 0) return FALSE;
-    for (n = 0; out[n]; n++) if (out[n] == L'/') out[n] = L'\\';
-    return TRUE;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, 108) <= 0 &&
+        MultiByteToWideChar(CP_ACP, 0, path, -1, w, 108) <= 0) return FALSE;
+    k = GetFullPathNameW(w, cap, out, NULL);              /* (the program may change its folder before the next connection) */
+    return k && k < cap;
 }
 
 static BOOL unix_track(SOCKET s, const char *path, const WCHAR *wpath, BOOL bound)

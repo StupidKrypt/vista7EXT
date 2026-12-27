@@ -321,7 +321,9 @@ DWORD conn_tls(conn *c, const WCHAR *host, const tls_how *how)
     DWORD e;
     vx_memset(&sc, 0, sizeof(sc));
     sc.dwVersion = SCHANNEL_CRED_VERSION;
-    sc.grbitEnabledProtocols = how->proto;                  /* (WINHTTP_FLAG_SECURE_PROTOCOL_...: the same numbers) */
+    /* TLS 1.3 only: 1.2, as WinHttpSetOption does for requests (winhtvx.c) */
+    sc.grbitEnabledProtocols = how->proto && !(how->proto & (0x08 | 0x20 | 0x80 | 0x200 | 0x800)) ? 0x800 : how->proto;
+                                                            /* (WINHTTP_FLAG_SECURE_PROTOCOL_...: the same numbers) */
     sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS;
     if (how->client) { sc.cCreds = 1; sc.paCred = (PCCERT_CONTEXT *)&how->client; }
     if (AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &c->cred, &ts) != SEC_E_OK) {
