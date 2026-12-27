@@ -167,8 +167,8 @@ static int cmd_list(void)
             n = MAX_PATH + 4;
             cb = sizeof(val) - sizeof(WCHAR);
             er = RegEnumValueW(k, idx, path, &n, NULL, &type, (BYTE *)val, &cb);
-            if (er == ERROR_NO_MORE_ITEMS) break;
-            if (er != ERROR_SUCCESS) continue;
+            if (er == ERROR_MORE_DATA) continue;
+            if (er != ERROR_SUCCESS) break;                 /* (the end, or the key is gone) */
             if (n < 4 || path[1] != ':' || type != REG_SZ) continue;
             val[cb / sizeof(WCHAR)] = 0;
             print_entry(path, NULL, path[n - 1] == '\\');
@@ -183,8 +183,8 @@ static int cmd_list(void)
             n = MAX_PATH + 4;
             cb = sizeof(val) - sizeof(WCHAR);
             er = RegEnumValueW(k, idx, path, &n, NULL, &type, (BYTE *)val, &cb);
-            if (er == ERROR_NO_MORE_ITEMS) break;
-            if (er != ERROR_SUCCESS) continue;
+            if (er == ERROR_MORE_DATA) continue;
+            if (er != ERROR_SUCCESS) break;                 /* (the end, or the key is gone) */
             if (n < 4 || path[1] != ':' || type != REG_SZ) continue;
             val[cb / sizeof(WCHAR)] = 0;
             if (!vx_wcsicmp(val, L"watch")) continue;
@@ -528,6 +528,7 @@ int wmain(int argc, WCHAR **argv)
                 else if (!vx_wcsicmp(argv[j], L"--only") && !vx_wcsicmp(argv[j + 1], L"d3dcompiler")) parts = 2;
                 else { usage(); return 2; }
             }
+            if (j < argc) { usage(); return 2; }            /* (an option without its value) */
             return vx_runtimes_get(from, parts);
         }
         if (!vx_wcsicmp(argv[2], L"remove")) return vx_runtimes_remove();

@@ -98,16 +98,18 @@ int vx_private_file(const WCHAR *path)
     if (!(b = HeapAlloc(GetProcessHeap(), 0, size)) || !ReadFile(f, b, size, &got, NULL) || got != size) goto done;
     if (size >= 2 && b[0] == 0xFF && b[1] == 0xFE) { cp = 1200; n = (int)(size / sizeof(WCHAR)); }
     else {
-        for (i = 0; i < size && b[i]; i++) ;
-        if (i < size) { r = 0; goto done; }                               /* not a text */
-        if (!(n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)b, (int)size, NULL, 0)))
+        DWORD low = 0, high = 0;                                           /* zero bytes in even and in odd places */
+        for (i = 0; i < size; i++) if (!b[i]) { if (i & 1) high++; else low++; }
+        if (!low && high && !(size & 1) && high >= size / 4) { cp = 1200; n = (int)(size / sizeof(WCHAR)); }     /* UTF-16 without its mark */
+        else if (low || high) goto done;                                   /* not a text, or one cut by a power loss: what is in it is not known */
+        else if (!(n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)b, (int)size, NULL, 0)))
             n = MultiByteToWideChar(cp = CP_ACP, 0, (char *)b, (int)size, NULL, 0);
     }
     if (n <= 0 || !(w = HeapAlloc(GetProcessHeap(), 0, ((SIZE_T)n + 1) * 2 * sizeof(WCHAR)))) goto done;
     if (cp == 1200) vx_memcpy(w, b, (SIZE_T)n * sizeof(WCHAR));
     else if (MultiByteToWideChar(cp, 0, (char *)b, (int)size, w, n) != n) goto done;
     w[n] = 0;
-    for (m = 0; m < n; m++) if (!w[m]) { r = 0; goto done; }
+    for (m = 0; m < n; m++) if (!w[m]) goto done;
     was = w + n + 1;
     vx_memcpy(was, w, ((SIZE_T)n + 1) * sizeof(WCHAR));
     vx_private(w);

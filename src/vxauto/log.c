@@ -19,7 +19,7 @@ void log_init(const WCHAR *dir)
 static HANDLE open_log(DWORD access, DWORD how)
 {
     BY_HANDLE_FILE_INFORMATION fi;
-    HANDLE h = CreateFileW(g_logpath, access, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, how, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    HANDLE h = CreateFileW(g_logpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, how, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return h;
     if (GetFileInformationByHandle(h, &fi) && fi.nNumberOfLinks == 1 && !(fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         return h;

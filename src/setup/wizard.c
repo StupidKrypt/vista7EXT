@@ -102,6 +102,23 @@ static WCHAR g_missing[PREREQ_CCH];               /* the Microsoft updates this 
 
 static void buttons(HWND page, DWORD which) { SendMessageW(GetParent(page), PSM_SETWIZBUTTONS, 0, (LPARAM)which); }
 static void show_buttons(HWND page, DWORD which, DWORD of) { PostMessageW(GetParent(page), PSM_SHOWWIZBUTTONS, which, (LPARAM)of); }
+/* While files are being put in place or taken away, Windows is asked not to end (it shows the reason; the user can still
+ * insist). On the window of the wizard, or of the progress box: Windows asks top-level windows only. */
+static WNDPROC g_hold_was;
+static const WCHAR *g_hold_why;
+static LRESULT CALLBACK hold_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_QUERYENDSESSION && g_hold_why) return FALSE;
+    return CallWindowProcW(g_hold_was, w, m, wp, lp);
+}
+static void hold_shutdown(HWND top, const WCHAR *why)          /* why NULL: no longer */
+{
+    if (!g_hold_was) g_hold_was = (WNDPROC)SetWindowLongPtrW(top, GWLP_WNDPROC, (LONG_PTR)hold_proc);
+    g_hold_why = why;
+    if (why) ShutdownBlockReasonCreate(top, why);
+    else ShutdownBlockReasonDestroy(top);
+}
+
 static void go_to(HWND page, int id) { PostMessageW(GetParent(page), PSM_SETCURSELID, 0, id); }
 static BOOL answer(HWND page, LRESULT r) { SetWindowLongPtrW(page, DWLP_MSGRESULT, r); return TRUE; }
 
@@ -291,11 +308,13 @@ static INT_PTR CALLBACK progress_page(HWND h, UINT m, WPARAM wp, LPARAM lp)
         show_buttons(h, 0, PSWIZB_NEXT | WIZ_CANCEL);
         title(h, g_existing ? L"Updating VistaExt" : L"Installing VistaExt");
         SendDlgItemMessageW(h, IDC_BAR, PBM_SETMARQUEE, TRUE, 30);
+        hold_shutdown(GetParent(h), L"VistaExt is being installed. This takes a moment.");
         if ((t = CreateThread(NULL, 0, install_thread, h, 0, NULL))) CloseHandle(t);
         else { g_job.code = 9009; PostMessageW(h, WM_DONE, 0, 0); }
         break;
     case WM_DONE:
         g_done = TRUE;
+        hold_shutdown(GetParent(h), NULL);
         if (g_job.code == 4) PostMessageW(GetParent(h), PSM_PRESSBUTTON, PSBTN_CANCEL, 0);
         else go_to(h, IDD_DONE);
         started = g_job.code != 4;
@@ -524,9 +543,11 @@ static HRESULT CALLBACK removal_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp, LON
         SendMessageW(dlg, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
         SendMessageW(dlg, TDM_ENABLE_BUTTON, IDCANCEL, FALSE);
         InterlockedIncrement(&r->refs);
+        hold_shutdown(dlg, L"VistaExt is being removed. This takes a moment.");
         if ((t = CreateThread(NULL, 0, uninstall_thread, r, 0, NULL))) CloseHandle(t);
         else uninstall_thread(r);
-    } else if (m == TDN_BUTTON_CLICKED && !r->done) return S_FALSE;        /* not in the middle */
+    } else if (m == TDN_DESTROYED) hold_shutdown(dlg, NULL);
+    else if (m == TDN_BUTTON_CLICKED && !r->done) return S_FALSE;        /* not in the middle */
     return S_OK;
 }
 

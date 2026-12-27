@@ -38,12 +38,20 @@ static BOOL msifix_path(WCHAR *out /* MAX_PATH */)
     return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }
 
-/* what msifix wrote: a path in UTF-8 */
-static BOOL read_path(HANDLE pipe, WCHAR *out /* MAX_PATH + 16 */)
+/* what msifix wrote until it ended: a path in UTF-8. Not read until the pipe
+ * closes: another program started meanwhile can have inherited its other end. */
+static BOOL read_path(HANDLE pipe, HANDLE process, WCHAR *out /* MAX_PATH + 16 */)
 {
     char b[(MAX_PATH + 16) * 3];
-    DWORD n = 0, got;
-    while (n < sizeof(b) && ReadFile(pipe, b + n, sizeof(b) - n, &got, NULL) && got) n += got;
+    DWORD n = 0, got, there, t0 = GetTickCount();
+    BOOL ended = FALSE;
+    for (;;) {
+        while (n < sizeof(b) && PeekNamedPipe(pipe, NULL, 0, NULL, &there, NULL) && there &&
+               ReadFile(pipe, b + n, sizeof(b) - n, &got, NULL) && got) n += got;
+        if (ended || n == sizeof(b)) break;
+        if (GetTickCount() - t0 >= WAIT_MAX) { TerminateProcess(process, 1); return FALSE; }
+        ended = WaitForSingleObject(process, 20) == WAIT_OBJECT_0;
+    }
     if (!n || n == sizeof(b)) return FALSE;
     n = (DWORD)MultiByteToWideChar(CP_UTF8, 0, b, (int)n, out, MAX_PATH + 15);
     out[n] = 0;
@@ -75,8 +83,8 @@ static BOOL prepare(const WCHAR *package, WCHAR *out /* MAX_PATH + 16 */)
         ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
         CloseHandle(w);
         if (ok) {
-            ok = read_path(r, out);
-            if (WaitForSingleObject(pi.hProcess, WAIT_MAX) || !GetExitCodeProcess(pi.hProcess, &code) || code != FIXED) ok = FALSE;
+            ok = read_path(r, pi.hProcess, out);
+            if (WaitForSingleObject(pi.hProcess, 5000) || !GetExitCodeProcess(pi.hProcess, &code) || code != FIXED) ok = FALSE;
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }
@@ -93,16 +101,35 @@ VX_EXPORT UINT WINAPI vx_MsiInstallProductW(LPCWSTR package, LPCWSTR args)
     return MsiInstallProductW(package && package[0] && prepare(package, fixed) ? fixed : package, args);
 }
 
-/* (the arguments stay as they are, so the ANSI function is called) */
-VX_EXPORT UINT WINAPI vx_MsiInstallProductA(LPCSTR package, LPCSTR args)
+/* the same for an ANSI name: <package>, or <a> with the fixed one's */
+static LPCSTR prepare_a(LPCSTR package, char *a /* (MAX_PATH + 16) * 2 */)
 {
     WCHAR w[MAX_PATH], fixed[MAX_PATH + 16];
-    char a[(MAX_PATH + 16) * 2];
     BOOL lost = FALSE;
+    return package && package[0] && MultiByteToWideChar(CP_ACP, 0, package, -1, w, MAX_PATH) && prepare(w, fixed) &&
+           WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, fixed, -1, a, (MAX_PATH + 16) * 2, NULL, &lost) && !lost ? a : package;
+}
+
+/* (the arguments stay as they are, so the ANSI functions are called) */
+VX_EXPORT UINT WINAPI vx_MsiInstallProductA(LPCSTR package, LPCSTR args)
+{
+    char a[(MAX_PATH + 16) * 2];
     VX_TRACE("MsiInstallProductA");
-    if (package && package[0] && MultiByteToWideChar(CP_ACP, 0, package, -1, w, MAX_PATH) && prepare(w, fixed) &&
-        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, fixed, -1, a, sizeof(a), NULL, &lost) && !lost) package = a;
-    return MsiInstallProductA(package, args);
+    return MsiInstallProductA(prepare_a(package, a), args);
+}
+
+VX_EXPORT UINT WINAPI vx_MsiOpenPackageA(LPCSTR package, MSIHANDLE *prod)
+{
+    char a[(MAX_PATH + 16) * 2];
+    VX_TRACE("MsiOpenPackageA");
+    return MsiOpenPackageA(prepare_a(package, a), prod);
+}
+
+VX_EXPORT UINT WINAPI vx_MsiOpenPackageExA(LPCSTR package, DWORD opts, MSIHANDLE *prod)
+{
+    char a[(MAX_PATH + 16) * 2];
+    VX_TRACE("MsiOpenPackageExA");
+    return MsiOpenPackageExA(prepare_a(package, a), opts, prod);
 }
 
 VX_EXPORT UINT WINAPI vx_MsiOpenPackageW(LPCWSTR package, MSIHANDLE *prod)

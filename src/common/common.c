@@ -578,7 +578,7 @@ DWORD vx_process_shims(void)
         SetLastError(e);
         return shims;
     }
-    while (state != 2) Sleep(0);
+    while (state != 2) Sleep(1);                    /* (not 0: that never lets a thread of lower priority finish) */
     return cached;
 }
 

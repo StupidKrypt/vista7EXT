@@ -352,6 +352,7 @@ static void without_process(const WCHAR *path, int why, DWORD code, const WCHAR 
         p->ended = 1;
         note(p, L"FAILED   ");
         tell_user(p->dir, p->session, L"", sentence);
+        report_tidy();
     }
     free_proc(p);
 }
@@ -683,6 +684,7 @@ static void judge(proc *p)
     if (why == WHY_EARLY && GetFileAttributesW(p->exe) == INVALID_FILE_ATTRIBUTES &&
         (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)) why = WHY_NONE;
     if (why == WHY_NONE) {
+        t_free(&tree);
         EnterCriticalSection(&g_rcs);
         report_drop(p);
         LeaveCriticalSection(&g_rcs);
@@ -755,7 +757,8 @@ static DWORD WINAPI reports_thread(LPVOID unused)
                 if (!p->noted && p->kind != 'c' && !(p->parent && same_program(p, p->parent))) { due = p; fresh = TRUE; }
                 else if (p->ended && !p->judged) {
                     DWORD code = 0, settle = GetExitCodeProcess(p->h, &code) && code == DLL_INIT_FAILED ? CLOSING_MS : SETTLE_MS;
-                    DWORD left = now - p->tend >= settle ? (p->users ? 500 : 0) : settle - (now - p->tend);
+                    DWORD gone = (LONG)(now - p->tend) < 0 ? 0 : now - p->tend;      /* (it may have ended since <now> was read) */
+                    DWORD left = gone >= settle ? (p->users ? 500 : 0) : settle - gone;
                     if (!left) due = p;
                     else if (left < wait) wait = left;
                 } else if (p->judged && wait > KEEP_MS) wait = KEEP_MS;      /* (prune looks again) */
@@ -911,6 +914,7 @@ static void package_failed(DWORD client, const WCHAR *arg)
         report_write(p, WHY_SETUP, NULL, ev.p, sentence, 400);
         note(p, L"FAILED   ");                      /* (msifix tells the user) */
         t_free(&ev);
+        report_tidy();
     }
     free_proc(p);
 }

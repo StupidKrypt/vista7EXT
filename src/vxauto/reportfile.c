@@ -123,9 +123,9 @@ void report_drop(proc *p)
     p->dir[0] = 0;
 }
 
-void report_tidy(void)
+static void oldest_go(void)
 {
-    static WCHAR names[MAX_REPORTS * 4][100];            /* (one thread calls this) */
+    static WCHAR names[MAX_REPORTS * 4][100];
     WCHAR d[MAX_PATH], f[MAX_PATH + 80], t[100];
     WIN32_FIND_DATAW fd;
     ULONGLONG all = 0;
@@ -149,6 +149,14 @@ void report_tidy(void)
         all += folder_size(f, FALSE);
         if (i && (i >= MAX_REPORTS || all > MAX_BYTES)) folder_size(f, TRUE);
     }
+}
+
+void report_tidy(void)
+{
+    static SRWLOCK one = SRWLOCK_INIT;                   /* (names is one for all) */
+    AcquireSRWLockExclusive(&one);
+    oldest_go();
+    ReleaseSRWLockExclusive(&one);
 }
 
 /* ---- the program's file ------------------------------------------------------------ */

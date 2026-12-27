@@ -234,6 +234,8 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
      * takes; everything else stops at once */
     for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
         report(SERVICE_STOP_PENDING);
+    /* the same for a request (a program that asks to be set up): each has 10 s for its answer */
+    for (i = 0; i < 150 && pipe_busy(); i++) { if (!(i % 10)) report(SERVICE_STOP_PENDING); Sleep(100); }
     for (i = 0; i < nth; i++) CloseHandle(th[i]);
     reports_stop();
     CloseHandle(g_stop);
@@ -254,7 +256,9 @@ int install_service(BOOL on)
         if ((s = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS))) {
             int i;
             ControlService(s, SERVICE_CONTROL_STOP, &st);
-            for (i = 0; i < 60 && QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED; i++) Sleep(500);
+            /* (it finishes the program it is changing: svc_main gives itself 200 s for that) */
+            for (i = 0; QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED &&
+                        i < (st.dwCurrentState == SERVICE_STOP_PENDING ? 420 : 60); i++) Sleep(500);
             DeleteService(s);
             CloseServiceHandle(s);
         }

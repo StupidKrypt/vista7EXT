@@ -93,6 +93,7 @@ static void collect_exes(const WCHAR *dir, exelist *l, int depth)
     if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return;
     do {
         SIZE_T n = vx_wcslen(fd.cFileName);
+        if (stopping()) { set_dword(L"AutoScanned", 0); break; }          /* (all looked at again at the next start) */
         if (fd.cFileName[0] == '.' && (!fd.cFileName[1] || (fd.cFileName[1] == '.' && !fd.cFileName[2]))) continue;
         vx_wcscpyn(full, dir, MAX_PATH);
         vx_wcscatn(full, L"\\", MAX_PATH);

@@ -165,7 +165,8 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
         else if (!vx_wcsicmp(req, L"RESET")) reset_defaults();
         else if (!vx_wcsicmp(req, L"SETVER")) {
             int r = set_version(arg);
-            if (r) { wsprintfW(rep, L"error=not a version VistaExt knows: %s\n", arg); return; }
+            if (r == ERROR_INVALID_PARAMETER) { wsprintfW(rep, L"error=not a version VistaExt knows: %.60s\n", arg); return; }
+            if (r) { wsprintfW(rep, L"error=the setting could not be saved (error %d)\n", r); return; }
         } else
             do_switch(!vx_wcsicmp(req, L"ENABLE"), FALSE);
         status_text(rep, cch);
@@ -175,8 +176,8 @@ static void handle_request(HANDLE pipe, WCHAR *req, WCHAR *rep, SIZE_T cch)
 }
 
 /* the pipe is opened for overlapped I/O (so that the service can stop while
- * waiting for a client); each read and write waits for itself, 10 s at most */
-static BOOL pipe_io(HANDLE h, void *buf, DWORD len, DWORD *done, BOOL write)
+ * waiting for a client); each read and write waits for itself, <ms> at most */
+static BOOL pipe_io(HANDLE h, void *buf, DWORD len, DWORD *done, BOOL write, DWORD ms)
 {
     OVERLAPPED ov;
     BOOL ok;
@@ -184,21 +185,32 @@ static BOOL pipe_io(HANDLE h, void *buf, DWORD len, DWORD *done, BOOL write)
     if (!(ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL))) return FALSE;
     ok = write ? WriteFile(h, buf, len, NULL, &ov) : ReadFile(h, buf, len, NULL, &ov);
     if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ov.hEvent, 10000) != WAIT_OBJECT_0) CancelIo(h);
+        if (WaitForSingleObject(ov.hEvent, ms) != WAIT_OBJECT_0) CancelIo(h);
         ok = GetOverlappedResult(h, &ov, done, TRUE);
     } else if (ok) ok = GetOverlappedResult(h, &ov, done, TRUE);
     CloseHandle(ov.hEvent);
     return ok;
 }
 
-static volatile LONG g_clients;      /* requests being served (64 at most) */
+/* Requests being served: 64 at most, 16 of one program (one that opens the pipe and says nothing would
+ * otherwise keep all others out). who: its process; 0: the place is free */
+enum { CLIENTS = 64, OF_ONE = 16 };
+static struct { HANDLE pipe; volatile LONG who; } g_client[CLIENTS];
+
+BOOL pipe_busy(void)
+{
+    int i;
+    for (i = 0; i < CLIENTS; i++) if (g_client[i].who) return TRUE;
+    return FALSE;
+}
 
 static DWORD WINAPI pipe_client(LPVOID p)
 {
-    HANDLE h = p;
+    int me = (int)(INT_PTR)p;
+    HANDLE h = g_client[me].pipe;
     WCHAR req[1024], rep[1024];
     DWORD got = 0, put;
-    if (pipe_io(h, req, sizeof(req) - sizeof(WCHAR), &got, FALSE) && got >= sizeof(WCHAR)) {
+    if (pipe_io(h, req, sizeof(req) - sizeof(WCHAR), &got, FALSE, 4000) && got >= sizeof(WCHAR)) {
         req[got / sizeof(WCHAR)] = 0;
         rep[0] = 0;
         handle_request(h, req, rep, 1024);
@@ -206,12 +218,12 @@ static DWORD WINAPI pipe_client(LPVOID p)
         /* the answer is thrown away when the pipe is disconnected, so the
          * client gets 10 s to read it and close its end (the read then ends);
          * FlushFileBuffers would wait for ever for one that never reads */
-        if (pipe_io(h, rep, (DWORD)((vx_wcslen(rep) + 1) * sizeof(WCHAR)), &put, TRUE))
-            pipe_io(h, req, sizeof(req), &got, FALSE);
+        if (pipe_io(h, rep, (DWORD)((vx_wcslen(rep) + 1) * sizeof(WCHAR)), &put, TRUE, 10000))
+            pipe_io(h, req, sizeof(req), &got, FALSE, 10000);
     }
     DisconnectNamedPipe(h);
     CloseHandle(h);
-    InterlockedDecrement(&g_clients);
+    InterlockedExchange(&g_client[me].who, 0);
     return 0;
 }
 
@@ -226,11 +238,21 @@ typedef struct { HANDLE pipe; OVERLAPPED ov; BOOL waiting; } listener;
 static void serve(HANDLE h)
 {
     HANDLE th = NULL;
-    if (InterlockedIncrement(&g_clients) <= 64) th = CreateThread(NULL, 0, pipe_client, h, 0, NULL);
-    if (th) { CloseHandle(th); return; }
+    ULONG pid = 0;
+    int i, place = -1, same = 0;
+    if (!GetNamedPipeClientProcessId(h, &pid) || !pid) pid = ~0u;
+    for (i = 0; i < CLIENTS; i++) {                      /* (only this thread gives places out) */
+        if (!g_client[i].who) place = i;
+        else if (g_client[i].who == (LONG)pid) same++;
+    }
+    if (place >= 0 && same < OF_ONE) {
+        g_client[place].pipe = h;
+        InterlockedExchange(&g_client[place].who, (LONG)pid);
+        if ((th = CreateThread(NULL, 0, pipe_client, (void *)(INT_PTR)place, 0, NULL))) { CloseHandle(th); return; }
+        InterlockedExchange(&g_client[place].who, 0);
+    }
     DisconnectNamedPipe(h);
     CloseHandle(h);
-    InterlockedDecrement(&g_clients);
 }
 
 /* a new instance, waiting; FALSE: none can be made now */

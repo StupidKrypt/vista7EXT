@@ -43,8 +43,10 @@ BOOL grow(void **list, int n, int *cap, SIZE_T item, int limit, const WCHAR *wha
     if (n < *cap) return TRUE;
     if (n >= limit) {
         static LONG said;
-        if (!InterlockedExchange(&said, 1))
+        if (!InterlockedExchange(&said, 1)) {
+            set_dword(L"AutoScanned", 0);          /* (scan_if_due looks at every program again; once in the service's life) */
             logf(L"more than %d %s waiting at once; the rest are looked at when the service starts next", limit, what);
+        }
         return FALSE;
     }
     nc = *cap ? *cap * 2 : 32;

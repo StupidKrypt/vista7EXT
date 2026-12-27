@@ -847,7 +847,8 @@ int wmain(int argc, WCHAR **argv)
         g_build = a == 6 && (build & 0xFFFF) ? (build & 0xFFFF) : (VX_OS == 600) ? 6002 : (VX_OS == 601) ? 7601 : 9200;
     }
 
-    if (!GetFullPathNameW(in, MAX_PATH, src, NULL)) { say(L"%s: bad path\r\n", in); return 2; }
+    r = GetFullPathNameW(in, MAX_PATH, src, NULL);
+    if (!r || r >= MAX_PATH) { say(L"%s: bad path\r\n", in); return 2; }
     say(L"Looking at %s\r\n  for %s (VersionNT %u)\r\n", src,
               g_nt == 600 ? L"Windows Vista" : g_nt == 601 ? L"Windows 7" : g_nt == 602 ? L"Windows 8" : L"Windows 8.1", g_nt);
 

@@ -51,8 +51,9 @@ int vx_run_elevated(HWND owner, const WCHAR *exe, const WCHAR *args, DWORD timeo
     *code = 1;
     HRESULT hr_co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);       /* (ShellExecuteEx may need it) */
     if (!ShellExecuteExW(&se)) {
+        DWORD e = GetLastError();
         if (SUCCEEDED(hr_co)) CoUninitialize();
-        return GetLastError() == ERROR_CANCELLED ? CHANGE_CANCELLED : CHANGE_FAILED;
+        return e == ERROR_CANCELLED ? CHANGE_CANCELLED : CHANGE_FAILED;
     }
     if (SUCCEEDED(hr_co)) CoUninitialize();
     if (!se.hProcess) return CHANGE_FAILED;
