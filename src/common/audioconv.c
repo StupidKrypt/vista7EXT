@@ -538,8 +538,9 @@ static HRESULT STDMETHODCALLTYPE e_tell(IMMDeviceEnumerator *t, IMMNotificationC
 static HRESULT STDMETHODCALLTYPE e_untell(IMMDeviceEnumerator *t, IMMNotificationClient *n) { REAL(IMMDeviceEnumerator); return r->lpVtbl->UnregisterEndpointNotificationCallback(r, n); }
 static IMMDeviceEnumeratorVtbl enumerator_vtbl = { (void *)w_qi, (void *)w_addref, (void *)w_release, e_enum, e_default, e_device, e_tell, e_untell };
 
+static const GUID k_class = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };   /* MMDeviceEnumerator */
 void vx_audio_made(REFCLSID clsid, REFIID iid, void **out)
 {
-    static const GUID k_class = { 0xbcde0395, 0xe52f, 0x467c, { 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e } };
     if (IsEqualGUID(clsid, &k_class) && iid && IsEqualGUID(iid, &k_enumerator)) *out = wrap(*out, &enumerator_vtbl, &k_enumerator);
 }
+BOOL vx_audio_class(REFCLSID clsid) { return IsEqualGUID(clsid, &k_class); }

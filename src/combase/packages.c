@@ -308,15 +308,15 @@ static HRESULT STDMETHODCALLTYPE a_set_progress(face *f, IUnknown *h)
     if (old) old->lpVtbl->Release(old);
     return S_OK;
 }
-static HRESULT handler_out(operation *p, IUnknown *h, void **out)
+static HRESULT handler_out(operation *p, IUnknown **from, void **out)
 {
     if (!out) return E_POINTER;
     EnterCriticalSection(&p->cs);
-    if ((*out = h)) h->lpVtbl->AddRef(h);
+    if ((*out = *from)) (*from)->lpVtbl->AddRef(*from);
     LeaveCriticalSection(&p->cs);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE a_get_progress(face *f, void **out) { return handler_out((operation *)f->o, ((operation *)f->o)->progress, out); }
+static HRESULT STDMETHODCALLTYPE a_get_progress(face *f, void **out) { return handler_out((operation *)f->o, &((operation *)f->o)->progress, out); }
 static HRESULT STDMETHODCALLTYPE a_set_completed(face *f, IUnknown *h)
 {
     operation *p = (operation *)f->o;
@@ -332,7 +332,7 @@ static HRESULT STDMETHODCALLTYPE a_set_completed(face *f, IUnknown *h)
     if (now) tell(p, h);
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE a_get_completed(face *f, void **out) { return handler_out((operation *)f->o, ((operation *)f->o)->completed, out); }
+static HRESULT STDMETHODCALLTYPE a_get_completed(face *f, void **out) { return handler_out((operation *)f->o, &((operation *)f->o)->completed, out); }
 static HRESULT STDMETHODCALLTYPE a_results(face *f, void **out)
 {
     operation *p = (operation *)f->o;
@@ -434,6 +434,9 @@ static DWORD WINAPI worker(void *arg)
     operation *p = arg;
     WCHAR *said = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 1024 * sizeof(WCHAR));
     IUnknown *who;
+    /* the program's handler is called here, and may make COM calls of its own (C++/WinRT's co_await goes back to its
+     * window's thread that way) */
+    BOOL com = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
     if (!said) p->res->hr = E_OUTOFMEMORY;
     else {
         EnterCriticalSection(&g_one);
@@ -447,6 +450,7 @@ static DWORD WINAPI worker(void *arg)
     LeaveCriticalSection(&p->cs);
     if (who) tell(p, who);
     o_release(&p->o.f[0]);
+    if (com) CoUninitialize();
     return 0;
 }
 static HRESULT begin(int what, WCHAR *arg /* ours from here on */, void **out)
@@ -466,6 +470,31 @@ static HRESULT begin(int what, WCHAR *arg /* ours from here on */, void **out)
     CloseHandle(t);
     *out = &p->o.f[0];
     return S_OK;
+}
+
+static int hex(WCHAR c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
+
+/* %C3%A9 in an address is one letter, in UTF-8 (RFC 3987); PathCreateFromUrl takes each %XX for a letter of the ANSI
+ * code page. So these are put in as they are; what is not UTF-8, and %20 and the like, is left to it. */
+static WCHAR *utf8_escapes(const WCHAR *w)
+{
+    WCHAR *o = copy(w);
+    SIZE_T n = 0;
+    int hi, lo, k, got;
+    char b[300];
+    if (!o) return NULL;
+    while (*w) {
+        const WCHAR *r = w;
+        for (k = 0; k < 300 && r[0] == '%'; k++, r += 3) {
+            hi = hex(r[1]);
+            if (hi < 8 || (lo = hex(r[2])) < 0) break;
+            b[k] = (char)(hi << 4 | lo);
+        }
+        got = k ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, b, k, o + n, k) : 0;
+        if (got) { n += (SIZE_T)got; w = r; } else o[n++] = *w++;
+    }
+    o[n] = 0;
+    return o;
 }
 
 /* a Windows.Foundation.Uri of a file (file:///C:/a%20b.msix, or the path itself) -> the path. FALSE: not a file here */
@@ -491,10 +520,12 @@ static HRESULT file_of(IUnknown *uri, WCHAR **path)
         HMODULE m = NULL;
         url_fn f;
         DWORD len = 2084;
+        WCHAR *plain = utf8_escapes(w);
         if (n && n < MAX_PATH - 14) { vx_wcscatn(sys, L"\\shlwapi.dll", MAX_PATH); m = LoadLibraryW(sys); }
         f = m ? (url_fn)(void *)GetProcAddress(m, "PathCreateFromUrlW") : NULL;
         *path = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 2085 * sizeof(WCHAR));
-        if (*path && (!f || f(w, *path, &len, 0) != S_OK)) { HeapFree(GetProcessHeap(), 0, *path); *path = NULL; }
+        if (*path && (!f || f(plain ? plain : w, *path, &len, 0) != S_OK)) { HeapFree(GetProcessHeap(), 0, *path); *path = NULL; }
+        if (plain) HeapFree(GetProcessHeap(), 0, plain);
     }
     g_delstr(s);
     if (!*path) return E_INVALIDARG;

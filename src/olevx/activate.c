@@ -61,6 +61,7 @@ static HRESULT STDMETHODCALLTYPE a_file(manager *m, LPCWSTR id, void *items, LPC
 static HRESULT STDMETHODCALLTYPE a_link(manager *m, LPCWSTR id, void *items, DWORD *pid) { if (pid) *pid = 0; return m->own ? ((link_fn)(*(void ***)m->own)[5])(m->own, id, items, pid) : E_NOTIMPL; }
 static const void *const vt_manager[] = { (void *)a_query, (void *)a_add, (void *)a_release, (void *)a_app, (void *)a_file, (void *)a_link };
 
+BOOL activation_class(REFCLSID clsid) { return IsEqualCLSID(clsid, &clsid_manager); }
 BOOL activation_made(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out, HRESULT *hr)
 {
     manager *m;

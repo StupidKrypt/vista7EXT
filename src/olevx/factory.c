@@ -1,17 +1,19 @@
-/* factory.c - CoGetClassObject on Vista and 7: the class factories of the classes that CoCreateInstance (wmi.c)
+/* factory.c - CoGetClassObject: the class factories of the classes that CoCreateInstance (wmi.c)
  * answers for in VistaExt's way.
  *
  * .NET (Core 3.0 to 10) never calls CoCreateInstance for a class of the program: it asks for the class's factory and
  * has that make the object. So its programs missed what CoCreateInstance does here: ShareX 21 ended after each
- * picture of the screen, because Vista's taskbar object has no ITaskbarList4.
+ * picture of the screen, because Vista's taskbar object has no ITaskbarList4; NAudio's programs were silent, because
+ * Vista's sound client does not convert formats.
  *
  * The factory made here only passes on: its objects are vx_CoCreateInstance's. All other classes, other computers and
  * other interfaces of a factory are Windows' own affair. */
-#if VX_OS < 602
 #include "../common/vx.h"
 #define COBJMACROS
 #include <objbase.h>
 #include "olevx_int.h"
+#include "activate.h"
+#include "../common/audioconv.h"
 
 HRESULT WINAPI vx_CoCreateInstance(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid, void **out);
 
@@ -50,10 +52,15 @@ static IClassFactoryVtbl g_vt = { f_qi, f_addref, f_release, f_make, f_lock };
 /* Windows' answer to the question for the factory was hr: is this a class that CoCreateInstance has something for? */
 static BOOL ours(REFCLSID clsid, HRESULT hr)
 {
+    if (activation_class(clsid) || (SUCCEEDED(hr) && vx_audio_class(clsid))) return TRUE;
 #if VX_OS < 601
     if (SUCCEEDED(hr)) return taskbar_class(clsid) || link_class(clsid);
 #endif
+#if VX_OS < 602
     return older_class(clsid, hr) || dmanip_class(clsid, hr);
+#else
+    return FALSE;
+#endif
 }
 
 VX_EXPORT HRESULT WINAPI vx_CoGetClassObject(REFCLSID clsid, DWORD ctx, COSERVERINFO *srv, REFIID iid, void **out)
@@ -69,4 +76,3 @@ VX_EXPORT HRESULT WINAPI vx_CoGetClassObject(REFCLSID clsid, DWORD ctx, COSERVER
     *out = f;
     return S_OK;
 }
-#endif
