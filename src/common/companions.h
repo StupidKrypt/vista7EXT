@@ -78,7 +78,7 @@
  * uiautomationcore -> uiavx (all three: Windows 10's notification event, which
  * Qt 6 imports; on Vista and 7 also Windows 8's disconnect calls), and on
  * Vista and 7 powrprof -> powrvx and mmdevapi -> mmdvx (Windows 8's), and
- * crypt32 -> cryvx (a function they have, which takes a newer size there).
+ * crypt32 -> cryvx (all three: signatures of packages; on Vista and 7 a newer size).
  * Every name such a companion has that this Windows' DLL lacks must be in
  * VX_FEW_ADDED, or no program is sent to it (tools/fewcheck.py checks).
  * Chromium and Electron programs load these on demand (delay-load), and
@@ -90,7 +90,7 @@
                    VX_COMPANION(sspicli, netvx, VX_FEW)     /* (secur32's real place; .NET's msquic.dll names it) */
 #endif
 /* what the companions of all three add */
-#define VX_FEW_ALL_ADDED "GetNetworkConnectivityHint", "GetNetworkConnectivityHintForInterface", "NotifyNetworkConnectivityHintChange", \
+#define VX_FEW_ALL_ADDED "CryptQueryObject", "GetNetworkConnectivityHint", "GetNetworkConnectivityHintForInterface", "NotifyNetworkConnectivityHintChange", \
                          "GetDefaultCompartmentId", "GetIfEntry2Ex", "GetTcpStatisticsEx2", "GetUdpStatisticsEx2", \
                          "QueryContextAttributesExA", "QueryContextAttributesExW", \
                          "NetGetAadJoinInformation", "NetFreeAadJoinInformation", "UiaRaiseNotificationEvent", \
@@ -134,7 +134,7 @@
     "WTSQueryListenerConfigA", "WTSQueryListenerConfigW"
 #define VX_COMPANIONS_FEW VX_FEW_SVX VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(httpapi, httpvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
-                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW_ASK)
 #define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_WIN8_ADDED, "SymSetScopeFromAddr", "SymSetScopeFromIndex", "SymEnumTypesByName", "SymEnumTypesByNameW", "EnumerateLoadedModulesEx", "EnumerateLoadedModulesExW", \
                        "SHCreateThreadWithHandle", VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
@@ -144,14 +144,14 @@
 #elif VX_OS == 601
 #define VX_COMPANIONS_FEW VX_COMPANION(dbghelp, dbghvx, VX_FEW) VX_COMPANION(httpapi, httpvx, VX_FEW) VX_COMPANION(shlwapi, shlwvx, VX_FEW) \
                           VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
-                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW)
+                          VX_COMPANION(mmdevapi, mmdvx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW_ASK)
 #define VX_FEW_ADDED { VX_FEW_DBG_ADDED, VX_FEW_WIN8_ADDED, VX_FEW_SHLW_ADDED, \
                        "UiaDisconnectProvider", "UiaDisconnectAllProviders", \
                        "PowerRegisterSuspendResumeNotification", "PowerUnregisterSuspendResumeNotification", \
                        "PowerDeterminePlatformRoleEx", "ActivateAudioInterfaceAsync", "CertCreateCertificateChainEngine", VX_FEW_ALL_ADDED }
 #else
 #define VX_COMPANIONS_FEW VX_COMPANION(uiautomationcore, uiavx, VX_FEW) VX_COMPANION(powrprof, powrvx, VX_FEW) VX_FEW_NET \
-                          VX_COMPANION(tbs, tbx, VX_FEW)
+                          VX_COMPANION(tbs, tbx, VX_FEW) VX_COMPANION(crypt32, cryvx, VX_FEW_ASK)
 #define VX_FEW_ADDED { "Tbsi_Get_TCG_Log_Ex", VX_FEW_ALL_ADDED }
 #endif
 /* Functions of a companion with few that programs also import by number: the
@@ -242,6 +242,7 @@
     VX_NEWDLL(atlthunk, atlvx) VX_NEWDLL(rtworkq, rtwqvx) VX_NEWDLL(mdmregistration, mdmvx) VX_NEWDLL(wldp, wlvx) /* 8.1's */ \
     VX_NEWDLL(coremessaging, olevx) /* Windows 10's CreateDispatcherQueueController (src/olevx/olevx.c) */ \
     VX_NEWDLL(xaudio2_9, xa2vx)     /* Windows 10's XAudio2: games' sound (src/xa2vx/xa2vx.c) */ \
+    VX_NEWDLL(dbgcore, dbgcvx)      /* Windows 10's crash dumps: Neovim's own dbghelp.dll passes them on to it (src/dbgcvx/dbgcvx.c) */ \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

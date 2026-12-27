@@ -399,8 +399,12 @@ static void refresh_list(void)
 {
     HKEY k;
     DWORD idx, n, type, cb;
-    WCHAR path[MAX_PATH + 4], val[600];
+    WCHAR path[MAX_PATH + 4], val[600], was[MAX_PATH] = L"";
+    int sel, top;
     if (!g_list) return;
+    sel = (int)SendMessageW(g_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+    top = (int)SendMessageW(g_list, LVM_GETTOPINDEX, 0, 0);
+    if (sel >= 0) cell(sel, 1, was, MAX_PATH);
     SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(g_list, LVM_DELETEALLITEMS, 0, 0);
 
@@ -443,6 +447,23 @@ static void refresh_list(void)
     }
 
     sort_list();
+    /* the same row is chosen, and the list stands where it stood */
+    {
+        int i, n2 = (int)SendMessageW(g_list, LVM_GETITEMCOUNT, 0, 0);
+        LVITEMW it;
+        if (top > 0 && top < n2) {
+            SendMessageW(g_list, LVM_ENSUREVISIBLE, n2 - 1, FALSE);
+            SendMessageW(g_list, LVM_ENSUREVISIBLE, top, FALSE);
+        }
+        for (i = 0; was[0] && i < n2; i++) {
+            cell(i, 1, path, MAX_PATH);
+            if (vx_wcsicmp(path, was)) continue;
+            vx_memset(&it, 0, sizeof(it));
+            it.state = it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            SendMessageW(g_list, LVM_SETITEMSTATE, i, (LPARAM)&it);
+            break;
+        }
+    }
     SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_list, NULL, TRUE);
 }
@@ -706,6 +727,15 @@ static void run_program(void)
 typedef struct { int tag; WCHAR pipe_cmd[64]; WCHAR cli_arg[64]; } global_chg;
 
 static WCHAR g_custom_global_ver[48];
+static int g_ver_set = -1;               /* the list's row that is in force */
+enum { TIMER_VER = 77, IDC_VER_SETTLED = 0x7F01 };
+static void CALLBACK ver_settled(HWND w, UINT m, UINT_PTR id, DWORD t)
+{
+    (void)m; (void)t;
+    if (SendMessageW(item(IDC_GLOBAL_VER), CB_GETDROPPEDSTATE, 0, 0)) return;      /* (still open: again in a moment) */
+    KillTimer(w, id);
+    SendMessageW(w, WM_COMMAND, IDC_VER_SETTLED, 0);
+}
 
 static void sync_global_controls(void)
 {
@@ -733,6 +763,7 @@ static void sync_global_controls(void)
         }
     }
     SendMessageW(cb, CB_SETCURSEL, sel >= 0 ? sel : 0, 0);
+    g_ver_set = sel >= 0 ? sel : 0;
     g_loading = FALSE;
 }
 
@@ -982,6 +1013,8 @@ static void upd_field(const char *out, const char *key, WCHAR *dst, int cap)
     }
 }
 
+#define NOT_STARTED 0xFFFF                       /* upd_result.code: vxupd.exe is not there, or may not run */
+
 static DWORD WINAPI update_thread(void *arg)
 {
     upd_result *r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r));
@@ -1010,12 +1043,14 @@ static DWORD WINAPI update_thread(void *arg)
         if (CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             CloseHandle(wr);
             wr = NULL;
-            while (got < sizeof(out) - 1 && ReadFile(rd, out + got, (DWORD)(sizeof(out) - 1 - got), &n, NULL) && n) got += n;
-            if (WaitForSingleObject(pi.hProcess, 90000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 2);
+            /* (what it prints is far less than a pipe holds: it never waits for a reader) */
+            if (WaitForSingleObject(pi.hProcess, 90000) != WAIT_OBJECT_0) { TerminateProcess(pi.hProcess, 2); WaitForSingleObject(pi.hProcess, 5000); }
+            while (got < sizeof(out) - 1 && PeekNamedPipe(rd, NULL, 0, NULL, &n, NULL) && n &&
+                   ReadFile(rd, out + got, (DWORD)(sizeof(out) - 1 - got), &n, NULL) && n) got += n;
             if (!GetExitCodeProcess(pi.hProcess, &r->code)) r->code = 2;
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
-        }
+        } else r->code = NOT_STARTED;
     }
     if (wr) CloseHandle(wr);
     if (rd) CloseHandle(rd);
@@ -1062,6 +1097,10 @@ static void updates_done(upd_result *r)
         wsprintfW(m, L"This build (%s) is not one of the published releases. The newest published one is %s%s%s.\n\n"
                      L"<a href=\"%s\">Open its download page</a>", r->this_, r->name, r->date[0] ? L", from " : L"", r->date, page);
         ui_tell_links(g_wnd, TD_INFORMATION_ICON, L"VistaExt's releases", m);
+    } else if (r->code == NOT_STARTED) {
+        wsprintfW(m, L"VistaExt's own program for it, vxupd.exe, could not be started. An antivirus program may have removed or "
+                     L"blocked it: installing VistaExt again puts it back.\n\n<a href=\"%s\">Open the releases page</a>", RELEASES_PAGE);
+        ui_tell_links(g_wnd, TD_WARNING_ICON, L"The update check could not be started", m);
     } else {
         wsprintfW(m, L"VistaExt could not read the list of releases from GitHub. Check that this PC is online, then try "
                      L"again, or <a href=\"%s\">open the releases page</a>.", RELEASES_PAGE);
@@ -1389,12 +1428,19 @@ static LRESULT on_command(int id, int code)
         }
         break;
     case IDC_GLOBAL_VER:
-        if (code == CBN_SELCHANGE) {
+        /* Applied when the choice is made, not at each step on the way there: the arrow keys and the wheel move
+         * through the closed list too, and every version they pass would be set for the whole PC. */
+        if (code == CBN_SELCHANGE) SetTimer(g_wnd, TIMER_VER, 1200, ver_settled);
+        else if (code == CBN_CLOSEUP || code == CBN_KILLFOCUS) SetTimer(g_wnd, TIMER_VER, 10, ver_settled);   /* (CBN_SELCHANGE may come after it) */
+        break;
+    case IDC_VER_SETTLED:
+        if (SendMessageW(item(IDC_GLOBAL_VER), CB_GETCURSEL, 0, 0) != g_ver_set && !g_busy) {
             int sel = (int)SendMessageW(item(IDC_GLOBAL_VER), CB_GETCURSEL, 0, 0);
             const WCHAR *tok = (sel >= 1 && sel <= vx_osver_count) ? vx_osvers[sel - 1].token
                              : (sel > vx_osver_count && g_custom_global_ver[0]) ? g_custom_global_ver
                              : L"REAL";
             WCHAR pc[64], ca[64];
+            g_ver_set = sel;
             vx_wcscpyn(pc, L"SETVER ", 64); vx_wcscatn(pc, tok, 64);
             vx_wcscpyn(ca, L"/setver ", 64); vx_wcscatn(ca, tok, 64);
             run_global_change(CHG_VER, pc, ca, L"Updating default Windows version...");

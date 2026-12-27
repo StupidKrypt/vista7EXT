@@ -453,6 +453,7 @@ static void translate(HANDLE h, const WCHAR *t, DWORD n)
 }
 
 /* bytes, in the console's code page */
+static BYTE g_lead;                                               /* the first byte of a letter of two, until the second comes */
 static void translate_bytes(HANDLE h, const BYTE *p, DWORD n)
 {
     WCHAR w[1024];
@@ -461,7 +462,19 @@ static void translate_bytes(HANDLE h, const BYTE *p, DWORD n)
     if (cp != CP_UTF8) {
         while (n) {
             int part = n > 1000 ? 1000 : (int)n, got;
-            if (part < (int)n && IsDBCSLeadByteEx(cp, p[part - 1])) part--;
+            int at;
+            if (g_lead) {                                     /* the first half came with the write before */
+                char two[2];
+                two[0] = (char)g_lead; two[1] = (char)*p++;
+                n--;
+                g_lead = 0;
+                if ((got = MultiByteToWideChar(cp, 0, two, 2, w, 1024)) > 0) translate(h, w, got);
+                continue;
+            }
+            /* (a second half can look like a first: only from the start on is it known) */
+            for (at = 0; at < part; at += IsDBCSLeadByteEx(cp, p[at]) ? 2 : 1) ;
+            if (at > part && (DWORD)part == n) { g_lead = p[part - 1]; n--; }
+            if (at > part && !--part) continue;
             got = MultiByteToWideChar(cp, 0, (LPCSTR)p, part, w, 1024);
             if (got <= 0) return;
             translate(h, w, got);
@@ -501,7 +514,8 @@ static BOOL is_screen(HANDLE h)
 {
     CONSOLE_SCREEN_BUFFER_INFO b;
 #if VX_OS < 602
-    if (((ULONG_PTR)h & 3) != 3) return h == (HANDLE)(LONG_PTR)STD_OUTPUT_HANDLE || h == (HANDLE)(LONG_PTR)STD_ERROR_HANDLE;     /* a console's handles, before Windows 8 */
+    if (h == (HANDLE)(LONG_PTR)STD_OUTPUT_HANDLE || h == (HANDLE)(LONG_PTR)STD_ERROR_HANDLE) h = GetStdHandle((DWORD)(LONG_PTR)h);    /* (it may be a file) */
+    if (((ULONG_PTR)h & 3) != 3) return FALSE;                    /* a console's handles, before Windows 8 */
 #endif
     return GetConsoleScreenBufferInfo(h, &b);
 }
@@ -538,9 +552,9 @@ static void runtimes(void)
 /* With the bitmap font (the one Vista and 7 start with) and UTF-8 as its code page, the console keeps nothing
  * but plain letters: a line drawn as U+2500 is read back as an arrow (measured on Vista, 2026-12-25). What is
  * translated here goes in as UTF-16 anyway, so the console keeps the PC's own code page meanwhile. */
+static BOOL held;
 static void real_cp(BOOL on)
 {
-    static BOOL held;
     if (on) {
         CONSOLE_FONT_INFOEX f;
         HANDLE h = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -553,6 +567,9 @@ static void real_cp(BOOL on)
         held = FALSE;
     }
 }
+
+/* the process ends: the window's code page is the next program's (no lock: the other threads are gone) */
+void vt_end(void) { if (held) real_cp(FALSE); }
 
 VX_EXPORT BOOL WINAPI vx_SetConsoleOutputCP(UINT cp)
 {
@@ -570,7 +587,7 @@ VX_EXPORT BOOL WINAPI vx_SetConsoleMode(HANDLE h, DWORD m)
     CONSOLE_SCREEN_BUFFER_INFO b;
     DWORD e;
     if (SetConsoleMode(h, m)) {
-        if (g_on && is_screen(h)) { lock(); g_on = 0; g_st = TEXT; g_parts = 0; real_cp(FALSE); unlock(); }        /* (a mode without the flag, or this Windows knows it) */
+        if (g_on && is_screen(h)) { lock(); g_on = 0; g_st = TEXT; g_parts = 0; g_lead = 0; real_cp(FALSE); unlock(); }        /* (a mode without the flag, or this Windows knows it) */
         return TRUE;
     }
     e = GetLastError();

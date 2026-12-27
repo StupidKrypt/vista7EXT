@@ -13,6 +13,7 @@
  * The includer has windows.h and winternl.h. */
 #ifndef VX_NTPIPE_H
 #define VX_NTPIPE_H
+#include "pipename.h"
 
 static BOOL ntpipe_is_vistaext(HANDLE h)
 {
@@ -82,7 +83,7 @@ static BOOL ntpipe_tell(WCHAR *req, ULONG chars, ULONG connect_ms, ULONG answer_
     oa.SecurityQualityOfService = &qos;
     wait.QuadPart = -10 * 10000;                     /* 10 ms */
     for (waited = 0; ; waited += 10) {
-        NTSTATUS st = NtCreateFile(&h, GENERIC_READ | GENERIC_WRITE, &oa, &io, NULL, 0, 0, FILE_OPEN,
+        NTSTATUS st = NtCreateFile(&h, VX_PIPE_ASK, &oa, &io, NULL, 0, 0, FILE_OPEN,
                                    FILE_NON_DIRECTORY_FILE, NULL, 0);
         if (st >= 0) break;
         h = NULL;

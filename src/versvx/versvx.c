@@ -62,7 +62,23 @@ static const WCHAR *as_loaded(const WCHAR *file, WCHAR *buf)
         if (k) copy = (BOOL (WINAPI *)(LPCWSTR, WCHAR *))(void *)GetProcAddress(k, "VxRuntimeCopy");
         InterlockedExchange(&done, 1);
     }
-    return file && copy && copy(file, buf) ? buf : file;
+    if (file && copy && copy(file, buf)) return buf;
+#if VX_OS < 601
+    /* Windows 7 and later have bcdboot.exe, and Rufus 4 does not look whether its version could be read: it stopped with
+     * an access violation at start. Vista's tool for the same thing is bcdedit.exe; its version says "Vista" like
+     * every other of its files (Rufus: "without EX options"). Only where System32 has no bcdboot.exe. */
+    if (file) {
+        static const WCHAR tool[] = L"bcdboot.exe";
+        SIZE_T n = vx_wcslen(file), t = sizeof(tool) / 2 - 1;
+        UINT s = GetSystemDirectoryW(buf, MAX_PATH - 16);
+        if (s && s < MAX_PATH - 16 && n == s + 1 + t && !vx_wcsnicmp(file, buf, s) && !vx_wcsicmp(file + s + 1, tool) &&
+            GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) {
+            vx_wcscpyn(buf + s, L"\\bcdedit.exe", 16);
+            return buf;
+        }
+    }
+#endif
+    return file;
 }
 
 /* the same for an ANSI name */

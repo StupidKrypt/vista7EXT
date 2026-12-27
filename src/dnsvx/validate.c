@@ -98,8 +98,9 @@ static int by_udp(const SOCKADDR *to, int nto, const BYTE *q, int nq, BYTE *a, i
 
 static BOOL take(SOCKET s, BYTE *b, int n)
 {
+    DWORD t0 = GetTickCount(), gone;                    /* (5 s for all of it, not for each piece) */
     int got;
-    for (; n; b += got, n -= got) if (!ready(s, FALSE, 5000) || (got = recv(s, (char *)b, n, 0)) <= 0) return FALSE;
+    for (; n; b += got, n -= got) if ((gone = GetTickCount() - t0) >= 5000 || !ready(s, FALSE, (int)(5000 - gone)) || (got = recv(s, (char *)b, n, 0)) <= 0) return FALSE;
     return TRUE;
 }
 

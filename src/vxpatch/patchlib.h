@@ -51,6 +51,7 @@ BOOL vxp_runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 /* For setups: does it have a sentence ready that says it needs Windows 10 or 11
  * ("Spotify requires Windows 10 or later...")? text[] gets it. */
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch);
+BOOL vxp_mozilla_setup(const WCHAR *exe);    /* Firefox's, Thunderbird's: refuses everything before Windows 10 */
 BOOL vxp_omaha_setup(const WCHAR *exe);      /* Omaha's online setup (Brave's): its server goes by the version */
 
 /* ---- lists to save (usage.c) ------------------------------------------------------- */
@@ -95,6 +96,7 @@ BOOL vxp_renew_start(const WCHAR *path);
  * at it: a start goes through vxrun, which has it looked at first (register.c) */
 void vxp_arrive(const WCHAR *path, BOOL on);
 BOOL vxp_arriving(const WCHAR *path);
+void vxp_sweep(void);        /* entries of VistaExt's that nothing lists any more */
 void vxp_arrivals_end(void);
 void vxp_redists(BOOL on);                      /* Vista: vxrun answers for Microsoft's newest Visual C++ setups */
 BOOL vxp_is_runner(const WCHAR *image);          /* VistaExt's vxrun.exe or vxrunc.exe */

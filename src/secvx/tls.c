@@ -2,8 +2,9 @@
  *
  * The caller (secvx.c) moves the bytes; BearSSL's engine turns records into
  * text and back. TLS 1.0 to 1.2 with BearSSL's whole list of cipher suites,
- * AES-GCM and ChaCha20 with forward secrecy first. No session is kept for a
- * later connection: the server's certificates are looked at every time.
+ * AES-GCM and ChaCha20 with forward secrecy first. A session is kept for later
+ * connections to the same server for five minutes; then its certificate is
+ * looked at again.
  * RFC 5246 (TLS 1.2), sections 6.2 (records) and 7.2.1 (close_notify). */
 #include "secvx_int.h"
 
@@ -12,7 +13,7 @@ BOOLEAN NTAPI SystemFunction036(PVOID buf, ULONG n);      /* RtlGenRandom (advap
 size_t strlen(const char *s) { return vx_strlen(s); }      /* (BearSSL's only need that is not in libvxcommon) */
 
 /* ---- the cipher suites ------------------------------------------------------
- * In the order they are offered: forward secrecy and authenticated encryption
+ * In the order they are offered (order() may exchange the first two kinds): forward secrecy and authenticated encryption
  * first; CBC, and RSA without forward secrecy, for old servers. Not 3DES: its
  * 64-bit blocks can be broken on a long connection ("Sweet32", CVE-2016-2183),
  * and Chrome (93) and Firefox (93) dropped it. Not BearSSL's other ones
@@ -33,6 +34,21 @@ static const struct { USHORT id, hash; BYTE kx, cipher; } g_suite[] = {
     { 0x009C, 256, RSA, GCM128 }, { 0x009D, 384, RSA, GCM256 }, { 0x003C, 256, RSA, CBC128 }, { 0x003D, 256, RSA, CBC256 },
     { 0x002F, 160, RSA, CBC128 }, { 0x0035, 160, RSA, CBC256 } };
 #define SUITES (sizeof(g_suite) / sizeof(g_suite[0]))
+enum { N_CHACHA = 2, N_GCM = 4 };                         /* (at the start of the list) */
+_Static_assert(sizeof(g_suite) / sizeof(g_suite[0]) == 20, "the order below counts on the first six");
+
+/* The order they are offered in. A processor that has AES and the multiplication of GCM as instructions (since 2010) does
+ * AES-GCM eight times as fast as ChaCha20 (tests: 4900 against 600 MB/s); without them ChaCha20 is nine times as fast. */
+static void order(uint16_t *ids)
+{
+    unsigned a = 1, b, c, d, i, first = 0;
+    __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    if ((c & 0x2000002) == 0x2000002) first = N_CHACHA;                       /* AES-NI, PCLMULQDQ */
+    for (i = 0; i < SUITES; i++) ids[i] = g_suite[i].id;
+    if (!first) return;
+    for (i = 0; i < N_GCM; i++) ids[i] = g_suite[N_CHACHA + i].id;
+    for (i = 0; i < N_CHACHA; i++) ids[N_GCM + i] = g_suite[i].id;
+}
 
 static unsigned suite(tls *t)
 {
@@ -84,11 +100,11 @@ static WCHAR *copy_clean_host(const WCHAR *host)
 
 /* ---- 32-entry client TLS session resumption cache -------------------------- */
 #define SESS_CAP 32
+#define ALPN_SIG 272                            /* (all of alpn_buf: two lists that differ must not look the same) */
 typedef struct {
     BOOL used;
     char key[260];
-    char alpn_sig[64];
-    char selected_alpn[64];
+    char alpn_sig[ALPN_SIG];
     DWORD lowest, flags, tick, lru;
     PCCERT_CONTEXT leaf;
     br_ssl_session_parameters sp;
@@ -141,7 +157,7 @@ static void build_alpn_sig(const tls *t, char *sig, DWORD cap)
     sig[pos] = 0;
 }
 
-static BOOL sess_lookup(const tls *t, const char *sig, br_ssl_session_parameters *sp, char *sel, DWORD sel_cap, PCCERT_CONTEXT *leaf)
+static BOOL sess_lookup(const tls *t, const char *sig, br_ssl_session_parameters *sp, PCCERT_CONTEXT *leaf)
 {
     DWORD now = GetTickCount(), i;
     BOOL hit = FALSE;
@@ -150,12 +166,11 @@ static BOOL sess_lookup(const tls *t, const char *sig, br_ssl_session_parameters
     AcquireSRWLockShared(&g_sess_lock);
     for (i = 0; i < SESS_CAP; i++) {
         const sess_entry *e = &g_sess[i];
-        if (!e->used) continue;
+        if (!e->used || !e->sp.session_id_len) continue;
         if (now - e->tick >= 300000U) continue;
         if (e->lowest == t->lowest && e->flags == (t->flags & 0xFFFFU) &&
             !vx_stricmp(e->key, t->sni) && !vx_strcmp(e->alpn_sig, sig)) {
             *sp = e->sp;
-            vx_strcpyn(sel, e->selected_alpn, sel_cap);
             if (e->leaf) *leaf = CertDuplicateCertificateContext(e->leaf);
             hit = TRUE;
             break;
@@ -167,16 +182,15 @@ static BOOL sess_lookup(const tls *t, const char *sig, br_ssl_session_parameters
 
 static void sess_store(tls *t)
 {
-    char sig[64];
+    char sig[ALPN_SIG];
     DWORD i, slot = 0, oldest = 0xFFFFFFFFU, now = GetTickCount();
-    const char *sel;
     PCCERT_CONTEXT old_leaf = NULL;
     if (!t->sni[0] || t->certs.manual || !t->cc.eng.session.session_id_len) return;
     build_alpn_sig(t, sig, sizeof(sig));
-    sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);
-    if (!sel && t->selected_alpn[0]) sel = t->selected_alpn;
     AcquireSRWLockExclusive(&g_sess_lock);
     g_sess_clock++;
+    for (i = 0; i < SESS_CAP; i++)                        /* the secrets of those nobody takes again */
+        if (g_sess[i].used && now - g_sess[i].tick >= 300000U) SecureZeroMemory(&g_sess[i].sp, sizeof(g_sess[i].sp));
     {
         DWORD free_slot = SESS_CAP, lru_slot = 0;
         slot = SESS_CAP;
@@ -189,11 +203,17 @@ static void sess_store(tls *t)
         }
         if (slot == SESS_CAP) slot = (free_slot < SESS_CAP) ? free_slot : lru_slot;
     }
+    if (t->resumed && !t->certs.store) {
+        /* continued, without a certificate: what is kept stays as old as it is, so that the certificate is looked at again
+         * after five minutes even if there is always another connection */
+        if (g_sess[slot].used && !vx_stricmp(g_sess[slot].key, t->sni)) g_sess[slot].lru = g_sess_clock;
+        ReleaseSRWLockExclusive(&g_sess_lock);
+        return;
+    }
     old_leaf = g_sess[slot].leaf;
     g_sess[slot].used = TRUE;
     vx_strcpyn(g_sess[slot].key, t->sni, sizeof(g_sess[slot].key));
     vx_strcpyn(g_sess[slot].alpn_sig, sig, sizeof(g_sess[slot].alpn_sig));
-    vx_strcpyn(g_sess[slot].selected_alpn, sel ? sel : "", sizeof(g_sess[slot].selected_alpn));
     g_sess[slot].lowest = t->lowest;
     g_sess[slot].flags = t->flags & 0xFFFFU;
     g_sess[slot].tick = now;
@@ -206,7 +226,7 @@ static void sess_store(tls *t)
 
 static void sess_forget(const tls *t)
 {
-    char sig[64];
+    char sig[ALPN_SIG];
     DWORD i;
     PCCERT_CONTEXT freed = NULL;
     if (!t->sni[0]) return;
@@ -246,19 +266,18 @@ static void name_begin(const br_ssl_client_certificate_class **p, size_t n)
     BYTE *b = names_room(t, sizeof(DWORD));
     DWORD none = 0;
     (void)n;                                              /* (what comes counts, not what was announced) */
-    if (b) { vx_memcpy(b, &none, sizeof(none)); t->names_n++; }
+    if (b) { vx_memcpy(b, &none, sizeof(none)); t->names_last = (DWORD)(b - t->names); t->names_n++; }
 }
 static void name_part(const br_ssl_client_certificate_class **p, const unsigned char *d, size_t n)
 {
     tls *t = CONTAINING_RECORD(p, tls, asker);
-    DWORD at, k, len;
+    DWORD len;
     BYTE *b;
     if (!t->names_n || !(b = names_room(t, (DWORD)n))) return;
     vx_memcpy(b, d, n);
-    for (at = k = 0; k + 1 < t->names_n; k++) { vx_memcpy(&len, t->names + at, sizeof(len)); at += sizeof(len) + len; }      /* the last one */
-    vx_memcpy(&len, t->names + at, sizeof(len));
+    vx_memcpy(&len, t->names + t->names_last, sizeof(len));
     len += (DWORD)n;
-    vx_memcpy(t->names + at, &len, sizeof(len));
+    vx_memcpy(t->names + t->names_last, &len, sizeof(len));
 }
 
 DWORD tls_issuers(tls *t, BYTE *out, const BYTE *at)
@@ -292,7 +311,7 @@ tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BY
 {
     tls *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
     unsigned char seed[48];
-    char sig[64];
+    char sig[ALPN_SIG];
     DWORD i, n = 0;
     uint16_t ids[SUITES];
     br_ssl_session_parameters sp;
@@ -311,7 +330,7 @@ tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BY
     }
     if (alpn_blob && alpn_len) parse_alpn(t, alpn_blob, alpn_len);
     br_ssl_client_init_full(&t->cc, &t->mini, NULL, 0);
-    for (i = 0; i < SUITES; i++) ids[i] = g_suite[i].id;
+    order(ids);
     br_ssl_engine_set_suites(&t->cc.eng, ids, SUITES);
     certs_init(&t->certs, t->host ? t->host : L"", flags, manual);
     br_ssl_engine_set_x509(&t->cc.eng, &t->certs.vtable);
@@ -325,7 +344,7 @@ tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BY
     if (ok) br_ssl_engine_inject_entropy(&t->cc.eng, seed, sizeof(seed));
     SecureZeroMemory(seed, sizeof(seed));
     build_alpn_sig(t, sig, sizeof(sig));
-    have_sess = ok && sess_lookup(t, sig, &sp, t->selected_alpn, sizeof(t->selected_alpn), &t->certs.leaf);
+    have_sess = ok && sess_lookup(t, sig, &sp, &t->certs.leaf);
     if (have_sess) { br_ssl_engine_set_session_parameters(&t->cc.eng, &sp); t->resumed = TRUE; SecureZeroMemory(&sp, sizeof(sp)); }
     n = ok ? br_ssl_client_reset(&t->cc, t->sni[0] ? t->sni : NULL, have_sess ? 1 : 0) : 0;
     if (!n) { tls_free(t); return NULL; }
@@ -336,6 +355,7 @@ void tls_free(tls *t)
 {
     certs_free(&t->certs);
     if (t->host) HeapFree(GetProcessHeap(), 0, t->host);
+    if (t->held) HeapFree(GetProcessHeap(), 0, t->held);
     if (t->names) HeapFree(GetProcessHeap(), 0, t->names);
     DeleteCriticalSection(&t->cs);
     SecureZeroMemory(t, sizeof(*t));                      /* (keys) */
@@ -379,12 +399,18 @@ static BOOL drain(tls *t, unsigned char **out, DWORD *n)
     return TRUE;
 }
 
-static DWORD record(const unsigned char *p, DWORD n)      /* the length of the whole record p starts with; 0: more needed */
+/* The length of the whole record p starts with; 0: more needed; NO_RECORD: this is not TLS (RFC 5246, 6.2: a type of
+ * 20 to 23, version 3.x, at most 2^14 + 2048 bytes). A web server without TLS or a hotel's sign-in page answers in plain
+ * text, whose letters would be taken for a length: the program would wait for bytes that never come. */
+#define NO_RECORD ((DWORD)-1)
+static DWORD record(const unsigned char *p, DWORD n)
 {
     DWORD k;
+    if ((n && (p[0] < 20 || p[0] > 23)) || (n > 1 && p[1] != 3)) return NO_RECORD;
     if (n < 5) return 0;
-    k = 5 + ((DWORD)p[3] << 8 | p[4]);
-    return k <= n ? k : 0;
+    k = (DWORD)p[3] << 8 | p[4];
+    if (k > 16384 + 2048) return NO_RECORD;
+    return k + 5 <= n ? k + 5 : 0;
 }
 
 static BOOL feed(tls *t, const unsigned char *p, DWORD n)
@@ -417,17 +443,24 @@ static void sizes(tls *t)
     t->most = k && k < 16384 ? (DWORD)k : 16384;
 }
 
-SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen)
+SECURITY_STATUS tls_handshake(tls *t, BOOL supplied, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen)
 {
     DWORD k;
     *used = 0;
     if (t->failed) return t->failed;
+    if (t->held) {                                        /* told that the server wants a certificate, the program goes on without one */
+        *used = t->held_used < n ? t->held_used : n;
+        *out = t->held;
+        *outlen = t->held_n;
+        t->held = NULL;
+        return SEC_I_CONTINUE_NEEDED;
+    }
     while (n > *used && !(br_ssl_engine_current_state(&t->cc.eng) & (BR_SSL_SENDAPP | BR_SSL_CLOSED))) {
         if (!(k = record(in + *used, n - *used))) {
             if (!*used) return SEC_E_INCOMPLETE_MESSAGE;
             break;                                        /* the caller gets the rest back as "extra" */
         }
-        if (!feed(t, in + *used, k) && !(br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_CLOSED)) {
+        if (k == NO_RECORD || (!feed(t, in + *used, k) && !(br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_CLOSED))) {
             if (t->resumed) sess_forget(t);
             return t->failed = SEC_E_ILLEGAL_MESSAGE;
         }
@@ -440,17 +473,20 @@ SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *u
         if (t->resumed) sess_forget(t);
         if (!br_ssl_engine_last_error(&t->cc.eng)) t->failed = SEC_E_ILLEGAL_MESSAGE;
         else why(t);
-        if (t->asked != ASKED) return t->failed;
+        return t->failed;
+    }
+    if (t->asked == ASKED) {
+        /* As SChannel (seen on Windows 7): the program is told before anything is sent. Told only after the server has
+         * refused, it often saw nothing but a broken connection: the server hangs up right behind its refusal. */
         t->asked = TOLD;
-        return SEC_I_INCOMPLETE_CREDENTIALS;
+        if (!supplied && *outlen) {
+            t->held = *out; t->held_n = *outlen; t->held_used = *used;
+            *out = NULL; *outlen = 0;
+            return SEC_I_INCOMPLETE_CREDENTIALS;
+        }
     }
     if (!(k & BR_SSL_SENDAPP)) return SEC_I_CONTINUE_NEEDED;
     sizes(t);
-    {
-        const char *alpn = br_ssl_engine_get_selected_protocol(&t->cc.eng);
-        if (alpn) vx_strcpyn(t->selected_alpn, alpn, sizeof(t->selected_alpn));
-        else if (!t->resumed || t->certs.store) t->selected_alpn[0] = 0; /* clear if full handshake ran without ALPN */
-    }
     sess_store(t);
     t->done = TRUE;
     return SEC_E_OK;
@@ -479,7 +515,12 @@ SECURITY_STATUS tls_encrypt(tls *t, SecBuffer *head, SecBuffer *data, SecBuffer 
     do {
         size_t room;
         unsigned char *b = st ? NULL : br_ssl_engine_sendapp_buf(&t->cc.eng, &room);
-        if (!b) { if (!st) st = why(t); break; }
+        if (!b) {
+            /* (closed by the server: an error here. "Closed, as agreed" is a success code, after which a program would
+             * send its buffer, with the text in it as it was) */
+            if (!st && (st = why(t)) >= 0) st = SEC_E_CONTEXT_EXPIRED;
+            break;
+        }
         k = left < room ? left : (DWORD)room;
         if (k) {
             vx_memcpy(b, p, k);
@@ -513,6 +554,7 @@ SECURITY_STATUS tls_decrypt(tls *t, unsigned char *rec, DWORD n, DWORD *reclen, 
     if (!t->done) return SEC_E_INVALID_HANDLE;
     if (t->failed) return t->failed;
     if (!(*reclen = record(rec, n))) return SEC_E_INCOMPLETE_MESSAGE;
+    if (*reclen == NO_RECORD) { *reclen = 0; return t->failed = SEC_E_DECRYPT_FAILURE; }
     ok = feed(t, rec, *reclen);
     while ((b = br_ssl_engine_recvapp_buf(&t->cc.eng, &k)) != NULL) {
         if (t->header + *plainlen + k > *reclen) return t->failed = SEC_E_DECRYPT_FAILURE;       /* (cannot be) */

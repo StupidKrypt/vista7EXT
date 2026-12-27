@@ -145,10 +145,17 @@ void import_hook(void *const *real, void *const *hook, unsigned n)
         BYTE *base = m->DllBase;
         IMAGE_DATA_DIRECTORY *dir;
         IMAGE_IMPORT_DESCRIPTOR *id;
-        if (!base || (HMODULE)base == self || !(dir = directories(base)) || !dir[1].VirtualAddress) continue;
-        for (id = (void *)(base + dir[1].VirtualAddress); id->Name; id++) {
+        IMAGE_NT_HEADERS *nt;
+        DWORD size, ndir;
+        if (!base || (HMODULE)base == self || !(dir = directories(base)) || !(nt = RtlImageNtHeader((HMODULE)base))) continue;
+        /* (a packed program's tables can be anything: imports.c, rewrite_image) */
+        size = nt->OptionalHeader.SizeOfImage;
+        ndir = nt->OptionalHeader.NumberOfRvaAndSizes;
+        if (ndir < 2 || only_dotnet(base, dir, ndir, size) || !rva_ok(size, dir[1].VirtualAddress, sizeof(*id))) continue;
+        for (id = (void *)(base + dir[1].VirtualAddress); (ULONG_PTR)((BYTE *)(id + 1) - base) <= size && id->Name; id++) {
             void **iat = (void **)(base + id->FirstThunk);
-            for (; id->FirstThunk && *iat; iat++)
+            if (!rva_ok(size, id->FirstThunk, sizeof(void *))) continue;
+            for (; (ULONG_PTR)((BYTE *)(iat + 1) - base) <= size && *iat; iat++)
                 for (i = 0; i < n; i++)
                     if (*iat == real[i]) {
                         poke(iat, &hook[i], sizeof(void *));

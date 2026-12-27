@@ -120,13 +120,27 @@ static void report_dir(WCHAR *out)
     vx_wcscpyn(out, rep + 7, MAX_PATH);
 }
 
+/* (it is opened with this program's rights: only a folder where the reports are, whatever the answer says) */
+static BOOL is_report(const WCHAR *d)
+{
+    WCHAR root[MAX_PATH + 40];
+    const WCHAR *p;
+    SIZE_T n;
+    if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, root)) return FALSE;
+    vx_wcscatn(root, L"\\VistaExt Diagnostics\\errors\\", MAX_PATH + 40);
+    n = vx_wcslen(root);
+    if (vx_wcsnicmp(d, root, n) || !d[n]) return FALSE;
+    for (p = d + n; *p; p++) if (*p == '\\' || *p == '/') return FALSE;
+    return (GetFileAttributesW(d) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+}
+
 static void open_report(void)
 {
     WCHAR d[MAX_PATH];
-    int i;
-    for (i = 0; i < 12; i++) {                  /* (it is written a moment after the crash) */
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < 3000) {     /* (it is written a moment after the crash) */
         report_dir(d);
-        if (d[0] && (INT_PTR)ShellExecuteW(g_wnd, L"open", d, NULL, NULL, SW_SHOWNORMAL) > 32) return;
+        if (d[0] && is_report(d) && (INT_PTR)ShellExecuteW(g_wnd, L"open", d, NULL, NULL, SW_SHOWNORMAL) > 32) return;
         Sleep(250);
     }
     ui_tell(g_wnd, TD_INFORMATION_ICON, L"There is no new report", L"VistaExt has several about this problem already. They are in the "

@@ -658,6 +658,18 @@ static BOOL owned_by_me(const WCHAR *dir)
     return r;
 }
 
+/* may this process write into it? (made by a setup with administrator rights, it is not for an ordinary start) */
+static BOOL can_write(const WCHAR *dir)
+{
+    WCHAR f[MAX_PATH + 40];
+    HANDLE h;
+    wsprintfW(f, L"%s\\~vx%u.tmp", dir, GetCurrentProcessId());
+    h = CreateFileW(f, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    CloseHandle(h);
+    return TRUE;
+}
+
 /* Windows Installer needs the package again for repairs, updates and some
  * uninstalls, so it is kept in ProgramData, not in TEMP: a folder for each
  * package (its package code), so that two called setup.msi do not replace
@@ -693,7 +705,7 @@ static BOOL package_folder(MSIHANDLE db, WCHAR *out)
     for (i = 0; i < 10 && !ok; i++) {
         if (i) wsprintfW(out, L"%s\\%s-%d", base, code, i);
         else wsprintfW(out, L"%s\\%s", base, code);
-        ok = CreateDirectoryW(out, &sa) || owned_by_me(out);
+        ok = CreateDirectoryW(out, &sa) || (owned_by_me(out) && can_write(out));
     }
     LocalFree(sa.lpSecurityDescriptor);
     return ok;
@@ -835,7 +847,8 @@ int wmain(int argc, WCHAR **argv)
         g_build = a == 6 && (build & 0xFFFF) ? (build & 0xFFFF) : (VX_OS == 600) ? 6002 : (VX_OS == 601) ? 7601 : 9200;
     }
 
-    if (!GetFullPathNameW(in, MAX_PATH, src, NULL)) { say(L"%s: bad path\r\n", in); return 2; }
+    r = GetFullPathNameW(in, MAX_PATH, src, NULL);
+    if (!r || r >= MAX_PATH) { say(L"%s: bad path\r\n", in); return 2; }
     say(L"Looking at %s\r\n  for %s (VersionNT %u)\r\n", src,
               g_nt == 600 ? L"Windows Vista" : g_nt == 601 ? L"Windows 7" : g_nt == 602 ? L"Windows 8" : L"Windows 8.1", g_nt);
 
@@ -887,11 +900,14 @@ int wmain(int argc, WCHAR **argv)
         MsiCloseHandle(db);
         if (!vx_wcsicmp(src, out)) { say(L"Choose another name for the fixed package.\r\n"); return 2; }
         if (!CopyFileW(src, out, FALSE)) {
-            say(L"Cannot create %s (error %d)\r\n", out, (int)GetLastError());
+            DWORD e = GetLastError();
+            say(L"Cannot create %s (error %d)\r\n", out, (int)e);
             return fail(2, install && outside
                 ? L"VistaExt has to make a fixed copy of this package next to it, and cannot write there.\n\n"
                   L"Copy the whole folder of the package to this PC (for example to your Desktop), and install from there."
-                : L"VistaExt could not make a fixed copy of this package.\n\nCheck that the Windows disk has free space.");
+                : e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL
+                ? L"VistaExt could not make a fixed copy of this package: the Windows disk is full."
+                : L"VistaExt could not make a fixed copy of this package. A virus scanner may be checking it: try again in a minute.");
         }
         SetFileAttributesW(out, FILE_ATTRIBUTE_NORMAL);
         if ((r = MsiOpenDatabaseW(out, (LPCWSTR)MSIDBOPEN_TRANSACT, &db))) {

@@ -13,6 +13,7 @@ What can go wrong when you install a program with VistaExt, and what to try. Thi
 | Problem | What you can do |
 |---|---|
 | **A setup says your Windows is too old** ("requires Windows 10", "no longer works on this computer"). Many setups run on this Windows by themselves; VistaExt then only watches them and does not lie to them about the version. When such a setup refuses, VistaExt notices, sets it up, and the icon next to the clock says **"Start it again"**. | Close the setup and start it again. This needs the tray icon and "Automatic error reports" turned on (both are on after installing). |
+| **Firefox's and Thunderbird's installers said "requires Microsoft Windows 10 or newer"** at the first start (up to 1.9.2 test 3): they are compressed, so VistaExt could not see beforehand that they refuse. | Fixed after 1.9.2 test 3: Mozilla's installers are told Windows 10 from the first start. Before: close the message and start the installer again. |
 | **"Start it again" does not appear.** VistaExt recognises a refusal by English words that name Windows ("Windows 10", "version of Windows") or by a setup that opens a "requirements" web page. In Beta 1.7, Inno Setup's own message ("This program requires Windows version 6.1 or later") did not match; since the fixes after 1.7 it does (`refuses_windows` in `src/vxauto/reports.c`; not tested in a VM). In Beta 1.7, setups signed by Microsoft were never told another version; since the fixes after 1.7 only Microsoft's updates, runtimes (Visual C++, .NET, DirectX, WebView2) and driver packages see the real version, and Microsoft's application setups (VS Code) get "Start it again" like any other (§10). | Right-click the setup and choose **Open with VistaExt**. Or right-click the VistaExt icon next to the clock, **Windows version told to programs**, tick **Tell setup programs too**, and start the setup again; untick it when you are done. |
 | **Silent installs of Inno Setup setups** (`/VERYSILENT`) can stop and ask whether to install for everyone or only for you (GIMP 3). | Add `/ALLUSERS` (or `/CURRENTUSER`): GIMP 3 then installed on Vista. |
 | **The program does not start the first time**, right after its setup ends, or a setup you double-click within 2 seconds of the download fails. VistaExt looks at a new program a few seconds after the last file is written (§3, §10). | Start it again. The icon next to the clock says so when it noticed. |
@@ -84,7 +85,7 @@ These were found by running real programs. They show the *kind* of failure to ex
 - **Network security is the operating system's, except on Vista.** Programs that use Windows' TLS (WinHTTP, WinINet, SChannel) need TLS 1.2. On 7 and 8 VistaExt turns it on for the programs it runs; others need KB3140245 and a registry setting. Old root certificates cause the same symptoms. Chromium and Firefox bring their own TLS, but still use Windows' certificate store (Chromium) or their own (Firefox).
 - **TLS 1.2 on Vista is VistaExt's own (`secvx.dll`), for the programs it runs only.** No update gives Vista's WinHTTP and WinINet TLS 1.2 with AES-GCM, the only thing many servers accept. `secvx` answers the SChannel calls of such a program with BearSSL (Thomas Pornin's library, MIT licence, `third_party/bearssl`). The server's certificate is still checked by Windows, with its certificate store and the program's own rules; expired, wrong-name, self-signed and untrusted ones are refused as before (tested).
   - It is security code in VistaExt's hands now: when BearSSL publishes a fix, VistaExt has to be updated too. `VX_NO_TLS=1` (environment variable) leaves Windows' own TLS in place.
-  - It does TLS 1.0 to 1.2, not 1.3. It sends no client certificate (a server that insists on one refuses), keeps no sessions and offers no ALPN (so no HTTP/2).
+  - It does TLS 1.0 to 1.2, not 1.3. It sends no client certificate (a server that insists on one refuses), resumes sessions only within the program that made them, and offers the protocol names (ALPN) the program gives it. A program that allows only TLS 1.3 is told that this does not work.
   - Windows' own programs (Internet Explorer, Windows Update) are not changed and still cannot open such sites.
 - **Signatures on Vista.** Vista's `wintrust` hashes program files with SHA-1 and older only, so every file signed since 2016 "did not verify", and programs that check themselves stopped (Spotify). For the programs VistaExt runs, `wintrvx` computes the SHA-256 (384, 512) file hash; who signed, and whether Windows trusts them, is still Windows' own check. Changed files are refused exactly as on Windows 7 (six ways of changing one compared).
 - **Jobs within jobs.** Before Windows 8 a process can be in one job only. A second one that restricts nothing is said to have worked (`AssignProcessToJobObject`, Vista and 7): a child then may outlive the program that started it. One that restricts (a sandbox) still fails.
@@ -263,6 +264,13 @@ Firefox, Epic and Steam were last run on the build *before* the final two change
 - **`GetDpiForWindow` and friends** created and released a screen DC on every call (Chromium asks on every layout). The system DPI is now read once per process; it can't change during a logon on Vista/7.
 - **Shared-memory names** (`CreateFileMapping` with a DACL) called the system's random generator, a device call, every time. Now it is called once per process, with a counter.
 
+**Added after 1.9.2 test 3 (VMs only so far):**
+- **`QueryPerformanceCounter` from the processor on Vista and 7** (`src/kernelvx/qpc.c`). These Windows ask a timer on the mainboard through the kernel; measured in the VMs 6.1 to 6.3 microseconds a call, now 17 to 19 ns. Modern programs read this counter all the time, because it costs that little on Windows 10. The processor's counter only carries the time on between two readings of Windows' own (about every 10 ms).
+  - Within 2.3 microseconds of Windows' own counter in the VMs, never backwards there. Not measured on a real PC yet: a VM's timers are slower than most real ones, so the gain is smaller there.
+  - Windows' own is kept where the processor has no counter of constant rate, on PCs with several sockets, and where the call is fast already. After sleep, or when the rates do not agree, it learns the rate again.
+  - `VX_NO_FAST_COUNTER=1` in a program's environment switches it off.
+- **Copying and filling memory in VistaExt's own code**: 16 bytes at a time instead of `rep movsb` (under Wine: 16 bytes 36 ns, now 1; 1 MB 258 microseconds, now 77). It is VistaExt's own copying, not that of programs.
+
 **Bugs found by the new tests:**
 - **`vxpatch /auto <folder>` saved garbage options** (`ARGS:::::...`) for Chromium/Electron folders. A pointer into a local variable outlived it. So in file mode Brave got no `--no-sandbox` and stopped with "GPU process isn't usable". Fixed, and `run.cmd` now checks the saved setting. The VistaExt service was not affected (separate code).
 - The crash window used Chromium's and Firefox's own switches to skip helper processes. It now uses one generic rule (a process started by the same program is a helper), and its summary picks up common fatal messages of any runtime (ANSI or UTF-16). See the crash-window notes in §8.
@@ -324,7 +332,8 @@ The test PC: one processor, 1 GB of memory, a disk limited to 20 MB/s and 100 op
 
 Windows before 7 SP1 never lets a program use AVX, whatever the processor; a program that uses it without asking ended with 0xC000001D. In the programs VistaExt runs, these instructions (AVX, AVX2, FMA, F16C) are now done in software, one exception at a time (`src/kernelvx/avxemu.c`).
 
-- **Slow:** 3 to 5 microseconds for one alone, about 0.1 for each in an unbroken row (VMs). A program that uses AVX all the time starts, but crawls.
+- **Slow:** 2 to 5 microseconds for each exception, then about 0.05 to 0.1 for each instruction (VMs). Since 1.9.2 test 4 the ordinary instructions between AVX ones are done too (`src/kernelvx/avxplain.h`), so that a loop costs one exception and not one each round: a loop over numbers (load, multiply and add, store) took 1.56 microseconds a round and now takes 0.26 (Vista x64), 2.07 and now 0.23 (32-bit programs there). With AVX in Windows it would be a few nanoseconds: a program that uses AVX all the time is still slow.
+- The ordinary instructions are the common ones of whole numbers. At any other (SSE, `LOCK`, string instructions, segment registers), at one whose memory is not there, and at a jump out of the module, the processor goes on by itself.
 - CPUID and `IsProcessorFeaturePresent` still say that there is no AVX. A program that finds out by trying an instruction will believe there is.
 - **Never in protected programs:** an anti-cheat in the process or beside the program, or code that is encrypted or packed in its file. The Rockstar Games Launcher is one: on Vista it runs up to its first download and ends there.
 - Passed on as before: AVX-512, and calculations of a program that asks for floating-point exceptions.
@@ -751,3 +760,9 @@ Vista to 8.1. A program that switches ENABLE_VIRTUAL_TERMINAL_PROCESSING on gets
 Checked in VMs (Vista, 7, 8.1) and with opencode, also on a real Vista PC. Limits: sixteen colours, no mouse, only the
 program that switched it on (not its children), no pseudo consoles. A program that had its own way for old Windows now
 uses the codes instead.
+
+## opencode: "Managed service port ... is already in use by another process" (Vista, 2026-12-26)
+
+Reported once on a real Vista PC; not reproduced in VMs, and not caused by a port VistaExt keeps open. An opencode server that is still
+running from before has it. Way out: end `opencode.exe`, `opencode-cli.exe` and `bun.exe` in Task Manager (or restart the PC), then
+"Restart" in opencode. If it comes back: `netstat -ano | find "28894"` and `tasklist` show whose it is.

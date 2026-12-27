@@ -14,6 +14,7 @@
 #include "cpufeat.h"
 #include "../common/prereq.h"
 #include "../common/private.h"
+#include <tlhelp32.h>
 #include <sddl.h>
 #include <userenv.h>
 #include <psapi.h>
@@ -57,6 +58,7 @@ BOOL report_folder(proc *p)
     BOOL ok = FALSE;
     int i;
     if (p->dir[0]) return TRUE;
+    vx_private_again();                     /* (somebody may have an account here since) */
     if (!errors_dir(d)) { logf(L"error reports: their folder cannot be made (error %u)", GetLastError()); return FALSE; }
     time_text(now_ft(), when, L"\\%04u-%02u-%02u %02u.%02u.%02u ");
     vx_wcscpyn(name, base_name(p->exe), 60);             /* (a file's name: fit for a folder's) */
@@ -121,9 +123,9 @@ void report_drop(proc *p)
     p->dir[0] = 0;
 }
 
-void report_tidy(void)
+static void oldest_go(void)
 {
-    static WCHAR names[MAX_REPORTS * 4][100];            /* (one thread calls this) */
+    static WCHAR names[MAX_REPORTS * 4][100];
     WCHAR d[MAX_PATH], f[MAX_PATH + 80], t[100];
     WIN32_FIND_DATAW fd;
     ULONGLONG all = 0;
@@ -147,6 +149,14 @@ void report_tidy(void)
         all += folder_size(f, FALSE);
         if (i && (i >= MAX_REPORTS || all > MAX_BYTES)) folder_size(f, TRUE);
     }
+}
+
+void report_tidy(void)
+{
+    static SRWLOCK one = SRWLOCK_INIT;                   /* (names is one for all) */
+    AcquireSRWLockExclusive(&one);
+    oldest_go();
+    ReleaseSRWLockExclusive(&one);
 }
 
 /* ---- the program's file ------------------------------------------------------------ */
@@ -282,6 +292,23 @@ static HANDLE new_file_in(const WCHAR *dir, const WCHAR *name, BOOL inherit)
 
 /* vxwatch /dump, of the program's own kind (32/64-bit), as the program's user;
  * it inherits the three handles it works with, and nothing else */
+/* A dump that was ended half way leaves the program's threads suspended (MiniDumpWriteDump stops them all, and a
+ * suspension outlives who made it): the program would stay for ever, without a sign of life. One suspension less for
+ * each thread; one that runs is not changed by it. */
+static void resume_threads(DWORD pid)
+{
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0), t;
+    THREADENTRY32 te;
+    if (s == INVALID_HANDLE_VALUE) return;
+    te.dwSize = sizeof(te);
+    if (Thread32First(s, &te)) do {
+        if (te.th32OwnerProcessID != pid || !(t = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID))) continue;
+        ResumeThread(t);
+        CloseHandle(t);
+    } while (Thread32Next(s, &te));
+    CloseHandle(s);
+}
+
 void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
 {
     WCHAR exe[MAX_PATH], win[MAX_PATH], cmd[MAX_PATH + 200], num[24];
@@ -326,6 +353,8 @@ void report_dump(proc *p, DWORD tid, ULONG_PTR ep)
             wait[0] = pi.hProcess; wait[1] = g_stop;
             if (WaitForMultipleObjects(2, wait, FALSE, DUMP_MS) != WAIT_OBJECT_0) {
                 TerminateProcess(pi.hProcess, 1);
+                WaitForSingleObject(pi.hProcess, 5000);
+                resume_threads(p->pid);
                 logf(L"%s: the dump took too long; as much as there is, is kept", p->exe);
             }
             made = TRUE;

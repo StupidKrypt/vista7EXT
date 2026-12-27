@@ -1,6 +1,7 @@
 /* kernelvx - starting processes: the attributes, jobs and mitigation policies these
  * Windows lack, and the programs that Windows' services start for this one. */
 #include "kernelvx_int.h"
+#include "../common/packapp.h"
 #include "../common/windir.h"
 
 #if VX_OS < 602
@@ -268,6 +269,60 @@ static void signed_forget(LPPROC_THREAD_ATTRIBUTE_LIST list)
 #define VX_MOST_ATTRIBUTES (VX_KUSER_NT_MINOR == 2 ? 11u : 12u)
 #endif
 
+#if VX_OS == 601
+/* ---- handles of a command window in a handle list (Windows 7) ----------------------
+ * There a console's handle is a number of its own (3, 7, 11...), none of the kernel's, and a list with one in it
+ * makes CreateProcess fail (error 1450; tests/vm/conlist). Vista takes such a list, and from Windows 8 on they are the
+ * kernel's. Programs for Windows 10 no longer look: whatever Go 1.21 and later start from a command window did not
+ * start. The child gets the window with its standard handles, not through the list. So Windows is given the
+ * list without them, in memory of ours: it keeps a pointer to it until CreateProcess. */
+typedef struct conlist { struct conlist *next; LPPROC_THREAD_ATTRIBUTE_LIST list; SIZE_T n; HANDLE h[1]; } conlist;
+static conlist *g_conlists;
+static SRWLOCK g_conlists_lock = SRWLOCK_INIT;
+
+static void conlist_forget(LPPROC_THREAD_ATTRIBUTE_LIST list)
+{
+    conlist **p, *c = NULL;
+    if (!g_conlists) return;
+    AcquireSRWLockExclusive(&g_conlists_lock);
+    for (p = &g_conlists; *p; p = &(*p)->next) if ((*p)->list == list) { c = *p; *p = c->next; break; }
+    ReleaseSRWLockExclusive(&g_conlists_lock);
+    if (c) HeapFree(GetProcessHeap(), 0, c);
+}
+
+/* the list without a window's handles; NULL: it has none (or there is no memory) */
+static conlist *conlist_keep(LPPROC_THREAD_ATTRIBUTE_LIST list, const HANDLE *h, SIZE_T n)
+{
+    conlist *c;
+    SIZE_T i;
+    for (i = 0; i < n && ((ULONG_PTR)h[i] & 0x10000003) != 3; i++) ;
+    if (i == n || !(c = HeapAlloc(GetProcessHeap(), 0, sizeof(*c) + n * sizeof(HANDLE)))) return NULL;
+    c->list = list;
+    c->n = 0;
+    for (i = 0; i < n; i++) if (((ULONG_PTR)h[i] & 0x10000003) != 3) c->h[c->n++] = h[i];
+    conlist_forget(list);
+    AcquireSRWLockExclusive(&g_conlists_lock);
+    c->next = g_conlists;
+    g_conlists = c;
+    ReleaseSRWLockExclusive(&g_conlists_lock);
+    return c;
+}
+
+/* nothing was left: the child may inherit nothing (with no list at all it would inherit everything) */
+static BOOL conlist_empty(LPPROC_THREAD_ATTRIBUTE_LIST list)
+{
+    const conlist *c;
+    BOOL yes = FALSE;
+    if (!g_conlists) return FALSE;
+    AcquireSRWLockShared(&g_conlists_lock);
+    for (c = g_conlists; c; c = c->next) if (c->list == list) { yes = !c->n; break; }
+    ReleaseSRWLockShared(&g_conlists_lock);
+    return yes;
+}
+#else
+#define conlist_forget(list) ((void)0)
+#endif
+
 /* A list made anew at the address of one never used: what was kept for the
  * old one does not belong to it. It has room for all that Windows will take:
  * an attribute it does not know is refused, or kept here, and needs none. */
@@ -277,6 +332,7 @@ VX_EXPORT BOOL WINAPI vx_InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBU
     HANDLE none[VX_MAX_JOBS];
     take_jobs(list, none, TRUE);
     signed_forget(list);
+    conlist_forget(list);
     return InitializeProcThreadAttributeList(list, count > VX_MOST_ATTRIBUTES ? VX_MOST_ATTRIBUTES : count, flags, size);
 }
 
@@ -285,6 +341,7 @@ VX_EXPORT void WINAPI vx_DeleteProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_L
     HANDLE none[VX_MAX_JOBS];
     take_jobs(list, none, TRUE);
     signed_forget(list);
+    conlist_forget(list);
     DeleteProcThreadAttributeList(list);
 }
 
@@ -306,6 +363,17 @@ VX_EXPORT BOOL WINAPI vx_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST 
         SetLastError(ERROR_SUCCESS);
         return TRUE;
     }
+#if VX_OS == 601
+    if (attr == 0x00020002 /* HANDLE_LIST */ && value && size && !(size % sizeof(HANDLE))) {
+        conlist *c = conlist_keep(list, value, size / sizeof(HANDLE));
+        if (c) {
+            VX_TRACE("UpdateProcThreadAttribute: a command window's handles left out of the handle list");
+            if (!c->n) { SetLastError(ERROR_SUCCESS); return TRUE; }
+            value = c->h;
+            size = c->n * sizeof(HANDLE);
+        }
+    }
+#endif
 #if VX_OS >= 602
     /* Windows 8 takes any 8-byte mitigation mask here and checks it only in
      * CreateProcess, which then fails with ERROR_INVALID_PARAMETER for a
@@ -611,17 +679,27 @@ struct cp_a { LPCSTR app; LPSTR cmd; LPSECURITY_ATTRIBUTES pa, ta; BOOL inherit;
 struct cp_w { HANDLE token; LPCWSTR app; LPWSTR cmd; LPSECURITY_ATTRIBUTES pa, ta; BOOL inherit; LPVOID env; LPCWSTR dir;
               LPSTARTUPINFOW si; };
 
+/* may the child inherit? (Windows 7: not when its list had only a command window's handles) */
+static BOOL inherits(BOOL inherit, DWORD flags, const void *si)
+{
+#if VX_OS == 601
+    if (inherit && (flags & EXTENDED_STARTUPINFO_PRESENT) && si && ((const STARTUPINFOW *)si)->cb >= sizeof(STARTUPINFOEXW) &&
+        conlist_empty(((const STARTUPINFOEXW *)si)->lpAttributeList)) return FALSE;
+#endif
+    return inherit;
+}
+
 static BOOL WINAPI create_a(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi)
 {
     struct cp_a *c = ctx;
-    return CreateProcessA(c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
+    return CreateProcessA(c->app, c->cmd, c->pa, c->ta, inherits(c->inherit, flags, c->si), flags, c->env, c->dir, c->si, pi);
 }
 
 static BOOL WINAPI create_w(void *ctx, DWORD flags, LPPROCESS_INFORMATION pi)
 {
     struct cp_w *c = ctx;
-    if (c->token) return g_create_as_user(c->token, c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
-    return CreateProcessW(c->app, c->cmd, c->pa, c->ta, c->inherit, flags, c->env, c->dir, c->si, pi);
+    if (c->token) return g_create_as_user(c->token, c->app, c->cmd, c->pa, c->ta, inherits(c->inherit, flags, c->si), flags, c->env, c->dir, c->si, pi);
+    return CreateProcessW(c->app, c->cmd, c->pa, c->ta, inherits(c->inherit, flags, c->si), flags, c->env, c->dir, c->si, pi);
 }
 
 #if VX_OS >= 602
@@ -701,11 +779,30 @@ VX_EXPORT BOOL WINAPI vx_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIB
     return ok;
 }
 
+/* "explorer.exe shell:AppsFolder\<package>!<program>", which starts a package's program on Windows 10: the program's file
+ * instead, for the packages msifix installed. (Explorer still starts it: without the setup's administrator rights.) */
+static BOOL by_package(const WCHAR *cmd, WCHAR *out)
+{
+    WCHAR exe[MAX_PATH];
+    const WCHAR *at;
+    SIZE_T n;
+    if (!package_text(cmd, &at, exe)) return FALSE;
+    n = (SIZE_T)(at - cmd);
+    if (n && cmd[n - 1] == '"') n--;
+    if (n > MAX_PATH) return FALSE;
+    vx_memcpy(out, cmd, n * sizeof(WCHAR));
+    wsprintfW(out + n, L"\"%s\"", exe);
+    VX_TRACE("a package's program, by its file");
+    return TRUE;
+}
+
 VX_EXPORT BOOL WINAPI vx_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                         BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                         LPPROCESS_INFORMATION pi)
 {
     BOOL ok;
+    WCHAR packaged[2 * MAX_PATH + 60];
+    if (cmd && by_package(cmd, packaged)) cmd = packaged;
     if (without_vxload()) ask_about(app ? app : cmd, dir, TRUE);
     {
         struct cp_w c = { NULL, app, cmd, pa, ta, inherit, env, dir, si };

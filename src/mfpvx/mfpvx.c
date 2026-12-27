@@ -977,6 +977,16 @@ VX_EXPORT HRESULT WINAPI vx_MFAllocateSerialWorkQueue(DWORD dwWorkQueue, DWORD *
     return p_alloc(pdwWorkQueue);
 }
 
+/* The queue whose items run side by side is Windows 8's (Microsoft Learn: Work Queue and Threading Improvements); the
+ * old mfplat.dll refuses its number, and the item would never run. */
+static DWORD known_queue(DWORD q)
+{
+#if VX_OS < 602
+    if (q == 5 /* MFASYNC_CALLBACK_QUEUE_MULTITHREADED */) return MFASYNC_CALLBACK_QUEUE_STANDARD;
+#endif
+    return q;
+}
+
 VX_EXPORT HRESULT WINAPI vx_MFPutWorkItem2(DWORD dwQueue, LONG Priority, IMFAsyncCallback *pCallback, IUnknown *pState)
 {
     typedef HRESULT (WINAPI *fn_t)(DWORD, IMFAsyncCallback *, IUnknown *);
@@ -984,7 +994,7 @@ VX_EXPORT HRESULT WINAPI vx_MFPutWorkItem2(DWORD dwQueue, LONG Priority, IMFAsyn
 
     VX_TRACE("MFPutWorkItem2");
     if (!fn) return E_NOTIMPL;
-    return fn(dwQueue, pCallback, pState);
+    return fn(known_queue(dwQueue), pCallback, pState);
 }
 
 VX_EXPORT HRESULT WINAPI vx_MFPutWorkItemEx2(DWORD dwQueue, LONG Priority, IMFAsyncResult *pResult)
@@ -994,7 +1004,7 @@ VX_EXPORT HRESULT WINAPI vx_MFPutWorkItemEx2(DWORD dwQueue, LONG Priority, IMFAs
 
     VX_TRACE("MFPutWorkItemEx2");
     if (!fn) return E_NOTIMPL;
-    return fn(dwQueue, pResult);
+    return fn(known_queue(dwQueue), pResult);
 }
 
 /* MFPutWaitingWorkItem (Windows 8): an item that is put on its queue when an event is set.
@@ -1024,7 +1034,7 @@ static HRESULT run_waiting(waiting *w)
     DWORD flags = 0, queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
     HRESULT hr;
     if (!cb || FAILED(cb->lpVtbl->GetParameters(cb, &flags, &queue)) || !queue) queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
-    hr = fn ? fn(queue, w->result) : E_NOTIMPL;
+    hr = fn ? fn(known_queue(queue), w->result) : E_NOTIMPL;
     w->result->lpVtbl->Release(w->result);
     CloseHandle(w->event);
     HeapFree(GetProcessHeap(), 0, w);

@@ -165,6 +165,7 @@ void review_if_due(void);
 
 /* ---- pipe.c ---- */
 DWORD WINAPI pipe_server(LPVOID unused);     /* a thread of the service */
+BOOL pipe_busy(void);                        /* is a request being served? */
 BOOL client_runs_with_vistaext(HANDLE pipe);
 
 /* ---- remove.c ---- */

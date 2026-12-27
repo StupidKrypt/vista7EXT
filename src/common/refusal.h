@@ -89,6 +89,10 @@ static BOOL vx_refusal_older(const WCHAR *t)
     return FALSE;
 }
 
+/* An exit code that says it without words: Windows' own ERROR_INSTALL_REJECTED, "not supported on this version of
+ * Windows" (qBittorrent 5's setup, run without questions). */
+static BOOL vx_code_refuses(DWORD code) { return code == 1654; }
+
 /* The version the crash window proposes: now, count and win10 are places in
  * vx_osvers (now -1: none of those). A program made for Windows 10 is offered
  * nothing older: Chromium stops itself there (Spotify). */

@@ -22,9 +22,10 @@
  * first (SCH_CREDENTIALS, ALPN). VX_SCHANNEL=1 (environment) or the program's
  * setting "No TLS shim" keeps Windows' own, with the translation only.
  *
- * A server that asks for the user's certificate and ends the handshake without
- * one: the program is told so as SChannel does (SEC_I_INCOMPLETE_CREDENTIALS).
- * It then asks the user and comes back with a certificate, which goes to Windows.
+ * A server that asks for the user's certificate: the program is told so as
+ * SChannel does (SEC_I_INCOMPLETE_CREDENTIALS), before anything is sent. It asks
+ * the user and begins again with a certificate, which goes to Windows, or calls
+ * again with the same bytes and goes on without one.
  *
  * Microsoft Learn: "Creating a Secure Connection Using Schannel",
  * InitializeSecurityContext (Schannel), "Extra Buffers Returned by Schannel",
@@ -121,7 +122,10 @@ static BOOL acquire(const void *package, BOOL wide, ULONG use, void *auth, PCred
         } else if (a->dwVersion == 5) {
             if (b->creds) return FALSE;
             flags = b->flags;
-            if (b->tlss && b->tls) on = ~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000);
+            if (b->tlss && b->tls) {
+                on = ~b->tls->disabled & (0x80 | 0x200 | 0x800 | 0x2000);
+                if (!on) { *st = SEC_E_ALGORITHM_MISMATCH; return TRUE; }          /* (every version forbidden is not "no choice") */
+            }
         } else return FALSE;
         /* only versions VistaExt has not (TLS 1.3 only): Windows refuses them,
          * as it does on 7 and 8 (newcred.c), instead of a silent TLS 1.2 */
@@ -221,9 +225,10 @@ static SECURITY_STATUS handshake(cred *c, PCtxtHandle h, const WCHAR *host, ULON
     if (!first && req & ISC_REQ_MANUAL_CRED_VALIDATION) t->certs.manual = TRUE;
     if (t->closing) st = tls_close(t, &p, &n);
     else if (t->done) st = SEC_E_OK;                      /* (nothing more to agree on) */
-    else if (!first && !tok) st = SEC_E_INCOMPLETE_MESSAGE;
-    else st = tls_handshake(t, tok ? tok->pvBuffer : NULL, tok ? tok->cbBuffer : 0, &used, &p, &n);
-    if (tok && st != SEC_E_INCOMPLETE_MESSAGE && (rest = find(in, SECBUFFER_EMPTY))) {
+    else if (!first && !tok && !t->held) st = SEC_E_INCOMPLETE_MESSAGE;
+    else st = tls_handshake(t, (req & ISC_REQ_USE_SUPPLIED_CREDS) != 0, tok ? tok->pvBuffer : NULL, tok ? tok->cbBuffer : 0, &used, &p, &n);
+    /* (the bytes come again after SEC_I_INCOMPLETE_CREDENTIALS: nothing is said of them) */
+    if (tok && st != SEC_E_INCOMPLETE_MESSAGE && st != SEC_I_INCOMPLETE_CREDENTIALS && (rest = find(in, SECBUFFER_EMPTY))) {
         /* what belongs to the next message, or already to the text */
         if (st >= 0 && tok->cbBuffer > used) { rest->BufferType = SECBUFFER_EXTRA; rest->cbBuffer = tok->cbBuffer - used; rest->pvBuffer = (BYTE *)tok->pvBuffer + used; }
         else rest->cbBuffer = 0;
@@ -456,8 +461,7 @@ static SECURITY_STATUS ctx_attr(tls *t, ULONG attr, void *out)
         return SEC_E_OK; }
     case 35: {                                            /* SECPKG_ATTR_APPLICATION_PROTOCOL */
         alpn_answer *a = out;
-        const char *sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);
-        if (!sel && t->selected_alpn[0]) sel = t->selected_alpn;
+        const char *sel = br_ssl_engine_get_selected_protocol(&t->cc.eng);      /* (this handshake's answer, also of a continued one: RFC 7301) */
         vx_memset(a, 0, sizeof(*a));
         if (sel && sel[0]) {
             SIZE_T sl = vx_strlen(sel);

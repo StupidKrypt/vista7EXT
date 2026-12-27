@@ -1,6 +1,7 @@
 /* hook.c - Windows' own DXGI objects, with more methods: entries of their vtables pointed at
  * dxvx, and tear-off interfaces. dxvx.c says why. */
 #include "dxvx_int.h"
+#include "../common/vtable.h"
 
 const GUID dx_iid_unk = { 0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
 
@@ -31,9 +32,7 @@ static SRWLOCK g_hook_lock = SRWLOCK_INIT;
 BOOL dx_hook(void *obj, UINT slot, void *to)
 {
     void *const *vt = *(void *const **)obj;
-    void **at = (void **)&vt[slot];
     MEMORY_BASIC_INFORMATION mi;
-    DWORD old;
     LONG i;
     BOOL ok;
     for (i = 0; i < g_nhooks; i++) if (g_hooks[i].vt == vt && g_hooks[i].to == to) return TRUE;
@@ -41,15 +40,12 @@ BOOL dx_hook(void *obj, UINT slot, void *to)
     if (!VirtualQuery(vt, &mi, sizeof(mi)) || mi.Type != MEM_IMAGE) return FALSE;
     AcquireSRWLockExclusive(&g_hook_lock);
     for (i = 0; i < g_nhooks; i++) if (g_hooks[i].vt == vt && g_hooks[i].to == to) break;
-    /* (on Vista and 8 the tables share pages with code, which must stay executable meanwhile) */
-    if (i == g_nhooks && i < (LONG)(sizeof(g_hooks) / sizeof(g_hooks[0])) &&
-        VirtualProtect(at, sizeof(*at), mi.Protect & 0xF0 ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, &old)) {
+    if (i == g_nhooks && i < (LONG)(sizeof(g_hooks) / sizeof(g_hooks[0]))) {
         g_hooks[i].vt = vt;
         g_hooks[i].to = to;
-        g_hooks[i].was = *at;
-        InterlockedExchange(&g_nhooks, i + 1);
-        InterlockedExchangePointer((void *volatile *)at, to);
-        VirtualProtect(at, sizeof(*at), old, &old);
+        g_hooks[i].was = vt[slot];
+        InterlockedExchange(&g_nhooks, i + 1);             /* (before a call can come through it) */
+        if (!vx_table_entry(&vt[slot], to)) InterlockedExchange(&g_nhooks, i);
     }
     ok = i < g_nhooks;
     ReleaseSRWLockExclusive(&g_hook_lock);
@@ -130,6 +126,13 @@ dx_tear *dx_find(void *real)
     t = look(real);
     ReleaseSRWLockShared(&g_tear_lock);
     return t;
+}
+
+void dx_no_tear(void *real);
+void dx_no_tear(void *real)
+{
+    IDXGIObject *o = (IDXGIObject *)real;
+    if (dx_find(real)) o->lpVtbl->SetPrivateDataInterface(o, &g_hold_key, NULL);
 }
 
 dx_tear *dx_tear_of(void *real, SIZE_T size, void (*init)(dx_tear *))

@@ -27,6 +27,7 @@
  * do not have, and say so. 7 with KB2670838 has six of the eight itself: they
  * are used. */
 #include "../common/vx.h"
+#include "../common/vtable.h"
 #include <objbase.h>
 #include <d2d1_2.h>
 
@@ -99,17 +100,6 @@ static HRESULT STDMETHODCALLTYPE create_dc(ID2D1Factory *f, const D2D1_RENDER_TA
     return without_hardware(hr, p, &soft) && SUCCEEDED(t->dc(f, &soft, out)) ? S_OK : hr;
 }
 
-/* one entry of a table (in read-only memory) */
-static BOOL point_at(void *const *slot, void *to)
-{
-    DWORD old;
-    if (!VirtualProtect((void *)slot, sizeof(*slot), PAGE_READWRITE, &old) &&
-        !VirtualProtect((void *)slot, sizeof(*slot), PAGE_EXECUTE_READWRITE, &old)) return FALSE;
-    InterlockedExchangePointer((void *volatile *)slot, to);
-    VirtualProtect((void *)slot, sizeof(*slot), old, &old);
-    return TRUE;
-}
-
 static void take(const ID2D1FactoryVtbl *vt)
 {
     LONG i, n;
@@ -121,8 +111,8 @@ static void take(const ID2D1FactoryVtbl *vt)
         g_tables[n].hwnd = (hwnd_fn)vt->CreateHwndRenderTarget;
         g_tables[n].dc = (dc_fn)vt->CreateDCRenderTarget;
         InterlockedIncrement(&g_ntables);        /* before a call can come here */
-        if (!point_at((void *const *)&vt->CreateHwndRenderTarget, (void *)create_hwnd) ||
-            !point_at((void *const *)&vt->CreateDCRenderTarget, (void *)create_dc)) VX_TRACE("Direct2D: its table stays as it is");
+        if (!vx_table_entry((void *const *)&vt->CreateHwndRenderTarget, (void *)create_hwnd) ||
+            !vx_table_entry((void *const *)&vt->CreateDCRenderTarget, (void *)create_dc)) VX_TRACE("Direct2D: its table stays as it is");
     }
     ReleaseSRWLockExclusive(&g_lock);
 }

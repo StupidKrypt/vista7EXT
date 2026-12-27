@@ -50,6 +50,7 @@ if not exist "%VX%\vxauto.exe" (
             findstr /m /l /c:"VistaExt-owned-file" "%%~p" >nul 2>&1 && del /f /q "%%~p" >nul 2>&1
             rem (vxprop.dll before Beta 1.8 test 6 had no marker; no Windows file has its name)
             if /i "%%~nxp"=="vxprop.dll" del /f /q "%%~p" >nul 2>&1
+            findstr /m /l /c:"VistaExt-owned-file" "%%~p" >nul 2>&1 && echo   still in use: %%~p
         )
     )
     reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v VistaExt /f >nul 2>&1
@@ -126,6 +127,7 @@ rem ifeo_set; src/vxpatch/explorer.c) ------------------------------------------
 for %%r in ("HKLM\SOFTWARE\Microsoft" "HKLM\SOFTWARE\Wow6432Node\Microsoft") do (
     for /f "delims=" %%k in ('reg query "%%~r\Windows NT\CurrentVersion\Image File Execution Options" 2^>nul ^| find /i "Image File Execution Options\"') do (
         reg query "%%k" /v VistaExt >nul 2>&1 && call :put_back_program "%%k"
+        reg query "%%k" /v VerifierDlls 2>nul | find /i "vxload.dll" >nul && call :put_back_program "%%k"
         reg query "%%k" /v VistaExtArriving >nul 2>&1 && call :put_back_runner "%%k"
     )
 )

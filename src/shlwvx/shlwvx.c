@@ -161,14 +161,16 @@ static DWORD WINAPI sh_thread_tramp(LPVOID p)
     LPTHREAD_START_ROUTINE proc = c->proc, sync = c->sync;
     void *data = c->data;
     DWORD flags = c->flags;
-    BOOL co = FALSE;
-    if (flags & 0x0008 /* CTF_COINIT */) co = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
-    else if (flags & 0x0800 /* CTF_COINIT_MTA */) co = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    BOOL co = FALSE, ole = FALSE;
+    if (flags & 0x0800 /* CTF_OLEINITIALIZE */) ole = SUCCEEDED(OleInitialize(NULL));
+    else if (flags & 0x0008 /* CTF_COINIT (_STA) */) co = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
+    else if (flags & 0x1000 /* CTF_COINIT_MTA */) co = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
     if (sync) sync(data);
     if (c->ready) SetEvent(c->ready);
     HeapFree(GetProcessHeap(), 0, c);
     {
         DWORD rc = proc ? proc(data) : 0;
+        if (ole) OleUninitialize();
         if (co) CoUninitialize();
         return rc;
     }

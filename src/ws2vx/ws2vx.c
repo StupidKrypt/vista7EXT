@@ -222,7 +222,7 @@ VX_EXPORT INT WINAPI vx_GetAddrInfoExW(PCWSTR name, PCWSTR service, DWORD ns, LP
         return WSA_NOT_ENOUGH_MEMORY;
     }
     if (l->timer) {
-        if (!QueueUserWorkItem(timeout_proc, l, WT_EXECUTEDEFAULT)) release(l);
+        if (!QueueUserWorkItem(timeout_proc, l, WT_EXECUTELONGFUNCTION)) release(l);
     }
     return WSA_IO_PENDING;
 }
@@ -360,13 +360,13 @@ static SRWLOCK g_ulock = SRWLOCK_INIT;
 
 static BOOL unix_to_wide(const char *path, WCHAR *out, DWORD cap)
 {
-    int n;
+    WCHAR w[108];                                         /* (sun_path has 108 characters at most) */
+    DWORD k;
     if (!path || !path[0]) return FALSE;
-    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, (int)cap);
-    if (!n) n = MultiByteToWideChar(CP_ACP, 0, path, -1, out, (int)cap);
-    if (n <= 0) return FALSE;
-    for (n = 0; out[n]; n++) if (out[n] == L'/') out[n] = L'\\';
-    return TRUE;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, 108) <= 0 &&
+        MultiByteToWideChar(CP_ACP, 0, path, -1, w, 108) <= 0) return FALSE;
+    k = GetFullPathNameW(w, cap, out, NULL);              /* (the program may change its folder before the next connection) */
+    return k && k < cap;
 }
 
 static BOOL unix_track(SOCKET s, const char *path, const WCHAR *wpath, BOOL bound)
@@ -681,6 +681,17 @@ static void fill_sockaddr_un(const char *path, struct sockaddr *addr, int *addrl
     if (addrlen) *addrlen = total;
 }
 
+/* as getsockname and getpeername give it: all of it, or WSAEFAULT */
+static int give_sockaddr_un(const char *path, struct sockaddr *addr, int *addrlen)
+{
+    int room = addrlen ? *addrlen : 0;
+    if (!addr || !addrlen) { WSASetLastError(WSAEFAULT); return SOCKET_ERROR; }
+    fill_sockaddr_un(path, addr, addrlen);
+    if (*addrlen <= room) return 0;
+    WSASetLastError(WSAEFAULT);
+    return SOCKET_ERROR;
+}
+
 VX_EXPORT SOCKET WINAPI vx_accept(SOCKET s, struct sockaddr *addr, int *addrlen)
 {
     char path[108];
@@ -727,8 +738,7 @@ VX_EXPORT int WINAPI vx_getsockname(SOCKET s, struct sockaddr *name, int *namele
 {
     char path[108];
     if (unix_lookup(s, path, NULL, NULL)) {
-        fill_sockaddr_un(path, name, namelen);
-        return 0;
+        return give_sockaddr_un(path, name, namelen);
     }
     return getsockname(s, name, namelen);
 }
@@ -737,8 +747,10 @@ VX_EXPORT int WINAPI vx_getpeername(SOCKET s, struct sockaddr *name, int *namele
 {
     char path[108];
     if (unix_lookup(s, path, NULL, NULL)) {
-        fill_sockaddr_un(path, name, namelen);
-        return 0;
+        struct sockaddr_storage ss;
+        int n = sizeof(ss);
+        if (getpeername(s, (struct sockaddr *)&ss, &n)) return SOCKET_ERROR;        /* (not connected, or not yet) */
+        return give_sockaddr_un(path, name, namelen);
     }
     return getpeername(s, name, namelen);
 }

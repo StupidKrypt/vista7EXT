@@ -285,7 +285,7 @@ VX_EXPORT BOOL WINAPI vx_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWOR
                     if (el >= ms) { SetLastError(WAIT_TIMEOUT); return FALSE; }
                     rem = ms - el;
                 }
-                SleepEx(1, alertable);
+                if (SleepEx(1, alertable) == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
             }
         }
     }

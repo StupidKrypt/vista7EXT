@@ -13,6 +13,8 @@
 
 #include "../common/companions.h"
 #include "../common/runtimes.h"
+#include "../common/lzma.h"
+#include "../common/inflate.h"
 
 static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch);
 
@@ -21,6 +23,7 @@ typedef struct {
     WCHAR (*seen)[MAX_PATH];
     int nseen;
     int cap;
+    int depth;
 } natctx;
 
 static BOOL is_absent_newdll(const char *dll)
@@ -109,6 +112,83 @@ static void why_missing(WCHAR *why, SIZE_T cch, const WCHAR *file, const char *d
     say_why(why, cch, L"%s: %.80hs!%.200hs%s", file_part(file), dll, name, more ? L" and more" : L"");
 }
 
+/* A program packed with UPX (Rufus): its import table has only what unpacks it, the real list is inside the packed
+ * data. TRUE: that one names a function this Windows lacks
+ * (helped: and VistaExt has it). Only LZMA is read (method 14); of the others, and of damaged
+ * ones, nothing can be told. Written from what two packed programs contain:
+ *   "UPX!", version, format, method, level, 4 x DWORD: checksums, size unpacked, size packed ...; 32 bytes on, the data
+ *   (LZMA's settings in two bytes, no size); unpacked, its last DWORD is the place of the program's own PE header, after
+ *   whose sections there is the place of the list: per DLL its name (from the file's import table on) and a DWORD, then
+ *   1 "name" 0 | FF number(2) | other(4) ..., 0. */
+#define UPX_HEAD 32
+__attribute__((noinline)) BOOL upx_lacks(job *j, BOOL helped, WCHAR *why, SIZE_T cch)          /* (native_image calls itself: not on its stack) */
+{
+    const pe *p = j->p;
+    const BYTE *d = p->d;
+    DWORD o_imp = p->ndir > 1 && p->dir[1].VirtualAddress ? rva2off(j->p, p->dir[1].VirtualAddress) : 0;
+    DWORD i, k, ul, cl, at, n, size = p->size;
+    BYTE *in = NULL, *out = NULL;
+    BOOL lacks = FALSE, was = j->windows_only;
+    if (!o_imp || o_imp >= size) return FALSE;
+    j->windows_only = TRUE;
+    for (i = 0; ; i++) {
+        if (i + UPX_HEAD > size || i > 0x1000) goto done;
+        if (d[i] == 'U' && d[i + 1] == 'P' && d[i + 2] == 'X' && d[i + 3] == '!') break;
+    }
+    vx_memcpy(&ul, d + i + 16, 4);
+    vx_memcpy(&cl, d + i + 20, 4);
+    i += UPX_HEAD;
+    if (d[i - UPX_HEAD + 6] != 14 || cl < 16 || cl > size - i || ul < 64 || ul > 256u << 20) goto done;
+    if ((d[i] & 7) > 4 || (d[i + 1] >> 4) > 4 || (d[i + 1] & 15) > 8) goto done;
+    if (!(in = xalloc(cl + 3)) || !(out = xalloc(ul + 1))) goto done;
+    in[0] = (BYTE)(((d[i] & 7) * 5 + (d[i + 1] >> 4)) * 9 + (d[i + 1] & 15));
+    vx_memcpy(in + 1, &ul, 4);                                       /* (a dictionary as large as all of it) */
+    vx_memcpy(in + 5, d + i + 2, cl - 2);
+    if (vx_lzma(in, cl + 3, out, ul) != ul) goto done;
+    out[ul] = 0;                                                     /* (ends every name) */
+    vx_memcpy(&at, out + ul - 4, 4);
+    if (at > ul - 32 || (out[at] != 'P' || out[at + 1] != 'E' || out[at + 2] || out[at + 3])) goto done;
+    n = out[at + 6] | out[at + 7] << 8;
+    if (n > 96 || ul - at < (p->is64 ? 0x108 : 0xF8) + 40 * n + 4) goto done;
+    vx_memcpy(&at, out + at + (p->is64 ? 0x108 : 0xF8) + 40 * n, 4);
+    while (!lacks && at < ul && ul - at >= 8) {
+        const char *dll;
+        expset *e;
+        BOOL gone, of_windows;
+        vx_memcpy(&k, out + at, 4);
+        at += 8;
+        if (!k || k >= size - o_imp) break;
+        dll = (const char *)d + o_imp + k;
+        for (n = 0; n < size - o_imp - k && n < 100 && dll[n]; n++) ;
+        if (!n || n >= size - o_imp - k || n >= 100) break;
+        e = locate(j, dll);
+        of_windows = e && (in_windows_dir(e->path) || !vx_wcsnicmp(e->path, j->sysdir, vx_wcslen(j->sysdir)));
+        gone = !e && (is_absent_newdll(dll) || rt_copy_there(j->sysdir, dll));
+        while (at < ul && out[at]) {
+            const char *name = (const char *)out + at + 1;
+            if (out[at] != 1) { at += out[at] == 0xFF ? 3 : 5; continue; }
+            at += 2 + (DWORD)vx_strlen(name);
+            /* (the program's own DLLs, and those found nowhere: as above, not a gap of this Windows) */
+            if (gone || (of_windows && !resolves(j, dll, name, 0))) {
+                if (helped) {
+                    BOOL has = where_from(j, dll, name) == FROM_VISTAEXT;
+                    j->windows_only = TRUE;                         /* (where_from leaves it off) */
+                    if (!has) continue;
+                }
+                why_missing(why, cch, j->path, dll, name, 0);
+                lacks = TRUE;
+                break;
+            }
+        }
+        at++;
+    }
+done:
+    j->windows_only = was;
+    if (in) HeapFree(GetProcessHeap(), 0, in);
+    if (out) HeapFree(GetProcessHeap(), 0, out);
+    return lacks;
+}
+
 static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SIZE_T cch)
 {
     WCHAR sysdir[MAX_PATH], src[MAX_PATH + 8];
@@ -119,6 +199,7 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
     job j;
     BOOL ok = TRUE;
     int k;
+    if (nc->depth >= 64) return TRUE;                            /* (cannot tell: each level takes about 4 KB of stack) */
     for (k = 0; k < nc->nseen; k++) if (!vx_wcsicmp(nc->seen[k], path)) return TRUE;
     if (nc->nseen >= nc->cap) {
         int newcap = nc->cap ? nc->cap * 2 : 128;
@@ -172,7 +253,10 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         e = locate(&j, dll);
         if (e && !vx_wcsicmp(e->path, ap)) {
             /* one of the program's own DLLs: what it needs counts too */
-            if (!native_image(ap, FALSE, nc, why, cch)) { ok = FALSE; break; }
+            nc->depth++;
+            ok = native_image(ap, FALSE, nc, why, cch);
+            nc->depth--;
+            if (!ok) break;
             /* A name its own DLL lacks is no gap of this Windows, and
              * VistaExt has nothing for it (the program's files do not match:
              * an update half done, Steam's tier0_s.dll on a real PC). Only
@@ -201,6 +285,7 @@ static BOOL native_image(const WCHAR *path, BOOL top, natctx *nc, WCHAR *why, SI
         for (i = 0; i < n; i++)
             if (!resolves(&j, dll, g_names[i], 0)) { why_missing(why, cch, path, dll, g_names[i], n - i - 1); ok = FALSE; break; }
     }
+    if (ok) ok = !upx_lacks(&j, FALSE, why, cch);
     release_file(d);
     return ok;
 }
@@ -282,7 +367,7 @@ static int drop_imported(BYTE *d, DWORD size, WCHAR (*names)[64], int n)
  * names too and loads only if they work (Chromium's dxcompiler.dll,
  * vulkan-1.dll, d3dcompiler_47.dll) never count: a native program must
  * not be changed for them. */
-static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
+__attribute__((noinline)) static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
 {
     static WCHAR names[NAMED_MAX][64], subs[16][MAX_PATH];
     WCHAR src[MAX_PATH + 8], pat[MAX_PATH], full[MAX_PATH], w[400];
@@ -379,7 +464,7 @@ static BOOL named_dlls_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T c
 
 /* A runtime the program brings along, two steps away: the .exe loads the first DLL (its name is in it),
  * and that one the engine, by a path it puts together itself. Without what the engine needs nothing runs. */
-static BOOL runtime_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
+__attribute__((noinline)) static BOOL runtime_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
 {
     static const struct { const char *first; const char *engine; } rt[] = {
         { "hostfxr.dll", "coreclr.dll" },               /* .NET, self-contained (hostpolicy.dll in between) */
@@ -427,7 +512,7 @@ static BOOL has_bytes(const BYTE *d, DWORD size, const char *what, DWORD len)
  * runtime/os_windows.go loadOptionalSyscalls) and ends the program when it is not there. Vista has no such DLL,
  * Windows 7's lacks the function. Go marks its programs at the start of the data section (debug/buildinfo:
  * within its first 64 KB, at a multiple of 16), so other programs cost one look there. */
-static BOOL go_native(const WCHAR *exe, WCHAR *why, SIZE_T cch)
+__attribute__((noinline)) static BOOL go_native(const WCHAR *exe, WCHAR *why, SIZE_T cch)
 {
     static const char mark[] = "\xff Go buildinf:", need[] = "ProcessPrng";
     WCHAR sysdir[MAX_PATH], dll[MAX_PATH];
@@ -504,15 +589,202 @@ static BOOL around_has(const char *t, const char *const *words)
     return FALSE;
 }
 
+/* Such a sentence in d; <older>: one that asks for Windows 7 or 8 counts too, where this Windows is older than that. */
+static BOOL sentence(const BYTE *d, DWORD end, BOOL older, WCHAR *text, SIZE_T cch)
+{
+    static const char win[] = "Windows ";
+    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
+    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "and above", "or greater", "at least", NULL };
+    DWORD i;
+    for (i = 0; i + 40 < end; i++) {
+        char t[128];
+        DWORD step, k, a, n = 0;
+        BYTE c;
+        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
+        step = d[i + 1] ? 1 : 2;
+        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
+        if (k < sizeof(win) - 1) continue;
+        c = d[i + k * step];
+        if (!(c == '1' && (d[i + (k + 1) * step] == '0' || d[i + (k + 1) * step] == '1')) &&
+            !(older && ((c == '7' && VX_OS < 601) || (c == '8' && (VX_OS < 602 || (VX_KUSER_NT_MINOR == 2 && d[i + (k + 1) * step] == '.')))))) continue;
+        /* the sentence: from up to 60 characters before it, to 60 after */
+#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
+        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
+        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
+#undef CH
+        t[n] = 0;
+        if (!around_has(t, need) || !around_has(t, later)) continue;
+        /* a remark in brackets is about a part only ("Disable the path length limit (requires Windows 10 1607 or later)") */
+        for (n = k; n && t[n - 1] != '(' && t[n - 1] != ')'; n--) ;
+        if (n && t[n - 1] == '(') continue;
+        if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* An Electron installer's own refusal without a number (Signal's on 7 and 8: "no longer works on this computer. To use
+ * Signal Desktop again, update your computer's version of Windows"): d, UTF-16 */
+static BOOL other_refusal(const BYTE *d, DWORD end, WCHAR *text, SIZE_T cch)
+{
+    static const char what[] = "version of Windows";
+    static const char *const no[] = { "no longer", "not supported", "not support ", "does not work", "newer version", NULL };
+    DWORD i, k, a, n;
+    char t[260];
+    for (i = 0; i + 2 * sizeof(what) < end; i++) {
+        if (d[i] != 'v') continue;
+        for (k = 0; k < sizeof(what) - 1 && d[i + 2 * k] == (BYTE)what[k] && !d[i + 2 * k + 1]; k++) ;
+        if (k < sizeof(what) - 1) continue;
+        for (a = i, k = 0; k < 170 && a >= 2 && (d[a - 2] || d[a - 1]); k++) a -= 2;       /* (from the text's start on) */
+        for (n = 0; n < sizeof(t) - 1 && a + 2 <= end && (d[a] || d[a + 1]); a += 2) t[n++] = d[a + 1] || d[a] < 0x20 || d[a] > 0x7E ? ' ' : (char)d[a];
+        t[n] = 0;
+        if (!around_has(t, no)) continue;
+        if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* An installer made with NSIS has its script, with all it can say, behind the program: a header at a multiple of 512
+ * (its Source/exehead/fileform.h: flags, "NullsoftInst", the script's size), then the script, packed with Deflate or
+ * LZMA, then the files; or script and files packed as one, with LZMA (qBittorrent's, and most of small projects).
+ * electron-builder's installers (opencode, Signal, Obsidian, Notion and most Electron programs: a 7-Zip archive
+ * lies among their files as it is) say "Windows 7 and above is required", or 10, and end. The programs in them do run
+ * with VistaExt. In other installers a sentence about Windows 7 may be about a part of the program only. */
+static BOOL nsis_sentence(const BYTE *d, DWORD size, DWORD end, WCHAR *text, SIZE_T cch)
+{
+    static const char mark[] = "\xef\xbe\xad\xdeNullsoftInst";
+    static const BYTE zip7[] = { '7', 'z', 0xBC, 0xAF, 0x27, 0x1C };
+    DWORD at, k, n, left, len, files;
+    BOOL electron = FALSE, yes = FALSE;
+    BYTE *script;
+#define D4(p) (*(const DWORD UNALIGNED *)(d + (p)))
+    end = (end + 511) & ~511u;
+    for (at = end; at < size && size - at >= 64 && at - end < 1u << 20; at += 512) {
+        for (k = 0; k < sizeof(mark) - 1 && d[at + 4 + k] == (BYTE)mark[k]; k++) ;
+        if (k == sizeof(mark) - 1) break;
+    }
+    if (at >= size || size - at < 64 || at - end >= 1u << 20) return FALSE;
+#define IS_LZMA(p) ((p)[0] == 0x5D && !(p)[1] && !(p)[2] && !(p)[5])       /* (NSIS' only settings) */
+    len = D4(at + 20);
+    k = at + 28;
+    if (d[k] <= 1 && IS_LZMA(d + k + 1)) k++;                                 /* (a filter for programs' code: not for the script) */
+    if (IS_LZMA(d + k)) {
+        if (len < 64 || len > 8u << 20 || !(script = xalloc(len + 4))) return FALSE;
+        n = vx_lzma(d + k, size - k, script, len + 4);
+        yes = n > 4 && *(DWORD *)script == len && sentence(script + 4, n - 4, FALSE, text, cch);
+        xfree(script);
+        return yes;
+    }
+    n = D4(at + 28);
+    at += 32;
+    left = size - at;
+    if (len < 64 || len > 8u << 20 || (n & 0x7FFFFFFF) > left) return FALSE;
+    files = at + (n & 0x7FFFFFFF);
+    for (k = 0; k < 64 && files < size && size - files >= 10 && !electron; k++) {      /* each file: its size, then what it is */
+        DWORD f = D4(files) & 0x7FFFFFFF;
+        electron = has_bytes(d + files + 4, sizeof(zip7), (const char *)zip7, sizeof(zip7));
+        if (f > size - files - 4) break;
+        files += 4 + f;
+    }
+    if (!(n >> 31)) return n == len && (sentence(d + at, len, electron, text, cch) || (electron && other_refusal(d + at, len, text, cch)));
+    if (!(script = xalloc(len))) return FALSE;
+    yes = ((n & 0x7FFFFFFF) > 10 && IS_LZMA(d + at) ? vx_lzma(d + at, n & 0x7FFFFFFF, script, len) == len : vx_inflate_memory(d + at, n & 0x7FFFFFFF, script, len)) &&
+          (sentence(script, len, electron, text, cch) || (electron && other_refusal(script, len, text, cch)));
+    xfree(script);
+    return yes;
+#undef IS_LZMA
+#undef D4
+}
+
+/* A bundle made with WiX (Burn): its own part, a cabinet, holds what it checks and says (Python 3.12's: "Windows 8.1 or
+ * later is required to continue installation"). Run without questions such a setup says it in its log only. */
+static BOOL burn_sentence(const BYTE *d, DWORD size, const pe *p, WCHAR *text, SIZE_T cch)
+{
+    DWORD i, at, first, blocks, n, len = 4u << 20;
+    BYTE *own;
+    BOOL yes;
+#define D4(q) (*(const DWORD UNALIGNED *)(d + (q)))
+#define D2(q) (*(const USHORT UNALIGNED *)(d + (q)))
+    for (i = 0; i < p->nsec && !has_bytes(p->sec[i].Name, 8, ".wixburn", 8); i++) ;
+    if (i == p->nsec) return FALSE;
+    at = p->sec[i].PointerToRawData;
+    if (at > size || size - at < 32 || D4(at) != 0x00F14300) return FALSE;
+    at = D4(at + 24);                                       /* (the end of the program, where the cabinet is) */
+    if (at > size || size - at < 44 || D4(at) != 0x4643534D /* "MSCF" */ || (D2(at + 30) & 7)) return FALSE;
+    n = D4(at + 8);
+    if (n > size - at) n = size - at;
+    first = D4(at + 36);
+    blocks = D2(at + 40);
+    if (!D2(at + 26) || (D2(at + 42) & 15) != 1 /* MSZIP */ || first >= n || !(own = xalloc(len))) return FALSE;
+#undef D4
+#undef D2
+    n = vx_inflate_cabinet(d + at + first, n - first, blocks, own, len);
+    yes = sentence(own, n, TRUE, text, cch);
+    xfree(own);
+    return yes;
+}
+
+/* An installer made with Inno Setup (GIMP's, VS Code's): the oldest Windows it takes is a number in its header, and all it
+ * says of it is "This program does not support the version of Windows your computer is running". Seen in installers of
+ * 6.4, 6.5 and 6.7: a table in the program (a resource) says where the header is; there 64 bytes with Inno Setup's name
+ * and version (from 6.5 on, how it is encrypted), a checksum, the size (4 bytes; 8 since 6.7), 1 for "packed", and pieces
+ * of 4096 bytes, each after its checksum: one LZMA stream. Unpacked: texts, how many files, icons ... there are, the oldest
+ * Windows (0, build, minor, major, service pack) and the one it no longer takes (zeros). The numbers before it can look
+ * the same (6 icons, no others), so the highest one within them counts. */
+static BOOL inno_version(const BYTE *d, DWORD size, DWORD end, WCHAR *text, SIZE_T cch)
+{
+    static const BYTE table[] = { 'r', 'D', 'l', 'P', 't', 'S', 0xCD, 0xE6, 0xD7, 0x7B, 0x0B, 0x2A };
+    DWORD i, k, at, left, n = 0, got, most = 4u << 20, need = 0, first = 0, build = 0;
+    DWORD here = VX_OS == 602 && VX_KUSER_NT_MAJOR == 6 && VX_KUSER_NT_MINOR == 3 ? 0x603 : (VX_OS / 100) << 8 | (VX_OS % 100);
+    BYTE *in, *out;
+#define D4(q) (*(const DWORD UNALIGNED *)(d + (q)))
+    for (i = 0; ; i++) {
+        if (i + 64 > end) return FALSE;
+        if (d[i] == 'r' && has_bytes(d + i, sizeof(table), (const char *)table, sizeof(table))) break;
+    }
+    at = D4(i + 12) == 1 ? D4(i + 32) : D4(i + 12) == 2 && !D4(i + 44) ? D4(i + 40) : 0;
+    if (!at || at >= size || size - at < 256 || !has_bytes(d + at, 23, "Inno Setup Setup Data (", 23)) return FALSE;
+    for (i = at + 64; i < at + 160; i++)                     /* 1, a checksum, LZMA's settings and its first byte, which is 0 */
+        if (d[i] == 1 && d[i + 5] == 0x5D && !d[i + 6] && !d[i + 7] && !d[i + 10]) break;
+    if (i == at + 160) return FALSE;
+    left = D4(i - 4) ? D4(i - 4) : D4(i - 8);
+    i++;
+    if (left > size - i) left = size - i;                    /* (cut off: what there is) */
+    if (left > most) left = most;
+    if (!(in = xalloc(left + 1))) return FALSE;
+    for (; left > 4; left -= k + 4, i += k + 4, n += k) {
+        k = left - 4 < 4096 ? left - 4 : 4096;
+        vx_memcpy(in + n, d + i + 4, k);
+    }
+#undef D4
+    out = n > 16 ? xalloc(most) : NULL;
+    got = out ? vx_lzma(in, n, out, most) : 0;
+    xfree(in);
+    for (i = 0; i + 20 <= got && (!first || i < first + 80); i++) {
+        const BYTE *v = out + i;                             /* v[4..7]: build, minor, major */
+        if ((v[7] != 5 && v[7] != 6 && v[7] != 10) || v[6] > 3 || v[0] || v[1] || v[2] || v[3]) continue;
+        for (k = 10; k < 20 && !v[k]; k++) ;
+        if (k < 20) continue;
+        if (!first) first = i + 1;
+        if (((DWORD)v[7] << 8 | v[6]) > need) { need = (DWORD)v[7] << 8 | v[6]; build = v[4] | v[5] << 8; }
+    }
+    if (out) xfree(out);
+    if (need <= here) return FALSE;
+    if (text && cch) {
+        WCHAR t[80];
+        wsprintfW(t, L"its header asks for Windows %u.%u.%u (Inno Setup)", need >> 8, need & 255, build);
+        vx_wcscpyn(text, t, cch);
+    }
+    return TRUE;
+}
+
 BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
 {
-    static const char win[] = "Windows 1";
-    static const char *const need[] = { "requir", "needs ", "minimum", NULL };
-    static const char *const later[] = { "or later", "or newer", "or higher", "or above", "or greater", "at least", NULL };
     DWORD size, end = 0, i;
     BYTE *d = read_file(exe, &size);
     pe p;
-    BOOL yes = FALSE;
+    BOOL yes;
     if (text && cch) text[0] = 0;
     if (!d) return FALSE;
     if (pe_open(&p, d, size)) {
@@ -521,25 +793,7 @@ BOOL vxp_asks_for_ten(const WCHAR *exe, WCHAR *text, SIZE_T cch)
             if (s[i].PointerToRawData < size && s[i].SizeOfRawData <= size - s[i].PointerToRawData &&
                 s[i].PointerToRawData + s[i].SizeOfRawData > end) end = s[i].PointerToRawData + s[i].SizeOfRawData;
     }
-    if (end > 32u << 20) end = 32u << 20;
-    for (i = 0; i + 40 < end && !yes; i++) {
-        char t[128];
-        DWORD step, k, a, n = 0;
-        if (d[i] != 'W' || (d[i + 1] != 'i' && (d[i + 1] || d[i + 2] != 'i'))) continue;
-        step = d[i + 1] ? 1 : 2;
-        for (k = 0; k < sizeof(win) - 1 && d[i + k * step] == (BYTE)win[k] && (step == 1 || !d[i + k * step + 1]); k++) ;
-        if (k < sizeof(win) - 1 || (d[i + k * step] != '0' && d[i + k * step] != '1')) continue;
-        /* the sentence: from up to 60 characters before it, to 60 after */
-#define CH(at) ((at) + step <= end && d[at] >= 0x20 && d[at] < 0x7f && (step == 1 || !d[(at) + 1]))
-        for (a = i, k = 0; k < 60 && a >= step && CH(a - step); k++) a -= step;
-        for (; n < 120 && CH(a); a += step) t[n++] = (char)d[a];
-#undef CH
-        t[n] = 0;
-        if (around_has(t, need) && around_has(t, later)) {
-            yes = TRUE;
-            if (text) for (k = 0; k + 1 < cch && (text[k] = (WCHAR)(BYTE)t[k]); k++) text[k + 1] = 0;
-        }
-    }
+    yes = sentence(d, end > 32u << 20 ? 32u << 20 : end, FALSE, text, cch) || (end && (nsis_sentence(d, size, end, text, cch) || inno_version(d, size, end, text, cch) || burn_sentence(d, size, &p, text, cch)));
     release_file(d);
     return yes;
 }
@@ -563,6 +817,32 @@ BOOL vxp_omaha_setup(const WCHAR *exe)
         DWORD k = 0;
         while (k < sizeof(mark) - 1 && d[i + k] == (BYTE)mark[k]) k++;
         yes = k == sizeof(mark) - 1;
+    }
+    release_file(d);
+    return yes;
+}
+
+/* Mozilla's installers (Firefox, Thunderbird; online and full): 7-Zip's self-extractor with their name in its
+ * title. What they carry is compressed, so vxp_asks_for_ten finds no words in them; started on Vista, 7 or 8 they
+ * only say "requires Microsoft Windows 10 or newer" (Firefox 162, 2026-12-26). */
+BOOL vxp_mozilla_setup(const WCHAR *exe)
+{
+    static const char mark[] = ";!@Install@!UTF-8!";
+    static const char *const names[] = { "Mozilla ", "Firefox", "Thunderbird", NULL };
+    DWORD size, i, end;
+    BYTE *d = read_file(exe, &size);
+    BOOL yes = FALSE;
+    if (!d) return FALSE;
+    end = size < (2u << 20) ? size : (2u << 20);
+    for (i = 0; i + sizeof(mark) - 1 <= end; i++) {
+        char t[128];
+        DWORD k = 0, n = 0;
+        while (k < sizeof(mark) - 1 && d[i + k] == (BYTE)mark[k]) k++;
+        if (k < sizeof(mark) - 1) continue;
+        for (k += i; k < size && n < sizeof(t) - 1 && d[k] != ';' && d[k]; k++) t[n++] = (char)d[k];
+        t[n] = 0;
+        yes = around_has(t, names);
+        break;
     }
     release_file(d);
     return yes;

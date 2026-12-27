@@ -14,6 +14,11 @@ static ULONG size_of(ULONG attribute)
     case SECPKG_ATTR_SIZES: return sizeof(SecPkgContext_Sizes);
     case SECPKG_ATTR_STREAM_SIZES: return sizeof(SecPkgContext_StreamSizes);
     case SECPKG_ATTR_CONNECTION_INFO: return sizeof(SecPkgContext_ConnectionInfo);
+    case SECPKG_ATTR_LIFESPAN: return sizeof(SecPkgContext_Lifespan);
+    case SECPKG_ATTR_CIPHER_INFO: return sizeof(SecPkgContext_CipherInfo);
+    case SECPKG_ATTR_ISSUER_LIST_EX: return sizeof(SecPkgContext_IssuerListInfoEx);
+    case 25: case 26: return sizeof(SecPkgContext_Bindings);           /* SECPKG_ATTR_UNIQUE_BINDINGS, _ENDPOINT_BINDINGS */
+    case 35: return 2 * sizeof(DWORD) + 256;                           /* SECPKG_ATTR_APPLICATION_PROTOCOL: two numbers, the length, the name */
     case SECPKG_ATTR_NAMES: case SECPKG_ATTR_PACKAGE_INFO: case SECPKG_ATTR_REMOTE_CERT_CONTEXT: case SECPKG_ATTR_LOCAL_CERT_CONTEXT: return sizeof(void *);
     }
     return 1;

@@ -16,6 +16,7 @@ extern BOOL g_gecko;                       /* a Gecko program: Firefox, Thunderb
 void apply_version(void);                /* version.c: g_layer's, for every DLL of the process */
 BOOL own_dll(const char *name);          /* modules.c: the name of one that imports are pointed at */
 void init_errmode(void);                 /* thread.c */
+void vt_end(void);                       /* vt.c: the console as it was */
 BOOL in_sandbox(void);                   /* main.c: a sandboxed child, which will lose its rights after its start */
 
 /* watch.c */

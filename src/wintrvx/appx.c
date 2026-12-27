@@ -274,4 +274,7 @@ BOOL appx_begin(WINTRUST_DATA *d)
 void appx_end(WINTRUST_DATA *d, BOOL begun)
 {
     if (begun && d->dwStateAction != WTD_STATEACTION_VERIFY) d->pFile->pgKnownSubject = NULL;
+    /* (after VERIFY it stays for the calls that go on with the same state, until this one) */
+    if (d && d->cbStruct >= 48 && d->dwUnionChoice == WTD_CHOICE_FILE && d->dwStateAction == WTD_STATEACTION_CLOSE && d->pFile &&
+        d->pFile->pgKnownSubject == (GUID *)&g_appx) d->pFile->pgKnownSubject = NULL;
 }

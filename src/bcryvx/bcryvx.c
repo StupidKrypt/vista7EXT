@@ -1270,8 +1270,11 @@ VX_EXPORT NTSTATUS WINAPI vx_BCryptDeriveKeyPBKDF2(BCRYPT_ALG_HANDLE a, PUCHAR p
     ULONG len = 0, size = 0, got, block = 1, i, n;
     ULONGLONG r;
     NTSTATUS st;
+    syn_obj *ao;
     VX_TRACE("BCryptDeriveKeyPBKDF2");
     if (!rounds || !out || !nout || flags) return ST_INVALID_PARAMETER;
+    ao = syn_find(a);
+    if (ao && ao->kind == SYN_ALG_REUSABLE) a = ao->real_alg;
     REAL(a, 0);
     if ((st = BCryptGetProperty(a, BCRYPT_HASH_LENGTH, (PUCHAR)&len, 4, &got, 0)) < 0) return st;
     if (!len || len > sizeof(u)) return ST_INVALID_PARAMETER;

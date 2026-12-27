@@ -8,7 +8,7 @@
  * Rockstar Games Launcher 1.0.111 at its first download, NVIDIA's 365.19 on Vista.
  *
  * Here that exception is taken, the instruction done in software, and the program
- * goes on behind it. Nothing of the program is changed. The upper halves of the
+ * goes on behind it; so are those that follow, and the ordinary ones between them (avxplain.h): a loop costs one exception. Nothing of the program is changed. The upper halves of the
  * registers are kept per thread (per fiber: FLS); the lower halves are the SSE
  * registers of the exception's CONTEXT. Nearly every instruction is one of SSE's
  * (up to 4.2), done once per half: a small piece of code with that SSE
@@ -117,7 +117,7 @@ typedef struct {
     v128 *lo, *hi;                  /* the registers' halves */
     DWORD *mx;
     BYTE i[16];                     /* the instruction */
-    int len, map, pp, op, reg, rm, v, imm;
+    int got, len, map, pp, op, reg, rm, v, imm;     /* (got: how many bytes of i are there) */
     BOOL w, l, mem, bad;            /* W and L bits; an operand in memory; memory not there */
     ULONG_PTR ea, base, index_scale;
     int index;                      /* for gathers: the vector register, base without it */
@@ -506,6 +506,65 @@ static ULONGLONG fma1(const ULONGLONG *s, const BYTE *nan, fmt f, BOOL neg_p, BO
     }
     return pack(np, p, ep, f, mode, (mx & FTZ) != 0, flags);
 }
+/* The same for ordinary numbers with the processor's own, five to ten times as fast: rounded once, by Boldo and Melquiond's
+ * way ("Emulation of FMA and correctly rounded sums: proved algorithms using rounding to odd", IEEE Transactions on
+ * Computers, 2008): the sum before the last is rounded to odd, which keeps what the last rounding must know.
+ * Only to nearest, and only with exponents where nothing gets too big or too small on the way; FALSE: not one of these. */
+typedef union { double d; ULONGLONG u; } dbits;
+static double odd_sum(double a, double b, BOOL *inexact)
+{
+    dbits s;
+    double bb, err;
+    s.d = a + b;
+    bb = s.d - a;
+    err = (a - (s.d - bb)) + (b - bb);
+    if (err != 0) {
+        *inexact = TRUE;
+        if (!(s.u & 1)) { if ((err > 0) == (s.d > 0)) s.u++; else s.u--; }
+    }
+    return s.d;
+}
+static BOOL fast_single(const ULONGLONG *s, BOOL neg_p, BOOL neg_c, ULONGLONG *out, DWORD *flags)
+{
+    union { DWORD u; float f; } x[3], r;
+    double p, sum;
+    BOOL inexact = FALSE;
+    int i;
+    for (i = 0; i < 3; i++) {
+        DWORD e = ((x[i].u = (DWORD)s[i]) >> 23) & 255;
+        if (e - (127 - 40) > 80 && x[i].u << 1) return FALSE;       /* 2^-40 to 2^40, and zero */
+    }
+    if (neg_p) x[0].u ^= 0x80000000u;
+    if (neg_c) x[2].u ^= 0x80000000u;
+    p = (double)x[0].f * (double)x[1].f;                            /* exact: 48 bits */
+    sum = odd_sum(p, (double)x[2].f, &inexact);
+    r.f = (float)sum;
+    if (inexact || (double)r.f != sum) *flags |= FP;
+    *out = r.u;
+    return TRUE;
+}
+static BOOL fast_double(const ULONGLONG *s, BOOL neg_p, BOOL neg_c, ULONGLONG *out, DWORD *flags)
+{
+    dbits a, b, c, r;
+    double p, ep, ah, al, bh, bl, t, uh, ul, th, tl, v, bb;
+    BOOL inexact = FALSE;
+    a.u = s[0]; b.u = s[1]; c.u = s[2];
+    if (((a.u >> 52) & 2047) - (1023 - 200) > 400 || ((b.u >> 52) & 2047) - (1023 - 200) > 400 || ((c.u >> 52) & 2047) - (1023 - 200) > 400) return FALSE;
+    if (neg_p) a.u ^= 1ULL << 63;
+    if (neg_c) c.u ^= 1ULL << 63;
+    p = a.d * b.d;                                  /* p + ep: the product, by Dekker and Veltkamp */
+    t = a.d * 134217729.0; ah = t - (t - a.d); al = a.d - ah;
+    t = b.d * 134217729.0; bh = t - (t - b.d); bl = b.d - bh;
+    ep = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    uh = c.d + ep; bb = uh - c.d; ul = (c.d - (uh - bb)) + (ep - bb);
+    th = p + uh; bb = th - p; tl = (p - (th - bb)) + (uh - bb);
+    v = odd_sum(tl, ul, &inexact);
+    r.d = th + v;
+    bb = r.d - th;
+    if (inexact || (th - (r.d - bb)) + (v - bb) != 0) *flags |= FP;
+    *out = r.u;
+    return TRUE;
+}
 static BOOL fma(insn *d)
 {
     /* which operand (reg, v, r/m) is a factor, a factor, the summand: 132, 213, 231 */
@@ -515,17 +574,22 @@ static BOOL fma(insn *d)
     BOOL one_only = kind >= 9 && (kind & 1), neg_c;
     int all = one_only ? 1 : (d->l ? 32 : 16) / n;
     v128 o[3][2];
+    DWORD was, quiet = 0x1F80;
     o[0][0] = d->lo[d->reg]; o[0][1] = d->hi[d->reg]; o[1][0] = d->lo[d->v]; o[1][1] = d->hi[d->v];
     o[2][0] = one_only ? src_n(d, n) : src(d, 0);
     o[2][1] = d->l && !one_only ? src(d, 1) : zero();
     if (!floats(d)) return FALSE;
+    __asm__ volatile("stmxcsr %0\n ldmxcsr %1" : "=m"(was) : "m"(quiet));
     for (i = 0; i < all; i++) {
-        ULONGLONG s[3];
+        ULONGLONG s[3], x;
         for (j = 0; j < 3; j++) s[j] = elem(o[order[form][j]], i, n);
         /* 6: fmaddsub (the even ones subtract), 7: fmsubadd; 8 9 fmadd, A B fmsub, C D fnmadd, E F fnmsub */
         neg_c = kind == 6 ? !(i & 1) : kind == 7 ? (i & 1) : (kind & 2) != 0;
-        set_elem(o[0], i, n, fma1(s, nan[form], d->w ? g_double : g_single, kind >= 12, neg_c, *d->mx, &d->raised));
+        if ((*d->mx & 0x6000) || !(d->w ? fast_double : fast_single)(s, kind >= 12, neg_c, &x, &d->raised))
+            x = fma1(s, nan[form], d->w ? g_double : g_single, kind >= 12, neg_c, *d->mx, &d->raised);
+        set_elem(o[0], i, n, x);
     }
+    __asm__ volatile("ldmxcsr %0" :: "m"(was));
     return one_only ? put1(d, o[0][0]) : put(d, d->reg, o[0][0], o[0][1]);
 }
 static DWORD from_half(WORD h, DWORD *fl)
@@ -997,11 +1061,15 @@ static BOOL decode(insn *d, ULONG_PTR ip)
     const BYTE *p = d->i;
     ULONG_PTR seg = 0;
     BOOL addr32 = FALSE;
-    int r = 0, x = 0, b = 0, mod, rm, got = 0;
-    vx_memset(d->i, 0, sizeof(d->i));
+    int r = 0, x = 0, b = 0, mod, rm;
+    d->got = 0;
     /* (the instruction may end where the memory does) */
-    if ((ip & 4095) <= 4096 - 16) { if (avx_copy(d->i, (void *)ip, 16, &d->f)) return FALSE; }
-    else for (; got < 15; got++) if (avx_copy(d->i + got, (void *)(ip + got), 1, &d->f)) break;
+    if ((ip & 4095) <= 4096 - 16) { if (avx_copy(d->i, (void *)ip, 16, &d->f)) { d->i[0] = 0; return FALSE; } d->got = 16; }
+    else {
+        for (r = 0; r < 16; r++) d->i[r] = 0;
+        r = 0;
+        for (; d->got < 15; d->got++) if (avx_copy(d->i + d->got, (void *)(ip + d->got), 1, &d->f)) break;
+    }
     for (;; p++) {
         if (p - d->i > 4) return FALSE;
 #ifdef _WIN64
@@ -1119,6 +1187,8 @@ static int avx_step(insn *d, CONTEXT *c, uppers *u)
     return 1;
 }
 
+#include "avxplain.h"
+
 /* ---- in a program ---------------------------------------------------------- */
 static void WINAPI free_uppers(void *p) { if (p) VirtualFree(p, 0, MEM_RELEASE); }
 
@@ -1211,10 +1281,16 @@ static BOOL module_guarded(HMODULE m)
 }
 /* the program and the code at ip. VirtualQuery only for a module's first instruction: Vista goes through all pages
  * of the section for it, 0.26 ms for 41 MB of code (Counter-Strike 2's phonon.dll), a hundred times the rest. */
+static volatile LONG g_folder;                      /* the program's folder was looked through: nothing there */
+static BOOL guard_folder(void);
 static BOOL guarded(ULONG_PTR ip)
 {
     MEMORY_BASIC_INFORMATION mi;
     if (g_off) return TRUE;
+    if (!g_folder) {                                /* (at the first AVX instruction: hardly a program has one, and a folder can be big) */
+        if (guard_folder()) { g_off = 1; return TRUE; }
+        g_folder = 1;
+    }
     if (module_guarded(GetModuleHandleW(NULL))) { g_off = 1; return TRUE; }
     if (known_fine(ip)) return FALSE;
     if (!VirtualQuery((void *)ip, &mi, sizeof(mi))) return TRUE;
@@ -1235,28 +1311,48 @@ static void CALLBACK on_dll(ULONG why, const dll_note *n, void *ctx)
     name[i] = 0;
     if (guard_name(name)) g_off = 1;
 }
-/* one is there already, or its files are beside the program */
-static BOOL guard_near(void)
+/* one is there already */
+static BOOL guard_loaded(void)
+{
+    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
+    LIST_ENTRY *e;
+    for (e = ldr->InLoadOrderModuleList.Flink; e != &ldr->InLoadOrderModuleList; e = e->Flink) {
+        LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if (m->BaseDllName.Buffer && guard_name(m->BaseDllName.Buffer)) return TRUE;
+    }
+    return FALSE;
+}
+/* its files are beside the program */
+static BOOL guard_folder(void)
 {
     WCHAR p[MAX_PATH];
     WIN32_FIND_DATAW fd;
     HANDLE h;
     BOOL found = FALSE;
-    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
-    LIST_ENTRY *e;
     DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
-    for (e = ldr->InLoadOrderModuleList.Flink; e != &ldr->InLoadOrderModuleList; e = e->Flink) {
-        LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
-        if (m->BaseDllName.Buffer && guard_name(m->BaseDllName.Buffer)) return TRUE;
-    }
     if (!n || n >= MAX_PATH - 2) return TRUE;
     while (n && p[n - 1] != '\\') n--;
     p[n] = '*'; p[n + 1] = 0;
-    if ((h = FindFirstFileW(p, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
+    if ((h = FindFirstFileW(p, &fd)) == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;      /* (cannot be told) */
     do found = guard_name(fd.cFileName) || !vx_wcsicmp(fd.cFileName, L"start_protected_game.exe"); while (!found && FindNextFileW(h, &fd));
     FindClose(h);
     return found;
 }
+
+/* Where the code may go on to without a new look at whose it is: its module, or the 64 KB around it (Windows gives out
+ * addresses in such pieces: they are one owner's). */
+static void surroundings(plain_ctx *w, ULONG_PTR ip)
+{
+    int i;
+    void *b;
+    w->lo = ip & ~(ULONG_PTR)0xFFFF; w->hi = w->lo + 0x10000;
+    for (i = 0; i < FINE && (b = g_fine[i]); i++)
+        if ((ULONG_PTR)b > 0xFFFF && ip >= (ULONG_PTR)b && ip < g_fine_end[i] && g_fine[i] == b) { w->lo = (ULONG_PTR)b; w->hi = g_fine_end[i]; return; }
+}
+/* How far to look for the next AVX instruction: about what one exception costs. Where none came, four times one after
+ * the other, it is not looked for again but now and then (by where the row of them ended). */
+enum { LOOK = 64, ROWS = 1024, ENOUGH = 1 << 20 };
+static BYTE g_barren[ROWS];
 
 static LONG CALLBACK avx_exception(EXCEPTION_POINTERS *ep)
 {
@@ -1267,7 +1363,8 @@ static LONG CALLBACK avx_exception(EXCEPTION_POINTERS *ep)
     insn *d = (insn *)(((ULONG_PTR)raw + 15) & ~(ULONG_PTR)15);
     uppers *u;
     DWORD err;
-    int n, done = 0;
+    int n, done = 0, dry = 0, all = 0, row = 0;
+    plain_ctx w;
     if (e->ExceptionCode != 0xC000001D && e->ExceptionCode != 0xC0000096 /* XGETBV, on Vista */) {
         /* avx_copy's memory was not there */
         if (ip >= (ULONG_PTR)avx_copy && ip < (ULONG_PTR)avx_copy_fail && e->NumberParameters >= 2) {
@@ -1291,7 +1388,27 @@ static LONG CALLBACK avx_exception(EXCEPTION_POINTERS *ep)
         VX_TRACE("AVX instructions done in software");
     }
     /* The next ones too, while they are AVX's: an exception costs far more than an instruction. */
-    while (u && (n = avx_step(d, c, u)) > 0) done++;
+    if (u) {
+        surroundings(&w, ip);
+        w.sp = *gpr(c, 4);
+    }
+    while (u && all++ < ENOUGH) {
+        if ((n = avx_step(d, c, u)) > 0) {
+            if (dry) { g_barren[row] = 0; dry = 0; }
+            done++;
+            continue;
+        }
+        if (n < 0 || !done || (c->EFlags & 0x100)) break;      /* (0x100: a debugger goes step by step) */
+        if (!dry) {
+            static volatile BYTE now_and_then;
+            row = (int)((*ip_of(c) * 2654435761u) >> 12) & (ROWS - 1);
+            if (g_barren[row] >= 4 && ++now_and_then & 63) break;
+        }
+        if (dry++ >= LOOK || !plain_step(d, c, d->got, &w)) {
+            if (g_barren[row] < 4) g_barren[row]++;
+            break;
+        }
+    }
     SetLastError(err);
     if (done) {
 #ifndef _WIN64
@@ -1338,7 +1455,12 @@ void avx_start(void)
     if (r[2] & 1 << 27) __asm__ volatile(".byte 0x0F, 0x01, 0xD0" : "=a"(lo), "=d"(hi) : "c"(0));     /* XGETBV */
     if ((lo & 6) == 6 && (r[2] & 1 << 28)) return;  /* Windows and the processor have AVX */
     if (GetEnvironmentVariableW(L"VX_NO_AVXEMU", NULL, 0)) return;
-    if (!notify || guard_near() || notify(0, (void *)on_dll, NULL, &cookie)) return;
+    if (!notify || guard_loaded()) return;
+    if (in_sandbox()) {                             /* (it can look at no folder later) */
+        if (guard_folder()) return;
+        g_folder = 1;
+    }
+    if (notify(0, (void *)on_dll, NULL, &cookie)) return;
     if ((g_fls = FlsAlloc(free_uppers)) == FLS_OUT_OF_INDEXES || !avx_init()) return;
     AddVectoredExceptionHandler(1, avx_exception);
 }

@@ -48,9 +48,11 @@ static BOOL readable(xfile *x, const BYTE *d, SIZE_T size)
     if ((const BYTE *)(x->sec + x->nsec) > d + size) return FALSE;
     for (i = 0; i < x->nsec; i++) if ((SIZE_T)x->sec[i].PointerToRawData + x->sec[i].SizeOfRawData > size) return FALSE;
     x->d = d; x->size = size;
-    o = offset(x, nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress);
+    x->erva = nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    x->esize = nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
+    o = offset(x, x->erva);
     if (!o || o + sizeof(*ed) > size) return FALSE;
-    ed = (const void *)(d + o);
+    x->ed = ed = (const void *)(d + o);
     o = offset(x, ed->AddressOfNames);
     if (!o || o + 4 * (SIZE_T)ed->NumberOfNames > size) return FALSE;
     x->names = (const void *)(d + o);
@@ -60,9 +62,20 @@ static BOOL readable(xfile *x, const BYTE *d, SIZE_T size)
 
 BOOL xfile_open(xfile *x, const char *dll)
 {
-    static WCHAR path[320];                                      /* (one at a time, as all of this) */
-    static const WCHAR pre[] = L"\\??\\", sub[] = L"\\System32\\";       /* (SysWOW64's in a 32-bit process: redirected) */
+    static WCHAR dir[300];                                       /* (one at a time, as all of this) */
+    static const WCHAR sub[] = L"\\System32\\";                  /* (SysWOW64's in a 32-bit process: redirected) */
     const WCHAR *root = VX_KUSER_SYSTEM_ROOT;
+    SIZE_T n = 0, i;
+    if (x->tried) return x->d != NULL;
+    for (i = 0; root[i] && n < 280; i++) dir[n++] = root[i];
+    for (i = 0; sub[i]; i++) dir[n++] = sub[i];
+    return xfile_open_at(x, dir, n, dll, 0x4000000);
+}
+
+BOOL xfile_open_at(xfile *x, const WCHAR *dir, SIZE_T count, const char *dll, SIZE_T limit)
+{
+    static WCHAR path[MAX_PATH + 40];
+    static const WCHAR pre[] = L"\\??\\";
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK io;
@@ -72,17 +85,16 @@ BOOL xfile_open(xfile *x, const char *dll)
     SIZE_T size = 0, n = 0, i;
     if (x->tried) return x->d != NULL;
     x->tried = TRUE;
-    if (slen(dll) > 24) return FALSE;
+    if (slen(dll) > 24 || count > MAX_PATH) return FALSE;
     for (i = 0; pre[i]; i++) path[n++] = pre[i];
-    for (i = 0; root[i] && n < 280; i++) path[n++] = root[i];
-    for (i = 0; sub[i]; i++) path[n++] = sub[i];
+    for (i = 0; i < count; i++) path[n++] = dir[i];
     for (i = 0; dll[i]; i++) path[n++] = (unsigned char)dll[i];
     us.Buffer = path; us.Length = (USHORT)(n * sizeof(WCHAR)); us.MaximumLength = us.Length;
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (NtOpenFile(&f, FILE_READ_DATA | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE) < 0) return FALSE;
     if (NtQueryInformationFile(f, &io, &fsi, sizeof(fsi), FileStandardInformation) >= 0 &&
-        fsi.EndOfFile.QuadPart >= 0x400 && fsi.EndOfFile.QuadPart < 0x4000000) {
+        fsi.EndOfFile.QuadPart >= 0x400 && (ULONGLONG)fsi.EndOfFile.QuadPart < limit) {
         SIZE_T want = (SIZE_T)fsi.EndOfFile.QuadPart, got = 0;
         size = want;
         if (NtAllocateVirtualMemory(NtCurrentProcess(), &view, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0) view = NULL;
@@ -105,6 +117,29 @@ BOOL xfile_open(xfile *x, const char *dll)
     }
     NtClose(f);
     return x->d != NULL;
+}
+
+BOOL xfile_points_to(const xfile *x, char *out, SIZE_T cch)
+{
+    const IMAGE_EXPORT_DIRECTORY *ed = x->ed;
+    SIZE_T fo, oo, o, k, len = 0;
+    ULONG i;
+    if (!x->d || !x->n || cch < 6) return FALSE;
+    fo = offset(x, ed->AddressOfFunctions);
+    oo = offset(x, ed->AddressOfNameOrdinals);
+    if (!fo || !oo || oo + 2 * (SIZE_T)x->n > x->size || fo + 4 * (SIZE_T)ed->NumberOfFunctions > x->size) return FALSE;
+    for (i = 0; i < x->n; i++) {
+        WORD number = ((const WORD *)(x->d + oo))[i];
+        DWORD f = number < ed->NumberOfFunctions ? ((const DWORD *)(x->d + fo))[number] : 0;
+        if (f < x->erva || f - x->erva >= x->esize || !(o = offset(x, f))) return FALSE;     /* a function of its own */
+        for (k = 0; o + k < x->size && x->d[o + k] && x->d[o + k] != '.'; k++)
+            if (!i) { if (k + 5 >= cch) return FALSE; out[k] = (char)x->d[o + k]; }
+            else if (k >= len || out[k] != (char)x->d[o + k]) return FALSE;
+        if (o + k >= x->size || x->d[o + k] != '.' || (i && k != len)) return FALSE;
+        len = k;
+    }
+    for (k = 0; k < 5; k++) out[len + k] = ".dll"[k];
+    return len != 0;
 }
 
 void xfile_close(xfile *x)

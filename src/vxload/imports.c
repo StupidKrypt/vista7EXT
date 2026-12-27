@@ -71,8 +71,8 @@ static const struct { const char *from, *to; int ordinals; } g_map[] = {
 
 /* DLLs Windows lacks, VistaExt's under its own names; state: 0 not yet
  * looked at, 1 VistaExt's copy is used, 2 Windows has the DLL itself */
-static struct { const char *from, *to; int state; } g_new[] = {
-#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll", 0 },
+static struct { const char *from, *to; int state, empty; } g_new[] = {
+#define VX_NEWDLL(dll, priv) { #dll ".dll", #priv ".dll", 0, 0 },
     VX_NEWDLLS
 #undef VX_NEWDLL
 };
@@ -80,13 +80,15 @@ static struct { const char *from, *to; int state; } g_new[] = {
 /* does <dir (count characters)><name> exist? dir: a Win32 path with its "\" */
 static BOOL file_in(const WCHAR *dir, SIZE_T count, const char *name)
 {
-    static const WCHAR pre[] = L"\\??\\";
+    static const WCHAR local[] = L"\\??\\", share[] = L"\\??\\UNC\\";
+    const WCHAR *pre = local;
     WCHAR path[MAX_PATH + 128];
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     FILE_BASIC_INFORMATION fbi;
     SIZE_T n = 0, i;
     if (count > MAX_PATH || slen(name) > 100) return FALSE;
+    if (count > 2 && dir[0] == '\\' && dir[1] == '\\') { pre = share; dir += 2; count -= 2; }      /* \\server\share\... */
     for (i = 0; pre[i]; i++) path[n++] = pre[i];
     for (i = 0; i < count; i++) path[n++] = dir[i];
     for (i = 0; name[i]; i++) path[n++] = (unsigned char)name[i];
@@ -134,7 +136,8 @@ BOOL planted(const char *name)
     BOOL yes;
     for (i = 0; i < sizeof(seen) / sizeof(seen[0]) && seen[i].name; i++) if (seen[i].name == name) return seen[i].yes;
     while (n > pre && img->Buffer[n - 1] != '\\') n--;
-    yes = in_program_dir(name) && !is_system_dir(img->Buffer + pre, n - pre);
+    /* (a folder too long to look into: it may be there) */
+    yes = (n - pre > MAX_PATH || in_program_dir(name)) && !is_system_dir(img->Buffer + pre, n - pre);
     if (yes) trace("a file with the name of a VistaExt DLL is in the program's folder: not used", name, NULL);
     if (i < sizeof(seen) / sizeof(seen[0])) { seen[i].yes = yes; seen[i].name = name; }
     return yes;
@@ -152,13 +155,35 @@ static BOOL in_system32(const char *name)
     return file_in(sys, n, name);
 }
 
+/* The program's own <name> may be a copy of newer Windows' file without any code: each of its names only
+ * points to another DLL of that Windows (Windows 10's icuuc.dll, to icu.dll: it lies beside Qt 6's DLLs in
+ * Audacity 4). Where that one is missing, such a file is as good as none. (Read whole, so only a small
+ * one; the real one is 36 KB, a DLL with ICU's code over a megabyte.) */
+static BOOL points_nowhere(const char *name)
+{
+    static xfile x;                                             /* (rewrite(): one at a time) */
+    const UNICODE_STRING *img = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    SIZE_T n = img->Length / sizeof(WCHAR), pre = vx_nt_prefix(img->Buffer, n);
+    char other[40];
+    BOOL yes;
+    while (n > pre && img->Buffer[n - 1] != '\\') n--;
+    yes = xfile_open_at(&x, img->Buffer + pre, n - pre, name, 0x40000) && xfile_points_to(&x, other, sizeof(other)) &&
+          !ieq(other, name) && !in_system32(other) && !in_program_dir(other);
+    xfile_close(&x);
+    if (yes) trace("the program's own file only points to a DLL this Windows lacks: not used", name, NULL);
+    return yes;
+}
+
 static const char *newdll_target(const char *dll)
 {
     unsigned m;
     for (m = 0; m < sizeof(g_new) / sizeof(g_new[0]); m++) {
         if (!ieq(dll, g_new[m].from)) continue;
         if (!g_new[m].state) g_new[m].state = in_system32(g_new[m].from) ? 2 : 1;
-        return g_new[m].state == 2 || in_program_dir(g_new[m].from) ? NULL : g_new[m].to;
+        if (g_new[m].state == 2) return NULL;
+        if (!in_program_dir(g_new[m].from)) return g_new[m].to;
+        if (!g_new[m].empty) g_new[m].empty = points_nowhere(g_new[m].from) ? 1 : 2;
+        return g_new[m].empty == 1 ? g_new[m].to : NULL;
     }
     return NULL;
 }
@@ -262,7 +287,7 @@ static const char *new_name(const char *dll, const thunks *t)
     for (m = 0; m < sizeof(g_map) / sizeof(g_map[0]); m++) {
         if (!ieq(dll, g_map[m].from)) continue;
         if (!vx_companion_here(g_map[m].ordinals)) return NULL;
-        if ((g_map[m].ordinals & VX_FEW) && (in_program_dir(dll) || !wants_added(dll, t))) return NULL;
+        if ((g_map[m].ordinals & VX_FEW) && (!wants_added(dll, t) || in_program_dir(dll))) return NULL;
         if ((g_map[m].ordinals & VX_OWN) && in_program_dir("dxgi.dll") && in_program_dir(dll)) return NULL;
         if (!(g_map[m].ordinals & VX_NUMBERS))
             for (k = 0; thunk_at(t, k, &nm); k++)
@@ -328,7 +353,7 @@ static void rename_import(BYTE *base, DWORD name_rva, const char *to)
     poke_batch(dll, to, slen(to) + 1);
 }
 
-static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
+BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
 {
     return rva && rva < img_sz && need <= img_sz - rva;
 }
@@ -337,10 +362,39 @@ static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
  * program the table cannot be read either: Windows makes the header of one "for any processor" a 64-bit one, and the
  * table stays the 32-bit one of the file. (ShareX 21 on 8 and 8.1: what follows the table of Avalonia.HarfBuzz.dll led
  * to a page that is not there. Windows went on after that fault, with rewrite's lock held for good.) */
-static BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz)
+BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz)
 {
     return ndir > 14 && dir[14].Size >= sizeof(IMAGE_COR20_HEADER) && rva_ok(img_sz, dir[14].VirtualAddress, sizeof(IMAGE_COR20_HEADER)) &&
            (((const IMAGE_COR20_HEADER *)(base + dir[14].VirtualAddress))->Flags & COMIMAGE_FLAGS_ILONLY);
+}
+
+/* A program's own DLL may pass functions on to a DLL this Windows lacks, by a name in its export table: Neovim's
+ * DbgHelp.dll has "dbgcore.MiniDumpWriteDump". It is given VistaExt's there, as in imports. (Copies of Windows' files are
+ * what does this, and they are small; a DLL with thousands of functions is not read through at every start.) */
+static void rename_forwards(BYTE *base, DWORD img_sz, const IMAGE_DATA_DIRECTORY *dir)
+{
+    const IMAGE_EXPORT_DIRECTORY *ed = (const void *)(base + dir->VirtualAddress);
+    const DWORD *f;
+    DWORD i, n;
+    if (!rva_ok(img_sz, dir->VirtualAddress, sizeof(*ed)) || dir->Size > img_sz - dir->VirtualAddress) return;
+    n = ed->NumberOfFunctions;
+    if (!n || n > 1024 || !rva_ok(img_sz, ed->AddressOfFunctions, n * sizeof(DWORD))) return;
+    f = (const void *)(base + ed->AddressOfFunctions);
+    for (i = 0; i < n; i++) {
+        DWORD at = f[i] - dir->VirtualAddress, room = dir->Size - at, k, m;
+        char *s = (char *)base + f[i], dll[32];
+        const char *to;
+        if (at >= dir->Size) continue;                                  /* code */
+        for (k = 0; k < room && k < sizeof(dll) - 5 && s[k] && s[k] != '.'; k++) dll[k] = s[k];
+        if (k >= room || s[k] != '.') continue;
+        dll[k] = '.'; dll[k + 1] = 'd'; dll[k + 2] = dll[k + 3] = 'l'; dll[k + 4] = 0;
+        if (!(to = newdll_target(dll)) || planted(to)) continue;
+        for (m = k; m < room && s[m]; m++) ;                            /* (its end) */
+        if (m >= room || slen(to) - 4 > k) continue;
+        trace("passed on", s, to);
+        poke_batch(s, to, slen(to) - 4);
+        poke_batch(s + slen(to) - 4, s + k, m - k + 1);
+    }
 }
 
 static void rewrite_image(BYTE *base)
@@ -356,12 +410,16 @@ static void rewrite_image(BYTE *base)
     ndir = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.NumberOfRvaAndSizes
                 : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.NumberOfRvaAndSizes;
     if (only_dotnet(base, dir, ndir, img_sz)) return;
+    if (ndir > 0) rename_forwards(base, img_sz, &dir[0]);
     if (ndir > 1 && rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
         for (; (ULONG_PTR)((BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {
             DWORD trva = id->OriginalFirstThunk ? id->OriginalFirstThunk : id->FirstThunk;
             thunks t = { base, trva, img_sz, is64, FALSE, 0 };
             const char *to;
+#if VX_OS < 601
+            if (rva_ok(img_sz, id->Name, 12) && ieq((const char *)base + id->Name, "gdiplus.dll")) newer_gdiplus();
+#endif
             if (!id->OriginalFirstThunk && id->TimeDateStamp) continue;
             if (!rva_ok(img_sz, id->Name, 2) || !rva_ok(img_sz, trva, is64 ? 8 : 4) ||
                 !(to = target((const char *)base + id->Name, &t))) continue;
@@ -398,6 +456,9 @@ static void rewrite_image(BYTE *base)
             t.base = base; t.rva = int_rva; t.img_sz = img_sz;
             t.is64 = is64; t.is_va = !is_rva; t.va_base = vbase;
             if (!rva_ok(img_sz, name_rva, 2) || !rva_ok(img_sz, int_rva, is64 ? 8 : 4)) continue;
+#if VX_OS < 601
+            if (rva_ok(img_sz, name_rva, 12) && ieq((const char *)base + name_rva, "gdiplus.dll")) newer_gdiplus();
+#endif
             if ((to = target((const char *)base + name_rva, &t))) {
                 rename_import(base, name_rva, to);
                 if (dd[7]) { DWORD zero = 0; poke_batch(&dd[7], &zero, sizeof(zero)); }
@@ -416,7 +477,13 @@ static void rewrite_image(BYTE *base)
 void rewrite(BYTE *base)
 {
     static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
-    RtlAcquireSRWLockExclusive(&lock);
+    static void *volatile owner;
+    void *me = NtCurrentTeb();
+    /* An image that could not be read (its drive was taken away) ends rewrite_image with an exception, which Windows'
+     * loader catches: this thread has the lock still, and would wait for itself at the next DLL. */
+    if (owner != me) RtlAcquireSRWLockExclusive(&lock);
+    owner = me;
     rewrite_image(base);
+    owner = NULL;
     RtlReleaseSRWLockExclusive(&lock);
 }

@@ -23,9 +23,19 @@ static BOOL vx_secret_name(const WCHAR *b, const WCHAR *e)
 {
     static const WCHAR *const names[] = { L"password", L"passwd", L"pwd", L"passphrase", L"token", L"secret", L"apikey", L"api_key", L"api-key",
                                           L"ticket", L"credential", L"credentials", L"username", L"user_name", L"user-name", L"userid", L"user_id",
-                                          L"user-id", L"steamid", L"accountid", L"account_id", L"account-id", L"login", L"email", L"e-mail", L"nickname" };
+                                          L"user-id", L"steamid", L"accountid", L"account_id", L"account-id", L"login", L"email", L"e-mail", L"nickname", L"authorization" };
     UINT i;
     if (vx_ends(b, e, L"publickeytoken")) return FALSE;                 /* (of a .NET library) */
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (vx_ends(b, e, names[i])) return TRUE;
+    return FALSE;
+}
+
+/* the ones that also count in "name: value", where a login may just have "failed" */
+static BOOL vx_secret_word(const WCHAR *b, const WCHAR *e)
+{
+    static const WCHAR *const names[] = { L"password", L"passwd", L"pwd", L"passphrase", L"token", L"secret", L"apikey", L"api_key", L"api-key", L"authorization" };
+    UINT i;
+    if (vx_ends(b, e, L"publickeytoken")) return FALSE;
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (vx_ends(b, e, names[i])) return TRUE;
     return FALSE;
 }
@@ -59,19 +69,55 @@ static void vx_mask_secrets(WCHAR *t)
             *out++ = *in++;
             continue;
         }
-        if (name && c == '"' && in[1] == ':' && vx_secret_name(name, out)) {            /* "name": "value" */
-            const WCHAR *v = in + 2;
+        if (name && (c == '"' || c == '\'') && vx_secret_name(name, out)) {            /* "name": "value", also 'name' : 'value' */
+            const WCHAR *v = in + 1;
             while (*v == ' ') v++;
-            if (*v == '"') {
-                const WCHAR *e = ++v;
-                while (*e && *e != '"' && *e != '\n') e += e[0] == '\\' && e[1] ? 2 : 1;
+            if (*v == ':') { v++; while (*v == ' ') v++; } else v = in;
+            if (v > in && (*v == '"' || *v == '\'')) {
+                const WCHAR *e = v + 1, end = *v++;
+                while (*e && *e != end && *e != '\n') e += e[0] == '\\' && e[1] ? 2 : 1;
                 while (in < v) *out++ = *in++;
                 out = vx_stars(out, (SIZE_T)(e - v));
                 in += e - v;
-                if (*in == '"') *out++ = *in++;
+                if (*in == end) *out++ = *in++;
                 name = NULL;
                 quoted = FALSE;
                 continue;
+            }
+        }
+        if (name && c == '>' && name > t && name[-1] == '<' && in[1] != '<' && vx_secret_name(name, out)) {      /* <name>value</name> */
+            const WCHAR *v = in + 1, *e = v;
+            while (*e && *e != '<' && *e != '\n') e++;
+            if (e[0] == '<' && e[1] == '/') {
+                *out++ = c;
+                out = vx_stars(out, (SIZE_T)(e - v));
+                in += 1 + (e - v);
+                name = NULL;
+                continue;
+            }
+        }
+        if (name && ((c == ':' && !option && vx_secret_word(name, out)) || (c == ' ' && vx_secret_name(name, out)))) {
+            /* name: value, name = value, as logs and settings write them */
+            const WCHAR *v = in, *e;
+            BOOL is = c == ':' && v[1] != ':' && v[1] != '\\' && v[1] != '/';
+            if (c == ' ') { while (*v == ' ') v++; is = *v == '=' && v[1] != '='; }
+            if (is) {
+                v++;
+                while (*v == ' ') v++;
+                if (c == ':' && vx_ends(name, out, L"authorization")) {        /* Authorization: Basic value */
+                    for (e = v; (*e >= 'a' && *e <= 'z') || (*e >= 'A' && *e <= 'Z'); e++) ;
+                    if (e > v && *e == ' ' && e[1] > ' ') v = e + 1;
+                }
+                e = v;
+                if (*e == '"' && !quoted) { e++; while (*e && *e != '"' && *e != '\n') e++; if (*e == '"') e++; }
+                else while (*e > ' ' && *e != '"' && *e != ',' && *e != ';') e++;
+                if (e > v) {
+                    while (in < v) *out++ = *in++;
+                    out = vx_stars(out, (SIZE_T)(e - v));
+                    in += e - v;
+                    name = NULL;
+                    continue;
+                }
             }
         }
         if (name && vx_is(name, out, L"bearer") && c == ' ') {

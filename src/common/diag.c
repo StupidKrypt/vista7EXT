@@ -144,14 +144,12 @@ BOOL vx_shared_folder(int which, WCHAR *out)
 
 BOOL vx_diag_dir(WCHAR *out)
 {
-    static volatile LONG secured;        /* once per process: then it stays VistaExt's */
     WCHAR readme[MAX_PATH + 20];
     if (!vx_shared_folder(VX_FOLDER_PROGRAMDATA, out)) return FALSE;
     vx_wcscatn(out, L"\\VistaExt Diagnostics", MAX_PATH);
-    if (!secured) {
-        if (!secure_dir(out)) return FALSE;
-        InterlockedExchange(&secured, 1);
-    }
+    /* each time (one look at the folder): an administrator may have deleted it since, as its README says, and
+     * then any user can put one of their own there, or a link, which the service would write and delete through */
+    if (!secure_dir(out)) return FALSE;
     vx_wcscpyn(readme, out, MAX_PATH + 20);
     vx_wcscatn(readme, L"\\README.txt", MAX_PATH + 20);
     if (GetFileAttributesW(readme) == INVALID_FILE_ATTRIBUTES) write_new(readme, g_readme, sizeof(g_readme) - 1);

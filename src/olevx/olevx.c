@@ -102,6 +102,8 @@ HRESULT apiinfo_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out);
 HRESULT uisettings_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);
 HRESULT uisettings_make(const WCHAR *cls, UINT32 n, void **out);
 HRESULT analytics_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr);   /* src/combase/analytics.c */
+HRESULT packages_factory(const WCHAR *cls, UINT32 n, REFIID iid, void **out, void *mkstr, void *text, void *delstr);    /* src/combase/packages.c */
+HRESULT packages_make(const WCHAR *cls, UINT32 n, void **out, void *mkstr, void *text, void *delstr);
 VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void **f)
 {
     static HRESULT (WINAPI * volatile own)(void *, REFIID, void **);
@@ -117,6 +119,8 @@ VX_EXPORT HRESULT WINAPI vx_RoGetActivationFactory(void *cls, REFIID riid, void 
         if (s && n == 36 && !vx_wcsicmp(s, L"Windows.UI.ViewManagement.UISettings") &&
             uisettings_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString")) != REGDB_E_CLASSNOTREG)
             return *f ? S_OK : E_NOINTERFACE;
+        hr = packages_factory(s, n, riid, f, (void *)in_combase("WindowsCreateString"), (void *)text, (void *)in_combase("WindowsDeleteString"));
+        if (hr != REGDB_E_CLASSNOTREG) return hr;
     }
     hr = own(cls, riid, f);
     if (hr == REGDB_E_CLASSNOTREG && f && cls) {
@@ -137,6 +141,7 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(void *cls, void **inst)
     static HRESULT (WINAPI * volatile own)(void *, void **);
     static const WCHAR *(WINAPI * volatile text)(void *, UINT32 *);
     UINT32 n = 0;
+    HRESULT hr;
     if (!text) text = (const WCHAR *(WINAPI *)(void *, UINT32 *))(void *)in_combase("WindowsGetStringRawBuffer");
     if (!own) own = (HRESULT (WINAPI *)(void *, void **))(void *)in_combase("RoActivateInstance");
     if (!own || !text) return E_NOTIMPL;
@@ -148,6 +153,8 @@ VX_EXPORT HRESULT WINAPI vx_RoActivateInstance(void *cls, void **inst)
         if (s && n == 36 && !vx_wcsicmp(s, L"Windows.UI.ViewManagement.UISettings") &&
             uisettings_make(s, n, inst) != REGDB_E_CLASSNOTREG)
             return *inst ? S_OK : E_NOINTERFACE;
+        hr = packages_make(s, n, inst, (void *)in_combase("WindowsCreateString"), (void *)text, (void *)in_combase("WindowsDeleteString"));
+        if (hr != REGDB_E_CLASSNOTREG) return hr;
     }
     return own(cls, inst);
 }

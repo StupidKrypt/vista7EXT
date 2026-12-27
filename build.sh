@@ -61,6 +61,7 @@ priv_name() {
         vista:dpapi|win7:dpapi)     echo dpvx ;;
         vista:websocket|win7:websocket) echo websockvx ;;
         *:icuuc)                    echo icuvx ;;
+        *:dbgcore)                  echo dbgcvx ;;
         *:xaudio2_9)                echo xa2vx ;;
         vista:kernelbase)           echo kernelvx ;;
         *:atlthunk)                 echo atlvx ;;
@@ -109,7 +110,7 @@ build_arch() {
     [ "$arch" = i686 ] && EXEFLAGS+=(-Wl,--large-address-aware)
     # the shared code as a library: each program or DLL takes only the parts it uses
     local common=() f
-    for f in common trace realpath pin dllmain notifywnd diag private pipeclient change delayload format apiquery audioconv huffman xpress; do
+    for f in common trace realpath pin dllmain notifywnd diag private pipeclient change delayload format apiquery audioconv huffman xpress inflate lzma; do
         clang "${CFLAGS[@]}" -c src/common/$f.c -o "$OBJ/$f.o"
         common+=("$OBJ/$f.o")
     done
@@ -128,7 +129,7 @@ build_arch() {
         "ntvx:$(echo src/ntvx/*.c)::-lntdll -lkernel32 -ladvapi32"
         "ws2vx:src/ws2vx/ws2vx.c::-lws2_32 -lkernel32 -ladvapi32"
         "cfgmgrvx:src/cfgmgrvx/cfgmgrvx.c::-lkernel32 -ladvapi32"
-        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c src/olevx/factory.c src/combase/com8.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c")::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
+        "olevx:src/olevx/olevx.c src/olevx/wmi.c src/olevx/shelllink.c src/olevx/globalopt.c src/olevx/newclass.c src/olevx/taskbar.c src/olevx/dmanip.c src/olevx/factory.c src/olevx/activate.c src/combase/com8.c$([ "$os" = win8 ] && echo " src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c src/combase/packages.c")::-lole32 -luser32 -lshell32 -lkernel32 -ladvapi32 -luuid -lwbemuuid"
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:$(echo src/mvx/*.c)::-lmsi -luser32 -ladvapi32 -lkernel32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
@@ -139,12 +140,14 @@ build_arch() {
         "winhtvx:$(echo src/winhtvx/*.c)::-lwinhttp -lws2_32 -lsecur32 -lcrypt32 -lkernel32 -ladvapi32"
         "uenvvx:src/uenvvx/uenvvx.c::-lkernel32 -ladvapi32"
         "wintrvx:src/wintrvx/wintrvx.c src/wintrvx/appx.c src/msifix/zip.c::-lwintrust -lcrypt32 -lkernel32 -ladvapi32"
+        "cryvx:$(echo src/cryvx/*.c) src/msifix/zip.c::-lcrypt32 -lkernel32 -ladvapi32"
         "ncryvx:src/ncryvx/ncryvx.c::-lkernel32 -ladvapi32"
         # no Windows before 10 has Direct3D 12: a d3d12.dll that says so
         "d3d12:src/d3d12/d3d12.c::-lkernel32 -ladvapi32"
         # Windows 10's Azure AD join query (no Windows before 10 has it)
         "netvx:$(echo src/netvx/*.c)::-liphlpapi -lsecur32 -lole32 -lkernel32 -ladvapi32"
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
+        "dbgcore:src/dbgcvx/dbgcvx.c::-lkernel32 -ladvapi32" \
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
         "gdivx:$(echo src/gdivx/*.c)::-lgdi32 -luser32 -lkernel32 -ladvapi32"
@@ -169,11 +172,10 @@ build_arch() {
     )
     # Windows 8 has its own combase, tbs, xinput1_4, shlwapi exports, dpapi and ActivateAudioInterfaceAsync,
     # and always a Direct3D adapter (d2vx)
-    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/com8.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c src/combase/nopackage.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
+    [ "$os" != win8 ] && comps+=("combase:src/combase/combase.c src/combase/com8.c src/combase/json.c src/combase/apiinfo.c src/combase/uisettings.c src/combase/analytics.c src/combase/nopackage.c src/combase/packages.c src/combase/uri.c::-lole32 -luser32 -lkernel32 -ladvapi32 -luuid" \
         "xinput1_4:src/xinpvx/xinpvx.c::-lkernel32 -ladvapi32" \
         "shlwvx:src/shlwvx/shlwvx.c::-lole32 -ladvapi32 -lkernel32" \
         "mmdvx:src/mmdvx/mmdvx.c::-lole32 -lkernel32 -ladvapi32" \
-        "cryvx:$(echo src/cryvx/*.c)::-lcrypt32 -lkernel32 -ladvapi32" \
         "cabvx:$(echo src/cabvx/*.c)::-lkernel32 -ladvapi32" \
         "d2vx:src/d2vx/d2vx.c::-ld2d1 -lkernel32 -ladvapi32" \
         "dpapi:src/dpvx/dpvx.c::-lcrypt32 -lkernel32 -ladvapi32" \
@@ -382,8 +384,8 @@ done
 big=0
 for f in $(for os in $OSES; do echo out/$os-x64/*.dll; [ "$ONLY" != dlls ] && echo out/$os-x64/*.exe; done); do      # (see CFLAGS)
     [ -f "$f" ] || continue
-    llvm-readobj --sections "$f" | grep -q 'Name: .pdata' && continue
-    llvm-objdump -d --no-show-raw-insn "$f" | grep -qE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' || continue        # nothing to unwind
+    llvm-readobj --sections "$f" | grep -c 'Name: .pdata' >/dev/null && continue
+    llvm-objdump -d --no-show-raw-insn "$f" | grep -cE 'subq[[:space:]]+\$0x[0-9a-f]+, %rsp' >/dev/null || continue     # nothing to unwind (not grep -q: with pipefail, its early end reads as "none")
     echo "error: $f has no unwind data"; big=1
 done
 [ $big = 0 ] || exit 1

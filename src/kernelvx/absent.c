@@ -1,6 +1,7 @@
 /* kernelvx - what a desktop program on these Windows never has: an app package, a
  * pseudo console, extra data in Windows' error reports. */
 #include "kernelvx_int.h"
+#include "../common/publisherid.h"
 
 /* ---- app model: a Vista process is never a packaged (Store) app ---------- */
 #define NO_PACKAGE 15700L   /* APPMODEL_ERROR_NO_PACKAGE */
@@ -192,16 +193,20 @@ VX_EXPORT LONG WINAPI vx_PackageFamilyNameFromId(const vx_package_id *id, UINT32
 {
     SIZE_T nl, pl;
     UINT32 need;
+    WCHAR of[PUBLISHER_ID];
+    const WCHAR *pub;
     VX_TRACE("PackageFamilyNameFromId");
-    if (!id || !len || !id->name || !id->name[0] || !id->publisherId || !id->publisherId[0])
+    if (!id || !len || !id->name || !id->name[0] || ((!id->publisherId || !id->publisherId[0]) && (!id->publisher || !id->publisher[0])))
         return ERROR_INVALID_PARAMETER;
+    if (id->publisherId && id->publisherId[0]) pub = id->publisherId;
+    else { publisher_id(id->publisher, of); pub = of; }        /* (Claude's setup gives only this) */
     nl = vx_wcslen(id->name);
-    pl = vx_wcslen(id->publisherId);
+    pl = vx_wcslen(pub);
     need = (UINT32)(nl + 1 + pl + 1);
     if (!out || *len < need) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
     vx_memcpy(out, id->name, nl * sizeof(WCHAR));
     out[nl] = '_';
-    vx_memcpy(out + nl + 1, id->publisherId, pl * sizeof(WCHAR));
+    vx_memcpy(out + nl + 1, pub, pl * sizeof(WCHAR));
     out[need - 1] = 0;
     *len = need;
     return ERROR_SUCCESS;

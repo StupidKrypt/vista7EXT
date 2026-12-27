@@ -56,6 +56,7 @@
  * Every change is logged to %ProgramData%\VistaExt\VistaExt.log. */
 #include "vxauto_int.h"
 #include "../common/console.h"
+#include "../common/private.h"
 #include <wtsapi32.h>
 #include <stdarg.h>
 #ifndef WTS_SESSION_LOGON
@@ -225,6 +226,7 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     hs[0] = g_stop; hs[1] = g_logon;
     /* a user signed in: their real folders (a new profile, a moved Downloads) */
     while (WaitForMultipleObjects(2, hs, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        vx_private_again();                         /* (their name is not for logs and reports) */
         find_session_roots();
         watch_new(th, &nth, 63);
     }
@@ -232,6 +234,8 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
      * takes; everything else stops at once */
     for (i = 0; nth && i < 20 && WaitForMultipleObjects(nth, th, TRUE, STOP_HINT / 3) == WAIT_TIMEOUT; i++)
         report(SERVICE_STOP_PENDING);
+    /* the same for a request (a program that asks to be set up): each has 10 s for its answer */
+    for (i = 0; i < 150 && pipe_busy(); i++) { if (!(i % 10)) report(SERVICE_STOP_PENDING); Sleep(100); }
     for (i = 0; i < nth; i++) CloseHandle(th[i]);
     reports_stop();
     CloseHandle(g_stop);
@@ -252,7 +256,9 @@ int install_service(BOOL on)
         if ((s = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS))) {
             int i;
             ControlService(s, SERVICE_CONTROL_STOP, &st);
-            for (i = 0; i < 60 && QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED; i++) Sleep(500);
+            /* (it finishes the program it is changing: svc_main gives itself 200 s for that) */
+            for (i = 0; QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED &&
+                        i < (st.dwCurrentState == SERVICE_STOP_PENDING ? 420 : 60); i++) Sleep(500);
             DeleteService(s);
             CloseServiceHandle(s);
         }

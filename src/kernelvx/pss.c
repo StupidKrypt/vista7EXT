@@ -189,6 +189,7 @@ VX_EXPORT DWORD WINAPI vx_PssQuerySnapshot(HANDLE snap, DWORD cls, void *buf, DW
         break;
     case VX_PSS_QUERY_THREAD_INFORMATION:
         if (len < sizeof(DWORD)) rc = ERROR_BAD_LENGTH;
+        else if (!(s->flags & VX_PSS_CAPTURE_THREADS)) rc = ERROR_NOT_FOUND;
         else { *(DWORD *)buf = 0; rc = ERROR_SUCCESS; }
         break;
     default:

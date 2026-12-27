@@ -27,7 +27,7 @@ BEGIN
     LTEXT           "&Tell the program it runs on:", IDC_VERTEXT, 14, 58, 199, 8
     COMBOBOX        IDC_VER, 14, 70, 199, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     GROUPBOX        "Settings", -1, 7, 99, 213, 72
-    AUTOCHECKBOX    "&Chromium program: no sandbox, no graphics acceleration", IDC_CHROMIUM, 14, 112, 199, 10
+    AUTOCHECKBOX    "&Chromium program: draw without the graphics card", IDC_CHROMIUM, 14, 112, 199, 10
     AUTOCHECKBOX    "Uses Microsoft &WebView2", IDC_WV2, 14, 126, 199, 10
     LTEXT           "&Start-up options:", IDC_ARGTEXT, 14, 141, 199, 8
     EDITTEXT        IDC_ARGS, 14, 152, 199, 13, ES_AUTOHSCROLL

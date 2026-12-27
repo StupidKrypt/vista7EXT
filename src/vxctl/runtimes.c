@@ -250,11 +250,15 @@ int vx_runtimes_get(const WCHAR *from_dir, int parts)
         if (!want[i]) continue;
         join(files[i], from_dir ? from_dir : work, g_dl[i].file);
         if (from_dir) {
-            if (GetFileAttributesW(files[i]) == INVALID_FILE_ATTRIBUTES) {
-                con_print(L"Missing: %s\r\n", files[i]);
+            /* a copy in the private folder: what is checked is what is unpacked */
+            WCHAR given[MAX_PATH];
+            vx_wcscpyn(given, files[i], MAX_PATH);
+            join(files[i], work, g_dl[i].file);
+            if (!CopyFileW(given, files[i], FALSE)) {
+                con_print(GetFileAttributesW(given) == INVALID_FILE_ATTRIBUTES ? L"Missing: %s\r\n" : L"Cannot be read: %s\r\n", given);
                 ok_parts &= ~g_dl[i].kind;
                 rc = 2;
-            }
+            } else SetFileAttributesW(files[i], FILE_ATTRIBUTE_NORMAL);
         } else if (!rt_sha256_ok(files[i], g_dl[i].sha256)) {
             con_print(L"Downloading %s ...\r\n", g_dl[i].file);
             if (!rt_download(g_dl[i].url, files[i])) {

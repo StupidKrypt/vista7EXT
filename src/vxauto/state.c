@@ -238,7 +238,10 @@ int reset_defaults(void)
      * do_switch(TRUE, FALSE) to move the DLLs back and restore shell/MSI links
      * instead of only flipping Enabled=1 in the registry. */
     if (was_off) do_switch(TRUE, FALSE);
-    else set_dword(L"Enabled", 1);
+    else {
+        set_dword(L"Enabled", 1);
+        vxp_redists(TRUE);                          /* (vxp_restore_all took vxrun away from Microsoft's setups, too) */
+    }
     set_version(L"WIN10");
     set_dword(L"AutoScanned", 0);                   /* the service looks at every installed program again (scan_if_due) */
     logw(L"settings and registered programs reset to defaults");

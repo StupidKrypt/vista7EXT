@@ -31,62 +31,67 @@
  *
  * The hash: Microsoft, "Windows Authenticode Portable Executable Signature
  * Format": the whole file without the header's checksum, the entry of the
- * certificate table in the data directories, and that table itself. It has to
- * be the last thing in the file here: otherwise the answer is "no". */
+ * certificate table in the data directories, and that table itself; what
+ * comes after it counts. Read, not mapped: a drive that is taken away in
+ * the middle is an error then, not an exception. */
 static const GUID g_pe = { 0xC689AAB8, 0x8E78, 0x11D0, { 0x8C, 0x47, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE } };
 typedef BOOL (WINAPI *sip_verify_fn)(SIP_SUBJECTINFO *, SIP_INDIRECT_DATA *);
 static sip_verify_fn g_sip;
 
-/* p(from..to) of the file into the hash */
-static BOOL hash_part(HCRYPTHASH h, HANDLE map, ULONGLONG from, ULONGLONG to)
+#define PIECE 0x10000
+static BOOL read_from(HANDLE f, ULONGLONG at, BYTE *b, DWORD n)
+{
+    LARGE_INTEGER o;
+    DWORD got = 0;
+    o.QuadPart = (LONGLONG)at;
+    return SetFilePointerEx(f, o, NULL, FILE_BEGIN) && ReadFile(f, b, n, &got, NULL) && got == n;
+}
+
+/* p(from..to) of the file into the hash; b: PIECE bytes */
+static BOOL hash_part(HCRYPTHASH h, HANDLE f, BYTE *b, ULONGLONG from, ULONGLONG to)
 {
     while (from < to) {
-        ULONGLONG at = from & ~(ULONGLONG)0xFFFF;
-        SIZE_T n = (SIZE_T)(to - at < 0x1000000 ? to - at : 0x1000000);
-        const BYTE *v = MapViewOfFile(map, FILE_MAP_READ, (DWORD)(at >> 32), (DWORD)at, n);
-        BOOL ok = v && CryptHashData(h, v + (from - at), (DWORD)(n - (SIZE_T)(from - at)), 0);
-        if (v) UnmapViewOfFile(v);
-        if (!ok) return FALSE;
-        from = at + n;
+        DWORD n = to - from < PIECE ? (DWORD)(to - from) : PIECE;
+        if (!read_from(f, from, b, n) || !CryptHashData(h, b, n, 0)) return FALSE;
+        from += n;
     }
     return TRUE;
 }
 
 static BOOL matches(HANDLE f, ALG_ID alg, const CRYPT_HASH_BLOB *want)
 {
-    LARGE_INTEGER size;
-    HANDLE map = NULL;
-    const BYTE *v = NULL;
+    LARGE_INTEGER size, zero, was;
     HCRYPTPROV prov = 0;
     HCRYPTHASH h = 0;
-    BYTE got[64];
-    DWORD n = sizeof(got), nt = 0, sum = 0, dir = 0, tab = 0, len = 0, i, diff = 1, maplen;
-    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0x100 || !(map = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL))) return FALSE;
-    maplen = size.QuadPart > 0x10000 ? 0x10000 : (DWORD)size.QuadPart;
-    if ((v = MapViewOfFile(map, FILE_MAP_READ, 0, 0, maplen))) {
-        if (v[0] == 'M' && v[1] == 'Z') {
-            nt = *(const DWORD *)(v + 0x3C);
-            if (nt >= 0x40 && (ULONGLONG)nt + 0x100 <= (ULONGLONG)maplen && *(const DWORD *)(v + nt) == IMAGE_NT_SIGNATURE) {
-                WORD magic = *(const WORD *)(v + nt + 24);
-                sum = nt + 24 + 64;
-                dir = nt + 24 + (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 112 : 96) + 8 * IMAGE_DIRECTORY_ENTRY_SECURITY;
-                if (dir + 8 <= maplen) {
-                    tab = *(const DWORD *)(v + dir);
-                    len = *(const DWORD *)(v + dir + 4);
-                    if (tab < dir + 8 || len < 8 || (ULONGLONG)tab + len > (ULONGLONG)size.QuadPart) tab = 0;
-                }
+    BYTE got[64], *v;
+    BOOL back;
+    DWORD n = sizeof(got), nt = 0, sum = 0, dir = 0, tab = 0, len = 0, i, diff = 1, there;
+    if (!GetFileSizeEx(f, &size) || size.QuadPart < 0x100 || !(v = HeapAlloc(GetProcessHeap(), 0, PIECE))) return FALSE;
+    zero.QuadPart = 0;
+    back = SetFilePointerEx(f, zero, &was, FILE_CURRENT);        /* (the caller's handle: its place is put back) */
+    there = size.QuadPart > PIECE ? PIECE : (DWORD)size.QuadPart;
+    if (read_from(f, 0, v, there) && v[0] == 'M' && v[1] == 'Z') {
+        nt = *(const DWORD *)(v + 0x3C);
+        if (nt >= 0x40 && (ULONGLONG)nt + 0x100 <= there && *(const DWORD *)(v + nt) == IMAGE_NT_SIGNATURE) {
+            WORD magic = *(const WORD *)(v + nt + 24);
+            sum = nt + 24 + 64;
+            dir = nt + 24 + (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC ? 112 : 96) + 8 * IMAGE_DIRECTORY_ENTRY_SECURITY;
+            if (dir + 8 <= there) {
+                tab = *(const DWORD *)(v + dir);
+                len = *(const DWORD *)(v + dir + 4);
+                if (tab < dir + 8 || len < 8 || (ULONGLONG)tab + len > (ULONGLONG)size.QuadPart) tab = 0;
             }
         }
-        UnmapViewOfFile(v);
     }
     if (tab && CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) && CryptCreateHash(prov, alg, 0, 0, &h) &&
-        hash_part(h, map, 0, sum) && hash_part(h, map, sum + 4, dir) && hash_part(h, map, dir + 8, tab) &&
-        hash_part(h, map, (ULONGLONG)tab + len, (ULONGLONG)size.QuadPart) &&
+        hash_part(h, f, v, 0, sum) && hash_part(h, f, v, sum + 4, dir) && hash_part(h, f, v, dir + 8, tab) &&
+        hash_part(h, f, v, (ULONGLONG)tab + len, (ULONGLONG)size.QuadPart) &&
         CryptGetHashParam(h, HP_HASHVAL, got, &n, 0) && n == want->cbData)
         for (diff = 0, i = 0; i < n; i++) diff |= got[i] ^ want->pbData[i];
     if (h) CryptDestroyHash(h);
     if (prov) CryptReleaseContext(prov, 0);
-    CloseHandle(map);
+    if (back) SetFilePointerEx(f, was, NULL, FILE_BEGIN);
+    HeapFree(GetProcessHeap(), 0, v);
     return !diff;
 }
 
@@ -151,11 +156,99 @@ VX_EXPORT BOOL WINAPI vx_CryptSIPGetCaps(SIP_SUBJECTINFO *s, PVOID caps)
 #endif
 
 /* (packages: appx.c) */
+#if VX_OS < 602
+/* bcrypt opens an algorithm for each step of a check, and asks for the provider's function each time with its own lock held;
+ * GetProcAddress takes the loader's lock. A program that checks signatures inside LdrRegisterDllNotification's call (Zoom: each
+ * DLL it loads) has the loader's lock there and waits for bcrypt's: with another thread in a check, both wait for ever, and
+ * every other thread with them (seen on stock Vista: tests/vm/trustlock.c). In this process bcrypt therefore finds such a
+ * function in the provider's export table itself, without a lock. The providers' DLLs stay loaded: their algorithms are
+ * opened once, the loader's lock first as in that call, and kept. */
+static FARPROC WINAPI export_of(HMODULE m, LPCSTR name)
+{
+    const BYTE *b = (const BYTE *)m;
+    const IMAGE_NT_HEADERS *nt;
+    const IMAGE_DATA_DIRECTORY *d;
+    const IMAGE_EXPORT_DIRECTORY *ed;
+    const DWORD *names;
+    DWORD i;
+    if (m && !((ULONG_PTR)m & 0xFFFF) && !IS_INTRESOURCE(name) && *(const WORD *)b == IMAGE_DOS_SIGNATURE) {
+        nt = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+        d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+        if (nt->Signature == IMAGE_NT_SIGNATURE && d->VirtualAddress && d->Size) {
+            ed = (const IMAGE_EXPORT_DIRECTORY *)(b + d->VirtualAddress);
+            names = (const DWORD *)(b + ed->AddressOfNames);
+            for (i = 0; i < ed->NumberOfNames; i++) {
+                const char *a = (const char *)(b + names[i]), *n = name;
+                DWORD at;
+                while (*a && *a == *n) a++, n++;
+                if (*a != *n) continue;
+                at = ((const DWORD *)(b + ed->AddressOfFunctions))[((const WORD *)(b + ed->AddressOfNameOrdinals))[i]];
+                if (at - d->VirtualAddress < d->Size) break;          /* (another DLL's: Windows knows how) */
+                return (FARPROC)(b + at);
+            }
+        }
+    }
+    return GetProcAddress(m, name);
+}
+
+static void own_lookup(HMODULE m)
+{
+    BYTE *b = (BYTE *)m;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY *d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    IMAGE_IMPORT_DESCRIPTOR *id = (IMAGE_IMPORT_DESCRIPTOR *)(b + d->VirtualAddress);
+    void *was = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcAddress");
+    DWORD old;
+    if (!d->VirtualAddress || !was) return;
+    for (; id->Name; id++) {
+        void **f = (void **)(b + id->FirstThunk);
+        for (; *f; f++) if (*f == was && VirtualProtect(f, sizeof(*f), PAGE_READWRITE, &old)) {
+            InterlockedExchangePointer(f, (void *)export_of);
+            VirtualProtect(f, sizeof(*f), old, &old);
+        }
+    }
+}
+
+static void crypto_ready(void)
+{
+    static const WCHAR *const need[] = { L"MD5", L"SHA1", L"SHA256", L"SHA384", L"SHA512", L"RSA", L"ECDSA_P256", L"ECDSA_P384", L"ECDSA_P521" };
+    static volatile LONG done;
+    typedef LONG (WINAPI *open_fn)(void **, LPCWSTR, LPCWSTR, ULONG);
+    typedef LONG (WINAPI *lock_fn)(ULONG, ULONG *, ULONG_PTR *);
+    typedef LONG (WINAPI *unlock_fn)(ULONG, ULONG_PTR);
+    HMODULE nt, b, self;
+    lock_fn lock;
+    unlock_fn unlock;
+    open_fn open;
+    ULONG_PTR cookie;
+    ULONG how;
+    void *h;
+    int i;
+    if (done) return;
+    nt = GetModuleHandleW(L"ntdll.dll");
+    lock = (lock_fn)(void *)GetProcAddress(nt, "LdrLockLoaderLock");
+    unlock = (unlock_fn)(void *)GetProcAddress(nt, "LdrUnlockLoaderLock");
+    if (!lock || !unlock || lock(0, &how, &cookie) < 0) return;
+    if (!done) {
+        if ((b = LoadLibraryW(L"bcrypt.dll")) && (open = (open_fn)(void *)GetProcAddress(b, "BCryptOpenAlgorithmProvider")) &&
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)export_of, &self)) {
+            own_lookup(b);
+            for (i = 0; i < (int)(sizeof(need) / sizeof(need[0])); i++) open(&h, need[i], NULL, 0);      /* (kept) */
+        }
+        done = 1;
+    }
+    unlock(0, cookie);
+}
+#endif
+
 VX_EXPORT LONG WINAPI vx_WinVerifyTrust(HWND w, GUID *action, LPVOID data)
 {
     BOOL p = appx_begin(data);
     LONG r;
     DWORD e;
+#if VX_OS < 602
+    crypto_ready();
+#endif
 #if VX_OS < 601
     sha2();
 #endif
@@ -171,6 +264,9 @@ VX_EXPORT HRESULT WINAPI vx_WinVerifyTrustEx(HWND w, GUID *action, WINTRUST_DATA
     BOOL p = appx_begin(data);
     HRESULT r;
     DWORD e;
+#if VX_OS < 602
+    crypto_ready();
+#endif
 #if VX_OS < 601
     sha2();
 #endif

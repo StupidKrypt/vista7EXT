@@ -330,11 +330,11 @@ static DWORD WINAPI shim_GetNetworkConnectivityHint(VX_NL_NETWORK_CONNECTIVITY_H
     hint->OverDataLimit = FALSE;
     hint->Roaming = FALSE;
     if (p_best && p_best(0x08080808u, &idx) == ERROR_SUCCESS && idx)
-        hint->ConnectivityLevel = 4; /* NetworkConnectivityLevelHintInternetAccess */
+        hint->ConnectivityLevel = 3; /* NetworkConnectivityLevelHintInternetAccess (4 is a network with a sign-in page) */
     else if (p_num && p_num(&nif) == ERROR_SUCCESS && nif > 1)
         hint->ConnectivityLevel = 2; /* NetworkConnectivityLevelHintLocalAccess */
     else
-        hint->ConnectivityLevel = p_best ? 1 : 4;
+        hint->ConnectivityLevel = p_best ? 1 : 3;
     return ERROR_SUCCESS;
 }
 
@@ -352,7 +352,7 @@ static DWORD WINAPI shim_GetNetworkConnectivityHintForInterface(DWORD idx, VX_NL
         HMODULE iph = GetModuleHandleW(L"iphlpapi.dll");
         best_if_fn p_best = iph ? (best_if_fn)(void *)GetProcAddress(iph, "GetBestInterface") : NULL;
         if (p_best && p_best(0x08080808u, &best) == ERROR_SUCCESS && best == idx)
-            hint->ConnectivityLevel = 4; /* InternetAccess */
+            hint->ConnectivityLevel = 3; /* InternetAccess */
         else
             hint->ConnectivityLevel = 2; /* LocalAccess */
     }
@@ -517,6 +517,7 @@ VX_EXPORT FARPROC WINAPI vx_GetProcAddress(HMODULE h, LPCSTR name)
     /* "procedure not found" (127) means Windows read h's export table: a
      * loaded module, so no memory query is needed to trust it */
     if (!companion_of(h, p != NULL || err == ERROR_PROC_NOT_FOUND, &comp, &lo, &hi, &m)) {
+        if (p && name[0] == 'C' && !vx_strcmp(name, "CryptQueryObject") && (c = asked(h, name))) p = c;     /* replaced for those who ask, too (Go programs) */
         if (!p && err == ERROR_PROC_NOT_FOUND) {
             if ((p = from_api_set(h, name)) || (p = dynamic_shim(h, name)) || (p = asked(h, name))) err = 0;
             else note_missing(h, name);
@@ -635,7 +636,11 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out, BOOL allow_load)
         if (ol == bl && ieq_w(base, g_newdll[i].orig, bl)) {
             /* (a process whose sandbox is closed can look at no file, but it may have it already) */
             vx_wcscatn(out, g_newdll[i].priv, MAX_PATH);
-            if (in_sandbox() && GetModuleHandleW(out)) return TRUE;
+            if (in_sandbox() || !allow_load) {
+                BOOL loaded = GetModuleHandleW(out) != NULL;
+                if (loaded && in_sandbox()) return TRUE;
+                if (!loaded && !allow_load) return FALSE;             /* (only what is loaded counts: the disk need not be asked) */
+            }
             out[sl + 1] = 0;
             vx_wcscatn(out, g_newdll[i].orig, MAX_PATH);
             if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return FALSE;

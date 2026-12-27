@@ -12,6 +12,7 @@
  * do without. Not possible: Store apps (they need Windows 8's or 10's own app system), and what belongs to a package only
  * on Windows 10: its services, Explorer extensions, a registry of its own (Registry.dat). */
 #include "msix.h"
+#include "../common/publisherid.h"
 #include "../common/console.h"
 #define COBJMACROS
 #include <shlobj.h>
@@ -236,7 +237,7 @@ static BOOL checked_out(void *ctx, const BYTE *d, DWORD n)
 /* ---- the description (AppxManifest.xml) ------------------------------------------------ */
 #define MAXAPPS 32
 #define MAXEXT  96
-typedef struct { const WCHAR *exe, *name, *args; BOOL desktop, hidden; } application;
+typedef struct { const WCHAR *id, *exe, *name, *args; BOOL desktop, hidden; } application;
 enum { EXT_LINK = 1, EXT_TYPE, EXT_FILE, EXT_ALIAS, EXT_START };
 typedef struct { int kind, of; const WCHAR *exe, *name, *args; } extension;     /* EXT_FILE: an extension of the EXT_TYPE of */
 typedef struct {
@@ -280,12 +281,13 @@ static void man_begin(void *ctx, const WCHAR *name, const attribute *a, UINT n)
     } else if (IS(L"Application")) {
         application *p = &m->app[m->apps];
         if (m->apps == MAXAPPS) return;
+        p->id = copy_of(get(a, n, L"Id"));
         p->exe = copy_of(get(a, n, L"Executable"));
         p->args = copy_of(get(a, n, L"Parameters"));
         p->desktop = is_desktop(a, n) && p->exe && p->exe[0];
         p->hidden = FALSE;
         m->apps++;
-        if (!p->exe || !p->args || (p->desktop && !good_path(p->exe))) m->bad = TRUE;
+        if (!p->id || !p->exe || !p->args || (p->desktop && !good_path(p->exe))) m->bad = TRUE;
     } else if (IS(L"VisualElements") && m->apps) {
         m->app[m->apps - 1].name = copy_of(get(a, n, L"DisplayName"));
         m->app[m->apps - 1].hidden = !vx_wcsicmp(get(a, n, L"AppListEntry"), L"none");
@@ -525,7 +527,20 @@ static void undo_saved(const WCHAR *entry)
 
 /* ---- folders ---------------------------------------------------------------------------- */
 /* with everything in it; a link to elsewhere is removed, not followed */
-static BOOL delete_folder(const WCHAR *dir)
+static BOOL delete_long(const WCHAR *dir);
+static BOOL delete_folder(const WCHAR *path)
+{
+    /* (unpack writes names longer than MAX_PATH too: they are found and deleted only this way) */
+    WCHAR *dir = grab((vx_wcslen(path) + 5) * sizeof(WCHAR));
+    BOOL r;
+    if (!dir) return FALSE;
+    wsprintfW(dir, L"%s", vx_wcsnicmp(path, L"\\\\?\\", 4) ? L"\\\\?\\" : L"");
+    vx_wcscatn(dir, path, vx_wcslen(path) + 5);
+    r = delete_long(dir);
+    HeapFree(GetProcessHeap(), 0, dir);
+    return r;
+}
+static BOOL delete_long(const WCHAR *dir)
 {
     WIN32_FIND_DATAW *f = grab(sizeof(*f));
     SIZE_T cch = vx_wcslen(dir) + MAX_PATH + 3;
@@ -538,7 +553,7 @@ static BOOL delete_folder(const WCHAR *dir)
             do {
                 if (!vx_wcscmp(f->cFileName, L".") || !vx_wcscmp(f->cFileName, L"..")) continue;
                 vx_wcscpyn(p, dir, cch); vx_wcscatn(p, L"\\", cch); vx_wcscatn(p, f->cFileName, cch);
-                if (f->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { delete_folder(p); continue; }
+                if (f->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { delete_long(p); continue; }
                 if (f->dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
                 DeleteFileW(p);
             } while (FindNextFileW(h, f));
@@ -798,6 +813,36 @@ static void make_entries(const manifest *m, const WCHAR *dir, const WCHAR *displ
 
 /* its entry in "Programs and Features". The program that removes it lies beside the packages: they can be removed
  * when VistaExt is not there any more. */
+/* what Windows 10 would know the package by, for programs that ask for it (src/combase/packages.c) or start it by that
+ * name (src/common/packapp.h) */
+static void list_package(const manifest *m, const WCHAR *entry)
+{
+    WCHAR *w = grab(32768 * sizeof(WCHAR)), id[PUBLISHER_ID];
+    HKEY k;
+    SIZE_T n = 0, len, more_;
+    int i;
+    if (!w) return;
+    publisher_id(m->publisher, id);
+    wsprintfW(w, L"%s_%s", m->id, id);
+    set_text(entry, L"PackageFamily", w);
+    set_text(entry, L"PackagePublisher", m->publisher);
+    set_text(entry, L"PackageArch", m->arch);
+    for (i = 0; i < m->apps; i++) {                     /* "Id=folder\program.exe", one after another */
+        const application *a = &m->app[i];
+        if (!a->desktop || !good_word(a->id, 1, 64)) continue;
+        len = vx_wcslen(a->id); more_ = vx_wcslen(a->exe);
+        if (n + len + more_ + 3 > 32768) break;
+        vx_memcpy(w + n, a->id, len * sizeof(WCHAR)); w[n + len] = '=';
+        vx_memcpy(w + n + len + 1, a->exe, (more_ + 1) * sizeof(WCHAR));
+        n += len + more_ + 2;
+    }
+    w[n++] = 0;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, entry, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
+        RegSetValueExW(k, L"PackageApps", 0, REG_MULTI_SZ, (BYTE *)w, (DWORD)(n * sizeof(WCHAR)));
+        RegCloseKey(k);
+    }
+    HeapFree(GetProcessHeap(), 0, w);
+}
 static BOOL list_program(const package *p, const WCHAR *entry, const WCHAR *dir, const WCHAR *display)
 {
     WCHAR self[MAX_PATH], tool[MAX_PATH], cmd[MAX_PATH + 100], icon[MAX_PATH * 2];
@@ -837,6 +882,48 @@ static BOOL put_in_place(const WCHAR *from, const WCHAR *to)
     return TRUE;
 }
 
+/* VistaExt's service notices a new folder by itself, seconds later. A setup starts the program at once, by Explorer, and
+ * one made for Windows 10 is "not a valid Win32 application" until it is registered: so now, before this one ends. */
+static void prepare(const manifest *m, const WCHAR *dir)
+{
+    WCHAR req[MAX_PATH + 32], rep[64];
+    int i, k;
+    for (i = 0; i < m->apps; i++) {
+        if (!m->app[i].desktop || vx_wcslen(dir) + vx_wcslen(m->app[i].exe) + 2 > MAX_PATH) continue;
+        for (k = 0; k < i && (!m->app[k].desktop || vx_wcsicmp(m->app[k].exe, m->app[i].exe)); k++) ;
+        if (k < i) continue;                                    /* (the same program again) */
+        wsprintfW(req, L"PREPARE %s\\%s", dir, m->app[i].exe);
+        if (!vx_pipe_call(req, rep, 64, 30000, TRUE)) return;    /* (switched off, or not there) */
+    }
+}
+
+/* What remove_package put down for the next start of Windows is taken back (MoveFileEx keeps it in
+ * PendingFileRenameOperations: pairs of "\??\<file>" and "", which stands for "delete"). */
+static void keep_remover(const WCHAR *apps)
+{
+    static const WCHAR key[] = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", val[] = L"PendingFileRenameOperations";
+    WCHAR tool[MAX_PATH], *b;
+    DWORD cb = 0, type, n, i, e, t, a, o = 0;
+    HKEY h;
+    apps_folder(L"msifix.exe", L"", tool);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | VX_REG_VIEW, &h)) return;
+    if (!RegQueryValueExW(h, val, NULL, &type, NULL, &cb) && type == REG_MULTI_SZ && cb >= 4 && (b = grab((SIZE_T)cb + 4 * sizeof(WCHAR)))) {
+        if (!RegQueryValueExW(h, val, NULL, &type, (BYTE *)b, &cb)) {
+            n = cb / sizeof(WCHAR);
+            for (i = 0; i < n && b[i]; i = e) {
+                t = i + (DWORD)vx_wcslen(b + i) + 1;
+                e = t < n ? t + (DWORD)vx_wcslen(b + t) + 1 : n;
+                if (t < n && !b[t] && !vx_wcsnicmp(b + i, L"\\??\\", 4) && (!vx_wcsicmp(b + i + 4, tool) || !vx_wcsicmp(b + i + 4, apps))) continue;
+                for (a = i; a < e; a++) b[o++] = b[a];
+            }
+            if (!o) RegDeleteValueW(h, val);
+            else if (o < i) { b[o++] = 0; RegSetValueExW(h, val, 0, REG_MULTI_SZ, (const BYTE *)b, o * sizeof(WCHAR)); }
+        }
+        HeapFree(GetProcessHeap(), 0, b);
+    }
+    RegCloseKey(h);
+}
+
 static int install(package *p)
 {
     static WCHAR exe[MAX_PATH + 420], signer[1000];
@@ -849,6 +936,7 @@ static int install(package *p)
     wsprintfW(entry, L"%s%s", UNINSTALL, m->id);
     if (!apps_folder(NULL, NULL, dir) || (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS))
         return refuse(L"The folder for the program could not be made in Program Files.");
+    keep_remover(dir);
     if (GetDiskFreeSpaceExW(dir, &room, NULL, NULL) && room.QuadPart < p->size + (64 << 20))
         return refuse(L"There is not enough free space on the Windows disk for this program.");
     if (get_text(entry, L"SignedBy", signer, 1000) && !msix_same_name(signer, p->subject))
@@ -880,6 +968,8 @@ static int install(package *p)
     if (!list_program(p, entry, dir, display)) say(L"It could not be listed in Programs and Features (error %d)\r\n", (int)GetLastError());
     set_text(entry, L"Start", exe);
     say(L"Installed: %s %s, in %s\r\n", display, m->version, dir);
+    list_package(m, entry);
+    prepare(m, dir);
     if (m->service) say(L"Left out: a service of its own, which only Windows 10 can take from a package.\r\n");
     return 0;
 }
@@ -920,6 +1010,17 @@ static int remove_package(const WCHAR *id)
 }
 
 /* ---- asking, and administrator rights ------------------------------------------------------ */
+/* a part of the package's own words: never so long, nor in so many lines, that it hides what VistaExt says */
+static void add_plain(WCHAR *t, SIZE_T cch, const WCHAR *s, SIZE_T most)
+{
+    SIZE_T n = vx_wcslen(t), i;
+    for (i = 0; s[i] && i < most && n + 4 < cch; i++)
+        t[n++] = s[i] < 0x20 || s[i] == 0x7F || s[i] == 0x85 || (s[i] >= 0x200B && s[i] <= 0x200F) || (s[i] >= 0x2028 && s[i] <= 0x202E) ||
+                 (s[i] >= 0x2066 && s[i] <= 0x2069) ? ' ' : s[i];
+    t[n] = 0;
+    if (s[i]) vx_wcscatn(t, L"...", cch);
+}
+
 static BOOL question(const package *p)
 {
     static WCHAR t[3000];
@@ -927,8 +1028,8 @@ static BOOL question(const package *p)
     WCHAR entry[200], had[60], n[40];
     BOOL sure = p->signature == SIGNED_WELL;
     const WCHAR *name = m->display && vx_wcsnicmp(m->display, L"ms-resource:", 12) ? m->display : m->id;
-    vx_wcscpyn(t, L"Install ", 3000); vx_wcscatn(t, name, 3000); vx_wcscatn(t, L" ", 3000); vx_wcscatn(t, m->version, 3000); vx_wcscatn(t, L"?\n\nSigned by: ", 3000);
-    vx_wcscatn(t, p->who, 3000);
+    vx_wcscpyn(t, L"Install ", 3000); add_plain(t, 3000, name, 100); vx_wcscatn(t, L" ", 3000); add_plain(t, 3000, m->version, 40); vx_wcscatn(t, L"?\n\nSigned by: ", 3000);
+    add_plain(t, 3000, p->who, 600);
     wsprintfW(n, L"\nNeeds %u MB\n", (DWORD)(p->size >> 20) + 1);
     vx_wcscatn(t, n, 3000);
     wsprintfW(entry, L"%s%s", UNINSTALL, m->id);

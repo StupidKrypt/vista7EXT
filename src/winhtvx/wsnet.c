@@ -248,7 +248,11 @@ static DWORD handshake(conn *c, const WCHAR *host)
             st = InitializeSecurityContextW(&c->cred, &c->ctx, (SEC_WCHAR *)host, ISC_WANT, 0, 0, &di, 0, NULL, &dout, &attrs, &ts);
             if (st == SEC_E_INCOMPLETE_MESSAGE) { need = TRUE; continue; }
             /* the server would like a certificate and the program gave none: on without one */
-            if (st == SEC_I_INCOMPLETE_CREDENTIALS && !asked) { asked = TRUE; need = FALSE; continue; }
+            if (st == SEC_I_INCOMPLETE_CREDENTIALS && !asked) {
+                if (out[0].pvBuffer) FreeContextBuffer(out[0].pvBuffer);
+                asked = TRUE; need = FALSE;
+                continue;
+            }
         }
         if (out[0].pvBuffer) {
             e = out[0].cbBuffer ? send_all(c, out[0].pvBuffer, out[0].cbBuffer) : 0;
@@ -317,7 +321,9 @@ DWORD conn_tls(conn *c, const WCHAR *host, const tls_how *how)
     DWORD e;
     vx_memset(&sc, 0, sizeof(sc));
     sc.dwVersion = SCHANNEL_CRED_VERSION;
-    sc.grbitEnabledProtocols = how->proto;                  /* (WINHTTP_FLAG_SECURE_PROTOCOL_...: the same numbers) */
+    /* TLS 1.3 only: 1.2, as WinHttpSetOption does for requests (winhtvx.c) */
+    sc.grbitEnabledProtocols = how->proto && !(how->proto & (0x08 | 0x20 | 0x80 | 0x200 | 0x800)) ? 0x800 : how->proto;
+                                                            /* (WINHTTP_FLAG_SECURE_PROTOCOL_...: the same numbers) */
     sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS;
     if (how->client) { sc.cCreds = 1; sc.paCred = (PCCERT_CONTEXT *)&how->client; }
     if (AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &c->cred, &ts) != SEC_E_OK) {

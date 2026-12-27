@@ -24,13 +24,14 @@
 #include "../common/thisversion.h"
 #include <winhttp.h>
 
-#define LIST_URL L"https://api.github.com/repos/StupidKrypt/vista7EXT/releases?per_page=15"
+#define LIST_URL L"https://api.github.com/repos/StupidKrypt/vista7EXT/releases?per_page=100"
 #define MAX_BODY (4u << 20)
-#define MAX_REL 32
+#define MAX_REL 100
 
 typedef struct { WCHAR name[128], tag[128], url[300], date[40]; BOOL draft; } release;
 
-static BYTE *fetch(const WCHAR *url, DWORD *len)
+/* <why>: Windows' error, or what the server answered instead of 200 */
+static BYTE *fetch(const WCHAR *url, DWORD *len, DWORD *why)
 {
     WCHAR host[256], path[1024];
     URL_COMPONENTS u;
@@ -42,14 +43,16 @@ static BYTE *fetch(const WCHAR *url, DWORD *len)
     u.dwStructSize = sizeof(u);
     u.lpszHostName = host; u.dwHostNameLength = 256;
     u.lpszUrlPath = path; u.dwUrlPathLength = 1024;
-    if (!WinHttpCrackUrl(url, 0, 0, &u)) return NULL;
+    if (!WinHttpCrackUrl(url, 0, 0, &u)) { *why = GetLastError(); return NULL; }
     {                                                       /* the path with its query */
         const WCHAR *q = url + (u.nScheme == INTERNET_SCHEME_HTTPS ? 8 : 7);
         while (*q && *q != '/') q++;
         vx_wcscpyn(path, *q ? q : L"/", 1024);
     }
-    if (!(s = WinHttpOpen(L"VistaExt-update-check", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)))
+    if (!(s = WinHttpOpen(L"VistaExt-update-check", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0))) {
+        *why = GetLastError();
         return NULL;
+    }
     WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));     /* (refused where unknown: no matter) */
     WinHttpSetTimeouts(s, 15000, 15000, 15000, 30000);
     if (!(c = WinHttpConnect(s, host, u.nPort, 0))) goto out;
@@ -74,6 +77,7 @@ static BYTE *fetch(const WCHAR *url, DWORD *len)
     *len = n;
     ok = TRUE;
 out:
+    *why = status && status != 200 ? status : GetLastError();
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
     WinHttpCloseHandle(s);
@@ -185,7 +189,7 @@ int wmain(int argc, WCHAR **argv)
 {
     static release rel[MAX_REL];
     WCHAR url[1024], mine[128], name[128];
-    DWORD len = 0;
+    DWORD len = 0, why = 0;
     BYTE *body;
     int n, i, k = 0, first = -1, at = -1;
     (void)argc; (void)argv;
@@ -193,8 +197,8 @@ int wmain(int argc, WCHAR **argv)
     norm(name, mine, 128);
     con_print(L"THIS %s\r\n", name);
     if (!GetEnvironmentVariableW(L"VX_UPDATE_URL", url, 1024)) vx_wcscpyn(url, LIST_URL, 1024);
-    if (!(body = fetch(url, &len))) {
-        con_print(L"ERROR %u\r\n", (unsigned)GetLastError());
+    if (!(body = fetch(url, &len, &why))) {
+        con_print(L"ERROR %u\r\n", (unsigned)why);
         return 2;
     }
     n = parse(body, len, rel, MAX_REL);

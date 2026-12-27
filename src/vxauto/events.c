@@ -236,6 +236,8 @@ static void hint_missing(const WCHAR *app, DWORD pid, const WCHAR *named, const 
     }
 }
 
+static volatile LONG g_ev_lost;                 /* the subscription reported an error */
+
 static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
 {
     DWORD code = 0, pid = 0;
@@ -246,7 +248,7 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
     DWORD n = 0, used = 0, id = 0;
     HANDLE pub;
     BOOL old;
-    if (action != VX_EVT_DELIVER) return 0;
+    if (action != VX_EVT_DELIVER) { InterlockedExchange(&g_ev_lost, 1); return 0; }      /* (event_watch asks again) */
     EnterCriticalSection(&g_evcs);
     /* Windows' own fields: who reported it, which event, when */
     if ((v = render_values(g_ctx_sys, ev, &n)) && n > VX_EVT_TIME_CREATED) {
@@ -261,6 +263,9 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
                 wsprintfW(when, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
         }
     }
+    /* Windows Installer is done with a package: a setup has ended, which nobody sees as a program that ends
+     * (its service did the work). Anki was started 15 s later, before the 20 quiet seconds were over. */
+    if (id == 1042 && !vx_wcsicmp(prov, L"MsiInstaller")) folders_due_now();
     /* Application Error / Application Hang: the program is the event's first
      * value, the faulting module (Application Error) the fourth - the same
      * on Vista, 7 and 8 */
@@ -342,6 +347,8 @@ static DWORD WINAPI event_cb(DWORD action, PVOID ctx, HANDLE ev)
 
 DWORD WINAPI event_watch(LPVOID unused)
 {
+    DWORD err = 0, w8;
+    BOOL said = FALSE;
     HMODULE w = LoadLibraryW(L"wevtapi.dll");
     evt_subscribe_fn sub;
     evt_context_fn ctx;
@@ -358,15 +365,19 @@ DWORD WINAPI event_watch(LPVOID unused)
     InitializeCriticalSection(&g_evcs);
     g_ctx_sys = ctx(0, NULL, VX_EVT_CONTEXT_SYSTEM);
     g_ctx_user = ctx(0, NULL, VX_EVT_CONTEXT_USER);
-    h1 = sub(NULL, NULL, L"Application",
-             L"*[System[(Level=1 or Level=2 or Level=3 or Level=4 or EventID=11708) and (Provider[@Name='Application Error'] or Provider[@Name='Application Hang']"
-             L" or Provider[@Name='MsiInstaller'] or Provider[@Name='SideBySide'] or Provider[@Name='.NET Runtime'] or Provider[@Name='Windows Error Reporting'])]]",
-             NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
-    h2 = sub(NULL, NULL, L"System", L"*[System[Provider[@Name='Application Popup']]]", NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
-    if (!h1 && !h2) logf(L"diagnostics: could not watch the event log (error %u)", GetLastError());
-    WaitForSingleObject(g_stop, INFINITE);
-    if (h1) p_close(h1);
-    if (h2) p_close(h2);
+    do {          /* (again after a minute when the Event Log service was not there yet, or was started anew) */
+        InterlockedExchange(&g_ev_lost, 0);
+        h1 = sub(NULL, NULL, L"Application",
+                 L"*[System[(Level=1 or Level=2 or Level=3 or Level=4 or EventID=11708) and (Provider[@Name='Application Error'] or Provider[@Name='Application Hang']"
+                 L" or Provider[@Name='MsiInstaller'] or Provider[@Name='SideBySide'] or Provider[@Name='.NET Runtime'] or Provider[@Name='Windows Error Reporting'])]]",
+                 NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
+        if (!h1) err = GetLastError();
+        h2 = sub(NULL, NULL, L"System", L"*[System[Provider[@Name='Application Popup']]]", NULL, NULL, (PVOID)event_cb, VX_EVT_FUTURE);
+        if (!h1 && !said) { said = TRUE; logf(L"diagnostics: could not watch the event log (error %u)", err); }
+        while ((w8 = WaitForSingleObject(g_stop, 60000)) == WAIT_TIMEOUT && h1 && !g_ev_lost) ;
+        if (h1) p_close(h1);
+        if (h2) p_close(h2);
+    } while (w8 == WAIT_TIMEOUT);
     if (g_ctx_sys) p_close(g_ctx_sys);
     if (g_ctx_user) p_close(g_ctx_user);
     return 0;

@@ -4,6 +4,8 @@
 #include <windows.h>
 /* in place, with the names of this PC and its users */
 void vx_private(WCHAR *t);
+/* for a program that runs for days: also those who have come since */
+void vx_private_again(void);
 /* a copy without them (HeapFree); NULL: no memory */
 WCHAR *vx_private_copy(const WCHAR *t);
 /* a text file (UTF-8, UTF-16 or the PC's code page), up to 16 MB: 1 changed, 0 nothing in it or not a text, -1 failed.

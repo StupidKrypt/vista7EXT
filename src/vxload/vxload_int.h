@@ -12,7 +12,7 @@
  *   tls.c                      TLS goes to secvx.dll
  *   start.c                    the programs this one starts; reports
  * and only in some builds (build.sh):
- *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest
+ *   os_vista_actctx.c          Vista: "loadFrom" in a program's manifest; GDI+ 1.1
  *   os_vista_loadlib.c         Vista: LoadLibraryEx after SetDefaultDllDirectories
  *   os_vista_openkeyex.c       Vista: NtOpenKeyEx in ntdll's export table
  *   os_vista_win7_token.c      Vista, 7: token questions from Windows 8
@@ -52,6 +52,8 @@ BOOL key_dword(HANDLE k, const WCHAR *name, ULONG *v);
 BOOL is_file(const UNICODE_STRING *full, const WCHAR *name);   /* a path that ends in this file name (lower case) */
 BOOL in_windows(const UNICODE_STRING *full);            /* (no name: TRUE) */
 LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name);   /* (lower case) */
+BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need);       /* imports.c: that much is inside the image */
+BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz);
 IMAGE_DATA_DIRECTORY *directories(BYTE *base);          /* of a loaded image; NULL: it is none */
 BOOL env_set(const WCHAR *name);
 BOOL in_program_dir(const char *name);       /* imports.c: is <name> in the .exe's folder? */
@@ -88,10 +90,16 @@ typedef struct {
     WORD nsec;
     const DWORD *names;                   /* the names' addresses, sorted by name */
     ULONG n;
+    const IMAGE_EXPORT_DIRECTORY *ed;
+    DWORD erva, esize;                    /* the export table: an address inside it is a text, "icu.ucnv_open" */
 } xfile;
 BOOL xfile_open(xfile *x, const char *dll);                    /* (the first time only; FALSE: it is not there) */
 BOOL xfile_has(const xfile *x, const char *name);
 void xfile_close(xfile *x);
+/* the DLL at <dir (count characters, with its "\")><dll>, up to <limit> bytes */
+BOOL xfile_open_at(xfile *x, const WCHAR *dir, SIZE_T count, const char *dll, SIZE_T limit);
+/* does every name of it only point to one other DLL? out: that one's name with ".dll" (cch characters) */
+BOOL xfile_points_to(const xfile *x, char *out, SIZE_T cch);
 /* what System32's vxapi.dll has */
 BOOL api_open(void);                      /* first: FALSE if it is not there */
 BOOL api_has(const char *name);           /* a function, or an API set's name (lower case, no ".dll") */
@@ -124,6 +132,7 @@ void reports_begin(void);                 /* "this program runs", to the service
 
 /* the per-Windows parts */
 void correct_load_from(void);             /* os_vista_actctx.c */
+void newer_gdiplus(void);
 void kernel32_loaded(BYTE *base, const UNICODE_STRING *full);  /* os_vista_loadlib.c */
 void list_open_key_ex(void);              /* os_vista_openkeyex.c */
 void token_hook(void);                    /* os_vista_win7_token.c */

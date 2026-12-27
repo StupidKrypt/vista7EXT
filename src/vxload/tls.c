@@ -32,7 +32,6 @@ static const void *const *volatile g_sec;
 
 static BOOL sec_on(int which)
 {
-    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
     static volatile LONG failed;
     typedef const void *const *(WINAPI *init_fn)(void *const *);
     init_fn init;
@@ -41,16 +40,14 @@ static BOOL sec_on(int which)
     /* (only these start something: a handle of secvx's cannot exist before) */
     if (failed || (which != SEC_AcquireCredentialsHandleA && which != SEC_AcquireCredentialsHandleW &&
                    which != SEC_InitSecurityInterfaceA && which != SEC_InitSecurityInterfaceW)) return FALSE;
-    RtlAcquireSRWLockExclusive(&lock);
-    if (!g_sec && !failed) {
-        if (!(init = (init_fn)own_function(L"secvx.dll", "VxSecInit")) || !(tbl = init(g_sec_real))) {
-            trace("secvx.dll does not load: Windows' own TLS", NULL, NULL);
-            failed = 1;
-        } else {
-            g_sec = tbl;
-        }
+    /* No lock here: loading a DLL waits for the loader's lock, and a thread in some DLL's DllMain holds that one while
+     * it may ask for a function here. Two threads at once: both get the same DLL and the same table. */
+    if (!(init = (init_fn)own_function(L"secvx.dll", "VxSecInit")) || !(tbl = init(g_sec_real))) {
+        trace("secvx.dll does not load: Windows' own TLS", NULL, NULL);
+        failed = 1;
+    } else {
+        InterlockedExchangePointer((PVOID volatile *)&g_sec, (PVOID)tbl);
     }
-    RtlReleaseSRWLockExclusive(&lock);
     return g_sec != NULL;
 }
 

@@ -46,6 +46,43 @@ static const struct { const char *orig, *priv; } g_rt[1] = { { "", "" } };
 #define NRT 0
 #endif
 
+/* The program's own copy of a DLL from newer Windows can be one without code: each of its names only points
+ * to another DLL there (Windows 10's icuuc.dll, to icu.dll). Where that one is missing the file is as good
+ * as none (vxload decides the same way: points_nowhere). */
+static BOOL points_nowhere(job *j, const char *dll, expset *e)
+{
+    WCHAR p[MAX_PATH];
+    char other[40];
+    DWORD i, k, len = 0;
+    if (!e || !e->found || !e->n) return FALSE;
+    for (i = 0; i < e->n; i++) {
+        const char *f = e->fwd[i];
+        if (!f) return FALSE;
+        for (k = 0; f[k] && f[k] != '.'; k++)
+            if (!i) { if (k + 5 >= sizeof(other)) return FALSE; other[k] = f[k]; }
+            else if (k >= len || other[k] != f[k]) return FALSE;
+        if (f[k] != '.' || (i && k != len)) return FALSE;
+        len = k;
+    }
+    vx_memcpy(other + len, ".dll", 5);
+    if (!len || !vx_stricmp(other, dll)) return FALSE;
+    join(p, j->sysdir, other);
+    if (file_exists(p)) return FALSE;
+    join(p, j->appdir, other);
+    return !file_exists(p);
+}
+
+/* is there a file <dll> in the program's folder that it can use? */
+static BOOL has_own(job *j, const char *dll)
+{
+    WCHAR p[MAX_PATH];
+    unsigned k;
+    join(p, j->appdir, dll);
+    if (!file_exists(p)) return FALSE;
+    for (k = 0; k < NNEW; k++) if (!vx_stricmp(dll, g_new[k].orig)) return !points_nowhere(j, dll, get_exports(p));
+    return TRUE;
+}
+
 /* Where the loader would take <dll> from for this program: Known DLLs from
  * System32; API sets Windows itself has (Windows 7's built-in ones, whose
  * stub files are in System32) from there; any other DLL, including API sets
@@ -61,7 +98,7 @@ expset *locate(job *j, const char *dll)
     if (is_known(dll) || !j->appdir[0]) return s && s->found ? s : NULL;
     join(ap, j->appdir, dll);
     if (is_apiset(dll) && s && s->found && !s->vistaext) return s;
-    a = file_exists(ap) ? get_exports(ap) : NULL;
+    a = has_own(j, dll) ? get_exports(ap) : NULL;
     if (a && a->found) return a;
     return s && s->found ? s : NULL;
 }
@@ -467,7 +504,7 @@ int where_from(job *j, const char *dll, const char *name)
     /* the program's own copy */
     if (j->appdir[0] && !set && !is_known(dll)) {
         join(path, j->appdir, dll);
-        if (!in_windows_dir(path) && file_exists(path)) return file_has(get_exports(path), name) ? FROM_ITSELF : FROM_NOBODY;
+        if (!in_windows_dir(path) && has_own(j, dll)) return file_has(get_exports(path), name) ? FROM_ITSELF : FROM_NOBODY;
     }
     /* Windows as it is */
     j->windows_only = TRUE;
@@ -719,13 +756,12 @@ static void do_descriptor(job *j, DWORD name_rva, DWORD thunk_rva, BOOL delay)
          * import goes there, unless Windows has the DLL (Windows 8.1's
          * shcore) or the program ships its own (a d3d12.dll of a game) */
         for (k = 0; k < NNEW; k++) {
-            WCHAR sp[MAX_PATH], ap[MAX_PATH];
+            WCHAR sp[MAX_PATH];
             expset *w;
             if (vx_stricmp(dll, g_new[k].orig)) continue;
             join(sp, j->sysdir, dll);
-            join(ap, j->appdir, dll);
             w = get_exports(sp);
-            if ((w && w->found && !w->vistaext) || file_exists(ap)) break;
+            if ((w && w->found && !w->vistaext) || has_own(j, dll)) break;
             join(sp, j->sysdir, g_new[k].priv);
             header(j);
             if (!file_exists(sp)) {
@@ -914,6 +950,7 @@ static int set_up(job *j, DWORD flags, BOOL newer)
         vxlog(j->log, L"  could not write VistaExt's settings. Run as administrator.");
         return -1;
     }
+    mem_repair(j->path);                    /* (a tool may have taken a part of it away) */
     return newer && vxp_renew_start(j->path);
 }
 
@@ -1003,6 +1040,14 @@ static int process_file(const WCHAR *path, DWORD flags, vxp_log_fn fn, void *ctx
         walk_imports(&j);
     }
 
+    if (!j.changed && !is_dll && !(flags & VXP_REWRITE)) {
+        WCHAR what[400];
+        if (upx_lacks(&j, TRUE, what, 400)) {
+            header(&j);
+            vxlog(&lg, L"  packed; what it unpacks needs VistaExt (%s)", what);
+            j.changed = TRUE;
+        }
+    }
     if (newer) {
         const WORD *ss = (const WORD *)(d + p.opt + 48);
         header(&j);

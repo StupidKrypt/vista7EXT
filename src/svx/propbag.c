@@ -20,7 +20,7 @@ VX_EXPORT HRESULT WINAPI vx_PSPropertyBag_ReadType(IPropertyBag *bag, LPCWSTR na
     HRESULT hr;
     VX_TRACE("PSPropertyBag_ReadType");
     if (!bag || !name || !v) return E_INVALIDARG;
-    VariantInit(v);
+    vx_memset(v, 0, sizeof(*v));                                /* (an object there is one to load into) */
     V_VT(v) = type;                                             /* the bag may convert, or not */
     hr = IPropertyBag_Read(bag, name, v, NULL);
     if (FAILED(hr)) { VariantInit(v); return hr; }
