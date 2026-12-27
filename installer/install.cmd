@@ -225,7 +225,8 @@ call :install_tool "%HERE%webview2\vx-webview2-setup.cmd" "%VX%\vx-webview2-setu
 call :install_tool "%HERE%uninstall.cmd" "%VX%\uninstall.cmd"
 call :install_tool "%HERE%vx-diagnostics.cmd" "%VX%\vx-diagnostics.cmd"
 if exist "%HERE%README.txt" call :install_tool "%HERE%README.txt" "%VX%\README.txt"
-start "" /wait "%VX%\vxcenter.exe" /register
+rem (not through "start": where an antivirus program took the file, that shows a box nobody may see, and waits)
+if exist "%VX%\vxcenter.exe" "%VX%\vxcenter.exe" /register
 rem Programs an earlier version made compatible are looked at again with this
 rem version's rules: one that runs on this Windows by itself is put back as it
 rem was (unless the user chose it), and files changed by 1.4 or earlier are put

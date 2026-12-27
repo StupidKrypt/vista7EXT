@@ -527,7 +527,20 @@ static void undo_saved(const WCHAR *entry)
 
 /* ---- folders ---------------------------------------------------------------------------- */
 /* with everything in it; a link to elsewhere is removed, not followed */
-static BOOL delete_folder(const WCHAR *dir)
+static BOOL delete_long(const WCHAR *dir);
+static BOOL delete_folder(const WCHAR *path)
+{
+    /* (unpack writes names longer than MAX_PATH too: they are found and deleted only this way) */
+    WCHAR *dir = grab((vx_wcslen(path) + 5) * sizeof(WCHAR));
+    BOOL r;
+    if (!dir) return FALSE;
+    wsprintfW(dir, L"%s", vx_wcsnicmp(path, L"\\\\?\\", 4) ? L"\\\\?\\" : L"");
+    vx_wcscatn(dir, path, vx_wcslen(path) + 5);
+    r = delete_long(dir);
+    HeapFree(GetProcessHeap(), 0, dir);
+    return r;
+}
+static BOOL delete_long(const WCHAR *dir)
 {
     WIN32_FIND_DATAW *f = grab(sizeof(*f));
     SIZE_T cch = vx_wcslen(dir) + MAX_PATH + 3;
@@ -540,7 +553,7 @@ static BOOL delete_folder(const WCHAR *dir)
             do {
                 if (!vx_wcscmp(f->cFileName, L".") || !vx_wcscmp(f->cFileName, L"..")) continue;
                 vx_wcscpyn(p, dir, cch); vx_wcscatn(p, L"\\", cch); vx_wcscatn(p, f->cFileName, cch);
-                if (f->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { delete_folder(p); continue; }
+                if (f->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { delete_long(p); continue; }
                 if (f->dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
                 DeleteFileW(p);
             } while (FindNextFileW(h, f));
@@ -884,6 +897,33 @@ static void prepare(const manifest *m, const WCHAR *dir)
     }
 }
 
+/* What remove_package put down for the next start of Windows is taken back (MoveFileEx keeps it in
+ * PendingFileRenameOperations: pairs of "\??\<file>" and "", which stands for "delete"). */
+static void keep_remover(const WCHAR *apps)
+{
+    static const WCHAR key[] = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", val[] = L"PendingFileRenameOperations";
+    WCHAR tool[MAX_PATH], *b;
+    DWORD cb = 0, type, n, i, e, t, a, o = 0;
+    HKEY h;
+    apps_folder(L"msifix.exe", L"", tool);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | VX_REG_VIEW, &h)) return;
+    if (!RegQueryValueExW(h, val, NULL, &type, NULL, &cb) && type == REG_MULTI_SZ && cb >= 4 && (b = grab((SIZE_T)cb + 4 * sizeof(WCHAR)))) {
+        if (!RegQueryValueExW(h, val, NULL, &type, (BYTE *)b, &cb)) {
+            n = cb / sizeof(WCHAR);
+            for (i = 0; i < n && b[i]; i = e) {
+                t = i + (DWORD)vx_wcslen(b + i) + 1;
+                e = t < n ? t + (DWORD)vx_wcslen(b + t) + 1 : n;
+                if (t < n && !b[t] && !vx_wcsnicmp(b + i, L"\\??\\", 4) && (!vx_wcsicmp(b + i + 4, tool) || !vx_wcsicmp(b + i + 4, apps))) continue;
+                for (a = i; a < e; a++) b[o++] = b[a];
+            }
+            if (!o) RegDeleteValueW(h, val);
+            else if (o < i) { b[o++] = 0; RegSetValueExW(h, val, 0, REG_MULTI_SZ, (const BYTE *)b, o * sizeof(WCHAR)); }
+        }
+        HeapFree(GetProcessHeap(), 0, b);
+    }
+    RegCloseKey(h);
+}
+
 static int install(package *p)
 {
     static WCHAR exe[MAX_PATH + 420], signer[1000];
@@ -896,6 +936,7 @@ static int install(package *p)
     wsprintfW(entry, L"%s%s", UNINSTALL, m->id);
     if (!apps_folder(NULL, NULL, dir) || (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS))
         return refuse(L"The folder for the program could not be made in Program Files.");
+    keep_remover(dir);
     if (GetDiskFreeSpaceExW(dir, &room, NULL, NULL) && room.QuadPart < p->size + (64 << 20))
         return refuse(L"There is not enough free space on the Windows disk for this program.");
     if (get_text(entry, L"SignedBy", signer, 1000) && !msix_same_name(signer, p->subject))
@@ -969,6 +1010,17 @@ static int remove_package(const WCHAR *id)
 }
 
 /* ---- asking, and administrator rights ------------------------------------------------------ */
+/* a part of the package's own words: never so long, nor in so many lines, that it hides what VistaExt says */
+static void add_plain(WCHAR *t, SIZE_T cch, const WCHAR *s, SIZE_T most)
+{
+    SIZE_T n = vx_wcslen(t), i;
+    for (i = 0; s[i] && i < most && n + 4 < cch; i++)
+        t[n++] = s[i] < 0x20 || s[i] == 0x7F || s[i] == 0x85 || (s[i] >= 0x200B && s[i] <= 0x200F) || (s[i] >= 0x2028 && s[i] <= 0x202E) ||
+                 (s[i] >= 0x2066 && s[i] <= 0x2069) ? ' ' : s[i];
+    t[n] = 0;
+    if (s[i]) vx_wcscatn(t, L"...", cch);
+}
+
 static BOOL question(const package *p)
 {
     static WCHAR t[3000];
@@ -976,8 +1028,8 @@ static BOOL question(const package *p)
     WCHAR entry[200], had[60], n[40];
     BOOL sure = p->signature == SIGNED_WELL;
     const WCHAR *name = m->display && vx_wcsnicmp(m->display, L"ms-resource:", 12) ? m->display : m->id;
-    vx_wcscpyn(t, L"Install ", 3000); vx_wcscatn(t, name, 3000); vx_wcscatn(t, L" ", 3000); vx_wcscatn(t, m->version, 3000); vx_wcscatn(t, L"?\n\nSigned by: ", 3000);
-    vx_wcscatn(t, p->who, 3000);
+    vx_wcscpyn(t, L"Install ", 3000); add_plain(t, 3000, name, 100); vx_wcscatn(t, L" ", 3000); add_plain(t, 3000, m->version, 40); vx_wcscatn(t, L"?\n\nSigned by: ", 3000);
+    add_plain(t, 3000, p->who, 600);
     wsprintfW(n, L"\nNeeds %u MB\n", (DWORD)(p->size >> 20) + 1);
     vx_wcscatn(t, n, 3000);
     wsprintfW(entry, L"%s%s", UNINSTALL, m->id);
