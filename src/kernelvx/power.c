@@ -341,6 +341,20 @@ static BOOL power_helper(void)
     return state == 2;
 }
 
+/* an entry for h: a free one, or one of a request that holds nothing (closed ones look like that; one that is still open
+ * gets an entry again when it is set) */
+static int preq_place(HANDLE h)
+{
+    int i;
+    for (i = 0; i < VX_PREQ_MAX && g_preq[i].h; i++) ;
+    if (i == VX_PREQ_MAX)
+        for (i = 0; i < VX_PREQ_MAX && (g_preq[i].n[0] | g_preq[i].n[1] | g_preq[i].n[2] | g_preq[i].n[3]); i++) ;
+    if (i == VX_PREQ_MAX) return -1;
+    vx_memset(&g_preq[i], 0, sizeof(g_preq[i]));
+    g_preq[i].h = h;
+    return i;
+}
+
 static int preq_find(HANDLE h)
 {
     int i;
@@ -364,11 +378,16 @@ VX_EXPORT HANDLE WINAPI vx_PowerCreateRequest(PVOID ctx)
         g_preq[i].h = NULL;
         if (g_pwake) SetEvent(g_pwake);
     }
-    for (i = 0; i < VX_PREQ_MAX && g_preq[i].h; i++) ;
-    if (i < VX_PREQ_MAX) { g_preq[i].h = h; g_preq[i].n[0] = g_preq[i].n[1] = g_preq[i].n[2] = g_preq[i].n[3] = 0; }
+    preq_place(h);                      /* (no room: 64 requests hold something now; it gets its entry when it is set) */
     ReleaseSRWLockExclusive(&g_plock);
-    if (i == VX_PREQ_MAX) { CloseHandle(h); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
     return h;
+}
+
+LONG NTAPI NtQueryEvent(HANDLE, int, PVOID, ULONG, PULONG);
+static BOOL is_event(HANDLE h)
+{
+    LONG b[2];                      /* EVENT_BASIC_INFORMATION: type, state */
+    return NtQueryEvent(h, 0, b, sizeof(b), NULL) >= 0 && !b[0];     /* (a request is a manual-reset event) */
 }
 
 static BOOL power_change(HANDLE h, int type, BOOL set)
@@ -378,7 +397,11 @@ static BOOL power_change(HANDLE h, int type, BOOL set)
     if (type < 0 || type > 3) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (set && !power_helper()) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     AcquireSRWLockExclusive(&g_plock);
-    if ((i = preq_find(h)) < 0) { SetLastError(ERROR_INVALID_HANDLE); ok = FALSE; }
+    if ((i = preq_find(h)) < 0 && is_event(h)) {
+        if (!set) { SetLastError(ERROR_INVALID_PARAMETER); ok = FALSE; }                 /* nothing set to clear */
+        else if ((i = preq_place(h)) < 0) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); ok = FALSE; }
+    } else if (i < 0) { SetLastError(ERROR_INVALID_HANDLE); ok = FALSE; }
+    if (!ok) ;
     else if (set) { g_preq[i].n[type]++; g_ptotal[type]++; }
     else if (!g_preq[i].n[type]) { SetLastError(ERROR_INVALID_PARAMETER); ok = FALSE; }   /* nothing set to clear */
     else { g_preq[i].n[type]--; g_ptotal[type]--; }

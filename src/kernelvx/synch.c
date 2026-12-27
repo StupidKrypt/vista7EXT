@@ -110,12 +110,16 @@ VX_EXPORT BOOL WINAPI vx_WaitOnAddress(volatile VOID *addr, PVOID cmp, SIZE_T si
     return ok;
 }
 
+BOOLEAN NTAPI RtlDllShutdownInProgress(void);
 static void wake(PVOID addr, BOOL all)
 {
     unsigned b = bucket(addr);
     vx_waiter *w, *next;
     MemoryBarrier();                                  /* the caller's store before the count is read */
     if (!g_wb[b].count) return;
+    /* the process ends: Windows has ended the threads that waited, their records went with their stacks, and one of them
+     * may have held the lock */
+    if (RtlDllShutdownInProgress()) return;
     AcquireSRWLockExclusive(&g_wb[b].lock);
     for (w = g_wb[b].head; w; w = next) {
         next = w->next;

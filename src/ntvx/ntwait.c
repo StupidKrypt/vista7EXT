@@ -157,6 +157,7 @@ typedef struct packet {
     struct packet *next;
     LONG id;
     HANDLE handle, wait, port;
+    HANDLE own_port, own_target;    /* the packet's own handles while it is armed: the program may close the ones it gave */
     PVOID key, apc;
     NTSTATUS status;
     ULONG_PTR info;
@@ -200,6 +201,13 @@ static NTSTATUS find_packet(HANDLE h, packet **out)
     return p ? 0 : ST_TYPE_MISMATCH;
 }
 
+static HANDLE own_handle(HANDLE h)      /* NULL: not allowed; the program's is used then */
+{
+    HANDLE c;
+    return DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &c, 0, FALSE, DUPLICATE_SAME_ACCESS) ? c : NULL;
+}
+static void drop_handle(HANDLE *h) { if (*h) CloseHandle(*h); *h = NULL; }
+
 static BOOL is_empty(HANDLE port)
 {
     static query_t f;
@@ -217,7 +225,8 @@ static void CALLBACK packet_fires(PVOID param, BOOLEAN timed_out)
     AcquireSRWLockExclusive(&g_plock);
     if (p->state == ARMED) {
         packet_id(p->handle, &id);
-        if (id == p->id) post(p->port, p->key, p->apc, p->status, p->info);
+        if (id == p->id) post(p->own_port ? p->own_port : p->port, p->key, p->apc, p->status, p->info);
+        drop_handle(&p->own_port);              /* (a port ends with its last handle) */
         p->state = QUEUED;
     }
     ReleaseSRWLockExclusive(&g_plock);
@@ -265,6 +274,8 @@ VX_EXPORT NTSTATUS NTAPI vx_NtCreateWaitCompletionPacket(PHANDLE out, ACCESS_MAS
     while ((p = gone)) {
         gone = p->next;
         if (p->wait) UnregisterWaitEx(p->wait, INVALID_HANDLE_VALUE);
+        drop_handle(&p->own_target);
+        drop_handle(&p->own_port);
         HeapFree(GetProcessHeap(), 0, p);
     }
     SetLastError(err);
@@ -283,12 +294,17 @@ VX_EXPORT NTSTATUS NTAPI vx_NtAssociateWaitCompletionPacket(HANDLE h, HANDLE por
     if (st >= 0) {
         if (p->wait) UnregisterWaitEx(p->wait, NULL);       /* (it has fired: nothing to wait for) */
         p->wait = NULL;
+        drop_handle(&p->own_target);
         p->state = IDLE;
         r = WaitForSingleObject(target, 0);
         if (r == WAIT_FAILED) st = GetLastError() == ERROR_ACCESS_DENIED ? ST_ACCESS_DENIED : ST_INVALID_HANDLE;
         else if (r != WAIT_TIMEOUT) st = post(port, key, apc, status, info);
-        else if (!RegisterWaitForSingleObject(&p->wait, target, packet_fires, p, INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
+        else if (p->own_target = own_handle(target), p->own_port = own_handle(port),
+                 !RegisterWaitForSingleObject(&p->wait, p->own_target ? p->own_target : target, packet_fires, p, INFINITE,
+                                              WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
             p->wait = NULL;
+            drop_handle(&p->own_target);
+            drop_handle(&p->own_port);
             st = ST_NO_MEMORY;
         }
     }
@@ -309,7 +325,7 @@ VX_EXPORT NTSTATUS NTAPI vx_NtAssociateWaitCompletionPacket(HANDLE h, HANDLE por
 VX_EXPORT NTSTATUS NTAPI vx_NtCancelWaitCompletionPacket(HANDLE h, BOOLEAN remove)
 {
     packet *p;
-    HANDLE wait = NULL;
+    HANDLE wait = NULL, target = NULL;
     DWORD err = GetLastError();
     NTSTATUS st;
     VX_TRACE("NtCancelWaitCompletionPacket");
@@ -321,6 +337,9 @@ VX_EXPORT NTSTATUS NTAPI vx_NtCancelWaitCompletionPacket(HANDLE h, BOOLEAN remov
             p->state = IDLE;
             wait = p->wait;
             p->wait = NULL;
+            target = p->own_target;
+            p->own_target = NULL;
+            drop_handle(&p->own_port);
             break;
         case IDLE: st = ST_CANCELLED; break;    /* completed, or never associated */
         default: st = ST_PENDING;
@@ -330,6 +349,7 @@ VX_EXPORT NTSTATUS NTAPI vx_NtCancelWaitCompletionPacket(HANDLE h, BOOLEAN remov
     /* A callback that has begun still reads the record; waiting for it keeps the next
      * association from being taken for this one. */
     if (wait) UnregisterWaitEx(wait, INVALID_HANDLE_VALUE);
+    drop_handle(&target);
     SetLastError(err);
     return st;
 }
