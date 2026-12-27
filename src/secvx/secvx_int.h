@@ -47,6 +47,8 @@ typedef struct {
     BOOL done, closing, resumed;
     const br_ssl_client_certificate_class *asker;     /* (tls.c: the server wants the user's certificate) */
     enum { NOT_ASKED, ASKED, TOLD } asked;            /* ... and whether the program knows of it */
+    unsigned char *held;            /* (TOLD) what goes on without one, until the program calls again */
+    DWORD held_n, held_used;        /* ... and how much of its bytes, which come a second time, was read for it */
     BYTE *names;                    /* whose certificates it takes: DWORD length, name, and so on */
     DWORD names_len, names_n, names_last;             /* (last: where the newest one begins) */
     SECURITY_STATUS failed;
@@ -57,8 +59,9 @@ typedef struct {
 tls *tls_new(const WCHAR *host, DWORD lowest, DWORD flags, BOOL manual, const BYTE *alpn_blob, DWORD alpn_len);
 void tls_free(tls *t);
 /* feeds whole records of in[0..n) to the handshake; *used: how much of it;
- * *out, *outlen: what goes to the server (HeapFree) */
-SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen);
+ * *out, *outlen: what goes to the server (HeapFree); supplied: the program has
+ * said beforehand that it goes on without a certificate (ISC_REQ_USE_SUPPLIED_CREDS) */
+SECURITY_STATUS tls_handshake(tls *t, BOOL supplied, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen);
 SECURITY_STATUS tls_close(tls *t, unsigned char **out, DWORD *outlen);
 SECURITY_STATUS tls_encrypt(tls *t, SecBuffer *head, SecBuffer *data, SecBuffer *trail);
 /* one record; in place. *plain, *plainlen: the text in it */

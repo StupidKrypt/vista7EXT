@@ -355,6 +355,7 @@ void tls_free(tls *t)
 {
     certs_free(&t->certs);
     if (t->host) HeapFree(GetProcessHeap(), 0, t->host);
+    if (t->held) HeapFree(GetProcessHeap(), 0, t->held);
     if (t->names) HeapFree(GetProcessHeap(), 0, t->names);
     DeleteCriticalSection(&t->cs);
     SecureZeroMemory(t, sizeof(*t));                      /* (keys) */
@@ -442,11 +443,18 @@ static void sizes(tls *t)
     t->most = k && k < 16384 ? (DWORD)k : 16384;
 }
 
-SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen)
+SECURITY_STATUS tls_handshake(tls *t, BOOL supplied, const unsigned char *in, DWORD n, DWORD *used, unsigned char **out, DWORD *outlen)
 {
     DWORD k;
     *used = 0;
     if (t->failed) return t->failed;
+    if (t->held) {                                        /* told that the server wants a certificate, the program goes on without one */
+        *used = t->held_used < n ? t->held_used : n;
+        *out = t->held;
+        *outlen = t->held_n;
+        t->held = NULL;
+        return SEC_I_CONTINUE_NEEDED;
+    }
     while (n > *used && !(br_ssl_engine_current_state(&t->cc.eng) & (BR_SSL_SENDAPP | BR_SSL_CLOSED))) {
         if (!(k = record(in + *used, n - *used))) {
             if (!*used) return SEC_E_INCOMPLETE_MESSAGE;
@@ -465,9 +473,17 @@ SECURITY_STATUS tls_handshake(tls *t, const unsigned char *in, DWORD n, DWORD *u
         if (t->resumed) sess_forget(t);
         if (!br_ssl_engine_last_error(&t->cc.eng)) t->failed = SEC_E_ILLEGAL_MESSAGE;
         else why(t);
-        if (t->asked != ASKED) return t->failed;
+        return t->failed;
+    }
+    if (t->asked == ASKED) {
+        /* As SChannel (seen on Windows 7): the program is told before anything is sent. Told only after the server has
+         * refused, it often saw nothing but a broken connection: the server hangs up right behind its refusal. */
         t->asked = TOLD;
-        return SEC_I_INCOMPLETE_CREDENTIALS;
+        if (!supplied && *outlen) {
+            t->held = *out; t->held_n = *outlen; t->held_used = *used;
+            *out = NULL; *outlen = 0;
+            return SEC_I_INCOMPLETE_CREDENTIALS;
+        }
     }
     if (!(k & BR_SSL_SENDAPP)) return SEC_I_CONTINUE_NEEDED;
     sizes(t);

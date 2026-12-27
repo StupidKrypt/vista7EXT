@@ -22,9 +22,10 @@
  * first (SCH_CREDENTIALS, ALPN). VX_SCHANNEL=1 (environment) or the program's
  * setting "No TLS shim" keeps Windows' own, with the translation only.
  *
- * A server that asks for the user's certificate and ends the handshake without
- * one: the program is told so as SChannel does (SEC_I_INCOMPLETE_CREDENTIALS).
- * It then asks the user and comes back with a certificate, which goes to Windows.
+ * A server that asks for the user's certificate: the program is told so as
+ * SChannel does (SEC_I_INCOMPLETE_CREDENTIALS), before anything is sent. It asks
+ * the user and begins again with a certificate, which goes to Windows, or calls
+ * again with the same bytes and goes on without one.
  *
  * Microsoft Learn: "Creating a Secure Connection Using Schannel",
  * InitializeSecurityContext (Schannel), "Extra Buffers Returned by Schannel",
@@ -224,9 +225,10 @@ static SECURITY_STATUS handshake(cred *c, PCtxtHandle h, const WCHAR *host, ULON
     if (!first && req & ISC_REQ_MANUAL_CRED_VALIDATION) t->certs.manual = TRUE;
     if (t->closing) st = tls_close(t, &p, &n);
     else if (t->done) st = SEC_E_OK;                      /* (nothing more to agree on) */
-    else if (!first && !tok) st = SEC_E_INCOMPLETE_MESSAGE;
-    else st = tls_handshake(t, tok ? tok->pvBuffer : NULL, tok ? tok->cbBuffer : 0, &used, &p, &n);
-    if (tok && st != SEC_E_INCOMPLETE_MESSAGE && (rest = find(in, SECBUFFER_EMPTY))) {
+    else if (!first && !tok && !t->held) st = SEC_E_INCOMPLETE_MESSAGE;
+    else st = tls_handshake(t, (req & ISC_REQ_USE_SUPPLIED_CREDS) != 0, tok ? tok->pvBuffer : NULL, tok ? tok->cbBuffer : 0, &used, &p, &n);
+    /* (the bytes come again after SEC_I_INCOMPLETE_CREDENTIALS: nothing is said of them) */
+    if (tok && st != SEC_E_INCOMPLETE_MESSAGE && st != SEC_I_INCOMPLETE_CREDENTIALS && (rest = find(in, SECBUFFER_EMPTY))) {
         /* what belongs to the next message, or already to the text */
         if (st >= 0 && tok->cbBuffer > used) { rest->BufferType = SECBUFFER_EXTRA; rest->cbBuffer = tok->cbBuffer - used; rest->pvBuffer = (BYTE *)tok->pvBuffer + used; }
         else rest->cbBuffer = 0;
