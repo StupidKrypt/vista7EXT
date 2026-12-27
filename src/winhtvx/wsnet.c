@@ -248,7 +248,11 @@ static DWORD handshake(conn *c, const WCHAR *host)
             st = InitializeSecurityContextW(&c->cred, &c->ctx, (SEC_WCHAR *)host, ISC_WANT, 0, 0, &di, 0, NULL, &dout, &attrs, &ts);
             if (st == SEC_E_INCOMPLETE_MESSAGE) { need = TRUE; continue; }
             /* the server would like a certificate and the program gave none: on without one */
-            if (st == SEC_I_INCOMPLETE_CREDENTIALS && !asked) { asked = TRUE; need = FALSE; continue; }
+            if (st == SEC_I_INCOMPLETE_CREDENTIALS && !asked) {
+                if (out[0].pvBuffer) FreeContextBuffer(out[0].pvBuffer);
+                asked = TRUE; need = FALSE;
+                continue;
+            }
         }
         if (out[0].pvBuffer) {
             e = out[0].cbBuffer ? send_all(c, out[0].pvBuffer, out[0].cbBuffer) : 0;

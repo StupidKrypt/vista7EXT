@@ -503,6 +503,7 @@ VX_EXPORT DWORD WINAPI vx_WinHttpGetProxyForUrlEx(HINTERNET h, PCWSTR url, WINHT
     if (r->pac) HeapFree(GetProcessHeap(), 0, r->pac);
     r->url = dup(url);
     r->opts = *opts;
+    r->opts.dwFlags &= ~0x005C0000u;                   /* NO_DIRECTACCESS, NO_CACHE_CLIENT, NO_CACHE_SVC, SORT_RESULTS: Windows 8's; WinHttpGetProxyForUrl refuses them here */
     r->pac = dup(opts->lpszAutoConfigUrl);
     r->opts.lpszAutoConfigUrl = r->pac;
     r->ctx = ctx;

@@ -41,7 +41,7 @@ enum { S_PROBE, S_ANNOUNCE, S_ON, S_LEAVE };
 /* which of a service's records */
 enum { R_PTR = 1, R_META = 2, R_SRV = 4, R_TXT = 8, R_A = 16, R_AAAA = 32, R_ALL = 63 };
 
-typedef struct known { struct known *next; ULONG64 hash; DWORD at, ttl, len; BYTE data[1]; } known;        /* an answer reported already */
+typedef struct known { struct known *next; ULONG64 hash; DWORD at, ttl, len; int asked; BYTE data[1]; } known;        /* an answer reported already */
 typedef struct event { struct event *next; DWORD status; void *data; } event;
 
 typedef struct op {
@@ -471,20 +471,26 @@ static ULONG64 hash_of(WORD type, const BYTE *d, DWORD n)
 static BOOL news(op *o, const mw_rr *r, const BYTE *d, DWORD n, DWORD now, BOOL second)
 {
     ULONG64 h = hash_of(r->type, d, n);
+    enum { MOST = 1024 };
     known *k, **pp;
+    int count = 0;
     DWORD ttl = min(r->ttl, 86400);
     if (second && ttl && ttl < OUR_TTL) ttl = OUR_TTL;        /* (6.7: these answers are made short-lived) */
-    for (pp = &o->known; (k = *pp) && k->hash != h; pp = &k->next) ;
-    if (k && past(now, k->at + k->ttl * 1000)) { *pp = k->next; drop(k); k = NULL; }
+    /* (what has run out goes on the way; and no more than MOST: anyone in the network can send answers) */
+    for (pp = &o->known; (k = *pp); ) {
+        if (past(now, k->at + k->ttl * 1000) || (++count >= MOST && k->hash != h)) { *pp = k->next; drop(k); continue; }
+        if (k->hash == h) break;
+        pp = &k->next;
+    }
     if (!ttl) {
         if (!k) return FALSE;
         *pp = k->next;
         drop(k);
         return TRUE;
     }
-    if (k) { k->at = now; k->ttl = ttl; return FALSE; }
+    if (k) { k->at = now; k->ttl = ttl; k->asked = 0; return FALSE; }
     if ((k = get(sizeof(*k) + n))) {
-        k->hash = h; k->at = now; k->ttl = ttl;
+        k->hash = h; k->at = now; k->ttl = ttl; k->asked = 0;
         if (r->type == T_PTR) { k->len = n; vx_memcpy(k->data, d, n); }
         k->next = o->known;
         o->known = k;
@@ -498,11 +504,14 @@ static DWORD ask_at(const op *o, DWORD now)
     DWORD at = o->next_at;
     const known *k;
     for (k = o->known; k; k = k->next) {
-        DWORD t = k->at + k->ttl * 800;
-        if (past(now, t)) t = k->at + k->ttl * 950;           /* once more shortly before; then it is over */
-        if (!past(now, t) && !past(t, at)) at = t;
-    }
+        if (k->asked < 2 && !past(k->at + k->ttl * (k->asked ? 950 : 800), at)) at = k->at + k->ttl * (k->asked ? 950 : 800);
+    }                                                         /* (once more shortly before; then it is over) */
     return at;
+}
+static void asked(op *o, DWORD now)
+{
+    known *k;
+    for (k = o->known; k; k = k->next) if (past(now, k->at + k->ttl * 800)) k->asked = past(now, k->at + k->ttl * 950) ? 2 : 1;
 }
 
 /* the answers as Windows' records: written anew without what old Windows does not know
@@ -850,7 +859,7 @@ static DWORD steps(DWORD now)
         InterlockedIncrement(&o->refs);
         if (o->kind == OP_RESOLVE) resolved(o, now);
         if (o->listed && o->kind != OP_SERVICE) {
-            if (past(now, ask_at(o, now)) || past(now, o->next_at)) ask(o, now);
+            if (past(now, ask_at(o, now)) || past(now, o->next_at)) { ask(o, now); asked(o, now); }
             at = ask_at(o, now);
             wait = min(wait, at - now);
             if (o->kind == OP_RESOLVE) wait = min(wait, 100);
