@@ -123,8 +123,8 @@ VX_EXPORT void WINAPI vx_SetThreadpoolTimer(PTP_TIMER t, PFILETIME due, DWORD pe
 {
     unsigned b;
     prec *r = find_locked(t, TRUE, &b);
+    if (r) arm(r, due, period);                    /* (first: this thread may lose its processor in between, and a time noted too late says "cancelled" of one that ran) */
     SetThreadpoolTimer(t, due, period, window);
-    if (r) arm(r, due, period);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
 }
 
@@ -135,11 +135,10 @@ VX_EXPORT BOOL WINAPI vx_SetThreadpoolTimerEx(PTP_TIMER t, PFILETIME due, DWORD 
     prec *r = find_locked(t, TRUE, &b);
     BOOL was = r && r->armed, cancelled;
     prec old;
-    if (r) old = *r;
+    if (r) { old = *r; arm(r, due, period); }
     SetThreadpoolTimer(t, due, period, window);
     /* a periodic timer may have expired once already: only before its first expiry */
     cancelled = was && not_due_yet(&old);
-    if (r) arm(r, due, period);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
     return cancelled;
 }
@@ -213,8 +212,8 @@ VX_EXPORT void WINAPI vx_SetThreadpoolWait(PTP_WAIT w, HANDLE h, PFILETIME timeo
     DWORD id = h ? permanent_signal(h, &thr) : 0;
     unsigned b;
     prec *r = find_locked(w, TRUE, &b);
-    SetThreadpoolWait(w, h, timeout);
     if (r) arm_wait(r, h, id, thr, timeout);
+    SetThreadpoolWait(w, h, timeout);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
 }
 
@@ -228,10 +227,9 @@ VX_EXPORT BOOL WINAPI vx_SetThreadpoolWaitEx(PTP_WAIT w, HANDLE h, PFILETIME tim
     BOOL was, cancelled = FALSE;
     r = find_locked(w, TRUE, &b);
     was = r && r->armed;
-    if (r) old = *r;
+    if (r) { old = *r; arm_wait(r, h, id, thr, timeout); }
     SetThreadpoolWait(w, h, timeout);
     if (was && not_due_yet(&old) && still_waiting(&old)) cancelled = TRUE;
-    if (r) arm_wait(r, h, id, thr, timeout);
     ReleaseSRWLockExclusive(&g_pb[b].lock);
     return cancelled;
 }

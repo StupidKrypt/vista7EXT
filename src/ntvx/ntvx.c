@@ -39,7 +39,8 @@ VX_EXPORT BOOLEAN NTAPI vx_RtlQueryPerformanceCounter(LARGE_INTEGER *c)
         if (!ask) {
             HMODULE k = GetModuleHandleW(L"kernelvx.dll");
             BOOL (WINAPI *p)(LARGE_INTEGER *) = k ? (void *)GetProcAddress(k, "QueryPerformanceCounter") : NULL;
-            ask = p ? p : QueryPerformanceCounter;
+            if (!p) return (BOOLEAN)QueryPerformanceCounter(c);      /* (it may come later) */
+            ask = p;
         }
         return (BOOLEAN)ask(c);
     }
@@ -262,14 +263,19 @@ VX_EXPORT void NTAPI vx_RtlDeleteGrowableFunctionTable(PVOID dyn)
 #endif
 
 #define kvx ntvx_kernel
-FARPROC ntvx_kernel(const char *name)
+static HMODULE own_dll(const WCHAR *dll)
 {
-    HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+    HMODULE k = GetModuleHandleW(dll);
     if (!k) {                                   /* System32's (VistaExt's), never another file of that name */
         WCHAR p[MAX_PATH];
         UINT n = GetSystemDirectoryW(p, MAX_PATH);
-        if (n && n < MAX_PATH - 16) { vx_wcscatn(p, L"\\kernelvx.dll", MAX_PATH); k = LoadLibraryW(p); }
+        if (n && n < MAX_PATH - 20) { vx_wcscatn(p, L"\\", MAX_PATH); vx_wcscatn(p, dll, MAX_PATH); k = LoadLibraryW(p); }
     }
+    return k;
+}
+FARPROC ntvx_kernel(const char *name)
+{
+    HMODULE k = own_dll(L"kernelvx.dll");
     return k ? GetProcAddress(k, name) : NULL;
 }
 
@@ -416,12 +422,12 @@ VX_EXPORT BOOLEAN NTAPI vx_RtlTryAcquireSRWLockExclusive(PRTL_SRWLOCK lock)
 
 VX_EXPORT BOOLEAN NTAPI vx_RtlTryAcquireSRWLockShared(PRTL_SRWLOCK lock)
 {
-    ULONG_PTR cur = (ULONG_PTR)lock->Ptr;
-    if (cur == 0)
-        return InterlockedCompareExchangePointer((PVOID *)lock, (PVOID)0x11, NULL) == NULL;
-    if ((cur & 0xF) == 1 && (cur >> 4) > 0) {
-        ULONG_PTR next = cur + 0x10;
-        return InterlockedCompareExchangePointer((PVOID *)lock, (PVOID)next, (PVOID)cur) == (PVOID)cur;
+    ULONG_PTR cur = (ULONG_PTR)*(PVOID volatile *)&lock->Ptr, was;
+    /* (again when only another reader came in between) */
+    while (cur == 0 || ((cur & 0xF) == 1 && (cur >> 4) > 0)) {
+        was = (ULONG_PTR)InterlockedCompareExchangePointer((PVOID *)lock, (PVOID)(cur ? cur + 0x10 : 0x11), (PVOID)cur);
+        if (was == cur) return TRUE;
+        cur = was;
     }
     return FALSE;
 }
@@ -723,8 +729,7 @@ VX_EXPORT NTSTATUS NTAPI vx_RtlDeriveCapabilitySidsFromName(const UNICODE_STRING
     DWORD saved = GetLastError();
     VX_TRACE("RtlDeriveCapabilitySidsFromName");
     if (!name || !name->Buffer || !name->Length || !cap_grp || !cap_sid) return (NTSTATUS)0xC000000DL;
-    adv = GetModuleHandleW(L"advapivx.dll");
-    if (!adv) adv = LoadLibraryW(L"advapivx.dll");
+    adv = own_dll(L"advapivx.dll");
     fn = adv ? (derive_fn)(void *)GetProcAddress(adv, "DeriveCapabilitySidsFromName") : NULL;
     if (!fn) { SetLastError(saved); return (NTSTATUS)0xC0000002L; }
     w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, name->Length + sizeof(WCHAR));
@@ -866,6 +871,11 @@ VX_EXPORT ULONG NTAPI vx_RtlGetSuiteMask(void)
 VX_EXPORT BOOLEAN NTAPI vx_RtlIsProcessorFeaturePresent(ULONG f)
 {
     VX_TRACE("RtlIsProcessorFeaturePresent");
+    {   /* kernelvx's, where it is loaded: it knows the newer ones too */
+        HMODULE k = GetModuleHandleW(L"kernelvx.dll");
+        BOOL (WINAPI *p)(DWORD) = k ? (void *)GetProcAddress(k, "IsProcessorFeaturePresent") : NULL;
+        if (p) return (BOOLEAN)p(f);
+    }
     return f < 64 && *(volatile BYTE *)(ULONG_PTR)(VX_KUSER + 0x274 + f);   /* ProcessorFeatures[64] */
 }
 

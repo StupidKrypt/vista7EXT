@@ -432,6 +432,6 @@ BOOL WINAPI DllMainCRTStartup(HINSTANCE inst, DWORD reason, LPVOID reserved)
         }
         if (n && n < MAX_PATH) { g_gecko = xul_beside(exe); qt6_gdi_fonts(exe); }
         setup_webview2();
-    }
+    } else if (reason == DLL_PROCESS_DETACH) vt_end();
     return TRUE;
 }

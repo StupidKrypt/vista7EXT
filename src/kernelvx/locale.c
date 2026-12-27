@@ -210,14 +210,13 @@ typedef struct { LONG Bias, StandardBias, DaylightBias; SYSTEMTIME StandardDate,
 
 static void read_sz(HKEY k, const WCHAR *v, WCHAR *out, DWORD cch)
 {
-    DWORD cb, type;
+    WCHAR b[128];                                      /* (a name can be longer than the field, or fill it: then it is cut) */
+    DWORD cb = sizeof(b) - sizeof(WCHAR), type;
     if (!cch) return;
-    cb = (cch - 1) * sizeof(WCHAR);
     out[0] = 0;
-    if (!RegQueryValueExW(k, v, NULL, &type, (BYTE *)out, &cb) && type == REG_SZ) {
-        DWORD wch = cb / sizeof(WCHAR);
-        out[wch < cch ? wch : cch - 1] = 0;
-    } else out[0] = 0;
+    if (RegQueryValueExW(k, v, NULL, &type, (BYTE *)b, &cb) || type != REG_SZ) return;
+    b[cb / sizeof(WCHAR)] = 0;
+    vx_wcscpyn(out, b, cch);
 }
 
 #if VX_OS < 602
@@ -281,38 +280,48 @@ VX_EXPORT DWORD WINAPI vx_GetDynamicTimeZoneInformationEffectiveYears(const PDYN
 #endif
 
 /* ---- EnumSystemGeoNames / SetUserGeoName (Windows 10 1709+) ---------------- */
-typedef struct {
-    BOOL (CALLBACK *proc)(PWSTR, LPARAM);
-    LPARAM data;
-} geo_enum_ctx;
+typedef struct { GEOID *ids; int n, cap; BOOL lost; } geo_enum_ctx;
 
 static SRWLOCK g_geo_enum_lock = SRWLOCK_INIT;
 static geo_enum_ctx *g_geo_enum_cur;
 
 static BOOL CALLBACK geo_enum_tramp(GEOID id)
 {
-    WCHAR iso[16];
-    if (!g_geo_enum_cur || !g_geo_enum_cur->proc) return FALSE;
-    if (GetGeoInfoW(id, GEO_ISO2, iso, 16, 0) > 0 && iso[0])
-        return g_geo_enum_cur->proc(iso, g_geo_enum_cur->data);
-    if (GetGeoInfoW(id, GEO_ISO_UN_NUMBER, iso, 16, 0) > 0 && iso[0])
-        return g_geo_enum_cur->proc(iso, g_geo_enum_cur->data);
+    geo_enum_ctx *c = g_geo_enum_cur;
+    if (c->n == c->cap) {
+        int cap = c->cap ? c->cap * 2 : 512;
+        GEOID *p = c->ids ? HeapReAlloc(GetProcessHeap(), 0, c->ids, cap * sizeof(*p)) : HeapAlloc(GetProcessHeap(), 0, cap * sizeof(*p));
+        if (!p) { c->lost = TRUE; return FALSE; }
+        c->ids = p;
+        c->cap = cap;
+    }
+    c->ids[c->n++] = id;
     return TRUE;
 }
 
+/* (the program is called without the lock: it may ask for the names again) */
 VX_EXPORT BOOL WINAPI vx_EnumSystemGeoNames(GEOCLASS cls, BOOL (CALLBACK *proc)(PWSTR, LPARAM), LPARAM data)
 {
     geo_enum_ctx ctx;
+    WCHAR iso[16];
     BOOL r;
+    DWORD e;
+    int i;
     VX_TRACE("EnumSystemGeoNames");
     if (!proc) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    ctx.proc = proc;
-    ctx.data = data;
+    vx_memset(&ctx, 0, sizeof(ctx));
     AcquireSRWLockExclusive(&g_geo_enum_lock);
     g_geo_enum_cur = &ctx;
     r = EnumSystemGeoID(cls, 0, geo_enum_tramp);
+    e = GetLastError();
     g_geo_enum_cur = NULL;
     ReleaseSRWLockExclusive(&g_geo_enum_lock);
+    if (ctx.lost) { r = FALSE; e = ERROR_NOT_ENOUGH_MEMORY; }
+    for (i = 0; r && i < ctx.n; i++)
+        if ((GetGeoInfoW(ctx.ids[i], GEO_ISO2, iso, 16, 0) > 0 && iso[0]) || (GetGeoInfoW(ctx.ids[i], GEO_ISO_UN_NUMBER, iso, 16, 0) > 0 && iso[0]))
+            if (!proc(iso, data)) break;
+    if (ctx.ids) HeapFree(GetProcessHeap(), 0, ctx.ids);
+    if (!r) SetLastError(e);
     return r;
 }
 

@@ -389,11 +389,12 @@ VX_EXPORT BOOL WINAPI vx_GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HAN
         DWORD cap = MAX_PATH + 8;
         DWORD n = GetFinalPathNameByHandleW(h, use, cap, VOLUME_NAME_NONE);
         if (!n) return FALSE;
-        if (n >= cap) {
-            dyn = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)(n + 1) * sizeof(WCHAR));
-            if (!dyn) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        while (n >= cap) {                               /* (again if it was renamed to a longer one meanwhile) */
+            if (dyn) HeapFree(GetProcessHeap(), 0, dyn);
+            cap = n + 1;
+            if (!(dyn = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cap * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
             use = dyn;
-            n = GetFinalPathNameByHandleW(h, use, n + 1, VOLUME_NAME_NONE);
+            n = GetFinalPathNameByHandleW(h, use, cap, VOLUME_NAME_NONE);
             if (!n) { DWORD e2 = GetLastError(); HeapFree(GetProcessHeap(), 0, dyn); SetLastError(e2); return FALSE; }
         }
         if (size < 4 + n * sizeof(WCHAR)) {
