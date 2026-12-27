@@ -95,9 +95,12 @@ static SIZE_T linked_path(const WCHAR *path, SIZE_T n, WCHAR *out)
         static WCHAR drive_dev[26][80];
         static USHORT drive_len[26];
         static BOOL drive_init;
+        BOOL fresh = FALSE;
+    again:
         if (!drive_init) {
             for (c = 'A'; c <= 'Z'; c++) {
                 t[4] = c; t[5] = ':';
+                drive_len[c - 'A'] = 0;
                 ustr(&us, t, 6);
                 InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
                 if (NtOpenSymbolicLinkObject(&h, SYMBOLIC_LINK_QUERY, &oa) >= 0) {
@@ -109,7 +112,7 @@ static SIZE_T linked_path(const WCHAR *path, SIZE_T n, WCHAR *out)
                     NtClose(h);
                 }
             }
-            drive_init = TRUE;
+            drive_init = fresh = TRUE;
         }
         for (c = 'A'; c <= 'Z'; c++) {
             len = drive_len[c - 'A'];
@@ -124,6 +127,7 @@ static SIZE_T linked_path(const WCHAR *path, SIZE_T n, WCHAR *out)
             trace_w("real path", out, n + 2);
             return n + 2;
         }
+        if (!fresh) { drive_init = FALSE; goto again; }          /* a disk that came later */
     }
     return 0;
 }

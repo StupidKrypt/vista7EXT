@@ -52,6 +52,8 @@ BOOL key_dword(HANDLE k, const WCHAR *name, ULONG *v);
 BOOL is_file(const UNICODE_STRING *full, const WCHAR *name);   /* a path that ends in this file name (lower case) */
 BOOL in_windows(const UNICODE_STRING *full);            /* (no name: TRUE) */
 LDR_DATA_TABLE_ENTRY *find_module(const WCHAR *name);   /* (lower case) */
+BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need);       /* imports.c: that much is inside the image */
+BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz);
 IMAGE_DATA_DIRECTORY *directories(BYTE *base);          /* of a loaded image; NULL: it is none */
 BOOL env_set(const WCHAR *name);
 BOOL in_program_dir(const char *name);       /* imports.c: is <name> in the .exe's folder? */

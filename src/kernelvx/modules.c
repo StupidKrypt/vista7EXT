@@ -636,7 +636,11 @@ static BOOL private_dll(LPCWSTR name, WCHAR *out, BOOL allow_load)
         if (ol == bl && ieq_w(base, g_newdll[i].orig, bl)) {
             /* (a process whose sandbox is closed can look at no file, but it may have it already) */
             vx_wcscatn(out, g_newdll[i].priv, MAX_PATH);
-            if (in_sandbox() && GetModuleHandleW(out)) return TRUE;
+            if (in_sandbox() || !allow_load) {
+                BOOL loaded = GetModuleHandleW(out) != NULL;
+                if (loaded && in_sandbox()) return TRUE;
+                if (!loaded && !allow_load) return FALSE;             /* (only what is loaded counts: the disk need not be asked) */
+            }
             out[sl + 1] = 0;
             vx_wcscatn(out, g_newdll[i].orig, MAX_PATH);
             if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return FALSE;

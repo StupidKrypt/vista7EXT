@@ -785,8 +785,9 @@ void vxp_arrive(const WCHAR *path, BOOL on)
     HKEY k;
     BOOL listed = arriving_as(path, &was);
     if (on) {
-        if (!vxp_enabled() || !ends_with(path, L".exe") || vxp_windows_name(exe) || vxp_memory_registered(path)) return;
+        if (!vxp_enabled()) return;
         if (listed && was != '?') return;                         /* (every write to it says so again) */
+        if (!ends_with(path, L".exe") || vxp_windows_name(exe) || vxp_memory_registered(path)) return;
         kind = header_kind(path);
         if (listed && !kind) return;
         if (!runner_line(kind == 'c', exe, runner, RUNNER_MAX)) return;

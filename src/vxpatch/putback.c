@@ -19,13 +19,13 @@ static BOOL same_file_header(const BYTE *a, const BYTE *b, DWORD size)
 /* Is the file (d, size) the backup b itself, or b with VistaExt's changes?
  * Patching changes a few bytes only (DLL names, bound imports, checksum). A
  * program update changes the size, the file header or far more bytes: then b
- * is outdated. */
-static BOOL same_but_patched(const BYTE *d, DWORD size, const WCHAR *b)
+ * is outdated. -1: b cannot be read now, so nothing is known. */
+static int same_but_patched(const BYTE *d, DWORD size, const WCHAR *b)
 {
     DWORD bsize, i, diff = 0;
     BYTE *o = read_file(b, &bsize);
     BOOL ok;
-    if (!o) return FALSE;
+    if (!o) return -1;
     ok = bsize == size && same_file_header(d, o, size);
     /* 8 bytes at a time; only a differing block is counted byte by byte */
     for (i = 0; ok && i + 8 <= size; i += 8)
@@ -222,9 +222,11 @@ int vxp_original_back(const WCHAR *path, vxp_log_fn fn, void *ctx)
      * before both files are read, which can be hundreds of megabytes */
     attr = unprotect(path);
     if (!writable_now(path)) goto failed;
-    if ((d = read_file(path, &size))) {
-        BOOL ours = same_but_patched(d, size, b);
+    if (!(d = read_file(path, &size))) goto failed;          /* (not known to be the one that was changed) */
+    {
+        int ours = same_but_patched(d, size, b);
         release_file(d);
+        if (ours < 0) goto failed;                           /* (the only original: kept, and tried again) */
         if (!ours) {
             /* updated or reinstalled since it was patched: the backup is an
              * older version, so putting it back would downgrade the program */

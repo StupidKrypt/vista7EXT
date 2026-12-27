@@ -353,7 +353,7 @@ static void rename_import(BYTE *base, DWORD name_rva, const char *to)
     poke_batch(dll, to, slen(to) + 1);
 }
 
-static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
+BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
 {
     return rva && rva < img_sz && need <= img_sz - rva;
 }
@@ -362,7 +362,7 @@ static BOOL rva_ok(DWORD img_sz, DWORD rva, DWORD need)
  * program the table cannot be read either: Windows makes the header of one "for any processor" a 64-bit one, and the
  * table stays the 32-bit one of the file. (ShareX 21 on 8 and 8.1: what follows the table of Avalonia.HarfBuzz.dll led
  * to a page that is not there. Windows went on after that fault, with rewrite's lock held for good.) */
-static BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz)
+BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD ndir, DWORD img_sz)
 {
     return ndir > 14 && dir[14].Size >= sizeof(IMAGE_COR20_HEADER) && rva_ok(img_sz, dir[14].VirtualAddress, sizeof(IMAGE_COR20_HEADER)) &&
            (((const IMAGE_COR20_HEADER *)(base + dir[14].VirtualAddress))->Flags & COMIMAGE_FLAGS_ILONLY);
@@ -477,7 +477,13 @@ static void rewrite_image(BYTE *base)
 void rewrite(BYTE *base)
 {
     static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
-    RtlAcquireSRWLockExclusive(&lock);
+    static void *volatile owner;
+    void *me = NtCurrentTeb();
+    /* An image that could not be read (its drive was taken away) ends rewrite_image with an exception, which Windows'
+     * loader catches: this thread has the lock still, and would wait for itself at the next DLL. */
+    if (owner != me) RtlAcquireSRWLockExclusive(&lock);
+    owner = me;
     rewrite_image(base);
+    owner = NULL;
     RtlReleaseSRWLockExclusive(&lock);
 }

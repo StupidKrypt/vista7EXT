@@ -1281,10 +1281,16 @@ static BOOL module_guarded(HMODULE m)
 }
 /* the program and the code at ip. VirtualQuery only for a module's first instruction: Vista goes through all pages
  * of the section for it, 0.26 ms for 41 MB of code (Counter-Strike 2's phonon.dll), a hundred times the rest. */
+static volatile LONG g_folder;                      /* the program's folder was looked through: nothing there */
+static BOOL guard_folder(void);
 static BOOL guarded(ULONG_PTR ip)
 {
     MEMORY_BASIC_INFORMATION mi;
     if (g_off) return TRUE;
+    if (!g_folder) {                                /* (at the first AVX instruction: hardly a program has one, and a folder can be big) */
+        if (guard_folder()) { g_off = 1; return TRUE; }
+        g_folder = 1;
+    }
     if (module_guarded(GetModuleHandleW(NULL))) { g_off = 1; return TRUE; }
     if (known_fine(ip)) return FALSE;
     if (!VirtualQuery((void *)ip, &mi, sizeof(mi))) return TRUE;
@@ -1305,24 +1311,29 @@ static void CALLBACK on_dll(ULONG why, const dll_note *n, void *ctx)
     name[i] = 0;
     if (guard_name(name)) g_off = 1;
 }
-/* one is there already, or its files are beside the program */
-static BOOL guard_near(void)
+/* one is there already */
+static BOOL guard_loaded(void)
+{
+    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
+    LIST_ENTRY *e;
+    for (e = ldr->InLoadOrderModuleList.Flink; e != &ldr->InLoadOrderModuleList; e = e->Flink) {
+        LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if (m->BaseDllName.Buffer && guard_name(m->BaseDllName.Buffer)) return TRUE;
+    }
+    return FALSE;
+}
+/* its files are beside the program */
+static BOOL guard_folder(void)
 {
     WCHAR p[MAX_PATH];
     WIN32_FIND_DATAW fd;
     HANDLE h;
     BOOL found = FALSE;
-    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
-    LIST_ENTRY *e;
     DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
-    for (e = ldr->InLoadOrderModuleList.Flink; e != &ldr->InLoadOrderModuleList; e = e->Flink) {
-        LDR_DATA_TABLE_ENTRY *m = CONTAINING_RECORD(e, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
-        if (m->BaseDllName.Buffer && guard_name(m->BaseDllName.Buffer)) return TRUE;
-    }
     if (!n || n >= MAX_PATH - 2) return TRUE;
     while (n && p[n - 1] != '\\') n--;
     p[n] = '*'; p[n + 1] = 0;
-    if ((h = FindFirstFileW(p, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
+    if ((h = FindFirstFileW(p, &fd)) == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;      /* (cannot be told) */
     do found = guard_name(fd.cFileName) || !vx_wcsicmp(fd.cFileName, L"start_protected_game.exe"); while (!found && FindNextFileW(h, &fd));
     FindClose(h);
     return found;
@@ -1444,7 +1455,12 @@ void avx_start(void)
     if (r[2] & 1 << 27) __asm__ volatile(".byte 0x0F, 0x01, 0xD0" : "=a"(lo), "=d"(hi) : "c"(0));     /* XGETBV */
     if ((lo & 6) == 6 && (r[2] & 1 << 28)) return;  /* Windows and the processor have AVX */
     if (GetEnvironmentVariableW(L"VX_NO_AVXEMU", NULL, 0)) return;
-    if (!notify || guard_near() || notify(0, (void *)on_dll, NULL, &cookie)) return;
+    if (!notify || guard_loaded()) return;
+    if (in_sandbox()) {                             /* (it can look at no folder later) */
+        if (guard_folder()) return;
+        g_folder = 1;
+    }
+    if (notify(0, (void *)on_dll, NULL, &cookie)) return;
     if ((g_fls = FlsAlloc(free_uppers)) == FLS_OUT_OF_INDEXES || !avx_init()) return;
     AddVectoredExceptionHandler(1, avx_exception);
 }
