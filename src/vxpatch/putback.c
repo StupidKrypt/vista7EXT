@@ -123,6 +123,7 @@ int vxp_restore_all(vxp_log_fn fn, void *ctx, int *failed)
     /* programs redirected in memory: their Image File Execution Options name
      * vxload.dll, which the uninstaller deletes next */
     if (!bad) count += mem_unregister_under(NULL, FALSE, fn, ctx, &left);
+    if (!bad && !left) vxp_sweep();
     if (failed) *failed = bad + left;
     return count;
 }

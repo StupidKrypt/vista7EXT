@@ -950,6 +950,7 @@ static int set_up(job *j, DWORD flags, BOOL newer)
         vxlog(j->log, L"  could not write VistaExt's settings. Run as administrator.");
         return -1;
     }
+    mem_repair(j->path);                    /* (a tool may have taken a part of it away) */
     return newer && vxp_renew_start(j->path);
 }
 

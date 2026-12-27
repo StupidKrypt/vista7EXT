@@ -170,63 +170,66 @@ static BOOL runner_set(HKEY k, const WCHAR *runner)
     return !RegSetValueExW(k, L"Debugger", 0, REG_SZ, (const BYTE *)runner, (DWORD)((vx_wcslen(runner) + 1) * sizeof(WCHAR)));
 }
 
-/* runner: the program's entry "Debugger", NULL: none needed */
+/* the entry's VerifierDlls with vxload.dll in it: put there, or taken out */
+static void verifier_dll(HKEY k, BOOL on)
+{
+    WCHAR dl[600];
+    DWORD type, cb = sizeof(dl) - 16 * sizeof(WCHAR);       /* (room for one more name) */
+    LONG e = RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb);
+    if (e ? e != ERROR_FILE_NOT_FOUND : type != REG_SZ) return;     /* another tool's, longer than this or not text: left alone */
+    dl[e ? 0 : cb / sizeof(WCHAR)] = 0;
+    if (list_drop(dl, L"vxload.dll", !on) == on) return;    /* (as it should be) */
+    if (on) vx_wcscatn(dl, dl[0] ? L" vxload.dll" : L"vxload.dll", 600);
+    if (dl[0]) RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)dl, (DWORD)((vx_wcslen(dl) + 1) * sizeof(WCHAR)));
+    else RegDeleteValueW(k, L"VerifierDlls");
+}
+
+/* Is the entry VistaExt's? One without the mark whose VerifierDlls names vxload.dll is, too: nobody else writes that
+ * name (up to Beta 1.9.2 test 3 the mark came last, and was missing when the service was stopped in between). */
+static BOOL ours(HKEY k, BOOL *marked)
+{
+    WCHAR dl[600];
+    DWORD v, type, cb = sizeof(dl) - sizeof(WCHAR);
+    if ((*marked = qdword(k, L"VistaExt", &v))) return TRUE;
+    if (RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb) || type != REG_SZ) return FALSE;
+    dl[cb / sizeof(WCHAR)] = 0;
+    return list_drop(dl, L"vxload.dll", FALSE);
+}
+
+/* VistaExt can be stopped between any two of these writes. So what undo needs is written first (what was there, then
+ * the mark), and removed last; an entry with the mark that lacks something is made whole by the next registration.
+ * runner: the program's entry "Debugger", NULL: none needed */
 static void ifeo_set(const WCHAR *exe, REGSAM view, BOOL on, const WCHAR *runner)
 {
-    WCHAR key[MAX_PATH + 100], dl[600];
+    WCHAR key[MAX_PATH + 100];
     HKEY k;
     DWORD v, type, cb;
+    BOOL marked, mine;
     vx_wcscpyn(key, VX_IFEO, MAX_PATH + 100);
     vx_wcscatn(key, exe, MAX_PATH + 100);
     if (on) {
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, NULL, &k, NULL)) return;
-        if (qdword(k, L"VistaExt", &v)) {                                 /* verify/repair IFEO verifier flags if stripped */
-            if (!qdword(k, L"GlobalFlag", &v) || !(v & FLG_APPLICATION_VERIFIER))
-                sdword(k, L"GlobalFlag", (qdword(k, L"GlobalFlag", &v) ? v : 0) | FLG_APPLICATION_VERIFIER);
-            cb = sizeof(dl) - 2 * sizeof(WCHAR);
-            if (RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb) || type != REG_SZ)
-                RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)L"vxload.dll", sizeof(L"vxload.dll"));
-            else {
-                dl[cb / sizeof(WCHAR)] = 0;
-                if (!list_drop(dl, L"vxload.dll", FALSE)) {
-                    vx_wcscatn(dl, dl[0] ? L" vxload.dll" : L"vxload.dll", 600);
-                    RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)dl, (DWORD)((vx_wcslen(dl) + 1) * sizeof(WCHAR)));
-                }
-            }
-            if (runner) runner_set(k, runner);
-            RegCloseKey(k);
-            return;
+        mine = ours(k, &marked);
+        if (!marked) {
+            if (!mine && qdword(k, L"GlobalFlag", &v)) sdword(k, L"VistaExtPrevGlobalFlag", v);
+            sdword(k, L"VistaExt", 1);
         }
-        if (qdword(k, L"GlobalFlag", &v)) { sdword(k, L"VistaExtPrevGlobalFlag", v); v |= FLG_APPLICATION_VERIFIER; }
-        else v = FLG_APPLICATION_VERIFIER;
-        sdword(k, L"GlobalFlag", v);
-        cb = sizeof(dl) - 2 * sizeof(WCHAR);
-        if (!RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb) && type == REG_SZ) {
-            dl[cb / sizeof(WCHAR)] = 0;
-            if (!list_drop(dl, L"vxload.dll", FALSE)) {
-                vx_wcscatn(dl, dl[0] ? L" vxload.dll" : L"vxload.dll", 600);
-                RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)dl, (DWORD)((vx_wcslen(dl) + 1) * sizeof(WCHAR)));
-            }
-        } else
-            RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)L"vxload.dll", sizeof(L"vxload.dll"));
+        if (!qdword(k, L"GlobalFlag", &v)) v = 0;
+        if (!(v & FLG_APPLICATION_VERIFIER)) sdword(k, L"GlobalFlag", v | FLG_APPLICATION_VERIFIER);
+        verifier_dll(k, TRUE);
         /* any value turns off the verifier's own default checks (heap, handles, locks) */
-        if (!qdword(k, L"VerifierFlags", &v)) { sdword(k, L"VerifierFlags", 0x80000000); sdword(k, L"VistaExtSetVerifierFlags", 1); }
-        sdword(k, L"VistaExt", 1);
+        if (!qdword(k, L"VerifierFlags", &v)) { sdword(k, L"VistaExtSetVerifierFlags", 1); sdword(k, L"VerifierFlags", 0x80000000); }
         if (runner) runner_set(k, runner);
         RegCloseKey(k);
         return;
     }
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
-    if (!qdword(k, L"VistaExt", &v)) { RegCloseKey(k); return; }          /* not ours */
+    if (!ours(k, &marked)) { RegCloseKey(k); return; }
     if (qdword(k, L"VistaExtPrevGlobalFlag", &v)) sdword(k, L"GlobalFlag", v);
     else RegDeleteValueW(k, L"GlobalFlag");
-    cb = sizeof(dl) - 2 * sizeof(WCHAR);
-    if (!RegQueryValueExW(k, L"VerifierDlls", NULL, &type, (BYTE *)dl, &cb) && type == REG_SZ) {
-        dl[cb / sizeof(WCHAR)] = 0;
-        list_drop(dl, L"vxload.dll", TRUE);
-        if (dl[0]) RegSetValueExW(k, L"VerifierDlls", 0, REG_SZ, (const BYTE *)dl, (DWORD)((vx_wcslen(dl) + 1) * sizeof(WCHAR)));
-        else RegDeleteValueW(k, L"VerifierDlls");
-    }
+    /* (without the mark nobody noted who wrote it: VistaExt's value then) */
+    if (!marked && qdword(k, L"VerifierFlags", &v) && v == 0x80000000) RegDeleteValueW(k, L"VerifierFlags");
+    verifier_dll(k, FALSE);
     if (qdword(k, L"VistaExtSetVerifierFlags", &v)) RegDeleteValueW(k, L"VerifierFlags");
     if (qdword(k, L"VistaExtSetDebugger", &v)) {
         WCHAR now[RUNNER_MAX];
@@ -341,7 +344,7 @@ BOOL vxp_memory_setup(const WCHAR *path)
 }
 
 /* another registered program with the same file name (IFEO is shared) */
-static BOOL name_still_used(const WCHAR *exe)
+static BOOL name_still_used(const WCHAR *exe, const WCHAR *but)
 {
     HKEY k;
     WCHAR name[MAX_PATH + 8];
@@ -351,7 +354,7 @@ static BOOL name_still_used(const WCHAR *exe)
     for (i = 0; !used; i++) {
         n = MAX_PATH + 8;
         if (RegEnumValueW(k, i, name, &n, NULL, NULL, NULL, NULL)) break;
-        if (!vx_wcsicmp(file_part(name), exe)) used = TRUE;
+        if (vx_wcsicmp(name, but) && !vx_wcsicmp(file_part(name), exe)) used = TRUE;
     }
     RegCloseKey(k);
     return used;
@@ -425,10 +428,9 @@ void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     if (on && vxp_windows_name(file_part(path))) return;      /* never (see above) */
     run = on && runner_for(path, runner, RUNNER_MAX);          /* (read as whoever asked for it) */
     imp = vxp_unimpersonate();
-    for (i = 0; i < nv; i++) {
+    for (i = 0; on && i < nv; i++) {
         if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, NULL, 0, KEY_SET_VALUE | v[i], NULL, &k, NULL)) continue;
-        if (on) RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)data, (DWORD)((vx_wcslen(data) + 1) * sizeof(WCHAR)));
-        else RegDeleteValueW(k, path);
+        RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)data, (DWORD)((vx_wcslen(data) + 1) * sizeof(WCHAR)));
         RegCloseKey(k);
     }
     if (on) {
@@ -439,8 +441,25 @@ void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data)
     }
     /* while VistaExt is switched off, only the list is kept: the switch
      * writes the Image File Execution Options when it is turned on again */
-    if ((on && vxp_enabled()) || (!on && !name_still_used(file_part(path))))
+    if ((on && vxp_enabled()) || (!on && !name_still_used(file_part(path), path)))
         for (i = 0; i < nv; i++) ifeo_set(file_part(path), v[i], on, run ? runner : NULL);
+    for (i = 0; !on && i < nv; i++) {            /* (off the list last: it is how the entry is found again) */
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_MEMORY, 0, KEY_SET_VALUE | v[i], &k)) continue;
+        RegDeleteValueW(k, path);
+        RegCloseKey(k);
+    }
+    vxp_reimpersonate(imp);
+}
+
+/* registered already: what is missing of its Image File Execution Options comes back */
+void mem_repair(const WCHAR *path)
+{
+    REGSAM v[2];
+    int nv = reg_views(v), i;
+    HANDLE imp;
+    if (!vxp_enabled() || vxp_windows_name(file_part(path)) || !vxp_memory_registered(path)) return;
+    imp = vxp_unimpersonate();
+    for (i = 0; i < nv; i++) ifeo_set(file_part(path), v[i], TRUE, NULL);
     vxp_reimpersonate(imp);
 }
 
@@ -695,7 +714,6 @@ static void leave_ifeo(const WCHAR *exe, REGSAM view)
     vx_wcscatn(key, exe, MAX_PATH + 100);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &k)) return;
     if (!qdword(k, L"VistaExtArriving", &mark)) { RegCloseKey(k); return; }
-    RegDeleteValueW(k, L"VistaExtArriving");
     RegDeleteValueW(k, VX_IFEO_REDIST);
     vx_memset(now, 0, sizeof(now));
     if (!runner_needed(exe) && qdword(k, L"VistaExtSetDebugger", &v) &&
@@ -703,6 +721,7 @@ static void leave_ifeo(const WCHAR *exe, REGSAM view)
         RegDeleteValueW(k, L"Debugger");
         RegDeleteValueW(k, L"VistaExtSetDebugger");
     }
+    RegDeleteValueW(k, L"VistaExtArriving");       /* (last: how the entry is found again) */
     if (mark == 2 && !RegQueryInfoKeyW(k, NULL, NULL, NULL, &nk, NULL, NULL, &nv, NULL, NULL, NULL, NULL) && !nk && !nv) {
         HKEY parent;
         RegCloseKey(k);
@@ -783,12 +802,12 @@ void vxp_arrive(const WCHAR *path, BOOL on)
     }
     if (!listed) return;
     imp = vxp_unimpersonate();
+    if (!name_arriving(exe, path))
+        for (i = 0; i < nv; i++) leave_ifeo(exe, v[i]);
     if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_ARRIVING, 0, KEY_SET_VALUE | VX_REG_VIEW, &k)) {
         RegDeleteValueW(k, path);
         RegCloseKey(k);
     }
-    if (!name_arriving(exe, path))
-        for (i = 0; i < nv; i++) leave_ifeo(exe, v[i]);
     vxp_reimpersonate(imp);
 }
 
@@ -817,4 +836,44 @@ BOOL vxp_is_runner(const WCHAR *image)
 {
     WCHAR exe[MAX_PATH + 40];
     return (runner_exe(FALSE, exe) && !vx_wcsicmp(exe, image)) || (runner_exe(TRUE, exe) && !vx_wcsicmp(exe, image));
+}
+
+/* VistaExt goes, and everything listed has been undone: entries that are VistaExt's and that nothing lists (written
+ * or removed half-way when the service was stopped). Left behind, they would name a vxload.dll or vxrun.exe that is
+ * gone, and no program of that name would start any more. */
+void vxp_sweep(void)
+{
+    REGSAM v[2];
+    int nv = reg_views(v), i;
+    HANDLE imp = vxp_unimpersonate();
+    for (i = 0; i < nv; i++) {
+        HKEY root, k;
+        WCHAR name[MAX_PATH + 8], now[RUNNER_MAX];
+        DWORD idx = 0, n, mark, type, cb;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+                          0, KEY_READ | v[i], &root)) continue;
+        while (n = MAX_PATH + 8, !RegEnumKeyExW(root, idx, name, &n, NULL, NULL, NULL, NULL)) {
+            BOOL marked, reg, arr, run = FALSE;
+            idx++;
+            if (RegOpenKeyExW(root, name, 0, KEY_QUERY_VALUE | v[i], &k)) continue;
+            reg = ours(k, &marked);
+            arr = qdword(k, L"VistaExtArriving", &mark);
+            if (!reg && !arr && qdword(k, L"VistaExtSetDebugger", &mark)) {
+                cb = sizeof(now) - sizeof(WCHAR);
+                vx_memset(now, 0, sizeof(now));
+                run = !RegQueryValueExW(k, L"Debugger", NULL, &type, (BYTE *)now, &cb) && names_vxrun(now);
+            }
+            RegCloseKey(k);
+            if (run && !RegOpenKeyExW(root, name, 0, KEY_SET_VALUE | v[i], &k)) {       /* (no mark: as if it were an arrival) */
+                sdword(k, L"VistaExtArriving", 2);
+                RegCloseKey(k);
+            }
+            if (reg) ifeo_set(name, v[i], FALSE, NULL);
+            if (run || arr) leave_ifeo(name, v[i]);
+            if ((reg || run || arr) && RegOpenKeyExW(root, name, 0, KEY_QUERY_VALUE | v[i], &k)) idx--;     /* (gone: the next has its number) */
+            else if (reg || run || arr) RegCloseKey(k);
+        }
+        RegCloseKey(root);
+    }
+    vxp_reimpersonate(imp);
 }

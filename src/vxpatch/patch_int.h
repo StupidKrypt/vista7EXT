@@ -114,6 +114,7 @@ int named_in(const BYTE *d, DWORD size, WCHAR (*out)[64]);      /* the DLL names
 BOOL too_new(const pe *p);                          /* its header asks for a newer Windows */
 const WCHAR *mem_kind(DWORD flags);
 BOOL mem_outranks(const WCHAR *path, const WCHAR *kind);
+void mem_repair(const WCHAR *path);
 void mem_register_as(const WCHAR *path, BOOL on, const WCHAR *data);
 int mem_unregister_under(const WCHAR *prefix, BOOL folder, vxp_log_fn fn, void *ctx, int *left);
 
