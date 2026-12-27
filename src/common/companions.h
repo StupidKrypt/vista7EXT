@@ -242,6 +242,7 @@
     VX_NEWDLL(atlthunk, atlvx) VX_NEWDLL(rtworkq, rtwqvx) VX_NEWDLL(mdmregistration, mdmvx) VX_NEWDLL(wldp, wlvx) /* 8.1's */ \
     VX_NEWDLL(coremessaging, olevx) /* Windows 10's CreateDispatcherQueueController (src/olevx/olevx.c) */ \
     VX_NEWDLL(xaudio2_9, xa2vx)     /* Windows 10's XAudio2: games' sound (src/xa2vx/xa2vx.c) */ \
+    VX_NEWDLL(dbgcore, dbgcvx)      /* Windows 10's crash dumps: Neovim's own dbghelp.dll passes them on to it (src/dbgcvx/dbgcvx.c) */ \
     VX_NEWDLL(icuuc,  icuvx)        /* Windows 10's ICU: Qt 6.11+ (src/icuuc/icuuc.c) */
 
 #endif

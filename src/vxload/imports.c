@@ -365,6 +365,35 @@ static BOOL only_dotnet(const BYTE *base, const IMAGE_DATA_DIRECTORY *dir, DWORD
            (((const IMAGE_COR20_HEADER *)(base + dir[14].VirtualAddress))->Flags & COMIMAGE_FLAGS_ILONLY);
 }
 
+/* A program's own DLL may pass functions on to a DLL this Windows lacks, by a name in its export table: Neovim's
+ * DbgHelp.dll has "dbgcore.MiniDumpWriteDump". It is given VistaExt's there, as in imports. (Copies of Windows' files are
+ * what does this, and they are small; a DLL with thousands of functions is not read through at every start.) */
+static void rename_forwards(BYTE *base, DWORD img_sz, const IMAGE_DATA_DIRECTORY *dir)
+{
+    const IMAGE_EXPORT_DIRECTORY *ed = (const void *)(base + dir->VirtualAddress);
+    const DWORD *f;
+    DWORD i, n;
+    if (!rva_ok(img_sz, dir->VirtualAddress, sizeof(*ed)) || dir->Size > img_sz - dir->VirtualAddress) return;
+    n = ed->NumberOfFunctions;
+    if (!n || n > 1024 || !rva_ok(img_sz, ed->AddressOfFunctions, n * sizeof(DWORD))) return;
+    f = (const void *)(base + ed->AddressOfFunctions);
+    for (i = 0; i < n; i++) {
+        DWORD at = f[i] - dir->VirtualAddress, room = dir->Size - at, k, m;
+        char *s = (char *)base + f[i], dll[32];
+        const char *to;
+        if (at >= dir->Size) continue;                                  /* code */
+        for (k = 0; k < room && k < sizeof(dll) - 5 && s[k] && s[k] != '.'; k++) dll[k] = s[k];
+        if (k >= room || s[k] != '.') continue;
+        dll[k] = '.'; dll[k + 1] = 'd'; dll[k + 2] = dll[k + 3] = 'l'; dll[k + 4] = 0;
+        if (!(to = newdll_target(dll)) || planted(to)) continue;
+        for (m = k; m < room && s[m]; m++) ;                            /* (its end) */
+        if (m >= room || slen(to) - 4 > k) continue;
+        trace("passed on", s, to);
+        poke_batch(s, to, slen(to) - 4);
+        poke_batch(s + slen(to) - 4, s + k, m - k + 1);
+    }
+}
+
 static void rewrite_image(BYTE *base)
 {
     IMAGE_NT_HEADERS *nh = RtlImageNtHeader((HMODULE)base);
@@ -378,6 +407,7 @@ static void rewrite_image(BYTE *base)
     ndir = is64 ? ((IMAGE_NT_HEADERS64 *)nh)->OptionalHeader.NumberOfRvaAndSizes
                 : ((IMAGE_NT_HEADERS32 *)nh)->OptionalHeader.NumberOfRvaAndSizes;
     if (only_dotnet(base, dir, ndir, img_sz)) return;
+    if (ndir > 0) rename_forwards(base, img_sz, &dir[0]);
     if (ndir > 1 && rva_ok(img_sz, dir[1].VirtualAddress, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
         IMAGE_IMPORT_DESCRIPTOR *id = (void *)(base + dir[1].VirtualAddress);
         for (; (ULONG_PTR)((BYTE *)(id + 1) - base) <= img_sz && id->Name; id++) {

@@ -61,6 +61,7 @@ priv_name() {
         vista:dpapi|win7:dpapi)     echo dpvx ;;
         vista:websocket|win7:websocket) echo websockvx ;;
         *:icuuc)                    echo icuvx ;;
+        *:dbgcore)                  echo dbgcvx ;;
         *:xaudio2_9)                echo xa2vx ;;
         vista:kernelbase)           echo kernelvx ;;
         *:atlthunk)                 echo atlvx ;;
@@ -146,6 +147,7 @@ build_arch() {
         # Windows 10's Azure AD join query (no Windows before 10 has it)
         "netvx:$(echo src/netvx/*.c)::-liphlpapi -lsecur32 -lole32 -lkernel32 -ladvapi32"
         # Windows 10's ICU, for Qt 6.11+ (no converters: Qt's own encodings only)
+        "dbgcore:src/dbgcvx/dbgcvx.c::-lkernel32 -ladvapi32" \
         "icuuc:src/icuuc/icuuc.c::-lkernel32 -ladvapi32"
         # DirectWrite + GDI font aliasing & D3DKMT + DWM attributes + DirectComposition across all OSes
         "gdivx:$(echo src/gdivx/*.c)::-lgdi32 -luser32 -lkernel32 -ladvapi32"
