@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-26. Keep this current: a new session starts here.
+Updated 2026-12-27. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -12,7 +12,11 @@ Updated 2026-12-26. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-## Since Beta 1.9.2 test 3 (branch `steam-service`; not released)
+## Released: Beta 1.9.2 test 4, 2026-12-27, on `main`
+
+The full suite passed on all eight VMs with the released build (3,168 checks), as did the Wine and `.msi` suites. The round of
+real programs (Firefox, Claude, GIMP and others) ran on the build before the last change (TLS client certificates), not on the
+released one. Nothing of it has run on a real PC yet.
 
 | What | State |
 |---|---|
@@ -24,6 +28,7 @@ Updated 2026-12-26. Keep this current: a new session starts here.
 | Zoom: window that did not answer (signature checks inside a DLL load wait for each other on Vista and 7) | opens and answers on Vista x64 (VM); joining a meeting not tried. The test for it: Vista, 7 x64 |
 | Anki (.NET start: "CLR error 80004005") on Vista | open |
 | Programs packed with UPX (LZMA; Rufus 4.16) | starts on Vista and 7 x64 (VMs); writing a stick not tried. UPX's NRV methods are not read |
+| A server that asks for a client certificate: told at once, as SChannel does (Vista: sometimes only a broken connection) | VMs of Vista and 7 |
 | Rarely, `QueryPerformanceCounter` stepped back by microseconds when a thread was stopped just while it read the time | corrected; 160 runs under load |
 
 ## Released: Beta 1.9.1 (1.9.1), 2026-12-25, on `main`
