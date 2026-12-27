@@ -505,32 +505,33 @@ __attribute__((noinline)) static BOOL python_qt_native(const WCHAR *exe, natctx 
     static const WCHAR *const packages[] = { L"app_packages\\", L"_internal\\", L"lib\\", L"" };
     static const WCHAR *const qt[] = { L"PyQt6\\Qt6\\bin\\Qt6Core.dll", L"PySide6\\Qt6Core.dll" };
     static WCHAR names[NAMED_MAX][64];
-    WCHAR path[MAX_PATH], w[400];
-    WIN32_FIND_DATAW fd;
-    HANDLE h;
+    WCHAR qtcore[MAX_PATH], path[MAX_PATH], w[400];
     DWORD size;
     BYTE *d;
     int i, n, k;
-    for (i = 0; i < 2; i++) {                              /* python313.dll, beside it or in _internal */
-        vx_wcscpyn(path, nc->appdir, MAX_PATH);
-        vx_wcscatn(path, i ? L"\\_internal\\python3?*.dll" : L"\\python3?*.dll", MAX_PATH);
-        if ((h = FindFirstFileW(path, &fd)) != INVALID_HANDLE_VALUE) break;
-    }
-    if (i == 2) return TRUE;
-    FindClose(h);
+    BOOL python = FALSE;
     for (i = 0; i < (int)(sizeof(packages) / sizeof(packages[0]) * 2); i++) {
-        vx_wcscpyn(path, nc->appdir, MAX_PATH);
-        vx_wcscatn(path, L"\\", MAX_PATH);
-        vx_wcscatn(path, packages[i / 2], MAX_PATH);
-        vx_wcscatn(path, qt[i % 2], MAX_PATH);
-        if (file_exists(path)) break;
+        vx_wcscpyn(qtcore, nc->appdir, MAX_PATH);
+        vx_wcscatn(qtcore, L"\\", MAX_PATH);
+        vx_wcscatn(qtcore, packages[i / 2], MAX_PATH);
+        vx_wcscatn(qtcore, qt[i % 2], MAX_PATH);
+        if (file_exists(qtcore)) break;
     }
     if (i == (int)(sizeof(packages) / sizeof(packages[0]) * 2)) return TRUE;
     if (!(d = read_file(exe, &size))) return TRUE;
     n = named_in(d, size, names);
     release_file(d);
-    for (k = 0; k < n && vx_wcsicmp(names[k], fd.cFileName); k++) ;
-    if (k == n || native_image(path, FALSE, nc, w, 400)) return TRUE;        /* (k == n: another program in that folder) */
+    for (k = 0; k < n && !python; k++) {                   /* python313.dll, beside it or in _internal */
+        if (vx_wcsnicmp(names[k], L"python3", 7)) continue;
+        for (i = 0; i < 2 && !python; i++) {
+            vx_wcscpyn(path, nc->appdir, MAX_PATH);
+            vx_wcscatn(path, i ? L"\\_internal\\" : L"\\", MAX_PATH);
+            vx_wcscatn(path, names[k], MAX_PATH);
+            python = file_exists(path);
+        }
+    }
+    /* (not python: another program in that folder) */
+    if (!python || native_image(qtcore, FALSE, nc, w, 400)) return TRUE;
     say_why(why, cch, L"%s, written in Python, brings Qt6Core.dll, which cannot load on this Windows (%.200s)", file_part(exe), w);
     return FALSE;
 }
