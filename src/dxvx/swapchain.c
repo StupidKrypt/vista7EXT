@@ -219,6 +219,7 @@ static HRESULT STDMETHODCALLTYPE sc_present1(IDXGISwapChain1 *me, UINT sync, UIN
     chain *c = (chain *)dx_find(me);
     static const DXGI_PRESENT_PARAMETERS all;
     HRESULT hr;
+    if (pp && pp->DirtyRectsCount && !pp->pDirtyRects) return DXGI_ERROR_INVALID_CALL;
     if (pp && pp->pScrollRect && c && c->flip == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) {
         if (FAILED(hr = whole_picture(c, pp))) return hr;
         pp = &all;

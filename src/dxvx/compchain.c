@@ -120,6 +120,8 @@ static void drop_window(chain *c)
     c->composed = FALSE;
 }
 
+static const GUID iid_fac_first = { 0x7b7166ec, 0x21c7, 0x44ae, { 0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69 } };     /* IDXGIFactory */
+
 /* the window's own swap chain, at the size of its client area */
 static HRESULT window_chain(chain *c, HWND hwnd, LONG w, LONG h)
 {
@@ -149,12 +151,20 @@ static HRESULT window_chain(chain *c, HWND hwnd, LONG w, LONG h)
     }
     /* DXGI would make Alt+Enter full screen of any window with a swap chain;
      * the program knows of none */
-    c->fac->lpVtbl->MakeWindowAssociation(c->fac, hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
+    {
+        IDXGIFactory *f = NULL;                          /* (the one that made it: dxvx may have taken the device's own) */
+        if (FAILED(c->win->lpVtbl->GetParent(c->win, &iid_fac_first, (void **)&f))) f = NULL;
+        (f ? f : (IDXGIFactory *)c->fac)->lpVtbl->MakeWindowAssociation(f ? f : (IDXGIFactory *)c->fac, hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
+        REL(f);
+    }
     c->win_hwnd = hwnd;
     c->win_w = w;
     c->win_h = h;
     return S_OK;
 }
+
+/* nothing to see: a program that draws one picture for each blank still waits for one */
+static HRESULT nothing_shown(UINT sync) { if (sync) Sleep(15); return S_OK; }
 
 static HRESULT draw(chain *c, UINT sync)
 {
@@ -169,8 +179,8 @@ static HRESULT draw(chain *c, UINT sync)
     hwnd = c->hwnd; at = c->at; clip = c->clip; clipped = c->clipped;
     c->unseen = !hwnd;
     LeaveCriticalSection(&c->where);
-    if (!hwnd || !GetClientRect(hwnd, &client)) { drop_window(c); return S_OK; }
-    if (IsRectEmpty(&client)) return S_OK;                     /* minimized: Windows shows nothing, and the next Present draws again */
+    if (!hwnd || !GetClientRect(hwnd, &client)) { drop_window(c); return nothing_shown(sync); }
+    if (IsRectEmpty(&client)) return nothing_shown(sync);                     /* minimized: Windows shows nothing, and the next Present draws again */
     if (FAILED(hr = window_chain(c, hwnd, client.right, client.bottom))) return hr;
     see_through(c, hwnd);
     if (FAILED(hr = c->win->lpVtbl->GetBuffer(c->win, 0, &iid_tex2d, (void **)&back))) return hr;
