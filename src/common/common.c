@@ -274,9 +274,10 @@ void vx_parse_layer(const WCHAR *s, vx_layer *out)
                 { L"--no-sandbox --disable-gpu --disable-gpu-compositing", VX_CHROMIUM_ARGS },
                 { L"--no-sandbox=1 --disable-gpu --disable-gpu-compositing", VX_CHROMIUM_ARGS },
                 { L"--no-sandbox=1", VX_CHROMIUM_GPU_ARGS },
+                { L"--disable-gpu --disable-gpu-compositing", VX_CHROMIUM_ARGS },       /* (1.8.7 to 1.9.2 test 4) */
             };
             s += 5;
-            for (i = 0; i < 3; i++) {
+            for (i = 0; i < (int)(sizeof(old) / sizeof(old[0])); i++) {
                 SIZE_T w = vx_wcslen(old[i].was);
                 if (vx_wcsnicmp(s, old[i].was, w) || (s[w] && s[w] != ' ')) continue;
                 vx_wcscpyn(out->args, old[i].now, sizeof(out->args) / sizeof(WCHAR));

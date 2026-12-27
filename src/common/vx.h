@@ -117,8 +117,11 @@ int vx_restart_state(void);
  * card: it needs no option, so this one is only a mark, which kernelvx does
  * not hand on. (With either, kernelvx switches Edge's RendererAppContainer off: main.c.) Their sandbox stays on: up to 1.8.6 both began with
  * --no-sandbox=1, and settings saved then are read as these
- * (vx_parse_layer). A --no-sandbox that the user wrote is the user's. */
-#define VX_CHROMIUM_ARGS     L"--disable-gpu --disable-gpu-compositing"
+ * (vx_parse_layer). A --no-sandbox that the user wrote is the user's. Up to 1.9.2 test 4
+ * --disable-gpu-compositing came with --disable-gpu; Chromium draws without the card
+ * after the first alone (gpu_data_manager_impl_private.cc, IsGpuCompositingDisabled), and a
+ * program that reads its switches itself may end at one it does not know (Joplin). */
+#define VX_CHROMIUM_ARGS     L"--disable-gpu"
 #define VX_CHROMIUM_GPU_ARGS L"--vistaext-gpu"
 /* A WebView2 runtime (vxpatch /wv2runtime) has the same setting for its folder. Up to 1.9.0
  * its switches were "BrowserArguments" (handed on in an environment variable that the

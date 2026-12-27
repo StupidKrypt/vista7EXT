@@ -19,7 +19,8 @@ static char  *g_cmdA;
  * token only for Windows 10 (sandbox/features.cc: 1809), Vista and 7 have none, and
  * every page stays empty: no renderer is started (Edge 157, measured on Vista, 7, 8 and
  * 8.1). Without it a renderer is closed in as Chrome's is: restricted token, lowest
- * integrity level, job and desktop of its own. */
+ * integrity level, job and desktop of its own. An Electron program does not get this: it never
+ * has the feature, and some read their switches themselves and end at an unknown one (Joplin). */
 #define NO_CONTAINER L"RendererAppContainer"
 #define FEATURES     L"--disable-features="
 
@@ -49,6 +50,9 @@ static void without_container(WCHAR *line, SIZE_T cch)
     vx_wcscatn(line, NO_CONTAINER, cch);
 }
 
+/* Electron's program has Node's functions for the modules it loads (Joplin, Obsidian, Heroic looked at) */
+static BOOL electron(void) { return GetProcAddress(GetModuleHandleW(NULL), "napi_create_function") != NULL; }
+
 /* <more>: what this Windows needs besides the setting (L"" or " --switch ...") */
 static void build_cmdline(const WCHAR *more)
 {
@@ -59,7 +63,7 @@ static void build_cmdline(const WCHAR *more)
     int na;
     if (!vx_wcsnicmp(args, mark, n) && (!args[n] || args[n] == ' '))        /* (a mark, no option: vx.h) */
         for (args += n; *args == ' '; args++) ;
-    if (!*args && !*more && !chromium) return;
+    if (!*args && !*more && (!chromium || electron())) return;
     cch = 2 * vx_wcslen(orig) + 2 * vx_wcslen(args) + 2 * vx_wcslen(more) + 64;                   /* (their features can be there twice) */
     g_cmdW = HeapAlloc(GetProcessHeap(), 0, cch * sizeof(WCHAR));
     if (!g_cmdW) return;
@@ -72,7 +76,7 @@ static void build_cmdline(const WCHAR *more)
         vx_wcscatn(g_cmdW, args, cch);
     }
     vx_wcscatn(g_cmdW, more, cch);
-    if (chromium) without_container(g_cmdW, cch);
+    if (chromium && !electron()) without_container(g_cmdW, cch);
     if (rest) {
         vx_wcscatn(g_cmdW, L" ", cch);
         vx_wcscatn(g_cmdW, rest, cch);
