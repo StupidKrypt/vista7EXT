@@ -138,26 +138,42 @@ PY
     wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN7' /f /reg:64 >/dev/null 2>&1
     wine "$W/app/vxtest.exe" /expect:6.1.7601 | grep -E 'info|chosen|FAIL'; expect "$out reports Windows 7" 0 ${PIPESTATUS[0]}
     note "$out: Chromium's switches only for a program that is Chromium"
-    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d 'WIN10 ARGS:--disable-gpu' /f /reg:64 >/dev/null 2>&1
     rm -f "$W/app/libcef.dll"
     got=$(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); grep -q 'disable-gpu' <<<"$got"; rc=$?
     # (failed once on 2026-12-24 and in no repeat: say what was there)
     [ $rc = 1 ] || { echo "  seen: $got"; ls -la "$W/app" | grep -i 'cef\|vxtest'; wine reg query 'HKLM\SOFTWARE\VistaExt\Layers' /reg:64; }
     expect "$out a helper in a Chromium folder gets no switches" 1 $rc
     : > "$W/app/libcef.dll"
-    grep -q -- '--disable-gpu --disable-gpu-compositing' <(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); expect "$out a program that names libcef.dll, beside it, gets them" 0 $?
+    grep -q -- '--disable-gpu --disable-features' <(wine "$W/app/vxtest.exe" /cmdline | tr -d '\r'); expect "$out a program that names libcef.dll, beside it, gets them" 0 $?
     # Spotify's command line helpers lie beside it, too, and know nothing of it
     python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); assert b"libcef.dll" in d; open(sys.argv[2], "wb").write(d.replace(b"libcef.dll", b"nothing.at"))' "$W/app/vxtest.exe" "$W/app/vxhelper.exe"
-    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "${APP%vxtest.exe}vxhelper.exe" /d 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing' /f /reg:64 >/dev/null 2>&1
+    wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "${APP%vxtest.exe}vxhelper.exe" /d 'WIN10 ARGS:--disable-gpu' /f /reg:64 >/dev/null 2>&1
     got=$(wine "$W/app/vxhelper.exe" /cmdline | tr -d '\r'); [ -n "$got" ] && ! grep -q 'disable-gpu' <<<"$got"; expect "$out a command line helper beside it that does not, gets none ($got)" 0 $?
     rm -f "$W/app/vxhelper.exe"
     # settings of 1.8.6 and older switched the sandbox off; read as today's, and a user's own switch is the user's
     seen() { wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$APP" /d "$1" /f /reg:64 >/dev/null 2>&1
              got=$(wine "$W/app/vxtest.exe" /cmdline ${3:-} 2>/dev/null | tr -d '\r' | grep -o ' --.*' | tail -1); [ "$got" = "$2" ]; expect "$out setting \"$1\": the program sees \"$2\" ($got)" 0 $?; }
-    seen 'WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing' ' --disable-gpu --disable-gpu-compositing --disable-features=RendererAppContainer'
-    seen 'WIN10 ARGS:--no-sandbox --disable-gpu --disable-gpu-compositing --mine' ' --disable-gpu --disable-gpu-compositing --mine --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--no-sandbox=1 --disable-gpu --disable-gpu-compositing' ' --disable-gpu --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--no-sandbox --disable-gpu --disable-gpu-compositing --mine' ' --disable-gpu --mine --disable-features=RendererAppContainer'
+    # up to 1.9.2 test 4 a second switch went with it, which Chromium knows from the first; Joplin ends at it ("Unknown flag")
+    seen 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing' ' --disable-gpu --disable-features=RendererAppContainer'
+    seen 'WIN10 ARGS:--disable-gpu --disable-gpu-compositing --mine' ' --disable-gpu --mine --disable-features=RendererAppContainer'
     seen 'WIN10 ARGS:--no-sandbox=1' ' --disable-direct-composition --disable-features=RendererAppContainer'
     seen 'WIN10 ARGS:--no-sandbox=1 --mine' ' --mine --disable-direct-composition --disable-features=RendererAppContainer'
+    # an Electron program (it exports Node's functions) never has Edge's feature, and may refuse a switch it does not know
+    printf 'EXPORTS\n  napi_create_function = mainCRTStartup\n' > "$W/obj/el.def"
+    clang "${LF[@]}" -o "$W/app/vxelectron.exe" "$W/obj/vxtest.o" "$W/obj/console.o" "$W/obj/common.o" "$W/obj/trace.o" "$W/obj/pin.o" "$W/obj/format.o" "$W/obj/el.def" \
+        -Wl,--entry=mainCRTStartup -Wl,--subsystem,console:6.0 "$W/obj/libtest_kernel32.a" "$W/obj/libtest_user32.a" \
+        -lkernel32 -luser32 -lshell32 -ladvapi32 -lversion -lntdll -lshlwapi -lole32 -loleaut32 -luuid -lwbemuuid -ldbghelp
+    python3 -I tools/peexp.py "$W/app/vxelectron.exe" exports | grep -q napi_create_function; expect "$out the test's Electron program exports Node's function" 0 $?
+    ELAPP=${APP%vxtest.exe}vxelectron.exe
+    wine "$O/vxpatch.exe" /rewrite /q "$ELAPP" >/dev/null 2>&1
+    for set in '--disable-gpu| --disable-gpu' '--vistaext-gpu| --disable-direct-composition'; do
+        wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$ELAPP" /d "WIN10 ARGS:${set%%|*}" /f /reg:64 >/dev/null 2>&1
+        got=$(wine "$W/app/vxelectron.exe" /cmdline 2>/dev/null | tr -d '\r' | grep -o ' --.*' | tail -1); [ "$got" = "${set##*|}" ]; expect "$out an Electron program sees only \"${set##*|}\" ($got)" 0 $?
+    done
+    wine reg delete 'HKLM\SOFTWARE\VistaExt\Layers' /v "$ELAPP" /f /reg:64 >/dev/null 2>&1; rm -f "$W/app/vxelectron.exe"
     # the program's own list of features stays (the last list counts), and an address that Windows hands over stays whole
     seen 'WIN10 ARGS:--vistaext-gpu' ' --disable-features=A,B --disable-direct-composition --disable-features=A,B,RendererAppContainer' --disable-features=A,B
     seen 'WIN10 ARGS:--vistaext-gpu --mine' ' --mine --disable-direct-composition --disable-features=RendererAppContainer --single-argument http://x/' '--single-argument http://x/'
@@ -185,7 +201,7 @@ PY
     # the runtime gets its switches itself, as every Chromium does: it drops those of the environment
     # when an administrator runs the program (7, 2026-12-23: no --disable-gpu, "GPU process isn't usable")
     RT=$(winepath -w "$W/wv2rt" 2>/dev/null)
-    grep -q 'ARGS:--disable-gpu --disable-gpu-compositing$' <(wine reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$RT\\" /reg:64 2>/dev/null | tr -d '\r')
+    grep -q 'ARGS:--disable-gpu$' <(wine reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$RT\\" /reg:64 2>/dev/null | tr -d '\r')
     expect "$out the WebView2 runtime's folder has Chromium's setting" 0 $?
     grep -q 'no-sandbox' "$W/wv2.txt"; expect "$out nothing switches the WebView2 runtime's sandbox off" 1 $?
     wv2args() { wine reg add 'HKLM\SOFTWARE\VistaExt\WebView2' /v BrowserArguments /d "$1" /f /reg:64 >/dev/null 2>&1

@@ -31,6 +31,8 @@ for /l %%n in (1,1,5) do (
   (echo SHOT brave%%n)>COM1
   "%S%\bin\x64\vmui.exe" list > "%R%\windows-brave%%n.txt" 2>&1
   call :window windows-brave%%n.txt "Example Domain" "Brave: start %%n shows the page"
+  rem (the picture is taken a few seconds after it is asked for)
+  call :wait 6
   taskkill /f /im brave.exe >nul 2>&1
   call :wait 4
 )

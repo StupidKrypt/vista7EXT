@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # "Does it run on this Windows by itself?" (vxpatch /native, src/vxpatch/native.c) for programs whose import table says
 # little: Go (asks for bcryptprimitives!ProcessPrng at start and stops without it), and .NET and Java programs that bring
-# their runtime (the .exe loads hostfxr.dll / jli.dll, that one coreclr.dll / server\jvm.dll). Part of tests/run_wine.sh.
+# their runtime (the .exe loads hostfxr.dll / jli.dll, that one coreclr.dll / server\jvm.dll), and Python programs with Qt 6 (Anki). Part of tests/run_wine.sh.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD; T=${TESTDIR:-$ROOT/out/test}/needs; fail=0
@@ -57,6 +57,11 @@ for a in x64 x86; do
     printf 'LIBRARY jli.dll\nEXPORTS\n  JLI_Launch=Something%s\n' "$([ $a = x86 ] && echo @0)" > "$O/jli.def"
     for d in java javaok; do dll $d/jli.dll "$O/jli.def"; done
     dll java/server/jvm.dll -DLACKS "$O/liblacks.a"; dll javaok/server/jvm.dll
+    for d in py pyok pyin; do i=; [ $d = pyin ] && i=_internal/
+        exe $d/app.exe '-DSAYS="python313.dll"'; exe $d/uninst.exe; dll $d/${i}python313.dll; dll $d/${i}python3.dll; done
+    dll py/app_packages/PyQt6/Qt6/bin/Qt6Core.dll -DLACKS "$O/liblacks.a"; dll pyok/app_packages/PyQt6/Qt6/bin/Qt6Core.dll
+    dll pyin/_internal/PySide6/Qt6Core.dll -DLACKS "$O/liblacks.a"
+    exe nopy/app.exe '-DSAYS="python313.dll"'; dll nopy/app_packages/PyQt6/Qt6/bin/Qt6Core.dll -DLACKS "$O/liblacks.a"
     mkdir -p "$O/upx"; up() { python3 tests/needs/upx.py "$O/upx/$1.exe" $a "${@:2}"; }
     up has ok kernel32.dll:CreateFileW,CloseHandle nowhere.dll:Whatever
     up lacks ok kernel32.dll:CreateFileW,VxNoSuchFunction nowhere.dll:Whatever
@@ -85,6 +90,11 @@ for a in x64 x86; do
         is 0 netok/app.exe ".NET brought along that has all it needs"
         is 1 java/java.exe "Java whose jvm.dll needs more"
         is 0 java/keytool.exe "a program there that does not start Java"
+        is 1 py/app.exe "a Python program whose Qt 6 needs more"
+        is 1 pyin/app.exe "one packed by PyInstaller, with PySide6"
+        is 0 py/uninst.exe "a program there that does not start Python"
+        is 0 pyok/app.exe "a Python program whose Qt 6 has all it needs"
+        is 0 nopy/app.exe "a program without Python beside it"
         is 0 upx/has.exe "a program packed with UPX that has all it needs"
         is 1 upx/lacks.exe "one that needs more, inside"
         is 1 upx/later.exe "one that needs more from its last DLL"

@@ -1,6 +1,6 @@
 @echo off
 rem Programs with a setup, each as someone gets it: the setup in Downloads, run without questions, then the program started.
-rem setups\list.txt, one line each: name;file;arguments of the setup;program (or -: the file is the program)[;the .exe whose window counts]
+rem setups\list.txt, one line each: name;file;arguments of the setup;program (or -: the file is the program)[;the .exe whose window counts, or -[;the program where some Windows have it elsewhere]]
 rem   (.msi files go through msifix, as by double-click)
 rem   VX_VM_NET=1 VX_VM_MEM=6144 vmq.sh setups tests/vm/cases/setups.cmd <vm,...> VistaExtSetup.exe <folder "setups">
 setlocal enableextensions enabledelayedexpansion
@@ -13,12 +13,14 @@ set "T=%USERPROFILE%\Downloads"
 set /a OK=0, BAD=0
 > "%LOG%" ver
 "%UI%" res 1280 1024 >nul 2>&1
+rem (Windows 8.0 starts with its Start screen: a folder window brings the desktop)
+ver | find "6.2." >nul && start "" explorer.exe C:\
 start "" /wait "%S%\VistaExtSetup.exe" /quiet
 taskkill /f /im EOSNotify.exe >nul 2>&1
 if not exist "%T%" md "%T%"
 "%ProgramFiles%\VistaExt\vxctl.exe" runtimes get > "%R%\runtimes.txt" 2>&1
 call :wait 20
-for /f "usebackq tokens=1-5 delims=;" %%a in ("%S%\setups\list.txt") do call :one "%%a" "%%b" "%%c" "%%d" "%%e"
+for /f "usebackq tokens=1-6 delims=;" %%a in ("%S%\setups\list.txt") do call :one "%%a" "%%b" "%%c" "%%d" "%%e" "%%f"
 xcopy "%ProgramData%\VistaExt\*.log" "%R%\vxlogs\" /e /i /q /y >nul 2>&1
 xcopy "%ProgramData%\VistaExt Diagnostics" "%R%\vxdiag\" /e /i /q /y >nul 2>&1
 xcopy "%LOCALAPPDATA%\VistaExt" "%R%\vxuser\" /e /i /q /y >nul 2>&1
@@ -37,7 +39,7 @@ if "%~4"=="-" (set "X=%F%" & goto run)
 rem at most ten minutes for a setup
 if /i "%~x2"==".msi" (start "" "%ProgramFiles%\VistaExt\msifix.exe" /install "%F%" /with !A!) else start "" "%F%" !A!
 set "X="
-for /l %%n in (1,1,120) do if not defined X (call :wait 6 & call :find "%~4")
+for /l %%n in (1,1,120) do if not defined X (call :wait 6 & call :find "%~4" & if not "%~6"=="" call :find "%~6")
 (echo SHOT %N%-setup)>COM1
 if not defined X (set /a BAD+=1 & >> "%LOG%" echo FAIL %N%: not installed & "%UI%" list > "%R%\win-%N%.txt" 2>&1 & tasklist > "%R%\tasks-%N%.txt" & goto :eof)
 rem (its last files, and its end: MSI packages are done when msifix is)
@@ -47,11 +49,13 @@ for /l %%n in (1,1,60) do (tasklist /nh /fi "imagename eq !W!" | find /i "!W:~0,
 call :wait 8
 :run
 for %%p in ("%X%") do set "E=%%~nxp"
-if not "%~5"=="" set "E=%~5"
+if not "%~5"=="" if not "%~5"=="-" set "E=%~5"
 taskkill /f /im "%E%" >nul 2>&1
 call :wait 3
 start "" "%X%"
 call :wait 50
+rem (one that unpacks itself first can take longer: two minutes more at most)
+for /l %%n in (1,1,12) do ("%UI%" list > "%R%\win-%N%.txt" 2>&1 & call :haswin "%E%" "%R%\win-%N%.txt" || call :wait 11)
 (echo SHOT %N%)>COM1
 call :wait 4
 "%UI%" list > "%R%\win-%N%.txt" 2>&1
