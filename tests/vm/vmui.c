@@ -6,6 +6,8 @@
  *   vmui click <title part> <x> <y>      left click, from that window's upper left corner
  *   vmui key <title part> <virtual key>  a key press, with that window in front
  *   vmui close <title part>              WM_CLOSE to it
+ *   vmui watch <seconds>                 every change of the window in front
+ *   vmui front                           the title of the window in front
  *   vmui list                            every visible window: process, class, size,
  *                                        title, and the texts of its child windows
  * <title part> "class:X" compares the window's class instead. */
@@ -189,6 +191,32 @@ int wmain(int argc, WCHAR **argv)
     if (argc == 3 && is(argv[1], L"close")) {
         HWND w = find(argv[2]);
         return w && PostMessageW(w, WM_CLOSE, 0, 0) ? 0 : 2;
+    }
+    if (argc == 3 && is(argv[1], L"watch")) {
+        DWORD from = GetTickCount(), ms = 0, pid;
+        const WCHAR *c;
+        HWND w, last = (HWND)-1, top, lasttop = NULL;
+        WCHAR t[200], k[80];
+        for (c = argv[2]; *c >= '0' && *c <= '9'; c++) ms = ms * 10 + (*c - '0') * 1000;
+        for (; GetTickCount() - from < ms; Sleep(15)) {
+            w = GetForegroundWindow();
+            /* the uppermost ordinary window */
+            for (top = GetTopWindow(NULL); top; top = GetWindow(top, GW_HWNDNEXT))
+                if (IsWindowVisible(top) && !(GetWindowLongW(top, GWL_EXSTYLE) & WS_EX_TOPMOST)) break;
+            if (w == last && top == lasttop) continue;
+            last = w; lasttop = top; pid = 0; t[0] = k[0] = 0;
+            GetWindowThreadProcessId(w, &pid); GetWindowTextW(w, t, 200); GetClassNameW(w, k, 80);
+            con_print(L"%u front: pid %u [%s] %s", GetTickCount() - from, pid, k, t);
+            t[0] = 0; GetWindowTextW(top, t, 200);
+            con_print(L"   uppermost: %s\r\n", t);
+        }
+        return 0;
+    }
+    if (argc == 2 && is(argv[1], L"front")) {
+        WCHAR t[300] = L"";
+        GetWindowTextW(GetForegroundWindow(), t, 300);
+        con_print(L"in front: %s\r\n", t);
+        return 0;
     }
     if (argc == 2 && is(argv[1], L"list")) { EnumWindows(list_cb, 0); return 0; }
     con_write(L"usage: vmui res|wait|gone|click|key|desktop|close|list ... (see vmui.c)\r\n");
