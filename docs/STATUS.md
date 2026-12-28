@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-27. Keep this current: a new session starts here.
+Updated 2026-12-28. Keep this current: a new session starts here.
 
 ## Milestone 1: audit (done, except where noted)
 
@@ -12,12 +12,16 @@ Updated 2026-12-27. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-## After test 4, not released
+## Released: Beta 1.9.2 test 5, 2026-12-28, on `main`
+
+The full suite passed on all eight VMs with the released build (3,168 checks), as did the Wine and `.msi` suites, the special cases
+and the round of real programs. Two programs of that round showed no window, as with test 4: Alacritty (needs OpenGL 3.3) and Python
+(the check starts its program without a window). Nothing of it has run on a real PC yet.
 
 | What | State |
 |---|---|
 | Joplin ended at once with "Unknown flag: --disable-gpu-compositing" (a switch VistaExt gave every Chromium program; test 4 has this) | opens on Vista, 7, 8 and 8.1 x64 (VMs, pictures). With VistaExt's graphics card option on, another switch is still given and Joplin probably refuses that too: not tried |
-| A game that crashes in its own anti-cheat (Multi Theft Auto 1.5.7 on Vista: `netc.dll`) | not worked around; the report and the crash window now say where it stopped and that only its makers can help. VMs of Vista x64 and 7 x86 |
+| A game that crashes in its own anti-cheat (a game made from Multi Theft Auto 1.6, on Vista: `netc.dll`) | not worked around; the report and the crash window now say where it stopped and that only its makers can help. VMs of Vista x64 and 7 x86 |
 | Anki on 8.1: starts by itself, then its Qt 6 finds no `icuuc.dll` | opens on 8.1 x64 (VM, picture of its first window; no deck tried). Rule: `python_qt_native` |
 
 ## Released: Beta 1.9.2 test 4, 2026-12-27, on `main`
