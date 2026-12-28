@@ -14,6 +14,7 @@
 #include "cpufeat.h"
 #include "../common/prereq.h"
 #include "../common/private.h"
+#include "../common/anticheat.h"
 #include <tlhelp32.h>
 #include <sddl.h>
 #include <userenv.h>
@@ -574,6 +575,7 @@ static BOOL needs_ucrt(const WCHAR *miss) { return has_i(miss, L"api-ms-win-crt-
 /* what to do next, for somebody who is not a programmer */
 static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_set, BOOL off_set, const WCHAR *where, text *t)
 {
+    WCHAR guard[64];
     if (p->again && p->refused)
         lines(t, L"Start it again: it refused this Windows. VistaExt only watched it, because it starts here by itself; from now on "
                  L"it tells it the newer Windows you chose.");
@@ -629,6 +631,11 @@ static void advice(const proc *p, int why, const WCHAR *miss, int set, BOOL has_
         lines(t, L"The logs it wrote (folder \"logs\") usually have the reason near their end.");
         if (p->kind == 'w' && !p->again)
             lines(t, L"It ran as it is. If it refused this Windows, right-click it and choose \"Open with VistaExt\".");
+    } else if (why == WHY_CRASH && where && vx_in_anticheat(where, p->exe, guard)) {
+        t_f(t, L"  It stopped in %s, a part of the game's anti-cheat. VistaExt does not change an anti-cheat, and telling the "
+               L"game another version of Windows does not help there.\r\n", guard);
+        lines(t, L"Only the game's maker can make it run on this Windows: ask them, and look on their page which versions of "
+                 L"Windows the game is made for.");
     } else if (!needs_ucrt(miss)) {
         lines(t, L"Try it again told another Windows version: hold Shift, right-click the program, \"VistaExt settings...\".");
         if (why == WHY_CRASH) lines(t, L"If that does not help, an older version of the program often does.");

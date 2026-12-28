@@ -497,6 +497,45 @@ __attribute__((noinline)) static BOOL runtime_native(const WCHAR *exe, natctx *n
     return TRUE;
 }
 
+/* A program in Python that brings Qt 6 (Anki): the .exe starts Python, whose code loads Qt from the folder of its
+ * packages. Qt 6 is made for Windows 10 (its core takes icuuc.dll from there); the .exe and Python itself start
+ * on 8 and 8.1, so nothing else tells. The folders are Briefcase's, PyInstaller's and cx_Freeze's. */
+__attribute__((noinline)) static BOOL python_qt_native(const WCHAR *exe, natctx *nc, WCHAR *why, SIZE_T cch)
+{
+    static const WCHAR *const packages[] = { L"app_packages\\", L"_internal\\", L"lib\\", L"" };
+    static const WCHAR *const qt[] = { L"PyQt6\\Qt6\\bin\\Qt6Core.dll", L"PySide6\\Qt6Core.dll" };
+    static WCHAR names[NAMED_MAX][64];
+    WCHAR qtcore[MAX_PATH], path[MAX_PATH], w[400];
+    DWORD size;
+    BYTE *d;
+    int i, n, k;
+    BOOL python = FALSE;
+    for (i = 0; i < (int)(sizeof(packages) / sizeof(packages[0]) * 2); i++) {
+        vx_wcscpyn(qtcore, nc->appdir, MAX_PATH);
+        vx_wcscatn(qtcore, L"\\", MAX_PATH);
+        vx_wcscatn(qtcore, packages[i / 2], MAX_PATH);
+        vx_wcscatn(qtcore, qt[i % 2], MAX_PATH);
+        if (file_exists(qtcore)) break;
+    }
+    if (i == (int)(sizeof(packages) / sizeof(packages[0]) * 2)) return TRUE;
+    if (!(d = read_file(exe, &size))) return TRUE;
+    n = named_in(d, size, names);
+    release_file(d);
+    for (k = 0; k < n && !python; k++) {                   /* python313.dll, beside it or in _internal */
+        if (vx_wcsnicmp(names[k], L"python3", 7)) continue;
+        for (i = 0; i < 2 && !python; i++) {
+            vx_wcscpyn(path, nc->appdir, MAX_PATH);
+            vx_wcscatn(path, i ? L"\\_internal\\" : L"\\", MAX_PATH);
+            vx_wcscatn(path, names[k], MAX_PATH);
+            python = file_exists(path);
+        }
+    }
+    /* (not python: another program in that folder) */
+    if (!python || native_image(qtcore, FALSE, nc, w, 400)) return TRUE;
+    say_why(why, cch, L"%s, written in Python, brings Qt6Core.dll, which cannot load on this Windows (%.200s)", file_part(exe), w);
+    return FALSE;
+}
+
 static BOOL has_bytes(const BYTE *d, DWORD size, const char *what, DWORD len)
 {
     DWORD i, k;
@@ -572,6 +611,7 @@ static BOOL runs_natively(const WCHAR *exe, WCHAR *why, SIZE_T cch)
     r = native_image(exe, TRUE, &nc, why, cch);
     if (r) r = named_dlls_native(exe, &nc, why, cch);
     if (r) r = runtime_native(exe, &nc, why, cch);
+    if (r) r = python_qt_native(exe, &nc, why, cch);
     if (r) r = go_native(exe, why, cch);
     xfree(nc.seen);
     return r;

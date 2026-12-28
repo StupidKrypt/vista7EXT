@@ -22,6 +22,7 @@
 #include "../common/ui.h"
 #include "../common/refusal.h"
 #include "../common/private.h"
+#include "../common/anticheat.h"
 #include <shellapi.h>
 
 static vx_watch *g_w;
@@ -301,12 +302,13 @@ static void note_window(int r, DWORD ms)
 
 static void show_window(void)
 {
-    static WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60], other[400], why[200], vw[40];
+    static WCHAR head[MAX_PATH + 60], body[2400], quiet[MAX_PATH + 60], other[400], why[400], vw[40];
     static TASKDIALOG_BUTTON b[2];
     TASKDIALOGCONFIG c;
     const WCHAR *version;
     vx_layer l;
     BOOL checked = FALSE;
+    WCHAR guard[64];
     DWORD t0;
     int r;
     vx_effective_layer(g_w->exe, &l);       /* the program's own version, or the global one */
@@ -325,6 +327,11 @@ static void show_window(void)
     c.dwFlags |= TDF_NO_SET_FOREGROUND;         /* (from Windows 8) */
 #endif
     c.cButtons = 2;
+    if (g_w->code == (LONG)g_code && vx_in_anticheat(g_w->where, g_w->exe, guard)) {     /* (no other version helps there) */
+        wsprintfW(why, L"It stopped in %s, a part of the game's anti-cheat. VistaExt does not change an anti-cheat: only the "
+                       L"game's maker can make it run on this Windows.", guard);
+        c.cButtons = 1;
+    }
     c.pButtons = b;
     c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
     c.nDefaultButton = IDCLOSE;
