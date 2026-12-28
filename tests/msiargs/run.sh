@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD; T=${TESTDIR:-$ROOT/out/test}/msiargs; fail=0
-MSI=${MSI:-$ROOT/out/test/msi/modern.msi}; [ -f "$MSI" ] || { echo "FAIL: no $MSI (tests/run_msi.sh makes it)"; exit 1; }
+MSI=${MSI:-${TESTDIR:-$ROOT/out/test}/msi/modern.msi}; [ -f "$MSI" ] || { echo "FAIL: no $MSI (tests/run_msi.sh makes it)"; exit 1; }
 MSI=$(realpath "$MSI")
 export WINEPREFIX=$T/prefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;msiexec.exe=n"
 rm -rf "$T"; mkdir -p "$T"; wineboot -i >/dev/null 2>&1; wineserver -w

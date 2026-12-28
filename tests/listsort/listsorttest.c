@@ -28,9 +28,12 @@ static void reg_set(const WCHAR *key, const WCHAR *name, const WCHAR *val)
     RegCloseKey(k);
 }
 
+static WCHAR g_own[MAX_PATH];                           /* VistaExt's own vxupd.exe, registered for Vista's TLS: never in the list */
+
 static void entries(BOOL add)
 {
     unsigned i;
+    if (g_own[0]) reg_set(VX_REG_ROOT L"\\Memory", g_own, add ? L"open" : NULL);
     for (i = 0; i < 3; i++) reg_set(VX_REG_ROOT L"\\Memory", k_mem[i], add ? L"auto" : NULL);
     for (i = 0; i < 2; i++) reg_set(VX_REG_ROOT L"\\Meta", k_meta[i][0], add ? k_meta[i][1] : NULL);
     reg_set(VX_REG_LAYERS, k_dir, add ? L"WIN7" : NULL);
@@ -156,6 +159,9 @@ int wmain(int argc, WCHAR **argv)
     DWORD pid;
     int i;
     if (argc < 2) return 2;
+    vx_wcscpyn(g_own, argv[1], MAX_PATH);
+    for (i = (int)vx_wcslen(g_own); i && g_own[i - 1] != '\\'; ) g_own[--i] = 0;
+    vx_wcscatn(g_own, L"vxupd.exe", MAX_PATH);
     entries(TRUE);
     vx_memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);

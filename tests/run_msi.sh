@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-T=$ROOT/out/test
+T=${TESTDIR:-$ROOT/out/test}
 W=$T/vista-x64
 # test prefix only; no debugger or crash dialog on a crash (see run_wine.sh)
 export WINEPREFIX=${VX_TEST_PREFIX:-$T/prefix} WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d"

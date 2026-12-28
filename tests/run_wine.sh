@@ -249,6 +249,12 @@ tests/sxs/run.sh; expect "Side-by-side DLLs are not reported missing" 0 $?
 note "Check for updates (vxupd.exe and the window's button)"
 tests/update/run.sh; expect "Check for updates" 0 $?
 
+note "Get a Store app (vxstore.exe and its window)"
+tests/store/run.sh; expect "Get a Store app" 0 $?
+
+note "Games with an anti-cheat: the warning"
+tests/games/run.sh; expect "Games with an anti-cheat are told about" 0 $?
+
 note "A folder the user registered gets VistaExt, also a game's"
 tests/userfolder/run.sh; expect "User-registered folders override VistaExt's own exclusions" 0 $?
 tests/refusal/run.sh; expect "Programs that say this Windows is too old are told a newer one" 0 $?

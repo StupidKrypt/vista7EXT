@@ -41,6 +41,8 @@ feature test. Each feature has its own folder and works alone, for example:
 - `tests/refusal/run.sh`: programs that say "this Windows is too old"
 - `tests/runtimes/run.sh`: Microsoft's newest runtimes for Vista (`vxctl runtimes`)
 - `tests/update/run.sh`: the Check for updates button
+- `tests/games/run.sh`: the warning about games with an anti-cheat, with made-up games: which are known, the warning, "Close the game", "Don't warn me again"
+- `tests/store/run.sh`: "Get a Store app" (vxstore.exe and the window) against a small Store catalog and winget list, good and damaged (`server.py`)
 - `tests/userfolder/run.sh`: user-registered folders override exclusions
 - `tests/d2d/run.sh`: Direct2D without a 3D driver, its newer functions, WIC's newer class (VM case `d2d.cmd`)
 - `tests/avx/run.sh`: AVX in software against this PC's processor, which needs AVX2, FMA and F16C (VM case `avx.cmd`)
@@ -136,6 +138,7 @@ Besides the full suite on all eight, a release needs these:
 | `sharex-steam.cmd` | the 64-bit ones | ShareX 21 as Steam puts it on the disk: its window, three pictures, the same process afterwards, no error reports, a second start (`VX_VM_NET=1 VX_VM_MEM=6144`) |
 | `dotnet.cmd` | the 64-bit ones | exceptions and COM in .NET 8, 9 and 10 programs (`tests/vm/dotnet`, built with `dotnet publish`) |
 | `private.cmd` | any | private data in logs and reports: an older VistaExt writes them, the new one cleans them and writes none |
+| `store.cmd` | any, with the network | "Get a Store app" by hand: the live Store, VLC, its setup. Which Store programs install and open: `setups.cmd` with `store:` and `winget:` in its list |
 | `msix.cmd` | the 64-bit ones, vista32 | Windows 10 packages, good and forged; Claude's own |
 | `claudesetup.cmd` | the 64-bit ones | Claude's own setup from the download to its window (network) |
 | `counter.cmd` | vista32, vista64, win7x64 | the fast counter against Windows' own; `VX_VM_CPU=host,migratable=no,+invtsc`, or the VM hides the processor's constant counter |
@@ -150,6 +153,9 @@ Besides the full suite on all eight, a release needs these:
 | `apps.cmd`, `setups.cmd` | the 64-bit ones | a folder of programs, or of their installers, with a `list.txt`: installed, started, a picture and the texts of the windows. Look at the pictures: a window that hangs or shows an error counts as a window |
 | `ffinst.cmd` | the 64-bit ones, vista32 | Mozilla's installers, online and full, from Downloads (network) |
 | `upx.cmd` | vista64, win7x64 | programs packed with UPX (Rufus) |
+| `marked.cmd` | vista32, vista64 | downloaded, signed setups: VistaExt asks and opens them; changed ones stay refused, unsigned ones get Vista's question (`src/vxtray/marked.c`) |
+| `games.cmd` | any | the warning about games with an anti-cheat (`tests/games/gamestest.c`), and its pictures |
+| `mta157.cmd` | vista32, vista64 | Multi Theft Auto 1.5.7 (its makers' last for XP and Vista) without VistaExt, then beside it |
 | `anticheat.cmd` | vista64, win7x86 | a program that stops inside a (made-up) anti-cheat: the report and the crash window say so and advise no other version (`tests/vm/gamestop.c`) |
 | `hang.cmd` | vista64 | a program whose window does not answer: where every thread stands, who has the loader's lock and what that one waits for (`tests/hw/vxhang.c`) |
 | `trustlock.cmd` | vista64, win7x64 | signatures checked while a DLL is loaded and on another thread at once: Windows alone stands still on Vista and 7, with VistaExt it goes on |
