@@ -11,6 +11,8 @@
 #include "vxtray_int.h"
 #include "../common/openwith.h"
 #include "../common/change.h"
+#define VX_ASK_GAMES
+#include "../common/games.h"
 #include <shellapi.h>
 
 #define ANSWER_MS 120000             /* a whole scan of the programs may be running */
@@ -18,14 +20,26 @@
 int start_program(const WCHAR *file, const WCHAR *args, const WCHAR *verb)
 {
     SHELLEXECUTEINFOW se;
+    int asked = verb ? 0 : marked_ask(file);
+    if (asked < 0) return 0;
     vx_memset(&se, 0, sizeof(se));
     se.cbSize = sizeof(se);
     se.fMask = SEE_MASK_NOASYNC;               /* (this program ends right after) */
+    if (asked) { se.fMask |= SEE_MASK_NOZONECHECKS; AllowSetForegroundWindow(ASFW_ANY); }
     se.lpVerb = verb;
     se.lpFile = file;
     se.lpParameters = args && args[0] ? args : NULL;
     se.nShow = SW_SHOWNORMAL;                  /* in the folder Explorer chose: a shortcut's "Start in" */
     return ShellExecuteExW(&se) || GetLastError() == ERROR_CANCELLED ? 0 : 1;
+}
+
+int start_file(void)
+{
+    int argc = 0;
+    WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc), full[MAX_PATH];
+    DWORD n;
+    if (!argv || argc < 3 || !(n = GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) || n >= MAX_PATH) return 2;
+    return start_program(full, rest_of_line(3), NULL);
 }
 
 int run_with_vistaext(void)
@@ -38,6 +52,7 @@ int run_with_vistaext(void)
         DWORD n;
         if (!argv || argc < 3 || !(n = GetFullPathNameW(argv[2], MAX_PATH, full, NULL)) || n >= MAX_PATH) return 2;
     }
+    if (!vx_ask_game(NULL, full)) return 2;
     vx_wcscpyn(req, L"OPENWITH ", MAX_PATH + 16);
     vx_wcscatn(req, full, MAX_PATH + 16);
     if (vx_pipe_call(req, rep, 256, ANSWER_MS, TRUE) && !vx_wcsnicmp(rep, L"open=", 5) && rep[5] >= '0' && rep[5] <= '9') {

@@ -230,6 +230,7 @@ static void CALLBACK on_window(HWINEVENTHOOK h, DWORD ev, HWND w, LONG obj, LONG
 {
     int i;
     if (!w || obj != OBJID_WINDOW) return;
+    if (ev == EVENT_SYSTEM_FOREGROUND) game_front(w);
     for (i = 0; i < 16; i++) if (g_look[i].w == w) return;
     for (i = 0; i < 16; i++) if (!g_look[i].w) { g_look[i].w = w; g_look[i].due = GetTickCount() + LOOK_MS; return; }
 }

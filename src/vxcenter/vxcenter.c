@@ -1,12 +1,14 @@
 /* vxcenter.exe - the command line of VistaExt's window:
  *   vxcenter [program or folder]        the window (window.c)
  *   vxcenter /uses <program or folder>  the window, asking where to save what it uses
+ *   vxcenter /store [words]             the window, and "Get a Store app" (store.c)
  *   vxcenter /run <program> [arguments] "Open with VistaExt", as administrator:
  *                                       where the service cannot do it (vxtray/run.c)
  *   vxcenter /register, /unregister     Explorer's entries and the Start menu
  *                                       folder (the installer)
  *   vxcenter /job ...                   this program's own helper (jobs.c) */
 #include "center_int.h"
+#include "../common/change.h"
 #include "../common/userrun.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
@@ -200,6 +202,16 @@ static int do_run(const WCHAR *file, const WCHAR *given)
         if (n > 3) n--;
         dir[n] = 0;
     }
+#if VX_OS == 600
+    {   /* (Vista's own question about a downloaded program fails: vxtray/marked.c) */
+        static WCHAR line[MAX_PATH + 1100];
+        WCHAR tray[MAX_PATH];
+        vx_tool_path(L"vxtray.exe", tray);
+        wsprintfW(line, L"/start \"%s\" ", full);
+        vx_wcscatn(line, args, MAX_PATH + 1100);
+        if (GetFileAttributesW(tray) != INVALID_FILE_ATTRIBUTES && vx_run_as_user(tray, line, dir)) return 0;
+    }
+#endif
     if (vx_run_as_user(full, args, dir)) return 0;
     /* no Explorer to ask (another shell): started from here */
     return (INT_PTR)ShellExecuteW(NULL, NULL, full, args[0] ? args : NULL, dir, SW_SHOWNORMAL) > 32 ? 0 : 1;
@@ -215,7 +227,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/unregister")) return do_register(FALSE);
     if (argc > 1 && !vx_wcsicmp(argv[1], L"/job")) return job_child();
     if (argc > 2 && !vx_wcsicmp(argv[1], L"/run")) return do_run(argv[2], rest_of_line(3));
-    return center_window(argc > 1 ? argv[argc - 1] : NULL, argc > 2 && !vx_wcsicmp(argv[1], L"/uses"), show);
+    if (argc > 1 && !vx_wcsicmp(argv[1], L"/store")) return center_window(rest_of_line(2), OPEN_STORE, show);
+    return center_window(argc > 1 ? argv[argc - 1] : NULL, argc > 2 && !vx_wcsicmp(argv[1], L"/uses") ? OPEN_USES : OPEN_PATH, show);
 }
 
 void WinMainCRTStartup(void)

@@ -4,6 +4,8 @@
  *   version.c   the dialog for a custom Windows version
  *   run.c       vxtray /run: "Open with VistaExt"
  *   copydiag.c  "Copy diagnostics automatically": to a USB drive or a folder
+ *   games.c     the warning when a game with an anti-cheat comes to the front
+ *   marked.c    Vista: the question about a downloaded, signed program
  *   messages.c  message boxes of programs VistaExt follows, for the error reports */
 #ifndef VXTRAY_INT_H
 #define VXTRAY_INT_H
@@ -29,7 +31,10 @@ BOOL flyout_message(MSG *m);                                      /* its keyboar
 BOOL custom_version(HWND owner, const WCHAR *now, WCHAR *tok /* 40 */);      /* FALSE: cancelled */
 int  run_with_vistaext(void);
 int  start_program(const WCHAR *file, const WCHAR *args, const WCHAR *verb);      /* like a double-click; 0: started */
+int  marked_ask(const WCHAR *file);         /* marked.c: 1 the user said open it, -1 no, 0 leave the question to Windows */
+int  start_file(void);                      /* vxtray /start <file> [arguments]: only that */
 void watch_messages(void);
+void game_front(HWND w);
 
 /* copydiag.c */
 #define ID_COPY   2                                               /* the icon window's timer for it */

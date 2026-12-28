@@ -2,6 +2,7 @@
  * queued, and looked at when it is quiet (programs.c). */
 #include "vxauto_int.h"
 #include "../common/thisversion.h"
+#include "../common/change.h"
 
 #define QUIET_MS 20000
 #define EARLY_MS 3000         /* an early look at the new programs (early_look) */
@@ -550,12 +551,26 @@ static void scan_if_due(void)
     }
 }
 
+/* VistaExt's own programs that ask the internet: Vista has no TLS 1.2, and 7 to 8.1 lack the ciphers that many makers'
+ * servers insist on; secvx.dll has them. (A window without administrator rights cannot register them.) */
+static void own_programs(void)
+{
+    static const WCHAR *const name[] = { L"vxupd.exe", L"vxstore.exe" };
+    WCHAR exe[MAX_PATH];
+    unsigned i;
+    for (i = 0; vxp_enabled() && i < sizeof(name) / sizeof(name[0]); i++) {
+        vx_tool_path(name[i], exe);
+        if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES && !vxp_memory_registered(exe)) vxp_open_with(exe, FALSE);
+    }
+}
+
 DWORD WINAPI worker(LPVOID p)
 {
     /* below-normal CPU priority, but normal disk priority: "background mode"
      * made Vista take minutes per big program while anything else used the
      * disk, and the user usually starts the program right after installing */
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    own_programs();
     scan_if_due();
     /* Sleep until something is due: a queued item's time, something newly
      * queued (g_work), or a change of VistaExt's settings (switched off from

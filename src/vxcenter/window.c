@@ -17,6 +17,8 @@
 #include "../common/change.h"
 #include "../common/diag.h"
 #include "../common/ui.h"
+#define VX_ASK_GAMES
+#include "../common/games.h"
 #include "../common/prereq.h"
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -34,7 +36,7 @@ enum {
     IDC_SHIM_NO_DPI, IDC_SHIM_NO_MITIG, IDC_SHIM_NO_AFUNIX, IDC_SHIM_NO_DXGI,
     /* Log viewer */
     IDC_LOGPICK, IDC_LOGREFRESH,
-    IDC_UPDATES
+    IDC_UPDATES, IDC_STORE
 };
 
 #define WM_VX_DONE     (WM_APP + 1)     /* a job finished: lp = job */
@@ -395,6 +397,16 @@ static void sort_list(void)
     if (sel >= 0) SendMessageW(g_list, LVM_ENSUREVISIBLE, sel, FALSE);
 }
 
+/* VistaExt's own programs that it runs itself, for their TLS (vxupd, vxstore): not the user's to remove */
+static BOOL own_program(const WCHAR *path)
+{
+    WCHAR own[MAX_PATH];
+    int n;
+    vx_tool_path(L"", own);
+    n = (int)vx_wcslen(own);
+    return n > 3 && !vx_wcsnicmp(path, own, n) && path[n];
+}
+
 static void refresh_list(void)
 {
     HKEY k;
@@ -417,7 +429,7 @@ static void refresh_list(void)
             er = RegEnumValueW(k, idx, path, &n, NULL, &type, (BYTE *)val, &cb);
             if (er == ERROR_NO_MORE_ITEMS) break;
             if (er != ERROR_SUCCESS) continue;
-            if (n < 4 || path[1] != ':' || type != REG_SZ) continue;
+            if (n < 4 || path[1] != ':' || type != REG_SZ || own_program(path)) continue;
             val[cb / sizeof(WCHAR)] = 0;
             {
                 BOOL is_dir = (path[n - 1] == '\\');
@@ -437,7 +449,7 @@ static void refresh_list(void)
             er = RegEnumValueW(k, idx, path, &n, NULL, &type, (BYTE *)val, &cb);
             if (er == ERROR_NO_MORE_ITEMS) break;
             if (er != ERROR_SUCCESS) continue;
-            if (n < 4 || path[1] != ':' || type != REG_SZ) continue;
+            if (n < 4 || path[1] != ':' || type != REG_SZ || own_program(path)) continue;
             val[cb / sizeof(WCHAR)] = 0;
             if (!vx_wcsicmp(val, L"watch")) continue;
             if (!list_has_path(path))
@@ -529,6 +541,7 @@ static void start_job(int op)
         status(ST_INFO, L"These are this program's settings. Adjust them if needed, then click Apply again.");
         return;
     }
+    if (op == OP_APPLY && !vxp_memory_registered(g_path) && !vx_ask_game(g_wnd, g_path)) return;
     if (!(j = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) return;
     j->op = op;
     j->isdir = g_isdir;
@@ -1029,9 +1042,7 @@ static DWORD WINAPI update_thread(void *arg)
     if (!r) { InterlockedExchange(&g_checking, 0); return 0; }
     r->code = 3;                                                 /* (vxupd.exe could not be started) */
     vx_tool_path(L"vxupd.exe", exe);
-#if VX_OS < 601
     if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES && !vxp_memory_registered(exe)) vxp_open_with(exe, FALSE);
-#endif
     wsprintfW(cmd, L"\"%s\"", exe);
     if (CreatePipe(&rd, &wr, &sa, 0)) {
         SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
@@ -1206,6 +1217,7 @@ static int build_list(int y)
     button(L"Add &App...", 0, MARGIN, y, 88, IDC_LIST_ADDAPP, FALSE);
     button(L"Add F&older...", 0, MARGIN + 94, y, 92, IDC_LIST_ADDDIR, FALSE);
     button(L"R&emove", 0, MARGIN + 192, y, 88, IDC_LIST_REMOVE, TRUE);
+    button(L"Get a Store app...", 0, RIGHT - 210, y, 126, IDC_STORE, FALSE);
     button(L"Re&fresh", 0, RIGHT - 78, y, 78, IDC_LIST_REFRESH, FALSE);
     return y + 32;
 }
@@ -1462,6 +1474,7 @@ static LRESULT on_command(int id, int code)
         break;
     case IDC_MORE: show_more(!g_more); break;
     case IDC_UPDATES: check_updates(); break;
+    case IDC_STORE: if (!g_busy) { store_window(g_wnd, NULL); refresh_list(); } break;
     case IDC_CLOSE: case IDCANCEL: SendMessageW(g_wnd, WM_CLOSE, 0, 0); break;
     }
     return 0;
@@ -1532,7 +1545,7 @@ static void first_status(void)
     } else status(ST_PLAIN, L"Select a registered app above to edit its profile/shims, or click Add App / Add Folder.");
 }
 
-int center_window(const WCHAR *path, BOOL uses, int show)
+int center_window(const WCHAR *path, int open, int show)
 {
     INITCOMMONCONTROLSEX icc = {
         sizeof(icc), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS | ICC_LISTVIEW_CLASSES
@@ -1565,7 +1578,8 @@ int center_window(const WCHAR *path, BOOL uses, int show)
     ui_cues(g_wnd);
     ShowWindow(g_wnd, show);
     UpdateWindow(g_wnd);
-    if (path && path[0] && uses) { use_path_ex(path, FALSE); start_list(OP_USES); }
+    if (open == OPEN_STORE) { store_window(g_wnd, path); refresh_list(); }
+    else if (path && path[0] && open == OPEN_USES) { use_path_ex(path, FALSE); start_list(OP_USES); }
     else if (path && path[0]) use_path(path);
     ui_run(g_wnd);
     return 0;

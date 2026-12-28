@@ -272,7 +272,7 @@ build_arch() {
     clang "${CFLAGS[@]}" -c src/common/userrun.c -o "$OBJ/userrun.o"
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxcenter/vxcenter.rc -o "$OBJ/vxcenter.res.o"
     local ctr=()
-    for f in vxcenter window jobs; do
+    for f in vxcenter window store jobs; do
         clang "${CFLAGS[@]}" -c src/vxcenter/$f.c -o "$OBJ/vxcenter_$f.o"
         ctr+=("$OBJ/vxcenter_$f.o")
     done
@@ -297,6 +297,14 @@ build_arch() {
         clang "${CFLAGS[@]}" -c src/msifix/$f.c -o "$OBJ/msifix_$f.o"
         mso+=("$OBJ/msifix_$f.o")
     done
+    local sto=()                           # "Get a Store app" (src/vxstore/store.h)
+    llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxstore/vxstore.rc -o "$OBJ/vxstore.res.o"
+    for f in vxstore sources index text net; do
+        clang "${CFLAGS[@]}" -c src/vxstore/$f.c -o "$OBJ/vxstore_$f.o"
+        sto+=("$OBJ/vxstore_$f.o")
+    done
+    clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxstore.exe" "${sto[@]}" "$OBJ/msifix_zip.o" "$OBJ/vxstore.res.o" "$OBJ/console.o" \
+        "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,console:6.0 -ladvapi32 -lkernel32 -lshell32 -luser32 -lole32 -lwinhttp
     clang "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/msifix.exe" "$OBJ/msifix.o" "${mso[@]}" "$OBJ/msifix.res.o" "$OBJ/libvxpatch.a" "$OBJ/console.o" \
         "$OBJ/libvxcommon.a" -Wl,--entry=$main -Wl,--subsystem,windows:6.0 -lmsi -ladvapi32 -lkernel32 -lshell32 -luser32 \
         -lcrypt32 -lole32 -lxmllite -lversion -luuid
@@ -339,12 +347,12 @@ build_arch() {
     # the tray icon (the only visible part while VistaExt works)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxtray/vxtray.rc -o "$OBJ/vxtray.res.o"
     local tray=()
-    for f in vxtray flyout version run messages copydiag; do
+    for f in vxtray flyout version run messages copydiag games marked; do
         clang "${CFLAGS[@]}" -c src/vxtray/$f.c -o "$OBJ/vxtray_$f.o"
         tray+=("$OBJ/vxtray_$f.o")
     done
-    clang $(delay comctl32 uxtheme ole32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "${tray[@]}" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
-        -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -luser32 -lgdi32 -ladvapi32 -lkernel32
+    clang $(delay comctl32 uxtheme ole32 wintrust crypt32) "${LDFLAGS[@]}" "${EXEFLAGS[@]}" -o "$OUT/vxtray.exe" "${tray[@]}" "$OBJ/vxtray.res.o" "$OBJ/libvxcommon.a" \
+        -Wl,--entry=$wmainw -Wl,--subsystem,windows:6.0 -lcomctl32 -luxtheme -lshell32 -lole32 -lwintrust -lcrypt32 -luser32 -lgdi32 -ladvapi32 -lkernel32
     # its page in a program's Properties (in Explorer; with the stack probe, as
     # secvx: a few of its functions keep more than 4 KB on the stack)
     llvm-windres --target=$arch-w64-mingw32 -DVX_OS=$vxos -I"$WINEINC/windows" src/vxprop/vxprop.rc -o "$OBJ/vxprop.res.o"

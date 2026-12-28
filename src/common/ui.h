@@ -259,6 +259,14 @@ static void ui_task_init(TASKDIALOGCONFIG *c, HWND owner, const WCHAR *icon, con
     c->pszContent = text;
 }
 
+/* for a question that comes from no window of VistaExt's: above the others */
+static HRESULT CALLBACK vx_on_top(HWND h, UINT n, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    (void)wp; (void)lp; (void)ref;
+    if (n == TDN_CREATED) { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW); SetForegroundWindow(h); }
+    return S_OK;
+}
+
 /* icon: TD_INFORMATION_ICON, TD_WARNING_ICON, TD_ERROR_ICON or NULL */
 static void ui_tell(HWND owner, const WCHAR *icon, const WCHAR *point, const WCHAR *text)
 {
