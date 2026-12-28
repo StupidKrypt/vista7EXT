@@ -12,6 +12,15 @@ Updated 2026-12-28. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
+## After test 5, not released
+
+| What | State |
+|---|---|
+| "Get a Store app": search the Microsoft Store and Microsoft's public list of programs, download the maker's own setup, check its published checksum, open it | VLC, Notepad++, ShareX, Firefox, Telegram, Audacity, SumatraPDF and Inkscape install and open on 64-bit Vista, 7, 8 and 8.1 (VMs, pictures). 32-bit Vista: those with a 32-bit version (Notepad++, Firefox, Telegram, SumatraPDF). Apps that only the Store has (UWP, paid) cannot be had |
+| A warning when a game with an anti-cheat comes to the front, or is set up by hand | all eight VMs with a made-up game; Multi Theft Auto 1.5.7's setup on Vista |
+| Vista refuses downloads with a valid signature | VistaExt asks instead ("Open this program from ...?"); both Vista VMs |
+| Multi Theft Auto 1.5.7 on Vista | installs and starts, up to the question for the game's folder (VMs). The game itself not tried |
+
 ## Released: Beta 1.9.2 test 5, 2026-12-28, on `main`
 
 The full suite passed on all eight VMs with the released build (3,168 checks), as did the Wine and `.msi` suites, the special cases

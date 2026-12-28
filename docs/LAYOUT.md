@@ -52,11 +52,12 @@ Nothing VistaExt installs has the name of a DLL Windows could have, so a program
 | `combase`, `shcore`, `d3d12`, `dcomp`, `bcryptprimitives` | DLLs Windows lacks, installed as `combvx`, `shcrvx`, `d3dvx`, `dcvx`, `bcryptprimvx` | `combase/uisettings.c`: Windows 10's `UISettings` class (the system colours Qt 6.9+ reads), also built into `olevx` for 8 and 8.1 · `dcomp/tree.c` (Vista, 7): DirectComposition's device, targets and visuals, with `dxvx/compchain.c`, the swap chains they show |
 | `vxapi` | `vxapi.dll`: all API sets in one file (made by `gen.py`) | |
 | `vxno` | `vxno.dll`: "not supported" for functions this Windows lacks and VistaExt has no code for. Only for imports, so that Windows starts the program (`vxload/lacking.c`); `GetProcAddress` still says they are not there | `lacking.txt` the functions and how each says it (`tools/lacking.py`) · `vxno.c` the answers · the entry points are made by `gen.py lacking` |
-| `vxtray` | the icon in the notification area | `vxtray.c` icon and menu · `flyout.c` the small window · `version.c` the custom version · `messages.c` message boxes, for the reports · `run.c` "Open with VistaExt" |
+| `vxtray` | the icon in the notification area | `vxtray.c` icon and menu · `flyout.c` the small window · `version.c` the custom version · `messages.c` message boxes, for the reports · `marked.c` Vista's question about downloaded, signed programs · `games.c` the warning about games with an anti-cheat (known by `src/common/games.h`) · `run.c` "Open with VistaExt" |
 | `vxcenter` | VistaExt's window | `vxcenter.c` the command line · `window.c` · `jobs.c` what it does as administrator |
 | `vxprop` | its tab in a program's Properties (in Explorer: reads the settings, changes them with `vxcenter /job`) | `vxprop.c` · `vxprop.rc` the page |
 | `vxwatch` | the crash window | `vxwatch.c`, `dump.c` |
 | `msifix` | Windows Installer packages made for newer Windows; `msix.c`, `msixsign.c`, `zip.c`: Windows 10's packages (`.msix`, `.appx`, bundles) | |
+| `vxstore` | "Get a Store app" (`docs/superpowers/specs/2026-12-28-store-apps-design.md`): asks the Store's catalog and winget's list, picks the installer, downloads and checks it; its window is `src/vxcenter/store.c` | |
 | `setup` | `VistaExtSetup.exe`, one 32-bit program for all builds | `vxsetup.c`, `wizard.c` |
 | `common` | one copy of everything shared, as `libvxcommon.a` | |
 
