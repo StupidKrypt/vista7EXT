@@ -332,6 +332,15 @@ Run in the VMs on 2026-12-21, VistaExt Beta 1.8 test 6 (`tests/vm/cases/rockstar
 - The launcher starts, finds its service, and then says "failed to initialize!" (Next, 1).
   vc_redist 14.44 refuses Vista (exit code 1); the installer goes on without it.
 
+## R.E.P.O. (Unity 6000.3)
+
+- Real Windows 7 PC: reaches the menu with Direct3D 11 (five of six starts; with OpenGL it ends by itself).
+- Real Vista PC: ended about ten seconds after the start, whatever the driver or the version told: a call through NULL
+  in UnityPlayer.dll, `CheckFeatureSupport(D3D11_OPTIONS)` on an `ID3D11Device1` that Direct3D 11.0 does not have.
+  `src/d11vx/device1.c` gives Unity one. Checked in the Vista VMs with a stand-in (`tests/unity`), **not yet with the game**.
+- OpenGL: the log stops after "Forcing GfxDevice: OpenGL Core", on 7 and Vista. Not looked into.
+- Steam games must be added to VistaExt by hand (steamapps is never changed by itself).
+
 ## Test machines (QEMU/KVM, `out/vm`)
 
 | VM | Windows | Build | Updates | Graphics |
