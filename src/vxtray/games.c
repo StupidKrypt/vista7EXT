@@ -45,7 +45,7 @@ static DWORD WINAPI tell(void *arg)
     TASKDIALOG_BUTTON b;
     WCHAR point[MAX_PATH + 60], text[1100], layer[600];
     const WCHAR *name = g->exe, *p;
-    BOOL never = FALSE, runs;
+    BOOL never = FALSE, runs, end;
     HKEY k;
     DWORD one = 1;
     for (p = g->exe; *p; p++) if (*p == '\\') name = p + 1;
@@ -66,11 +66,12 @@ static DWORD WINAPI tell(void *arg)
     c.nDefaultButton = IDOK;
     c.pszVerificationText = L"&Don't warn me about this game again";
     c.pfCallback = vx_on_top;
-    if (ui_task(&c, &never) == 100) PostMessageW(g->w, WM_CLOSE, 0, 0);      /* (as its own X does: the game may still ask) */
+    end = ui_task(&c, &never) == 100;
     if (never && !RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_GAMES, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
         RegSetValueExW(k, g->exe, 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
         RegCloseKey(k);
     }
+    if (end) PostMessageW(g->w, WM_CLOSE, 0, 0);             /* (as its own X does: the game may still ask) */
     HeapFree(GetProcessHeap(), 0, g);
     return 0;
 }
