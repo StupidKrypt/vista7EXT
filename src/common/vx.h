@@ -27,6 +27,8 @@ int WINAPIV vx_wsprintfA(char *out, const char *fmt, ...);
 /* Registry layout (always the 64-bit view, see VX_REG_VIEW). */
 #define VX_REG_ROOT      L"SOFTWARE\\VistaExt"
 #define VX_REG_LAYERS    L"SOFTWARE\\VistaExt\\Layers"
+#define VX_REG_TOONEW    L"SOFTWARE\\VistaExt\\TooNew"      /* by path: "<version it called too new>|<its setting since>" */
+#define VX_REG_TOOOLD    L"SOFTWARE\\VistaExt\\TooOld"      /* by path (REG_DWORD 1): it called this Windows' own version too old */
 #define VX_REG_META      L"SOFTWARE\\VistaExt\\Meta"
 #define VX_REG_WEBVIEW2  L"SOFTWARE\\VistaExt\\WebView2"
 #define VX_REG_VIEW      KEY_WOW64_64KEY

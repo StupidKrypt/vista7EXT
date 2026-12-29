@@ -664,7 +664,7 @@ static void judge(proc *p)
     if (p->kind != 'w' && main_one && reports_on() &&
         ((older && tell_real(first, p->token)) || (need && tell_newer(first, p->token, need, IS_SETUP(p))))) {
         if (older)
-            wsprintfW(sentence, L"%.60s is made for older Windows. VistaExt tells it this PC's own version now: start it again.", base_name(first));
+            wsprintfW(sentence, L"%.60s is made for older Windows. VistaExt tells it an older version now: start it again.", base_name(first));
         else if (quiet_quit)
             wsprintfW(sentence, L"%.60s closed right after asking which Windows this is. VistaExt tells it a newer one now: start it again.",
                       base_name(first));
