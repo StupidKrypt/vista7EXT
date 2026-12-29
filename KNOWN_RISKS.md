@@ -638,7 +638,7 @@ Not added, because each needs a Windows 10 component, not a few functions:
 | Program files | What they import | Why not |
 |---|---|---|
 | Windows App SDK DLLs shipped with Firefox and Thunderbird (`Microsoft.UI.*`, `CoreMessagingXP.dll`, `Microsoft.WindowsAppRuntime.dll`) | WinRT error propagation, package identity, pointer input, `ResolveDelayLoadedAPI`, DPI contexts | The Windows App SDK needs Windows 10 1809. The browsers load these only for Windows 11 features |
-| Epic's `D3D12Core.dll` | `QuirkIsEnabled`, WER reports | Direct3D 12's runtime: nothing to run it on without `d3d12.dll` (VistaExt's says "unsupported") |
+| `D3D12Core.dll` (Epic, Unity games) | Direct3D 12's kernel side | Its imports are all there; still nothing to run it on without `d3d12.dll` (VistaExt's says "unsupported") |
 | VS Code Copilot's `runtime.node` | `PssCaptureSnapshot` and friends, `DeriveCapabilitySidsFromName` | Process snapshots (8.1) and app capabilities (10): the Copilot module fails to load, the editor runs |
 | DuckStation's program | `VirtualAlloc2`, `MapViewOfFile3`, `UnmapViewOfFile2` | Memory placeholders (10 1803) need kernel support |
 | Chromium's media code (`chrome.dll`, `msedge.dll`) | `MFCreateDXGIDeviceManager` and others (Vista, 7) | Delay-loaded, so only a call fails, not the start; whether Chromium avoids that call on 7 is *not checked* |

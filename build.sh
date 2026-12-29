@@ -133,7 +133,7 @@ build_arch() {
         "versvx:src/versvx/versvx.c::-lversion -lkernel32 -ladvapi32"
         "mvx:$(echo src/mvx/*.c)::-lmsi -luser32 -ladvapi32 -lkernel32"
         "dxvx:$(echo src/dxvx/*.c)::-luser32 -lgdi32 -lkernel32 -ladvapi32"
-        "d11vx:src/d11vx/d11vx.c::-ld3d11 -lkernel32 -ladvapi32"
+        "d11vx:$(echo src/d11vx/*.c)::-ld3d11 -lkernel32 -ladvapi32"
         "dwrvx:$(echo src/dwrvx/*.c)::-ldwrite -ladvapi32 -lkernel32"
         "bcryvx:src/bcryvx/bcryvx.c::-lbcrypt -lkernel32 -ladvapi32"
         "dnsvx:$(echo src/dnsvx/*.c)::-ldnsapi -lws2_32 -lkernel32 -ladvapi32"

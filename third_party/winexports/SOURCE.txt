@@ -32,3 +32,4 @@ secur32.txt, credui.txt, propsys.txt, wtsapi32.txt, wsdapi.txt, newdev.txt,
 tdh.txt, sspicli.txt and sechost.txt (2026-12-24): Vista SP2, 7 SP1 and Windows
 8 RTM, x86 and x64, with tools/addwinexports.py. svx.dll stands in for them
 on Vista, which has no sspicli.dll and sechost.dll.
+wer.txt (2026-12-29): Vista SP2, 7 SP1 and Windows 8 RTM, x86 and x64, with tools/addwinexports.py.

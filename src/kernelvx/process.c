@@ -1022,6 +1022,25 @@ VX_EXPORT BOOL WINAPI vx_SetProcessDynamicEnforcedCetCompatibleRanges(HANDLE pro
  * it does not know (base/threading/platform_thread_win.cc, NOTREACHED), so that no
  * process of a 32-bit Electron 37 stayed. Outside the realtime class a thread has -15,
  * -2 to 2 or 15, so 3 to 14 can only be this. */
+/* What it is told is what it has: 64-bit Windows gives the thread of a 32-bit program a wrong priority there. Measured on
+ * 6.0.6003 and 6.1.7601: 4 levels above the class (12 of 31, for the 4 of a 64-bit program), 15, or 1; one process always
+ * the same, the next another. So the background work of a browser came before its window. The lowest priority
+ * of the class instead: the disk and memory priorities stay the background's, and THREAD_MODE_BACKGROUND_END gives back
+ * what the thread had (both measured). The idle class: its normal one, which is the 4. */
+VX_EXPORT BOOL WINAPI vx_SetThreadPriority(HANDLE thread, int priority)
+{
+    BOOL ok = SetThreadPriority(thread, priority), wow = FALSE;
+    DWORD c;
+    if (!ok || priority != 0x00010000 /* THREAD_MODE_BACKGROUND_BEGIN */ || !IsWow64Process(GetCurrentProcess(), &wow) || !wow) return ok;
+    c = GetPriorityClass(GetCurrentProcess());
+    if (c != REALTIME_PRIORITY_CLASS) {
+        VX_TRACE("SetThreadPriority: background mode of a 32-bit program");
+        SetThreadPriority(thread, c == IDLE_PRIORITY_CLASS ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_LOWEST);
+    }
+    return TRUE;
+}
+
+/* (a thread another program put into background mode, or one that was before VistaExt was in this one) */
 VX_EXPORT int WINAPI vx_GetThreadPriority(HANDLE thread)
 {
     int p = GetThreadPriority(thread);

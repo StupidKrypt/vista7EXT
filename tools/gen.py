@@ -766,7 +766,7 @@ SEEN = os.path.join(ROOT, 'third_party', 'apiset-imports.txt')
 SEEN_HOSTS = ('kernel32', 'kernelbase', 'user32', 'ntdll', 'advapi32', 'shell32', 'shlwapi', 'shcore', 'gdi32',
               'combase', 'ole32', 'dwmapi', 'uiautomationcore', 'powrprof', 'ws2_32', 'userenv', 'version',
               'bcrypt', 'bcryptprimitives', 'ncrypt', 'dnsapi', 'winhttp', 'cfgmgr32', 'setupapi', 'wintrust',
-              'dbghelp', 'dxgi', 'd3d11', 'dwrite', 'dcomp', 'mfplat', 'mf', 'uxtheme', 'netapi32', 'tbs', 'msi')
+              'dbghelp', 'dxgi', 'd3d11', 'dwrite', 'dcomp', 'mfplat', 'mf', 'uxtheme', 'netapi32', 'tbs', 'msi', 'wer')
 
 
 def seen_pairs():

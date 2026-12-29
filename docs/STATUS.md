@@ -12,6 +12,12 @@ Updated 2026-12-28. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
+## Released: Beta 1.9.2 test 7 (1.9.2), 2026-12-29, on `main`
+
+R.E.P.O. (Unity 6) on Vista, background threads of 32-bit programs on 64-bit Vista and 7, error reporting functions on Vista and 7.
+The full suite passed on all eight VMs (3,168 checks), and the special cases. Real programs: all but Alacritty and Python's IDLE
+window, both known. The build the owner tried was one fix older (without the background threads).
+
 ## Released: Beta 1.9.2 test 6, 2026-12-28, on `main`
 
 The full suite passed on all eight VMs with the released build (3,168 checks), as did the special cases, the `.msi` suite and the
@@ -70,7 +76,7 @@ kit, `VistaExt.zip`) copied to the Desktop had Windows start `vxrunc` through `v
 newly arrived program started for some seconds. 
 Spotify "can't play this right now" (reported 2026-12-25, Windows 7): it asks Windows for `IAudioClient3` (Windows 10) and has no other
 way. VistaExt now gives `IAudioClient2` and `IAudioClient3` on Vista to 8.1 (`src/common/audioconv.c`); a test program that opens a
-stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing a song needs an account: to be confirmed by the owner.
+stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing music with an account: confirmed by the owner on 2026-12-29 with the build after Beta 1.9.2 test 6 (7649a43). The same day it was reported as broken on Windows 7; that PC's reports of 13:21 to 13:24 name VistaExt 1.9.1. Not reproduced, cause not known.
 Told Windows 7 or 8.1, Spotify stops itself at start; the crash window no longer offers those to programs built for Windows 10.
 Multi Theft Auto: its setup for old Windows refused because it was told Windows 10; a program that says it is made for older Windows
 is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista. Tried on Vista
@@ -331,6 +337,23 @@ Run in the VMs on 2026-12-21, VistaExt Beta 1.8 test 6 (`tests/vm/cases/rockstar
   afterwards is the one Windows 8 leaves. The installer finishes in English on Vista.
 - The launcher starts, finds its service, and then says "failed to initialize!" (Next, 1).
   vc_redist 14.44 refuses Vista (exit code 1); the installer goes on without it.
+
+## Seen on the owner's real Vista PC, 2026-12-29
+
+- Work: R.E.P.O., Epic (up to the library), Counter-Strike 2 with sound, ShareX, Chrome and Brave with their updaters.
+- Steam: the service has no failure in the reports since its folder was added on 2026-12-25. What fails: `bin\gldriverquery.exe` at every start
+  (SDL2.dll not found; Steam waited 60 s for its message once), `steamerrorreporter64.exe` once beside a game (0xC0000005). Open.
+- Firefox: the window's buttons are empty boxes; probably Windows 10's icon font (Segoe MDL2 Assets / Fluent Icons). Open.
+
+## R.E.P.O. (Unity 6000.3)
+
+- Real Windows 7 PC: reaches the menu with Direct3D 11 (five of six starts; with OpenGL it ends by itself).
+- Real Vista PC: ended about ten seconds after the start, whatever the driver or the version told: a call through NULL
+  in UnityPlayer.dll, `CheckFeatureSupport(D3D11_OPTIONS)` on an `ID3D11Device1` that Direct3D 11.0 does not have.
+  `src/d11vx/device1.c` gives Unity one. Checked in the Vista VMs with a stand-in (`tests/unity`),
+  and **with the game on the real Vista PC (2026-12-29)**: the menu in all five starts with Direct3D 11.
+- OpenGL: the log stops after "Forcing GfxDevice: OpenGL Core", on 7 and Vista. Not looked into.
+- Steam games must be added to VistaExt by hand (steamapps is never changed by itself).
 
 ## Test machines (QEMU/KVM, `out/vm`)
 

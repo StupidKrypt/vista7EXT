@@ -4,7 +4,7 @@
  * Windows refuses the call because of them. What the program gets is Windows' own device and context, and the
  * level Windows reports.
  *
- * Nothing is wrapped and no newer interface is invented. A device is compared: ANGLE refuses a texture whose
+ * Nothing is wrapped and no newer interface is invented (one exception, for Unity alone: device1.c). A device is compared: ANGLE refuses a texture whose
  * GetDevice is not the device it was given (Renderer11::getD3DTextureInfo), Chromium ends its GPU
  * process then (d3d_image_backing.cc), and drivers' own libraries (NVAPI, NVENC) take only the real one.
  * And ID3D11Device1..5 / ID3D11DeviceContext1..4 are how a program asks what it may use. Where
@@ -17,6 +17,7 @@
 #include "../common/vx.h"
 #include <objbase.h>
 #include <d3d11.h>
+#include "device1.h"
 
 #define D3D11_DLL L"d3d11.dll"
 #define VX_DXGI_ERROR_NOT_FOUND   ((HRESULT)0x887A0002L)
@@ -123,6 +124,9 @@ VX_EXPORT HRESULT WINAPI vx_D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adp, D3D
         break;
     }
     if (soft) soft->lpVtbl->Release(soft);
+#if VX_OS < 602
+    if (SUCCEEDED(hr) && dev && *dev && !vx_shim_off(VX_SHIM_NO_DXGI)) device1_ready(*dev);
+#endif
     return hr;
 }
 
