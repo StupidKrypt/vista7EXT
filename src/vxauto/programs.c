@@ -592,6 +592,25 @@ int open_with(HANDLE pipe, const WCHAR *given)
     return code;
 }
 
+/* It refused this Windows' own version: once it calls a newer one too new, there is no use in telling it the own one again */
+static void note_too_old(const WCHAR *path)
+{
+    DWORD one = 1;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_TOOOLD, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
+    RegSetValueExW(k, path, 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+    RegCloseKey(k);
+}
+static BOOL called_too_old(const WCHAR *path)
+{
+    HKEY k;
+    BOOL is;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_TOOOLD, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return FALSE;
+    is = !RegQueryValueExW(k, path, NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    return is;
+}
+
 /* A setup that starts by itself and was only watched, but then stopped for
  * want of a DLL or function it loads later (Spotify's on Windows 7: Windows
  * 8's api-ms-win-core-winrt), or refused this Windows (refused; never
@@ -605,6 +624,7 @@ BOOL set_up_after_all(const WCHAR *path, HANDLE user, BOOL refused)
     if (!refused || !microsoft_component(path)) code = vxp_open_with(path, TRUE);
     RevertToSelf();
     vxp_cache_flush();
+    if (code == VXP_OPEN_READY && refused) note_too_old(path);
     if (code == VXP_OPEN_READY) decided(L"%s: %s; runs with VistaExt from now on", path,
                                            refused ? L"refused this Windows" : L"stopped because this Windows lacks something it loads");
     return code == VXP_OPEN_READY;
@@ -658,12 +678,68 @@ static BOOL newer_or_same(const vx_osver *a, const vx_osver *b)
     return a->build >= b->build;
 }
 
+/* What it called too new (tell_real), as long as its setting is the one made since: chosen anew by the user, that counts. NULL: nothing */
+static const vx_osver *called_too_new(const WCHAR *path, const WCHAR *own)
+{
+    WCHAR v[700], *c;
+    DWORD cb = sizeof(v) - sizeof(WCHAR), type = 0;
+    HKEY k;
+    LONG r;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, VX_REG_TOONEW, 0, KEY_QUERY_VALUE | VX_REG_VIEW, &k)) return NULL;
+    r = RegQueryValueExW(k, path, NULL, &type, (BYTE *)v, &cb);
+    RegCloseKey(k);
+    if (r || type != REG_SZ) return NULL;
+    v[cb / sizeof(WCHAR)] = 0;
+    for (c = v; *c && *c != '|'; c++) ;
+    if (*c != '|') return NULL;
+    *c = 0;
+    return vx_wcsicmp(c + 1, own) ? NULL : vx_find_osver(v);
+}
+
+static void note_too_new(const WCHAR *path, const vx_osver *v, const WCHAR *layer)
+{
+    WCHAR t[700];
+    HKEY k;
+    int i;
+    if (!vx_find_osver(v->token)) {                              /* (one given by its number: the next of the list) */
+        for (i = 0; i < vx_osver_count - 1 && !newer_or_same(&vx_osvers[i], v); i++) ;
+        v = &vx_osvers[i];
+    }
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, VX_REG_TOONEW, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
+    vx_wcscpyn(t, v->token, 700);
+    vx_wcscatn(t, L"|", 700);
+    vx_wcscatn(t, layer, 700);
+    RegSetValueExW(k, path, 0, REG_SZ, (const BYTE *)t, (DWORD)((vx_wcslen(t) + 1) * sizeof(WCHAR)));
+    RegCloseKey(k);
+}
+
+/* The oldest version newer than <told> (NULL: than this Windows) and older than <high>. NULL: none */
+static const vx_osver *in_between(const vx_osver *told, const vx_osver *high)
+{
+    vx_osver real;
+    OSVERSIONINFOW w;
+    LONG (WINAPI *rgv)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    int i;
+    if (!told) {
+        w.dwOSVersionInfoSize = sizeof(w);
+        if (!rgv || rgv(&w) < 0) return NULL;
+        vx_memset(&real, 0, sizeof(real));
+        real.major = w.dwMajorVersion;
+        real.minor = w.dwMinorVersion;
+        real.build = ~0u;                                        /* (whatever its build: not itself) */
+        told = &real;
+    }
+    for (i = 0; i < vx_osver_count; i++)
+        if (!newer_or_same(told, &vx_osvers[i])) return newer_or_same(&vx_osvers[i], high) ? NULL : &vx_osvers[i];
+    return NULL;
+}
+
 BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
 {
     WCHAR own[600], layer[600];
     vx_layer l, o, g;
     const vx_osver *named = need >= 10 ? vx_find_osver(need >= 11 ? L"WIN11" : L"WIN10") : NULL;
-    const vx_osver *v = reported_version(&g);
+    const vx_osver *v = reported_version(&g), *high = NULL;
     BOOL has, runs;
     int code = VXP_OPEN_FAILED;
     if (named && (!v || !newer_or_same(v, named))) v = named;      /* the Windows it named, or the reported one if newer */
@@ -675,13 +751,21 @@ BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
     RevertToSelf();
     /* (told the real one because of known.h's list, a program that refuses it
      * is a newer version of itself than the list knows) */
-    if (l.off || (l.real && !vxp_known(path))) return FALSE;
+    if (l.off) return FALSE;
+    /* it called a newer one too new, and now this one too old: one in between */
+    if (has && (high = called_too_new(path, own)) != NULL) {
+        if (!(v = in_between(l.real ? NULL : l.ver, high))) return FALSE;
+        need = 1;                                                /* (whichever it named: a newer one) */
+    }
+    if (l.real && !high && !vxp_known(path)) return FALSE;
     /* told enough already: it is about something else (a program VistaExt
      * does not run yet is told nothing, whatever the global setting says) */
     if (runs && l.ver && newer_or_same(l.ver, v)) return FALSE;
     vx_parse_layer(has ? own : L"", &o);
-    vx_make_layer(layer, 600, v, o.webview2, o.args[0] ? o.args : NULL);
+    vx_make_layer_ex(layer, 600, v, o.webview2, o.shims, o.args[0] ? o.args : NULL);
     if (vx_choose_layer(path, layer)) return FALSE;
+    if (high) note_too_new(path, high, layer);
+    if (l.real || !runs) note_too_old(path);
     vxp_cache_flush();
     /* (its file: what a version setting needs, version.dll to versvx) */
     if (ImpersonateLoggedOnUser(user)) {
@@ -693,7 +777,8 @@ BOOL tell_newer(const WCHAR *path, HANDLE user, int need, BOOL setup)
         decided(L"%s: said it needs Windows %d; told %s from now on%s", path, need, v->label,
                 code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
     else
-        decided(L"%s: said this Windows is too old; told %s (the version VistaExt reports) from now on%s", path, v->label,
+        decided(L"%s: said this Windows is too old; told %s (%s) from now on%s", path, v->label,
+                high ? L"it called a newer one too new" : L"the version VistaExt reports",
                 code == VXP_OPEN_READY ? L"" : L" (its file could not be prepared)");
     return TRUE;
 }
@@ -704,6 +789,7 @@ BOOL tell_real(const WCHAR *path, HANDLE user)
 {
     WCHAR own[600], layer[600];
     vx_layer l, o;
+    const vx_osver *v = NULL;
     BOOL has;
     if (!user || !vxp_enabled() || by_microsoft(path) || !ImpersonateLoggedOnUser(user)) return FALSE;
     vx_effective_layer(path, &l);
@@ -711,10 +797,12 @@ BOOL tell_real(const WCHAR *path, HANDLE user)
     RevertToSelf();
     if (l.off || l.real || !l.ver) return FALSE;                     /* (it is told the real one already) */
     vx_parse_layer(has ? own : L"", &o);
-    vx_make_layer(layer, 600, &vx_osver_real, o.webview2, o.args[0] ? o.args : NULL);
+    if (called_too_old(path)) v = in_between(NULL, l.ver);
+    vx_make_layer_ex(layer, 600, v ? v : &vx_osver_real, o.webview2, o.shims, o.args[0] ? o.args : NULL);
     if (vx_choose_layer(path, layer)) return FALSE;
+    if (l.ver->token) note_too_new(path, l.ver, layer);
     vxp_cache_flush();
-    decided(L"%s: said it is made for older Windows; told this Windows' own version from now on", path);
+    decided(L"%s: said it is made for older Windows; told %s from now on", path, v ? v->label : L"this Windows' own version");
     return TRUE;
 }
 

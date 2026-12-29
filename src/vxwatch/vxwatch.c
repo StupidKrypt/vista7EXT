@@ -55,7 +55,7 @@ static void save_version(const vx_osver *v)
     vx_layer l;
     HKEY k;
     vx_effective_layer(g_w->exe, &l);
-    vx_make_layer(layer, 700, v, l.webview2, l.args);
+    vx_make_layer_ex(layer, 700, v, l.webview2, l.shims, l.args);
     if (RegCreateKeyExW(HKEY_CURRENT_USER, VX_REG_LAYERS, 0, NULL, 0, KEY_SET_VALUE | VX_REG_VIEW, NULL, &k, NULL)) return;
     RegSetValueExW(k, g_w->exe, 0, REG_SZ, (const BYTE *)layer, (DWORD)((vx_wcslen(layer) + 1) * sizeof(WCHAR)));
     RegCloseKey(k);

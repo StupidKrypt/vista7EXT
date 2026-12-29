@@ -638,6 +638,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cl, int show)
     BOOL armed = FALSE;
     g_inst = inst;
     if (argv && argc > 1 && !vx_wcsicmp(argv[1], L"/run")) return run_with_vistaext();
+    if (argv && argc > 1 && !vx_wcsicmp(argv[1], L"/start")) return start_file();
     for (i = 1; argv && i < argc; i++)
         if (!vx_wcsicmp(argv[i], L"/autostart") && !autostart_on()) return 0;
     /* one icon per user session */

@@ -1,6 +1,7 @@
 /* center_int.h - shared by the files of VistaExt's window:
  *   vxcenter.c  the command line: /register, /unregister, /run, or the window
  *   window.c    the window
+ *   store.c     its "Get a Store app"
  *   jobs.c      checking a program, setting it up, undoing that */
 #ifndef CENTER_INT_H
 #define CENTER_INT_H
@@ -25,7 +26,9 @@ void job_as_admin(job *j, HWND wnd);                    /* by this program, run 
 BOOL job_message(const COPYDATASTRUCT *cd, vxp_log_fn log, void *ctx);     /* what that one sends */
 int  job_child(void);                                   /* "vxcenter /job ..." */
 
-int  center_window(const WCHAR *path, BOOL uses, int show);      /* uses: ask at once where to save what path uses */
+enum { OPEN_PATH, OPEN_USES, OPEN_STORE };             /* a program; asking at once where to save what it uses; "Get a Store app" */
+int  center_window(const WCHAR *path, int open, int show);
+void store_window(HWND owner, const WCHAR *words);
 BOOL read_shortcut(const WCHAR *lnk, WCHAR *target, WCHAR *args, int cargs, WCHAR *dir);
 BOOL ends_with_i(const WCHAR *s, const WCHAR *end);
 #endif

@@ -28,6 +28,9 @@ USING PROGRAMS
   watches Program Files and every user's AppData).
   Games and programs with an anti-cheat system are NOT changed by itself:
   a changed game can get an account banned.
+  When you start such a game, VistaExt warns you: an anti-cheat may take
+  VistaExt itself for cheating (false flags, bans). You can switch the
+  warning off for each game.
 
   A program does not start, or its setup refuses this Windows?
     Right-click it, or its shortcut, and choose "Open with VistaExt".
@@ -42,6 +45,11 @@ USING PROGRAMS
     folder: without Shift). The window shows what is missing and lets you
     choose the Windows version the program is told. "Undo" makes it run
     without VistaExt again, and the service then leaves it alone.
+
+  A program from the Microsoft Store?
+    Open VistaExt from the Start menu and click "Get a Store app". Many
+    programs there have an ordinary installer from their maker: VistaExt
+    finds, checks and opens it. Apps that only the Store has cannot run.
 
   Installer packages (.msi): just double-click them. If a package refuses
   this Windows, VistaExt installs a corrected copy. It is kept in
