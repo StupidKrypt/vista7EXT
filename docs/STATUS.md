@@ -12,7 +12,11 @@ Updated 2026-12-28. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
-## After test 5, not released
+## Released: Beta 1.9.2 test 6, 2026-12-28, on `main`
+
+The full suite passed on all eight VMs with the released build (3,168 checks), as did the special cases, the `.msi` suite and the
+real programs (Alacritty and Python as before). Wine: one check failed once ("Don't warn me again", when the tray icon is ended in the
+same instant; corrected after the release). Nothing of it has run on a real PC yet.
 
 | What | State |
 |---|---|
