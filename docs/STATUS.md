@@ -19,7 +19,8 @@ Updated 2026-12-28. Keep this current: a new session starts here.
 | "Get a Store app": search the Microsoft Store and Microsoft's public list of programs, download the maker's own setup, check its published checksum, open it | VLC, Notepad++, ShareX, Firefox, Telegram, Audacity, SumatraPDF and Inkscape install and open on 64-bit Vista, 7, 8 and 8.1 (VMs, pictures). 32-bit Vista: those with a 32-bit version (Notepad++, Firefox, Telegram, SumatraPDF). Apps that only the Store has (UWP, paid) cannot be had |
 | A warning when a game with an anti-cheat comes to the front, or is set up by hand | all eight VMs with a made-up game; Multi Theft Auto 1.5.7's setup on Vista |
 | Vista refuses downloads with a valid signature | VistaExt asks instead ("Open this program from ...?"); both Vista VMs |
-| Multi Theft Auto 1.5.7 on Vista | installs and starts, up to the question for the game's folder (VMs). The game itself not tried |
+| A program that calls Windows 10 too new and this Windows too old is told one in between, after its second refusal; its other settings stay | both Vista VMs with Multi Theft Auto's setup for 7 to 8.1 (opens at the third start, told Windows 7). Its game, 1.6, stops on Vista at its own "system check": VistaExt's way to attach to programs is named in its log. Not worked around |
+| Multi Theft Auto 1.5.7 on Vista | installs and starts, up to the question for the game's folder (VMs). The game itself not tried; nearly all servers run 1.6 now, which 1.5.7 cannot join |
 
 ## Released: Beta 1.9.2 test 5, 2026-12-28, on `main`
 
