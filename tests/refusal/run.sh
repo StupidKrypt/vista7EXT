@@ -56,9 +56,22 @@ wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\app.exe' /t REG_SZ 
 wine "$AUTO" /refused 'C:\apps\old\app.exe' 'Windows Vista is not supported.' >/dev/null 2>&1
 check "the user chose the real version for it: kept" [ "$(layer 'C:\apps\old\app.exe')" = REAL ]
 cp "$A/app.exe" "$A/maetro.exe"
-wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\maetro.exe' /t REG_SZ /d 'WIN10 WV2' /f /reg:64 >/dev/null 2>&1
+wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\maetro.exe' /t REG_SZ /d 'WIN10 WEBVIEW2 NO_TLS' /f /reg:64 >/dev/null 2>&1
 wine "$AUTO" /refused 'C:\apps\old\maetro.exe' 'This version is designed for old versions of Windows.' >/dev/null 2>&1
 check "made for older Windows: told the real version from now on" bash -c "'$WINEBIN' reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v 'C:\apps\old\maetro.exe' /reg:64 | grep -q 'REG_SZ *REAL'"
+# too new and too old for it: Windows 10 and Vista both refused (Multi Theft Auto's setup for 7 to 8.1): one in between
+whole() { "$WINEBIN" reg query 'HKLM\SOFTWARE\VistaExt\Layers' /v "$1" /reg:64 2>/dev/null | tr -d '\r' | sed -n 's/.*REG_SZ *//p'; }
+says() { wine "$AUTO" /refused "$1" "$2" >/dev/null 2>&1; }
+M='C:\apps\old\maetro.exe'; OLD='This version is designed for old versions of Windows.'; NEW='This program requires Windows 7 or later.'
+says "$M" "$NEW"; check "then too old for it: the next newer one, its other settings stay" [ "$(whole "$M")" = 'WIN7 WEBVIEW2 NO_TLS' ]
+says "$M" "$NEW"; check "still too old: one more" [ "$(whole "$M")" = 'WIN8 WEBVIEW2 NO_TLS' ]
+says "$M" "$OLD"; says "$M" "$NEW"; check "that was too new: below it" [ "$(whole "$M")" = 'WIN7 WEBVIEW2 NO_TLS' ]
+says "$M" "$NEW"; check "nothing left in between: it stays" [ "$(whole "$M")" = 'WIN7 WEBVIEW2 NO_TLS' ]
+says "$M" 'You must be running Windows 11 to continue.'; check "never what it called too new" [ "$(whole "$M")" = 'WIN7 WEBVIEW2 NO_TLS' ]
+wine reg add 'HKLM\SOFTWARE\VistaExt\Layers' /v "$M" /t REG_SZ /d REAL /f /reg:64 >/dev/null 2>&1
+says "$M" "$NEW"; check "the user chose the real version since: kept" [ "$(whole "$M")" = REAL ]
+cp "$A/app.exe" "$A/both.exe"; B='C:\apps\old\both.exe'
+says "$B" "$NEW"; says "$B" "$OLD"; check "it refused this Windows before: not told that one again" [ "$(whole "$B")" = WIN7 ]
 wine reg delete 'HKLM\SOFTWARE\VistaExt' /v Version /f /reg:64 >/dev/null 2>&1
 wine "$AUTO" /refused 'C:\apps\old\app10.exe' 'x' >/dev/null 2>&1
 mkdir -p "$WINEPREFIX/drive_c/apps/b"; cp "$A/app.exe" "$WINEPREFIX/drive_c/apps/b/b.exe"
