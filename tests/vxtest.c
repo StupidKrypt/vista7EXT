@@ -671,6 +671,21 @@ static void test_program_imports(void)
         }
         con_print(L"  info  highest priority told in background mode: %d\r\n", worst);
         CHECK(worst < 3, L"GetThreadPriority: a thread in background mode has no priority that Chromium does not know");
+        {   /* ... and its real priority is no higher than before (a 32-bit program on 64-bit Vista and 7: up to 15) */
+            LONG (WINAPI *q)(HANDLE, int, PVOID, ULONG, PULONG) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+            struct { LONG status; void *teb; void *pid, *tid; ULONG_PTR affinity; LONG now, base; } b = {0};
+            ULONG io = 99;
+            SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadPriority(t, 0x00010000);
+            q(t, 0 /* ThreadBasicInformation */, &b, sizeof(b), NULL);
+            q(t, 22 /* ThreadIoPriority */, &io, sizeof(io), NULL);
+            SetThreadPriority(t, 0x00020000);
+            p = GetThreadPriority(t);
+            SetThreadPriority(t, THREAD_PRIORITY_NORMAL);
+            con_print(L"  info  background mode: base %d, disk %u; afterwards %d\r\n", b.base, io, p);
+            CHECK(b.base <= 0 && (io == 0 || on_wine()) /* (Wine has no disk priorities) */, L"SetThreadPriority: background mode lowers a thread's priority");
+            CHECK(p == THREAD_PRIORITY_BELOW_NORMAL, L"... and its end gives back the priority from before");
+        }
     }
     {   /* Windows 10's private functions of user32 have numbers that are named functions here (Edge on Vista: SetRectEmpty) */
         HMODULE u = GetModuleHandleW(L"user32.dll");
@@ -2356,13 +2371,17 @@ int wmain(int argc, WCHAR **argv)
         DWORD end = GetTickCount() + 100;
         BOOL close_ok = TRUE, forward = TRUE;
         while (GetTickCount() < end) {
+            FILETIME b0;
+            ULONGLONG c0;
+            GetSystemTimeAsFileTime(&b0);
             GetSystemTimePreciseAsFileTime(&a);
             GetSystemTimeAsFileTime(&b);
+            c0 = ((ULONGLONG)b0.dwHighDateTime << 32) | b0.dwLowDateTime;
             cur = ((ULONGLONG)a.dwHighDateTime << 32) | a.dwLowDateTime;
             c = ((ULONGLONG)b.dwHighDateTime << 32) | b.dwLowDateTime;
-            /* read before the normal clock: up to one tick (15.6 ms) behind it if a
-             * tick came in between, never further, and never ahead by more */
-            if (cur > c + 160000 + 20000 || cur + 160000 + 20000 < c) close_ok = FALSE;
+            /* between two readings of the normal clock, however long this thread was kept waiting
+             * in between: not behind the first, at most a tick (15.6 ms) ahead of the second */
+            if (cur + 20000 < c0 || cur > c + 160000 + 20000) close_ok = FALSE;
             if (prev && cur + 160000 < prev) forward = FALSE;
             if (cur != prev) distinct++;
             prev = cur;

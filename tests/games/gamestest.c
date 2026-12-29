@@ -77,8 +77,15 @@ int wmain(int argc, WCHAR **argv)
     { WCHAR a[MAX_PATH + 40]; wsprintfW(a, L"/run \"%s\" /window Second", at(copies[2])); tray = start(argv[1], a); }
     check(L"\"Open with VistaExt\" on such a game asks first", warned(80) && has(g_text, L"it up anyway"));
     if (g_box) check(L"... above the other windows", GetWindowLongW(g_box, GWL_EXSTYLE) & WS_EX_TOPMOST);
-    if (g_box) SetForegroundWindow(g_box), Sleep(200), keybd_event(VK_RETURN, 0x1c, 0, 0), keybd_event(VK_RETURN, 0x1c, KEYEVENTF_KEYUP, 0);
-    check(L"Enter means Cancel: nothing is started", ends(tray) == 2);
+    if (g_box) {   /* to the box itself: a key typed goes to whatever window is in front */
+        GUITHREADINFO gi = { sizeof(gi) }; DWORD code;
+        GetGUIThreadInfo(GetWindowThreadProcessId(g_box, NULL), &gi);
+        PostMessageW(gi.hwndFocus ? gi.hwndFocus : g_box, WM_KEYDOWN, VK_RETURN, 0x001C0001);
+        PostMessageW(gi.hwndFocus ? gi.hwndFocus : g_box, WM_KEYUP, VK_RETURN, 0xC01C0001);
+        code = ends(tray);
+        if (code != 2) con_print(L"   focus %p in box %p, exit %d\r\n", gi.hwndFocus, g_box, code);
+        check(L"Enter means Cancel: nothing is started", code == 2);
+    }
     con_print(g_bad ? L"%d games check(s) failed\r\n" : L"all games checks passed\r\n", g_bad);
     return g_bad != 0;
 }
