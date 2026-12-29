@@ -12,6 +12,12 @@ Updated 2026-12-28. Keep this current: a new session starts here.
 | `docs/PRIOR_ART.md` | First version; open questions listed there |
 | `docs/ARCHITECTURE.md` | Decided: refactor, with components; not a rewrite |
 
+## Released: Beta 1.9.2 test 7 (1.9.2), 2026-12-29, on `main`
+
+R.E.P.O. (Unity 6) on Vista, background threads of 32-bit programs on 64-bit Vista and 7, error reporting functions on Vista and 7.
+The full suite passed on all eight VMs (3,168 checks), and the special cases. Real programs: all but Alacritty and Python's IDLE
+window, both known. The build the owner tried was one fix older (without the background threads).
+
 ## Released: Beta 1.9.2 test 6, 2026-12-28, on `main`
 
 The full suite passed on all eight VMs with the released build (3,168 checks), as did the special cases, the `.msi` suite and the
