@@ -70,7 +70,7 @@ kit, `VistaExt.zip`) copied to the Desktop had Windows start `vxrunc` through `v
 newly arrived program started for some seconds. 
 Spotify "can't play this right now" (reported 2026-12-25, Windows 7): it asks Windows for `IAudioClient3` (Windows 10) and has no other
 way. VistaExt now gives `IAudioClient2` and `IAudioClient3` on Vista to 8.1 (`src/common/audioconv.c`); a test program that opens a
-stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing a song needs an account: to be confirmed by the owner.
+stream as Spotify does plays on Vista, 7, 8 and 8.1 x64 (VMs). Playing music with an account: confirmed by the owner on 2026-12-29, with an earlier build that has this fix (which Windows was not said).
 Told Windows 7 or 8.1, Spotify stops itself at start; the crash window no longer offers those to programs built for Windows 10.
 Multi Theft Auto: its setup for old Windows refused because it was told Windows 10; a program that says it is made for older Windows
 is now told the real version. The game itself is left alone (anti-cheat, `netc.dll`), and 1.6 does not support Vista. Tried on Vista
